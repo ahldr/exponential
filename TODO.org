@@ -577,7 +577,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 :ID: 01a28f40-cd26-7769-b37d-4fcbb59f312c
 :EXP_TYPE: epic
 :END:
-** TODO Implement authenticated loopback TCP with bounded newline-delimited JSON-RPC 2.0
+** DONE Implement authenticated loopback TCP with bounded newline-delimited JSON-RPC 2.0
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcce2e6c6e5
 :EXP_KEY: RPC-1
