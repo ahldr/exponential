@@ -168,7 +168,9 @@ Use `pending_move` to inspect the recorded paths and exact before/after bytes.
 Before calling `acknowledge_move`, stop external editors and sync tools, reconcile
 both files and stale replicas, and prevent file, directory, symlink and mount
 changes through acknowledgement. Retain a separate backup if later stale saves
-are possible. Pass the inspected current file revisions to `acknowledge_move`; it
+are possible. Pass the `MoveJournal` from `pending_move` and the inspected
+current file revisions to `acknowledge_move`. It rejects a different journal
+under the writer lock, even if both current revisions match. It then
 syncs both files and their directory ancestors through the filesystem root,
 including resolved symlink targets, rechecks the revisions, then removes the
 journal and unblocks writes. If a required file or directory cannot be synced,

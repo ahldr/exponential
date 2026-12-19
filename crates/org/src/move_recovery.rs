@@ -126,6 +126,7 @@ impl From<EditError> for MoveError {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub struct MoveJournal {
     pub source: PathBuf,
     pub destination: PathBuf,
@@ -237,6 +238,7 @@ impl WriteCoordinator {
 
     pub fn acknowledge_move(
         &self,
+        inspected: &MoveJournal,
         source_expected: FileRevision,
         destination_expected: FileRevision,
     ) -> Result<bool, MoveError> {
@@ -251,6 +253,9 @@ impl WriteCoordinator {
             Err(error) => return Err(error.into()),
         };
         let journal = MoveJournal::decode(&snapshot.bytes)?;
+        if &journal != inspected {
+            return Err(MoveError::Conflict { path });
+        }
         for (target, expected, file_stage, directory_stage) in [
             (
                 &journal.source,
@@ -653,6 +658,7 @@ mod tests {
             fixture
                 .coordinator
                 .acknowledge_move(
+                    &fixture.coordinator.pending_move().unwrap().unwrap(),
                     FileRevision::from_bytes(SOURCE_NEW),
                     FileRevision::from_bytes(DEST_NEW),
                 )
@@ -890,6 +896,48 @@ mod tests {
     }
 
     #[test]
+    fn delayed_acknowledgement_cannot_discard_a_different_subtree() {
+        let fixture = Fixture::new();
+        let path = fixture.coordinator.journal_path();
+        persist_journal(&path, &fixture.journal).unwrap();
+        let inspected = fixture.coordinator.pending_move().unwrap().unwrap();
+        let source = FileRevision::from_bytes(SOURCE_NEW);
+        let destination = FileRevision::from_bytes(DEST_OLD);
+        fs::write(&fixture.journal.source, SOURCE_NEW).unwrap();
+        fixture
+            .coordinator
+            .acknowledge_move(&inspected, source, destination)
+            .unwrap();
+
+        let next = [SOURCE_NEW, b"* Another subtree\r\n"].concat();
+        fs::write(&fixture.journal.source, &next).unwrap();
+        fixture
+            .coordinator
+            .move_subtree_checked(
+                MoveEndpoint {
+                    path: &fixture.journal.source,
+                    revision: FileRevision::from_bytes(&next),
+                    target: EditTarget::HeadlineAt(SOURCE_NEW.len()),
+                },
+                MoveEndpoint {
+                    path: &fixture.journal.destination,
+                    revision: destination,
+                    target: EditTarget::File,
+                },
+            )
+            .unwrap();
+        fs::write(&fixture.journal.destination, DEST_OLD).unwrap();
+        assert_eq!(fs::read(&fixture.journal.source).unwrap(), SOURCE_NEW);
+        let saved = fs::read(&path).unwrap();
+        let delayed = WriteCoordinator::new(fixture.root.join("state"));
+        assert!(matches!(
+            delayed.acknowledge_move(&inspected, source, destination),
+            Err(MoveError::Conflict { .. })
+        ));
+        assert_eq!(fs::read(path).unwrap(), saved);
+    }
+
+    #[test]
     fn acknowledgement_requires_inspected_revisions_and_unblocks_writes() {
         let fixture = Fixture::new();
         persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
@@ -902,6 +950,7 @@ mod tests {
         fs::write(&fixture.journal.destination, &reconciled).unwrap();
         assert!(matches!(
             fixture.coordinator.acknowledge_move(
+                &pending,
                 FileRevision::from_bytes(SOURCE_NEW),
                 FileRevision::from_bytes(DEST_NEW)
             ),
@@ -919,6 +968,7 @@ mod tests {
             fixture
                 .coordinator
                 .acknowledge_move(
+                    &pending,
                     FileRevision::from_bytes(SOURCE_NEW),
                     FileRevision::from_bytes(&reconciled)
                 )
@@ -929,6 +979,7 @@ mod tests {
             !fixture
                 .coordinator
                 .acknowledge_move(
+                    &pending,
                     FileRevision::from_bytes(SOURCE_NEW),
                     FileRevision::from_bytes(&reconciled)
                 )
@@ -958,6 +1009,7 @@ mod tests {
             fixture
                 .coordinator
                 .acknowledge_move(
+                    &fixture.journal,
                     FileRevision::from_bytes(&source),
                     FileRevision::from_bytes(&destination),
                 )
@@ -1001,6 +1053,7 @@ mod tests {
                     INTERRUPT_AT.set(Some(stage));
                 }
                 let result = fixture.coordinator.acknowledge_move(
+                    &fixture.journal,
                     FileRevision::from_bytes(&source),
                     FileRevision::from_bytes(&destination),
                 );
@@ -1022,6 +1075,7 @@ mod tests {
                 assert!(
                     restarted
                         .acknowledge_move(
+                            &fixture.journal,
                             FileRevision::from_bytes(&source),
                             FileRevision::from_bytes(&destination),
                         )
@@ -1076,6 +1130,7 @@ mod tests {
                             .with(|target| *target.borrow_mut() = Some(directory.clone()));
                     }
                     let result = fixture.coordinator.acknowledge_move(
+                        &fixture.journal,
                         FileRevision::from_bytes(SOURCE_NEW),
                         FileRevision::from_bytes(DEST_NEW),
                     );
@@ -1094,6 +1149,7 @@ mod tests {
                 fixture
                     .coordinator
                     .acknowledge_move(
+                        &fixture.journal,
                         FileRevision::from_bytes(SOURCE_NEW),
                         FileRevision::from_bytes(DEST_NEW),
                     )
@@ -1137,6 +1193,7 @@ mod tests {
         persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
         FAIL_SYNC_DIRECTORY.with(|target| *target.borrow_mut() = Some(hidden));
         let result = fixture.coordinator.acknowledge_move(
+            &fixture.journal,
             FileRevision::from_bytes(SOURCE_NEW),
             FileRevision::from_bytes(DEST_NEW),
         );
@@ -1146,6 +1203,7 @@ mod tests {
         let intermediate_parent = fs::canonicalize(vault.join("left")).unwrap();
         FAIL_SYNC_DIRECTORY.with(|target| *target.borrow_mut() = Some(intermediate_parent.clone()));
         let result = fixture.coordinator.acknowledge_move(
+            &fixture.journal,
             FileRevision::from_bytes(SOURCE_NEW),
             FileRevision::from_bytes(DEST_NEW),
         );
@@ -1158,6 +1216,7 @@ mod tests {
             fixture
                 .coordinator
                 .acknowledge_move(
+                    &fixture.journal,
                     FileRevision::from_bytes(SOURCE_NEW),
                     FileRevision::from_bytes(DEST_NEW),
                 )
@@ -1203,6 +1262,7 @@ mod tests {
         fs::write(&fixture.journal.destination, DEST_NEW).unwrap();
         INTERRUPT_AT.set(Some(Stage::JournalRemoved));
         let result = fixture.coordinator.acknowledge_move(
+            &fixture.journal,
             FileRevision::from_bytes(SOURCE_NEW),
             FileRevision::from_bytes(DEST_NEW),
         );

@@ -14,8 +14,10 @@ editor. Checking again cannot make a cross-file check and journal removal atomic
 Retain the durable journal after every published move, including a successful
 move or recovery. Block coordinated writes until explicit acknowledgement. Expose
 the recorded paths and exact before and after bytes so a caller can inspect and
-reconcile the files without guessing. An explicit acknowledgement takes the
-current revisions of both files, syncs both files and their directory ancestors
+reconcile the files without guessing. An explicit acknowledgement checks the
+inspected journal under the writer gate so a delayed request cannot discard
+another move with matching file revisions. It takes the current revisions
+of both files, syncs both files and their directory ancestors
 through the filesystem root, checks the revisions again and removes the journal
 only if they match. Sync the coordination directory and its ancestors before
 publication or replay, and the directory again after publication. Both ancestor
