@@ -157,7 +157,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :EXP_KEY: ORG-1
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
-** TODO Parse agreed constructs without interpreting source blocks or file-local code
+** DONE Parse agreed constructs without interpreting source blocks or file-local code
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f974ab59c2c
 :EXP_KEY: ORG-2

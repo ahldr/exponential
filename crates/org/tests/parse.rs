@@ -1,0 +1,258 @@
+use std::io::Write;
+
+use exponential_org::{
+    CheckboxState, Document, PlanningKind, Priority, RelationshipKind, Section, Text, Workflow,
+    parse,
+};
+
+fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
+    section
+        .properties
+        .as_ref()?
+        .entries
+        .iter()
+        .find(|property| property.name.as_str() == name)
+        .map(|property| property.value.as_str())
+}
+
+fn texts<'a>(parts: &[Text<'a>]) -> Vec<&'a str> {
+    parts.iter().map(|text| text.as_str()).collect()
+}
+
+fn titles<'a>(document: &Document<'a>) -> Vec<&'a str> {
+    document
+        .headlines
+        .iter()
+        .map(|headline| headline.title.as_str())
+        .collect()
+}
+
+#[test]
+fn extracts_workflow_and_uses_utf8_byte_spans_without_normalizing() {
+    let input = "前\r\n* NEXT [#A] Café  notes [2/5] :é:rust:  \r\n\
+                 DEADLINE: <2026-12-24 Thu 09:00-10:00 ++1w>  CLOSED: [2026-12-21 Mon]\r\n\
+                 :PROPERTIES:\r\n:ID: Café-ID\r\n:END:\r\n\
+                 *** DONE 子\r\n* Back\r\n#+todo: NEXT(n!) | DONE(d@/!)\r\n";
+    let doc = parse(input);
+    let [parent, child, sibling] = doc.headlines.as_slice() else {
+        panic!("expected three headlines");
+    };
+    assert_eq!(doc.source.as_str(), input);
+    assert_eq!(parent.source.span(), 5..47);
+    assert_eq!(parent.title.span(), 17..35);
+    assert_eq!(&input[parent.title.span()], "Café  notes [2/5]");
+    assert_eq!(parent.keyword.unwrap().span(), 7..11);
+    assert_eq!(parent.priority.unwrap().0, Priority::High);
+    assert_eq!(texts(&parent.tags), ["é", "rust"]);
+    assert_eq!(parent.section.progress[0].source.as_str(), "[2/5]");
+    assert_eq!(child.parent, Some(0));
+    assert_eq!(child.level, 3);
+    assert_eq!(sibling.parent, None);
+    assert!(parent.subtree.as_str().ends_with("*** DONE 子\r\n"));
+    assert!(parent.section.source.as_str().ends_with(":END:\r\n"));
+    assert!(child.section.source.as_str().is_empty());
+    assert_eq!(child.keyword.unwrap().as_str(), "DONE");
+    assert_eq!(property(&parent.section, "ID"), Some("Café-ID"));
+    assert_eq!(parent.section.planning[0].kind, PlanningKind::Deadline);
+    assert_eq!(
+        parent.section.planning[0].timestamp.as_str(),
+        "<2026-12-24 Thu 09:00-10:00 ++1w>"
+    );
+    assert_eq!(parent.section.planning[1].kind, PlanningKind::Closed);
+    let Workflow::Declared(keywords) = doc.workflow else {
+        panic!("expected a custom sequence");
+    };
+    assert_eq!(keywords[0].token.as_str(), "NEXT(n!)");
+    assert!(!keywords[0].terminal);
+    assert_eq!(keywords[1].token.as_str(), "DONE(d@/!)");
+    assert!(keywords[1].terminal);
+}
+
+#[test]
+fn ignores_outline_and_metadata_in_opaque_regions() {
+    let doc = parse(concat!(
+        "#+TITLE: Safe\n",
+        "* TODO Real\n",
+        " #+begin_quote\n",
+        "#+BEGIN_SRC emacs-lisp\n",
+        "#+END_QUOTE\n",
+        "#+END_EXAMPLE\n",
+        "* fake code heading\n",
+        "#+TODO: FAKE\n",
+        "[[id:fake-code]]\n",
+        "#+BEGIN_SRC fallback is literal text\n",
+        " #+eNd_SrC  \n",
+        "* fake quote heading\n",
+        "#+end_quote\n",
+        "#+BEGIN: clocktable\n",
+        "* fake dynamic heading\n",
+        "#+END:\n",
+        ":CUSTOM:\n",
+        "* fake drawer heading\n",
+        "Depends on: [[id:fake-drawer]]\n",
+        ":END:\n",
+        "# [[id:fake-comment]]\n",
+        ": [[id:fake-fixed-width]]\n",
+        "* DONE Still real\n",
+        "# Local Variables:\n",
+        "# eval: (message \"never evaluated\")\n",
+        "* fake footer heading\n",
+        "# End:\n",
+    ));
+    assert_eq!(titles(&doc), ["Real", "Still real"]);
+    assert_eq!(texts(&doc.titles), ["Safe"]);
+    assert_eq!(doc.workflow, Workflow::Default);
+    assert!(
+        doc.headlines
+            .iter()
+            .all(|headline| headline.section.links.is_empty())
+    );
+}
+
+#[test]
+fn malformed_regions_and_fields_do_not_promote_text_to_metadata() {
+    for unterminated in ["#+BEGIN_SRC sh\n", ":PROPERTIES:\n:ID: incomplete\n"] {
+        let input = format!("* TODO Known\n{unterminated}* TODO Uncertain\n#+TITLE: Uncertain");
+        let doc = parse(&input);
+        assert_eq!(titles(&doc), ["Known"]);
+        assert!(doc.titles.is_empty());
+        assert!(doc.headlines[0].section.properties.is_none());
+    }
+
+    let doc = parse(concat!(
+        "#+TODO: WAIT | WAIT\n",
+        "* WAIT [#Z] Keep literal :bad-tag:\n",
+        "SCHEDULED: <soon>\n",
+        ":PROPERTIES:\n:ID: misplaced\n:END:\n",
+        "* TODO Another\n",
+        ":PROPERTIES:\n:ID: partial\nnot a property\n:END:\n",
+    ));
+    assert_eq!(doc.workflow, Workflow::Unsupported);
+    assert_eq!(
+        titles(&doc),
+        ["WAIT [#Z] Keep literal :bad-tag:", "TODO Another"]
+    );
+    assert!(doc.headlines.iter().all(|heading| {
+        heading.keyword.is_none()
+            && heading.priority.is_none()
+            && heading.section.planning.is_empty()
+            && heading.section.properties.is_none()
+    }));
+    let custom = parse("#+TODO: ready(r) completed(c)\n* completed Delivered\n* TODO Plain");
+    assert_eq!(custom.workflow.terminal("ready"), Some(false));
+    assert_eq!(custom.workflow.terminal("completed"), Some(true));
+    assert_eq!(titles(&custom), ["Delivered", "TODO Plain"]);
+}
+
+#[test]
+fn extracts_local_properties_clocks_checkboxes_and_explicit_relationships() {
+    let doc = parse(concat!(
+        "# preface\n:PROPERTIES:\n:EXP_SCHEMA: 1\n:ID: Project\n:END:\n",
+        "#+TITLE: Training\n#+FILETAGS: :health:soon:\n",
+        "* TODO Run\n",
+        "SCHEDULED: <2026-12-21 Mon .+2d>\n",
+        ":PROPERTIES:\n:STYLE: habit\n:EFFORT: 0:45\n:ID: Run\n:ID: Also-Run\n:END:\n",
+        ":LOGBOOK:\n",
+        "CLOCK: [2026-12-20 Sun 08:00]--[2026-12-20 Sun 08:45] => 0:45\n",
+        "CLOCK: [2026-12-21 Mon 08:00]\n",
+        "- State \"DONE\" from \"TODO\" [2026-12-20 Sun]\n",
+        ":END:\n",
+        "- [X] Shoes\n  - [-] Water\n- [ ] Snack\n",
+        "Depends on: [[id:Plan][Choose a route]]\n",
+        "Related to: [[id:Notes]] followed by text\n",
+        "- Part of: [[id:List]]\n",
+        "  Part of: [[id:Indented]]\n",
+        "Part of: [[id:First]] [[id:Second]]\n",
+        "Discuss [[id:Run]] and [[file:plan.org][Plan]].\n",
+        "** Child\n",
+        "Part of: [[id:Plan]]",
+    ));
+    assert_eq!(property(&doc.preamble, "EXP_SCHEMA"), Some("1"));
+    assert_eq!(property(&doc.preamble, "ID"), Some("Project"));
+    assert_eq!(texts(&doc.file_tags), ["health", "soon"]);
+    let run = &doc.headlines[0].section;
+    assert_eq!(property(run, "STYLE"), Some("habit"));
+    assert_eq!(property(run, "EFFORT"), Some("0:45"));
+    let ids: Vec<_> = run
+        .properties
+        .as_ref()
+        .unwrap()
+        .entries
+        .iter()
+        .filter(|entry| entry.name.as_str() == "ID")
+        .map(|entry| entry.value.as_str())
+        .collect();
+    assert_eq!(ids, ["Run", "Also-Run"]);
+    assert_eq!(run.logbooks.len(), 1);
+    assert!(run.logbooks[0].as_str().contains("- State \"DONE\""));
+    assert_eq!(run.clocks[0].elapsed.unwrap().as_str(), "0:45");
+    assert_eq!(
+        run.clocks[0].end.unwrap().as_str(),
+        "[2026-12-20 Sun 08:45]"
+    );
+    assert_eq!(run.clocks[1].start.as_str(), "[2026-12-21 Mon 08:00]");
+    assert!(run.clocks[1].end.is_none());
+    assert_eq!(
+        run.checkboxes
+            .iter()
+            .map(|item| item.state)
+            .collect::<Vec<_>>(),
+        [
+            CheckboxState::Checked,
+            CheckboxState::Partial,
+            CheckboxState::Unchecked
+        ],
+    );
+    assert_eq!(run.links.len(), 7);
+    let [dependency] = run.relationships.as_slice() else {
+        panic!("expected only the column-one single-link declaration");
+    };
+    assert_eq!(dependency.kind, RelationshipKind::DependsOn);
+    assert_eq!(run.links[dependency.link].target.as_str(), "Plan");
+    assert_eq!(
+        run.links[dependency.link].description.unwrap().as_str(),
+        "Choose a route"
+    );
+    assert_eq!(
+        doc.headlines[1].section.relationships[0].kind,
+        RelationshipKind::PartOf
+    );
+}
+
+#[test]
+fn reads_a_temporary_backlog_copy() {
+    let original = include_str!("../../../TODO.org");
+    let path = std::env::temp_dir().join(format!("exp-org-backlog-{}.org", std::process::id()));
+    let mut copy = std::fs::File::create_new(&path).unwrap();
+    copy.write_all(original.as_bytes()).unwrap();
+    drop(copy);
+    let input = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    let doc = parse(&input);
+    assert_eq!(doc.source.as_str(), original);
+    assert_eq!(texts(&doc.titles), ["Exponential backlog"]);
+    assert_eq!(doc.workflow.terminal("WAITING"), Some(false));
+    assert_eq!(doc.workflow.terminal("CANCELLED"), Some(true));
+    let parser = doc
+        .headlines
+        .iter()
+        .find(|headline| property(&headline.section, "EXP_KEY") == Some("ORG-2"))
+        .unwrap();
+    assert_eq!(
+        doc.headlines[parser.parent.unwrap()].title.as_str(),
+        "Org parsing and editing"
+    );
+    let dependencies = parser
+        .section
+        .relationships
+        .iter()
+        .map(|edge| {
+            assert_eq!(edge.kind, RelationshipKind::DependsOn);
+            parser.section.links[edge.link]
+                .description
+                .unwrap()
+                .as_str()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(dependencies, ["ORG-1", "CORE-1"]);
+}

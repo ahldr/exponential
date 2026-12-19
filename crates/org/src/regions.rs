@@ -1,0 +1,119 @@
+use crate::Text;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Region<'a> {
+    Line(Text<'a>),
+    Drawer {
+        source: Text<'a>,
+        name: &'a str,
+        body: Text<'a>,
+    },
+    Opaque,
+}
+
+pub(crate) fn regions(source: Text<'_>) -> impl Iterator<Item = Region<'_>> {
+    let mut lines = source.lines();
+    std::iter::from_fn(move || {
+        let (full, line) = lines.next()?;
+        if local_variables(line.value) {
+            lines.by_ref().for_each(drop);
+            return Some(Region::Opaque);
+        }
+        if let Some(block) = Block::opening(line) {
+            skip_block(block, &mut lines);
+            return Some(Region::Opaque);
+        }
+        if let Some(name) = drawer_name(line) {
+            if name.eq_ignore_ascii_case("END") {
+                return Some(Region::Opaque);
+            }
+            while let Some((closing, inside)) = lines.next() {
+                if drawer_name(inside).is_some_and(|name| name.eq_ignore_ascii_case("END")) {
+                    let body_start = full.span().end - source.start;
+                    return Some(Region::Drawer {
+                        source: source
+                            .slice(full.start - source.start..closing.span().end - source.start),
+                        name,
+                        body: source.slice(body_start..closing.start - source.start),
+                    });
+                }
+                if let Some(block) = Block::opening(inside) {
+                    skip_block(block, &mut lines);
+                }
+            }
+            return Some(Region::Opaque);
+        }
+        Some(Region::Line(line))
+    })
+}
+
+fn local_variables(line: &str) -> bool {
+    let line = line.trim_start_matches([' ', '\t']);
+    let line = line.strip_prefix('#').map_or(line, str::trim_start);
+    line.trim_end().eq_ignore_ascii_case("Local Variables:")
+}
+
+fn drawer_name(line: Text<'_>) -> Option<&str> {
+    let name = line.trim().value.strip_prefix(':')?.strip_suffix(':')?;
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+    .then_some(name)
+}
+
+#[derive(Clone, Copy)]
+enum Block<'a> {
+    Named(&'a str),
+    Dynamic,
+}
+
+impl<'a> Block<'a> {
+    fn opening(line: Text<'a>) -> Option<Self> {
+        let word = line.trim_start().word().value.strip_prefix("#+")?;
+        if word.eq_ignore_ascii_case("BEGIN:") {
+            return Some(Self::Dynamic);
+        }
+        let prefix = word.get(..6)?;
+        let name = &word[6..];
+        (prefix.eq_ignore_ascii_case("BEGIN_") && !name.is_empty()).then_some(Self::Named(name))
+    }
+
+    fn closes(self, line: Text<'_>) -> bool {
+        let Some(end) = line.trim().value.strip_prefix("#+") else {
+            return false;
+        };
+        match self {
+            Self::Dynamic => end.eq_ignore_ascii_case("END:"),
+            Self::Named(name) => {
+                end.get(..4)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("END_"))
+                    && end[4..].eq_ignore_ascii_case(name)
+            }
+        }
+    }
+
+    fn literal(self) -> bool {
+        matches!(self, Self::Named(name) if ["SRC", "EXAMPLE", "EXPORT", "COMMENT", "VERSE"]
+            .iter().any(|kind| name.eq_ignore_ascii_case(kind)))
+    }
+}
+
+fn skip_block<'a>(block: Block<'a>, lines: &mut impl Iterator<Item = (Text<'a>, Text<'a>)>) {
+    let mut open = vec![block];
+    for (_, line) in lines {
+        let Some(current) = open.last().copied() else {
+            break;
+        };
+        if current.closes(line) {
+            open.pop();
+            if open.is_empty() {
+                break;
+            }
+        } else if !current.literal()
+            && let Some(nested) = Block::opening(line)
+        {
+            open.push(nested);
+        }
+    }
+}
