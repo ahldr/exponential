@@ -27,14 +27,16 @@ tasks are `DONE` on `master` and any `EXP_REQUIRES` resources are available.
 `browser` an interactive browser, `device` a clean restore target, `github`
 hosted CI and `corpus` representative search data.
 
-`EXP_MODEL` estimates the smallest suitable model and reasoning effort:
+`EXP_MODEL` estimates a starting model and effort, not a whitelist. Choose the
+smallest suitable OpenAI model for the actual scope. Prefer Luna at low effort
+for bounded checks and documentation, medium for routine implementation and
+high for concentrated logic. Use Sol for cross-component contracts and complex
+state. Consider Astra for failure recovery with credible data-loss risks.
+Reserve GPT-6.3 Astra xhigh for exceptional blockers. First isolate the failure
+and explain why a smaller model or narrower task cannot handle it.
 
-- `openai/gpt-6-luna#low`: bounded documentation, checks or local changes.
-- `openai/gpt-6-luna#medium`: implementation or investigation within a known contract.
-- `openai/gpt-6.2-sol#medium`: complex state, data integrity, security or multi-platform work.
-
-These are estimates, not permission to spend quota. Keep one task per isolated
-worktree and PR. Include its key, checks and remaining limitations in the PR.
+Keep one task per isolated worktree and PR. Include its key, checks and
+remaining limitations in the PR.
 Change only that task's status when verified. A pending PR does not unblock work.
 
 ## Boundaries

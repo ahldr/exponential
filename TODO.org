@@ -119,7 +119,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f91d9656e22
 :EXP_KEY: CORE-3
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 ** TODO Define named commands with explicit inputs, validation errors and change results
@@ -133,7 +133,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f93f7a04269
 :EXP_KEY: CORE-5
-:EXP_MODEL: openai/gpt-6.2-sol#medium
+:EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
@@ -192,7 +192,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9b03d867f6
 :EXP_KEY: ORG-6
-:EXP_MODEL: openai/gpt-6.2-sol#medium
+:EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9a2248d432][ORG-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
@@ -241,7 +241,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa29e3efe64
 :EXP_KEY: IDX-4
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa16719ad7e][IDX-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
@@ -339,7 +339,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9dbe7daca5][ORG-8]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fae29908021
 :EXP_KEY: SYNC-1
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
@@ -347,14 +347,14 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4faf43b222d8
 :EXP_KEY: SYNC-2
-:EXP_MODEL: openai/gpt-6.2-sol#medium
+:EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 ** TODO Recover interrupted cross-file moves without losing or duplicating a subtree
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb04fd21c92
 :EXP_KEY: SYNC-3
-:EXP_MODEL: openai/gpt-6.2-sol#medium
+:EXP_MODEL: openai/gpt-6.3-astra#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
@@ -432,7 +432,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbaade3172f
 :EXP_KEY: GUI-5
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb934c08685][GUI-4]]
@@ -447,7 +447,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff22be7cd54][WEB-4]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbcc5bde410
 :EXP_KEY: VIM-1
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
@@ -462,7 +462,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbed74bb4e2
 :EXP_KEY: VIM-3
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
@@ -521,7 +521,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc543fec0ba
 :EXP_KEY: VIEW-2
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
@@ -604,7 +604,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcf467d1005
 :EXP_KEY: RPC-4
-:EXP_MODEL: openai/gpt-6.2-sol#medium
+:EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
@@ -627,7 +627,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd25392c46b
 :EXP_KEY: AI-1
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcd0b0cde40][RPC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
@@ -726,7 +726,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fde59c7a3b7
 :EXP_KEY: PLAN-7
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 
@@ -739,7 +739,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe01540d69e
 :EXP_KEY: RULE-1
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
@@ -872,7 +872,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fefcc2e000e][WEB-1]]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff1d971e23b
 :EXP_KEY: WEB-3
-:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff0ac299da3][WEB-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
