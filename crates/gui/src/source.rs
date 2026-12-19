@@ -420,6 +420,19 @@ mod tests {
         assert_eq!(parse_org_timestamp("<☃026-12-20>"), None);
     }
 
+    #[test]
+    fn invalid_dates_and_times_are_ignored() {
+        assert_eq!(parse_org_timestamp("<2026-02-29>"), None);
+        assert_eq!(parse_org_timestamp("<2026-12-20 Sun 24:00>"), None);
+        assert_eq!(parse_org_timestamp("<2026-12-20 Sun 09:60>"), None);
+        assert_eq!(
+            parse_org_timestamp("<2026-12-20 Sun ☃>"),
+            Some(PlanningTime::Date(
+                local_date_from_ymd(2026, 12, 20).unwrap()
+            ))
+        );
+    }
+
     fn make_temp_dir(label: &str) -> PathBuf {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
