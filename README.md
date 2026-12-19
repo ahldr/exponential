@@ -45,6 +45,8 @@ Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing
 files. Non-Org conflict copies are reported by filename without reading them.
 For manual conflict resolution, see [the CLI reference](crates/cli/README.md#conflict-resolution).
+For replication setup and recovery limitations, see
+[synchronisation and recovery](docs/synchronisation.md).
 
 The index library provides filesystem reconciliation and a watcher for external
 saves, renames, deletions and checkout changes. Watcher events trigger content

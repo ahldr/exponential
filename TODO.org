@@ -374,7 +374,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb14f77b944][SYNC-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
-** TODO Document Git and Syncthing setup, exclusions, device-local state and file recovery
+** DONE Document Git and Syncthing setup, exclusions, device-local state and file recovery
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb3b3592497
 :EXP_KEY: SYNC-6
