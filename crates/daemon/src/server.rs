@@ -179,7 +179,7 @@ impl MethodRegistry {
         Ok(())
     }
 
-    fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
+    pub(crate) fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
         let Some(handler) = self.handlers.get(method) else {
             return Err(RpcError::method_not_found(method));
         };
