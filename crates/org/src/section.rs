@@ -9,6 +9,7 @@ pub struct Section<'a> {
     pub planning: Vec<Planning<'a>>,
     pub properties: Option<Properties<'a>>,
     pub logbooks: Vec<Text<'a>>,
+    pub state_logs: Vec<Text<'a>>,
     pub clocks: Vec<Clock<'a>>,
     pub checkboxes: Vec<Checkbox<'a>>,
     pub progress: Vec<Progress<'a>>,
@@ -93,6 +94,7 @@ pub(crate) fn parse_section<'a>(
         planning,
         properties,
         logbooks: Vec::new(),
+        state_logs: Vec::new(),
         clocks: Vec::new(),
         checkboxes: Vec::new(),
         progress: title.into_iter().flat_map(progress).collect(),
@@ -105,6 +107,16 @@ pub(crate) fn parse_section<'a>(
             Region::Line(line) => section.read_line(line),
             Region::Drawer { source, name, body } if name.eq_ignore_ascii_case("LOGBOOK") => {
                 section.logbooks.push(source);
+                section
+                    .state_logs
+                    .extend(regions(body).filter_map(|region| match region {
+                        Region::Line(line)
+                            if line.trim_start().as_str().starts_with("- State ") =>
+                        {
+                            Some(line)
+                        }
+                        _ => None,
+                    }));
                 section
                     .clocks
                     .extend(regions(body).filter_map(|region| match region {

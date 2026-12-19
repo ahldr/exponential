@@ -19,6 +19,23 @@ pub enum DependencyBlocker {
     NoWorkflowState(NodeRef),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrerequisiteStatus {
+    Delivered,
+    Cancelled,
+    Unfinished,
+    NoWorkflowState,
+}
+
+pub fn prerequisite_status(state: Option<(&str, bool)>) -> PrerequisiteStatus {
+    match state {
+        None => PrerequisiteStatus::NoWorkflowState,
+        Some((_, false)) => PrerequisiteStatus::Unfinished,
+        Some(("CANCELLED", true)) => PrerequisiteStatus::Cancelled,
+        Some((_, true)) => PrerequisiteStatus::Delivered,
+    }
+}
+
 pub(crate) fn ordered<'a>(
     nodes: impl Iterator<Item = &'a DomainNode>,
     path_and_position: &HashMap<NodeRef, (String, usize)>,
@@ -56,15 +73,21 @@ pub(crate) fn blocked_status(
     {
         match nodes.get(&edge.target) {
             None => blockers.push(DependencyBlocker::Missing(edge.target.clone())),
-            Some(node) => match node.entity_type.state() {
-                None => blockers.push(DependencyBlocker::NoWorkflowState(edge.target.clone())),
-                Some(state) if !state.is_terminal() => {
+            Some(node) => match prerequisite_status(
+                node.entity_type
+                    .state()
+                    .map(|state| (state.keyword(), state.is_terminal())),
+            ) {
+                PrerequisiteStatus::NoWorkflowState => {
+                    blockers.push(DependencyBlocker::NoWorkflowState(edge.target.clone()))
+                }
+                PrerequisiteStatus::Unfinished => {
                     blockers.push(DependencyBlocker::Unfinished(edge.target.clone()))
                 }
-                Some(state) if state.keyword() == "CANCELLED" => {
+                PrerequisiteStatus::Cancelled => {
                     blockers.push(DependencyBlocker::Cancelled(edge.target.clone()))
                 }
-                Some(_) => {}
+                PrerequisiteStatus::Delivered => {}
             },
         }
     }

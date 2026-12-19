@@ -1,4 +1,5 @@
 mod cli;
+mod context;
 mod date;
 mod diagnose;
 mod exit;

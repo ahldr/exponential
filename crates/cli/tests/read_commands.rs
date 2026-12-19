@@ -79,6 +79,233 @@ fn parse_json(bytes: &[u8]) -> Value {
 }
 
 #[test]
+fn context_reports_goals_blockers_and_timestamped_activity_without_modifying_sources() {
+    let vault = TempVault::new("agent-context");
+    vault.write(
+        "project.org",
+        "\
+#+TODO: TODO | DONE CANCELLED
+* Goal
+:PROPERTIES:
+:ID: goal
+:EXP_TYPE: goal
+:END:
+** Project
+:PROPERTIES:
+:ID: project
+:EXP_TYPE: project
+:END:
+Contributes to: [[id:linked-goal]]
+*** TODO Work
+:PROPERTIES:
+:ID: work
+:END:
+Depends on: [[id:open]]
+Depends on: [[id:done]]
+Depends on: [[id:cancelled]]
+Depends on: [[id:missing]]
+Depends on: [[id:duplicate]]
+Depends on: [[id:unknown]]
+:LOGBOOK:
+- State \"DONE\" from \"TODO\" [2026-01-03 Sat 09:00]
+- State \"TODO\" from \"DONE\" [2026-01-03 Sat 15:00]
+CLOCK: [2026-01-02 Fri 09:00]--[2026-01-02 Fri 10:00] => 1:00
+#+begin_example
+- State \"DONE\" [2099-01-01 Thu 00:00]
+#+end_example
+:END:
+#+begin_src text
+- State \"DONE\" [2099-01-01 Thu 00:00]
+#+end_src
+*** TODO Anonymous
+:PROPERTIES:
+:EXP_KEY: NO-ID
+:END:
+Depends on: [[id:open]]
+Contributes to: [[id:linked-goal]]
+",
+    );
+    vault.write(
+        "other.org",
+        "\
+#+TODO: TODO | DONE CANCELLED
+* Linked goal
+:PROPERTIES:
+:ID: linked-goal
+:EXP_TYPE: goal
+:END:
+* TODO Open
+:PROPERTIES:
+:ID: open
+:END:
+* DONE Finished
+:PROPERTIES:
+:ID: done
+:END:
+* CANCELLED Cancelled
+:PROPERTIES:
+:ID: cancelled
+:END:
+* Unknown
+:PROPERTIES:
+:ID: unknown
+:END:
+* TODO Duplicate one
+:PROPERTIES:
+:ID: duplicate
+:END:
+* TODO Duplicate two
+:PROPERTIES:
+:ID: duplicate
+:END:
+",
+    );
+    let before = vault.snapshot();
+    let output = exp()
+        .args(["context", "work", "--vault"])
+        .arg(&vault.0)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let payload = parse_json(&output.stdout);
+    let data = &payload["data"];
+    assert_eq!(data["truncated"], false);
+    let ids: Vec<_> = data["goals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|goal| goal["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["linked-goal", "goal"]);
+    let blockers: Vec<_> = data["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blocker| {
+            (
+                blocker["link"]["target_id"].as_str().unwrap(),
+                blocker["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        blockers,
+        [
+            ("open", "open"),
+            ("cancelled", "cancelled"),
+            ("missing", "missing"),
+            ("duplicate", "ambiguous"),
+            ("unknown", "unknown")
+        ]
+    );
+    assert_eq!(data["blockers"][0]["node"]["title"], "Open");
+    assert!(data["blockers"][3]["node"].is_null());
+    let activity = data["recent_activity"].as_array().unwrap();
+    assert_eq!(activity.len(), 3);
+    assert!(activity[0]["text"].as_str().unwrap().contains("15:00"));
+    assert!(activity[1]["text"].as_str().unwrap().contains("09:00"));
+    assert!(activity[2]["text"].as_str().unwrap().starts_with("CLOCK:"));
+    let anonymous = exp()
+        .args(["context", "NO-ID", "--vault"])
+        .arg(&vault.0)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(anonymous.status.success());
+    let anonymous = parse_json(&anonymous.stdout);
+    assert!(anonymous["data"]["node"]["id"].is_null());
+    assert_eq!(
+        anonymous["data"]["blockers"][0]["link"]["target_id"],
+        "open"
+    );
+    assert_eq!(anonymous["data"]["goals"][0]["id"], "linked-goal");
+    assert_eq!(
+        anonymous["data"]["outgoing_links"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn context_caps_collections_and_unicode_text_and_reports_truncation() {
+    let vault = TempVault::new("bounded-context");
+    let mut source = format!(
+        "* TODO {}\n:PROPERTIES:\n:ID: root\n:END:\n",
+        "é".repeat(600)
+    );
+    for i in 0..25 {
+        source.push_str(&format!("Depends on: [[id:missing-{i}]]\n"));
+    }
+    source.push_str(":LOGBOOK:\n");
+    for day in 1..=25 {
+        source.push_str(&format!(
+            "- State \"DONE\" from \"TODO\" [2026-01-{day:02} 09:00]\n"
+        ));
+    }
+    source.push_str(":END:\n");
+    for i in 0..25 {
+        source.push_str(&format!(
+            "** TODO Child {i}\n:PROPERTIES:\n:ID: child-{i}\n:END:\n"
+        ));
+    }
+    vault.write("large.org", source);
+    let output = exp()
+        .args(["context", "root", "--vault"])
+        .arg(&vault.0)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let payload = parse_json(&output.stdout);
+    assert_eq!(payload["data"]["truncated"], true);
+    assert_eq!(payload["data"]["children"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        payload["data"]["node"]["title"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        512
+    );
+    assert_eq!(payload["data"]["children"][19]["title"], "Child 19");
+    assert_eq!(payload["data"]["blockers"].as_array().unwrap().len(), 20);
+    assert_eq!(
+        payload["data"]["outgoing_links"].as_array().unwrap().len(),
+        20
+    );
+    assert_eq!(
+        payload["data"]["recent_activity"].as_array().unwrap().len(),
+        20
+    );
+    assert_eq!(
+        payload["data"]["recent_activity"][0]["timestamp"],
+        "2026-01-25 09:00"
+    );
+    assert_eq!(
+        payload["data"]["recent_activity"][19]["timestamp"],
+        "2026-01-06 09:00"
+    );
+    let human = exp()
+        .args(["context", "root", "--vault"])
+        .arg(&vault.0)
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(human.stdout)
+            .unwrap()
+            .contains("Context truncated")
+    );
+}
+
+#[test]
 fn list_and_show_read_vault_and_diagnose_missing_and_ambiguous_selectors() {
     let vault = TempVault::new("list-show");
     vault.write(

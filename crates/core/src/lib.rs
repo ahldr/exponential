@@ -12,7 +12,7 @@ mod rules;
 mod transaction;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
-pub use graph::{DependencyBlocker, DependencyStatus};
+pub use graph::{DependencyBlocker, DependencyStatus, PrerequisiteStatus, prerequisite_status};
 pub use lifecycle::{DomainNode, DomainState, LifecycleError, apply};
 
 pub use model::{

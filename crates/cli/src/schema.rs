@@ -79,7 +79,7 @@ pub fn build() -> SchemaDocument {
         commands: vec![
             CommandSpec {
                 name: "context",
-                summary: "Retrieve a node with ancestors, children, outgoing links and backlinks",
+                summary: "Retrieve bounded node, goal, blocker, link and activity context",
                 read_only: true,
                 flags: vault_flags(),
             },

@@ -184,6 +184,14 @@ impl Index {
         query::outgoing_links(&self.conn, source_id)
     }
 
+    pub fn outgoing_links_at(
+        &self,
+        path: &str,
+        byte_start: usize,
+    ) -> Result<Vec<Backlink>, IndexError> {
+        query::outgoing_links_at(&self.conn, path, byte_start)
+    }
+
     pub fn attachments_of(&self, source_id: &str) -> Result<Vec<IndexedAttachment>, IndexError> {
         query::attachments_of(&self.conn, source_id)
     }

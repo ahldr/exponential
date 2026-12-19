@@ -633,7 +633,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fcd0b0cde40][RPC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
-** TODO Build bounded context from project goals, parents, blockers, links and recent activity
+** DONE Build bounded context from project goals, parents, blockers, links and recent activity
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd3f680c35d
 :EXP_KEY: AI-2

@@ -5,6 +5,7 @@ use exponential_index::{IndexError, IndexedNode, IndexedQueryResults};
 use serde::Serialize;
 
 use crate::{
+    context::{self, Activity, Blocker},
     date,
     exit::CliError,
     files::FilesRequest,
@@ -99,6 +100,10 @@ pub struct ContextReport {
     pub children: Vec<NodeRecord>,
     pub outgoing_links: Vec<LinkRecord>,
     pub backlinks: Vec<LinkRecord>,
+    pub goals: Vec<NodeRecord>,
+    pub blockers: Vec<Blocker>,
+    pub recent_activity: Vec<Activity>,
+    pub truncated: bool,
 }
 
 pub fn run_list(request: &ListRequest) -> Result<ListReport, CliError> {
@@ -214,7 +219,7 @@ pub fn run_context(request: &ContextRequest) -> Result<ContextReport, CliError> 
     let vault = LoadedVault::open(&request.files)?;
     let target = vault.resolve_node(&request.selector)?;
 
-    let (raw_ancestors, raw_children, raw_outgoing, raw_backlinks) = match target.id.as_deref() {
+    let (raw_ancestors, raw_children, raw_backlinks) = match target.id.as_deref() {
         Some(id) => {
             let ancestors = vault
                 .index()
@@ -224,24 +229,26 @@ pub fn run_context(request: &ContextRequest) -> Result<ContextReport, CliError> 
                 .index()
                 .children(id)
                 .map_err(|error| vault.map_index_error(error))?;
-            let outgoing = vault
-                .index()
-                .outgoing_links(id)
-                .map_err(|error| vault.map_index_error(error))?;
             let backlinks = vault
                 .index()
                 .backlinks(id)
                 .map_err(|error| vault.map_index_error(error))?;
-            (ancestors, children, outgoing, backlinks)
+            (ancestors, children, backlinks)
         }
         None => (
             ancestors_from_parent(&vault, target.parent_id.as_deref())?,
             Vec::new(),
             Vec::new(),
-            Vec::new(),
         ),
     };
+    let raw_outgoing = vault
+        .index()
+        .outgoing_links_at(&target.path, target.byte_start)
+        .map_err(|error| vault.map_index_error(error))?;
 
+    let goals = context::goals(&vault, &target, &raw_ancestors, &raw_outgoing)?;
+    let blockers = context::blockers(&vault, &raw_outgoing)?;
+    let recent_activity = context::activity(&vault, &target);
     let ancestors = raw_ancestors
         .into_iter()
         .map(|node| vault.node_record(node))
@@ -259,7 +266,7 @@ pub fn run_context(request: &ContextRequest) -> Result<ContextReport, CliError> 
         .map(|link| vault.link_record(link))
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(ContextReport {
+    let mut report = ContextReport {
         vault: request.files.vault_display(),
         excludes: request.files.excludes_display(),
         node: vault.node_record(target),
@@ -267,7 +274,13 @@ pub fn run_context(request: &ContextRequest) -> Result<ContextReport, CliError> 
         children,
         outgoing_links,
         backlinks,
-    })
+        goals,
+        blockers,
+        recent_activity,
+        truncated: false,
+    };
+    context::bound(&mut report);
+    Ok(report)
 }
 
 pub fn write_node_list_human(
@@ -359,6 +372,28 @@ pub fn write_context_human(
             link.source_line
         )
         .map_err(write_err)?;
+    }
+
+    writeln!(writer, "\nGoals ({}):", report.goals.len()).map_err(write_err)?;
+    for goal in &report.goals {
+        write_node_line(writer, goal, "  ")?;
+    }
+    writeln!(writer, "\nBlockers ({}):", report.blockers.len()).map_err(write_err)?;
+    for blocker in &report.blockers {
+        writeln!(writer, "  {}: {}", blocker.status, blocker.link.target_id).map_err(write_err)?;
+    }
+    writeln!(
+        writer,
+        "\nRecent activity ({}):",
+        report.recent_activity.len()
+    )
+    .map_err(write_err)?;
+    for activity in &report.recent_activity {
+        writeln!(writer, "  {} (line {})", activity.text, activity.line).map_err(write_err)?;
+    }
+    if report.truncated {
+        writeln!(writer, "\nContext truncated; see CLI reference for limits.")
+            .map_err(write_err)?;
     }
 
     Ok(())

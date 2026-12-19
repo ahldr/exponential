@@ -88,6 +88,10 @@ impl LoadedVault {
         &self.index
     }
 
+    pub fn source(&self, path: &str) -> Option<&str> {
+        self.sources.get(path).map(String::as_str)
+    }
+
     pub fn file_count(&self) -> usize {
         self.file_count
     }

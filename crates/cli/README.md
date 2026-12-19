@@ -48,8 +48,26 @@ subcommand. Index-backed read commands build an in-memory index over discovered
   deterministic relative date evaluation (defaults to the current UTC date).
 - `summary [<PROJECT_ID_OR_KEY>]`: summarize node counts by kind and workflow
   state (open, terminal, total) plus project and epic breakdowns.
-- `context <ID_OR_KEY>`: retrieve a node together with its ancestor chain,
-  direct children, outgoing links/relationships and incoming backlinks.
+- `context <ID_OR_KEY>`: retrieve a node with its nearest-first ancestor chain,
+  direct children, outgoing links and backlinks. Goals include goal nodes in
+  that chain and uniquely resolved goal targets of `Contributes to` on the node
+  or its ancestors, deduplicated in encounter order. Blockers are the node's
+  direct `Depends on` links except those uniquely resolved to delivered work;
+  statuses are `open`, `cancelled`, `unknown` (no workflow state), `missing` or
+  `ambiguous`. A terminal `CANCELLED` prerequisite remains a blocker.
+  Unresolved goal links remain in the corresponding outgoing links when they
+  belong to the selected node; no goal is guessed for an ambiguous ID.
+  Recent activity includes timestamped `- State` lines in the selected node's
+  `LOGBOOK` and its parsed clocks, newest local date and time first. Date-only
+  entries sort before timed entries on the same day. Unsupported or undated
+  log entries and descendants' activity are not included.
+
+  Context output is bounded: each collection contains at most 20 entries and
+  each text field at most 512 Unicode scalar values, including paths and IDs.
+  The JSON `truncated` flag and a human-readable notice indicate any limit was
+  applied. Truncated identifiers and paths are display-only; use `show` or
+  inspect the source for their complete values. Lists retain their ordinary
+  deterministic order, except recent activity is sorted newest first.
 
 ## Output formats
 

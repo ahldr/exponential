@@ -287,6 +287,22 @@ pub(crate) fn outgoing_links(
     )
 }
 
+pub(crate) fn outgoing_links_at(
+    conn: &Connection,
+    path: &str,
+    byte_start: usize,
+) -> Result<Vec<Backlink>, IndexError> {
+    fetch_links(
+        conn,
+        "SELECT source_path, source_node_id, source_byte_start, source_title,
+                target_id, link_byte_start, link_byte_end, description, relationship
+         FROM links
+         WHERE source_path = ?1 AND source_byte_start = ?2
+         ORDER BY link_byte_start ASC",
+        params![path, byte_start as i64],
+    )
+}
+
 pub(crate) fn attachments_of(
     conn: &Connection,
     source_id: &str,
