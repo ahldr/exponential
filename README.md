@@ -47,6 +47,11 @@ Callers must poll or wait on the watcher and request a full rescan after a
 disconnection or suspected silently missed events. The CLI currently rebuilds
 its read-only index rather than running a persistent watcher.
 
+The Org library's `diagnose` reports Git conflict-marker lines, Syncthing
+conflict-copy names and duplicate IDs across supplied documents without
+changing them. Filename diagnostics use an empty byte span at offset zero.
+The CLI does not yet expose these diagnostics or scan non-Org conflict copies.
+
 ## macOS GUI preview
 
 `just run` builds the preview with a snapshot of `TODO.org`. Run it again
