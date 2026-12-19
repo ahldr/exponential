@@ -18,6 +18,8 @@ Usage:
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
   exp move-inspect STATE_DIR
+  exp move-legacy-inspect STATE_DIR
+  exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
   exp move-recover STATE_DIR
   exp move-ack STATE_DIR JOURNAL_REV SOURCE_REV DEST_REV
   exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
@@ -40,6 +42,8 @@ pub enum Invocation {
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
     MoveInspect(Vec<OsString>),
+    MoveLegacyInspect(Vec<OsString>),
+    MoveAdopt(Vec<OsString>),
     MoveRecover(Vec<OsString>),
     MoveAck(Vec<OsString>),
     List(ListRequest),
@@ -61,6 +65,8 @@ impl Invocation {
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
             Self::MoveInspect(_) => Some("move-inspect"),
+            Self::MoveLegacyInspect(_) => Some("move-legacy-inspect"),
+            Self::MoveAdopt(_) => Some("move-adopt"),
             Self::MoveRecover(_) => Some("move-recover"),
             Self::MoveAck(_) => Some("move-ack"),
             Self::List(_) => Some("list"),
@@ -147,12 +153,20 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
-        Some("move-inspect" | "move-recover" | "move-ack") => {
+        Some(
+            "move-inspect" | "move-legacy-inspect" | "move-adopt" | "move-recover" | "move-ack",
+        ) => {
             let name = command_arg.to_str().unwrap_or_default();
             let args: Vec<_> = iter.cloned().collect();
-            let count = if name == "move-ack" { 4 } else { 1 };
+            let count = match name {
+                "move-ack" => 4,
+                "move-adopt" => 5,
+                _ => 1,
+            };
             let command = match name {
                 "move-inspect" => "move-inspect",
+                "move-legacy-inspect" => "move-legacy-inspect",
+                "move-adopt" => "move-adopt",
                 "move-recover" => "move-recover",
                 _ => "move-ack",
             };
@@ -167,6 +181,8 @@ pub fn parse_args(
                 format: OutputFormat::Human,
                 invocation: match command {
                     "move-inspect" => Invocation::MoveInspect(args),
+                    "move-legacy-inspect" => Invocation::MoveLegacyInspect(args),
+                    "move-adopt" => Invocation::MoveAdopt(args),
                     "move-recover" => Invocation::MoveRecover(args),
                     _ => Invocation::MoveAck(args),
                 },

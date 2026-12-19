@@ -160,7 +160,12 @@ Before staging a new journal it also creates and syncs a versioned
 `move-coordinator` marker and its directory ancestors. `validate_move_directory`
 checks that marker without creating files. The marker is not an authorization
 boundary. Existing unmarked journals remain compatible with the original library
-recovery API, but the CLI refuses them. Marker publication uses a synced,
+recovery API. `inspect_move_for_adoption` reads a valid journal without creating
+files and requires an existing regular writer gate. `adopt_move_directory`
+checks its exact revision and recorded source and destination paths before and
+under that gate, then publishes the marker without replaying, acknowledging or
+deleting anything. The caller must independently verify the directory and
+quiesce writers and path changes. Marker publication uses a synced,
 unique temporary file and a no-replace hard link, requiring hard-link support.
 Interrupted staging may leave an unreferenced `.exp-tmp-*` file for manual
 inspection and cleanup.

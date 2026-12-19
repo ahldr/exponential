@@ -11,6 +11,8 @@ exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
 exp move-inspect STATE_DIR
+exp move-legacy-inspect STATE_DIR
+exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
 exp move-recover STATE_DIR
 exp move-ack STATE_DIR JOURNAL_REV SOURCE_REV DEST_REV
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
@@ -79,10 +81,36 @@ Before publishing a new move, the current writer establishes a durable
 `move-coordinator` marker; these commands reject directories without a valid
 marker before creating locks or removing staging files. They also preserve the
 supplied path's symlink components for the required ancestor syncs. A pending
-journal made by an older writer may lack a marker; these CLI commands reject
-it in that case. Preserve it and use the existing library recovery workflow
-rather than creating or guessing a marker. A marker identifies an established
-directory, not an authorization boundary; keep the directory private.
+journal made by an older writer may lack a marker. Adopt such a directory
+explicitly as described below. A marker identifies an established directory,
+not an authorization boundary; keep the directory private.
+
+#### Adopt a legacy directory
+
+Stop older implementations, external writers and synchronization tools. Back up
+the entire coordination directory and both involved files. Independently verify
+that `STATE_DIR` is the original private, device-local coordination directory,
+outside the synced vault; the marker and journal cannot prove its ownership.
+Run `exp move-legacy-inspect STATE_DIR` and review the recorded paths, exact
+images and complete journal revision. This command requires an existing regular
+`move-gate.lock` and a valid published v1 or v2 journal, and creates no files.
+Then explicitly confirm the exact revision and both complete recorded paths:
+
+```sh
+exp move-adopt STATE_DIR 'JOURNAL_REV' 'SOURCE' 'DEST' --confirm
+```
+
+Adoption checks the journal and paths again under the existing writer gate and
+atomically publishes the marker. It does not replay or acknowledge the move, or
+delete or alter the journal, staging file or Org files. Retrying after an
+interruption is safe when the same journal remains. Keep writers, sync tools,
+directory paths, symlinks and mounts stable through adoption. For v1 journals,
+keep older implementations stopped; recovery upgrades the journal to v2 and
+requires a fresh inspection before acknowledgement. Do not roll back while v2
+is pending. Filesystems must support hard links and the required directory syncs.
+If there is only an unpublished staging file, a missing gate, a corrupt journal
+or an invalid marker, adoption refuses it; preserve the evidence and reconcile
+manually using the library recovery workflow where applicable.
 
 `exp move-inspect STATE_DIR` displays the journal revision, both paths, current
 file revisions, and the exact before and after images as hexadecimal bytes. It
@@ -93,7 +121,9 @@ legacy journal, requiring a fresh inspection before acknowledgement.
 match recorded images; it retains the journal even after success. An unexpected
 image is a conflict: preserve the files and journal and reconcile manually.
 If only an unpublished staging file exists, recovery removes it and reports
-that no published journal was recovered.
+that no published journal was recovered. When upgrading a v1 journal, recovery
+also discards any unpublished staging file before publishing the v2 journal;
+inspect and preserve it separately first if needed.
 
 After inspecting and reconciling, stop external editors, sync tools and other
 writers; prevent changes to files, directories, symlinks and mounts throughout

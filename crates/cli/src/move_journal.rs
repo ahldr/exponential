@@ -1,7 +1,7 @@
 use std::{ffi::OsString, io::Write, path::Path};
 
 use exponential_org::{
-    FileRevision, MoveError, MoveRecovery, WriteCoordinator, WriteError, read_revision,
+    FileRevision, MoveError, MoveRecovery, PendingMove, WriteCoordinator, WriteError, read_revision,
 };
 
 use crate::exit::CliError;
@@ -47,6 +47,18 @@ pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliErro
     let Some(pending) = coordinator.pending_move_snapshot().map_err(move_error)? else {
         return writeln!(writer, "No pending move").map_err(output_error);
     };
+    display_pending(pending, writer)
+}
+
+pub fn inspect_legacy(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
+    let coordinator = WriteCoordinator::new(Path::new(&args[0]));
+    let pending = coordinator
+        .inspect_move_for_adoption()
+        .map_err(move_error)?;
+    display_pending(pending, writer)
+}
+
+fn display_pending(pending: PendingMove, writer: &mut impl Write) -> Result<(), CliError> {
     writeln!(writer, "journal revision: {}", pending.revision).map_err(output_error)?;
     let journal = pending.journal;
     for (label, path, before, after) in [
@@ -73,6 +85,30 @@ pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliErro
         write_hex(writer, &format!("{label} after hex"), after)?;
     }
     Ok(())
+}
+
+pub fn adopt(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
+    if args[4] != "--confirm" {
+        return Err(CliError::usage("move-adopt requires --confirm"));
+    }
+    let coordinator = WriteCoordinator::new(Path::new(&args[0]));
+    let pending = coordinator
+        .inspect_move_for_adoption()
+        .map_err(move_error)?;
+    let token = args[1]
+        .to_str()
+        .ok_or_else(|| CliError::validation("revision must be UTF-8"))?;
+    if pending.revision.to_string() != token {
+        return Err(CliError::conflict("move journal changed; inspect again"));
+    }
+    coordinator
+        .adopt_move_directory(pending.revision, Path::new(&args[2]), Path::new(&args[3]))
+        .map_err(move_error)?;
+    writeln!(
+        writer,
+        "Coordination directory adopted; journal and staging retained"
+    )
+    .map_err(output_error)
 }
 
 pub fn recover(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {

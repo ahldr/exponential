@@ -280,3 +280,96 @@ fn legacy_journal_revision_matches_stored_bytes_and_upgrade_invalidates_token() 
         }
     }
 }
+
+#[test]
+fn adoption_requires_confirmed_journal_and_paths_and_preserves_every_image() {
+    for version in [1, 2] {
+        let f = Fixture::new();
+        let journal_path = f.state.join("move.journal");
+        let mut bytes = fs::read(&journal_path).unwrap();
+        if version == 1 {
+            bytes[..8].copy_from_slice(b"EXPMOVE1");
+            let body_len = bytes.len() - 32;
+            let digest = Sha256::digest(&bytes[..body_len]);
+            bytes[body_len..].copy_from_slice(&digest);
+            fs::write(&journal_path, &bytes).unwrap();
+        }
+        let pending = WriteCoordinator::new(&f.state)
+            .pending_move_snapshot()
+            .unwrap()
+            .unwrap();
+        let source = pending.journal.source.to_str().unwrap();
+        let destination = pending.journal.destination.to_str().unwrap();
+        let source_bytes = snapshot(&f.source);
+        let destination_bytes = snapshot(&f.destination);
+        fs::remove_file(f.state.join("move-coordinator")).unwrap();
+        let staging = f.state.join("move.journal.staging");
+        fs::write(&staging, b"unpublished evidence").unwrap();
+        let output = f.run("move-legacy-inspect", &[]);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let revision = token(&text, "journal revision: ");
+        assert_eq!(
+            revision,
+            read_revision(&journal_path).unwrap().revision.to_string()
+        );
+        for tokens in [
+            [revision, source, destination, "no-confirm"],
+            ["stale", source, destination, "--confirm"],
+            [revision, source, "/wrong/destination", "--confirm"],
+        ] {
+            assert!(!f.run("move-adopt", &tokens).status.success());
+            assert!(!f.state.join("move-coordinator").exists());
+        }
+        let correct = [revision, source, destination, "--confirm"];
+        assert!(f.run("move-adopt", &correct).status.success());
+        assert!(f.run("move-adopt", &correct).status.success());
+        assert_eq!(snapshot(&journal_path), bytes);
+        assert_eq!(snapshot(&staging), b"unpublished evidence");
+        assert_eq!(snapshot(&f.source), source_bytes);
+        assert_eq!(snapshot(&f.destination), destination_bytes);
+        fs::remove_file(&staging).unwrap();
+        assert!(f.run("move-recover", &[]).status.success());
+        assert!(
+            WriteCoordinator::new(&f.state)
+                .pending_move()
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn adoption_refuses_wrong_directory_and_staging_only_without_modification() {
+    let f = Fixture::new();
+    let wrong = f.root.join("wrong");
+    fs::create_dir(&wrong).unwrap();
+    let journal = snapshot(&f.state.join("move.journal"));
+    fs::write(wrong.join("move.journal"), &journal).unwrap();
+    fs::write(wrong.join("move.journal.staging"), b"keep").unwrap();
+    for command in ["move-legacy-inspect", "move-adopt"] {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_exp"));
+        process.arg(command).arg(&wrong);
+        if command == "move-adopt" {
+            process.args(["bad", "/source", "/destination", "--confirm"]);
+        }
+        assert!(!process.output().unwrap().status.success());
+    }
+    assert_eq!(snapshot(&wrong.join("move.journal")), journal);
+    assert_eq!(snapshot(&wrong.join("move.journal.staging")), b"keep");
+    assert!(!wrong.join("move-gate.lock").exists());
+    assert!(!wrong.join("move-coordinator").exists());
+    fs::remove_file(wrong.join("move.journal")).unwrap();
+    fs::write(wrong.join("move-gate.lock"), b"").unwrap();
+    assert!(
+        !Command::new(env!("CARGO_BIN_EXE_exp"))
+            .arg("move-legacy-inspect")
+            .arg(&wrong)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(snapshot(&wrong.join("move.journal.staging")), b"keep");
+    assert!(!wrong.join("move-coordinator").exists());
+}

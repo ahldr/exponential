@@ -56,6 +56,7 @@ thread_local! {
     static INTERRUPT_SYNC_DIRECTORY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     static OBSERVED_DIRECTORIES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     static AFTER_FINAL_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+    static AFTER_ADOPTION_PREFLIGHT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
 fn check_ack_sync_failure(stage: Stage, path: &Path) -> Result<(), MoveError> {
@@ -163,6 +164,62 @@ impl Drop for MarkerStaging {
 }
 
 impl WriteCoordinator {
+    pub fn inspect_move_for_adoption(&self) -> Result<PendingMove, MoveError> {
+        self.check_existing_gate()?;
+        self.read_move_for_adoption()
+    }
+
+    fn read_move_for_adoption(&self) -> Result<PendingMove, MoveError> {
+        let marker = self.journal_path().with_file_name("move-coordinator");
+        match fs::symlink_metadata(&marker) {
+            Ok(_) => self.validate_move_directory()?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(io_error(&marker, "inspect coordination marker", source)),
+        }
+        let snapshot = read_revision(&self.journal_path())?;
+        Ok(PendingMove {
+            journal: MoveJournal::decode(&snapshot.bytes)?,
+            revision: snapshot.revision,
+        })
+    }
+
+    pub fn adopt_move_directory(
+        &self,
+        expected: FileRevision,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), MoveError> {
+        self.check_existing_gate()?;
+        self.check_adoption_identity(expected, source, destination)?;
+        #[cfg(test)]
+        AFTER_ADOPTION_PREFLIGHT.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let _gate = self.lock_existing_gate()?;
+        self.check_adoption_identity(expected, source, destination)?;
+        self.establish_move_directory()
+    }
+
+    fn check_adoption_identity(
+        &self,
+        expected: FileRevision,
+        source: &Path,
+        destination: &Path,
+    ) -> Result<(), MoveError> {
+        let pending = self.read_move_for_adoption()?;
+        if pending.revision != expected
+            || pending.journal.source != source
+            || pending.journal.destination != destination
+        {
+            return Err(MoveError::Conflict {
+                path: self.journal_path(),
+            });
+        }
+        Ok(())
+    }
+
     pub fn validate_move_directory(&self) -> Result<(), MoveError> {
         let marker = self.journal_path().with_file_name("move-coordinator");
         match read_revision(&marker) {
@@ -813,6 +870,80 @@ mod tests {
             assert_eq!(fs::read(marker).unwrap(), COORDINATOR_MARKER);
             assert_eq!(fs::read(orphan).unwrap(), b"partial marker");
         }
+    }
+
+    #[test]
+    fn interrupted_adoption_preserves_legacy_journal_and_staging() {
+        for stage in [
+            Stage::MarkerCreated,
+            Stage::MarkerPartWritten,
+            Stage::MarkerSynced,
+            Stage::MarkerPublished,
+            Stage::MarkerDirectorySynced,
+        ] {
+            let fixture = Fixture::new();
+            let path = fixture.coordinator.journal_path();
+            let bytes = fixture.journal.encode().unwrap();
+            fs::write(&path, &bytes).unwrap();
+            drop(fixture.coordinator.lock_gate().unwrap());
+            let staging = fixture.root.join("state/move.journal.staging");
+            fs::write(&staging, b"preserve unpublished bytes").unwrap();
+            let revision = FileRevision::from_bytes(&bytes);
+            let adopt = || {
+                fixture.coordinator.adopt_move_directory(
+                    revision,
+                    &fixture.journal.source,
+                    &fixture.journal.destination,
+                )
+            };
+            INTERRUPT_AT.set(Some(stage));
+            assert!(adopt().is_err());
+            INTERRUPT_AT.set(None);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(&staging).unwrap(), b"preserve unpublished bytes");
+            fixture.assert_original();
+            let marker = fixture.root.join("state/move-coordinator");
+            if marker.exists() {
+                assert_eq!(fs::read(&marker).unwrap(), COORDINATOR_MARKER);
+            }
+            adopt().unwrap();
+            adopt().unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(fs::read(&staging).unwrap(), b"preserve unpublished bytes");
+            fixture.assert_original();
+        }
+    }
+
+    #[test]
+    fn adoption_rechecks_inspected_journal_after_acquiring_gate() {
+        let fixture = Fixture::new();
+        let path = fixture.coordinator.journal_path();
+        let bytes = fixture.journal.encode().unwrap();
+        fs::write(&path, &bytes).unwrap();
+        drop(fixture.coordinator.lock_gate().unwrap());
+        let mut replacement = bytes.clone();
+        replacement[..MAGIC.len()].copy_from_slice(LEGACY_MAGIC);
+        let end = replacement.len() - 32;
+        let digest = Sha256::digest(&replacement[..end]);
+        replacement[end..].copy_from_slice(&digest);
+        let changed_path = path.clone();
+        let changed_bytes = replacement.clone();
+        AFTER_ADOPTION_PREFLIGHT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::write(changed_path, changed_bytes).unwrap();
+            }));
+        });
+        assert!(matches!(
+            fixture.coordinator.adopt_move_directory(
+                FileRevision::from_bytes(&bytes),
+                &fixture.journal.source,
+                &fixture.journal.destination,
+            ),
+            Err(MoveError::Conflict { .. })
+        ));
+        assert_eq!(fs::read(path).unwrap(), replacement);
+        assert!(!fixture.root.join("state/move-coordinator").exists());
+        fixture.assert_original();
     }
 
     #[test]
