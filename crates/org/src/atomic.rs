@@ -1,0 +1,522 @@
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::EditError;
+use crate::sha256::{self, Sha256};
+
+const MAX_TEMP_ATTEMPTS: usize = 64;
+static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct FileRevision {
+    sha256: [u8; 32],
+    len: u64,
+}
+
+impl FileRevision {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Self {
+            sha256: sha256::digest(bytes),
+            len: bytes.len() as u64,
+        }
+    }
+
+    pub const fn sha256(&self) -> [u8; 32] {
+        self.sha256
+    }
+
+    pub const fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn sha256_hex(&self) -> String {
+        sha256::to_hex(&self.sha256)
+    }
+}
+
+impl fmt::Display for FileRevision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({} bytes)", self.sha256_hex(), self.len)
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileSnapshot {
+    pub bytes: Vec<u8>,
+    pub revision: FileRevision,
+}
+
+#[derive(Debug)]
+pub enum WriteError {
+    StaleRevision {
+        path: PathBuf,
+        expected: FileRevision,
+        actual: Option<FileRevision>,
+    },
+    SymlinkRefused {
+        path: PathBuf,
+    },
+    NotRegularFile {
+        path: PathBuf,
+    },
+    InvalidPath {
+        path: PathBuf,
+    },
+    InvalidUtf8 {
+        path: PathBuf,
+        source: std::str::Utf8Error,
+    },
+    Edit {
+        path: PathBuf,
+        source: EditError,
+    },
+    Io {
+        path: PathBuf,
+        operation: &'static str,
+        source: io::Error,
+    },
+}
+
+impl fmt::Display for WriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StaleRevision {
+                path,
+                expected,
+                actual: Some(actual),
+            } => write!(
+                f,
+                "{} changed externally: expected {expected}, found {actual}",
+                path.display()
+            ),
+            Self::StaleRevision {
+                path,
+                expected,
+                actual: None,
+            } => write!(
+                f,
+                "{} disappeared before write: expected {expected}",
+                path.display()
+            ),
+            Self::SymlinkRefused { path } => {
+                write!(f, "refusing to access symlink {}", path.display())
+            }
+            Self::NotRegularFile { path } => {
+                write!(f, "{} is not a regular file", path.display())
+            }
+            Self::InvalidPath { path } => {
+                write!(f, "invalid target file path {}", path.display())
+            }
+            Self::InvalidUtf8 { path, source } => {
+                write!(f, "{} is not valid UTF-8: {source}", path.display())
+            }
+            Self::Edit { path, source } => {
+                write!(f, "cannot edit {}: {source}", path.display())
+            }
+            Self::Io {
+                path,
+                operation,
+                source,
+            } => write!(f, "cannot {operation} {}: {source}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for WriteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::InvalidUtf8 { source, .. } => Some(source),
+            Self::Edit { source, .. } => Some(source),
+            Self::Io { source, .. } => Some(source),
+            Self::StaleRevision { .. }
+            | Self::SymlinkRefused { .. }
+            | Self::NotRegularFile { .. }
+            | Self::InvalidPath { .. } => None,
+        }
+    }
+}
+
+pub fn read_revision(path: &Path) -> Result<FileSnapshot, WriteError> {
+    let (bytes, _) = read_regular_file(path, path)?;
+    let revision = FileRevision::from_bytes(&bytes);
+    Ok(FileSnapshot { bytes, revision })
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WriteCoordinator {
+    lock_dir: PathBuf,
+}
+
+impl WriteCoordinator {
+    /// Creates a coordinator storing advisory lock files in `lock_dir`, which must stay outside synced vaults.
+    pub fn new(lock_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            lock_dir: lock_dir.into(),
+        }
+    }
+
+    pub fn lock_dir(&self) -> &Path {
+        &self.lock_dir
+    }
+
+    pub fn write_checked(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
+        self.with_target_lock(path, |canonical_parent, canonical_target| {
+            let (current, actual, metadata) =
+                read_locked_target(&canonical_target, path, expected)?;
+            if current == contents {
+                return Ok(actual);
+            }
+            replace_atomically(
+                canonical_parent,
+                &canonical_target,
+                path,
+                contents,
+                metadata.permissions(),
+            )
+        })
+    }
+
+    pub fn edit_file_checked<F>(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        transform: F,
+    ) -> Result<FileRevision, WriteError>
+    where
+        F: FnOnce(&str) -> Result<String, EditError>,
+    {
+        self.with_target_lock(path, |canonical_parent, canonical_target| {
+            let (current, actual, metadata) =
+                read_locked_target(&canonical_target, path, expected)?;
+            let current_text =
+                std::str::from_utf8(&current).map_err(|source| WriteError::InvalidUtf8 {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            let updated = transform(current_text).map_err(|source| WriteError::Edit {
+                path: path.to_path_buf(),
+                source,
+            })?;
+            if updated.as_bytes() == current.as_slice() {
+                return Ok(actual);
+            }
+            replace_atomically(
+                canonical_parent,
+                &canonical_target,
+                path,
+                updated.as_bytes(),
+                metadata.permissions(),
+            )
+        })
+    }
+
+    fn with_target_lock<T, F>(&self, path: &Path, action: F) -> Result<T, WriteError>
+    where
+        F: FnOnce(&Path, PathBuf) -> Result<T, WriteError>,
+    {
+        let (parent, file_name) = split_target(path)?;
+        reject_non_regular_if_present(path)?;
+        let canonical_parent =
+            fs::canonicalize(parent).map_err(|source| io_error(parent, "resolve", source))?;
+        let _lock = self.acquire_lock(&canonical_parent, file_name)?;
+        let canonical_target = canonical_parent.join(file_name);
+        action(&canonical_parent, canonical_target)
+    }
+
+    fn acquire_lock(
+        &self,
+        canonical_parent: &Path,
+        file_name: &OsStr,
+    ) -> Result<LockGuard, WriteError> {
+        fs::create_dir_all(&self.lock_dir)
+            .map_err(|source| io_error(&self.lock_dir, "create lock directory", source))?;
+        let key = lock_key_hex(canonical_parent, file_name);
+        let lock_path = self.lock_dir.join(format!("{key}.lock"));
+        let file = open_lock_file(&lock_path)?;
+        file.lock()
+            .map_err(|source| io_error(&lock_path, "lock", source))?;
+        Ok(LockGuard { file })
+    }
+}
+
+struct LockGuard {
+    file: File,
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn split_target(path: &Path) -> Result<(&Path, &OsStr), WriteError> {
+    let file_name = path.file_name().ok_or_else(|| WriteError::InvalidPath {
+        path: path.to_path_buf(),
+    })?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    Ok((parent, file_name))
+}
+
+fn reject_non_regular_if_present(path: &Path) -> Result<(), WriteError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => ensure_regular(path, &meta),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error(path, "inspect", source)),
+    }
+}
+
+fn ensure_regular(path: &Path, metadata: &fs::Metadata) -> Result<(), WriteError> {
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() {
+        return Err(WriteError::SymlinkRefused {
+            path: path.to_path_buf(),
+        });
+    }
+    if !file_type.is_file() {
+        return Err(WriteError::NotRegularFile {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn read_regular_file(
+    fs_path: &Path,
+    display_path: &Path,
+) -> Result<(Vec<u8>, fs::Metadata), WriteError> {
+    let pre = fs::symlink_metadata(fs_path)
+        .map_err(|source| io_error(display_path, "inspect", source))?;
+    ensure_regular(display_path, &pre)?;
+
+    let mut file = File::open(fs_path).map_err(|source| io_error(display_path, "open", source))?;
+    let post = file
+        .metadata()
+        .map_err(|source| io_error(display_path, "inspect", source))?;
+    verify_same_regular_file(fs_path, display_path, &pre, &post)?;
+
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io_error(display_path, "read", source))?;
+    Ok((bytes, post))
+}
+
+fn read_locked_target(
+    canonical_target: &Path,
+    display_path: &Path,
+    expected: FileRevision,
+) -> Result<(Vec<u8>, FileRevision, fs::Metadata), WriteError> {
+    let (bytes, metadata) = match read_regular_file(canonical_target, display_path) {
+        Ok(read) => read,
+        Err(WriteError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            return Err(WriteError::StaleRevision {
+                path: display_path.to_path_buf(),
+                expected,
+                actual: None,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let actual = FileRevision::from_bytes(&bytes);
+    if actual != expected {
+        return Err(WriteError::StaleRevision {
+            path: display_path.to_path_buf(),
+            expected,
+            actual: Some(actual),
+        });
+    }
+    Ok((bytes, actual, metadata))
+}
+
+fn verify_same_regular_file(
+    fs_path: &Path,
+    display_path: &Path,
+    pre: &fs::Metadata,
+    post: &fs::Metadata,
+) -> Result<(), WriteError> {
+    let same = post.file_type().is_file() && same_inode(pre, post);
+    if same {
+        return Ok(());
+    }
+    if let Ok(latest) = fs::symlink_metadata(fs_path)
+        && latest.file_type().is_symlink()
+    {
+        return Err(WriteError::SymlinkRefused {
+            path: display_path.to_path_buf(),
+        });
+    }
+    Err(io_error(
+        display_path,
+        "open",
+        io::Error::other("file was replaced while opening"),
+    ))
+}
+
+#[cfg(unix)]
+fn same_inode(pre: &fs::Metadata, post: &fs::Metadata) -> bool {
+    pre.dev() == post.dev() && pre.ino() == post.ino()
+}
+
+#[cfg(not(unix))]
+fn same_inode(_pre: &fs::Metadata, _post: &fs::Metadata) -> bool {
+    true
+}
+
+fn open_lock_file(lock_path: &Path) -> Result<File, WriteError> {
+    let mut create = OpenOptions::new();
+    create.read(true).write(true).create_new(true);
+    #[cfg(unix)]
+    create.mode(0o600);
+    match create.open(lock_path) {
+        Ok(file) => Ok(file),
+        Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+            let pre = fs::symlink_metadata(lock_path)
+                .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+            ensure_regular(lock_path, &pre)?;
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(lock_path)
+                .map_err(|err| io_error(lock_path, "open lock file", err))?;
+            let post = file
+                .metadata()
+                .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+            verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
+            Ok(file)
+        }
+        Err(source) => Err(io_error(lock_path, "create lock file", source)),
+    }
+}
+
+fn lock_key_hex(canonical_parent: &Path, file_name: &OsStr) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(os_bytes(canonical_parent.as_os_str()));
+    hasher.update(&[0]);
+    hasher.update(os_bytes(file_name));
+    sha256::to_hex(&hasher.finalize())
+}
+
+#[cfg(unix)]
+fn os_bytes(value: &OsStr) -> &[u8] {
+    value.as_bytes()
+}
+
+#[cfg(not(unix))]
+fn os_bytes(value: &OsStr) -> &[u8] {
+    value.as_encoded_bytes()
+}
+
+fn replace_atomically(
+    canonical_parent: &Path,
+    canonical_target: &Path,
+    display_path: &Path,
+    contents: &[u8],
+    permissions: fs::Permissions,
+) -> Result<FileRevision, WriteError> {
+    let (mut file, tmp_path) = create_temp_file(canonical_parent, display_path)?;
+    let mut guard = TempFileGuard {
+        path: tmp_path,
+        armed: true,
+    };
+
+    file.write_all(contents)
+        .map_err(|source| io_error(&guard.path, "write temporary file", source))?;
+    file.set_permissions(permissions)
+        .map_err(|source| io_error(&guard.path, "set permissions on", source))?;
+    file.sync_all()
+        .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
+    drop(file);
+
+    fs::rename(&guard.path, canonical_target)
+        .map_err(|source| io_error(display_path, "replace", source))?;
+    guard.disarm();
+    sync_parent_dir(canonical_parent);
+    Ok(FileRevision::from_bytes(contents))
+}
+
+fn create_temp_file(parent: &Path, display_path: &Path) -> Result<(File, PathBuf), WriteError> {
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let counter = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".exp-tmp-{pid}-{counter}-{nanos}"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&candidate) {
+            Ok(file) => return Ok((file, candidate)),
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(io_error(&candidate, "create temporary file", source)),
+        }
+    }
+    Err(io_error(
+        display_path,
+        "create temporary file",
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exhausted unique temporary filename attempts",
+        ),
+    ))
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(parent: &Path) {
+    // Some filesystems reject fsync on directory descriptors after a successful rename.
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_parent: &Path) {}
+
+fn io_error(path: &Path, operation: &'static str, source: io::Error) -> WriteError {
+    WriteError::Io {
+        path: path.to_path_buf(),
+        operation,
+        source,
+    }
+}

@@ -121,3 +121,24 @@ duplicate-ID checks as `edit`:
 
 Cross-file edits operate on in-memory text without file paths, so materialized
 relative `:DIR:` values preserve the source value verbatim.
+
+## Coordinated atomic file writes
+
+`read_revision(path)` reads raw file bytes together with a `FileRevision`
+(SHA-256 digest and byte length), refusing symlinks and non-regular files.
+`WriteCoordinator::new(lock_dir)` serializes local writers using advisory
+OS-level file locks stored outside the synced vault in `lock_dir`. Each lock
+file is keyed by the SHA-256 hash of the target's canonical parent directory
+and file name and is kept in place to avoid unlink races.
+
+- `write_checked(path, expected, contents)` acquires the lock, re-reads the
+  target, rejects external edits or deletions with `WriteError::StaleRevision`
+  and symlinks with `WriteError::SymlinkRefused`, and otherwise writes to a
+  unique `.exp-tmp-*` file in the same directory, preserves file permissions,
+  calls `sync_all()`, atomically renames over the target, and best-effort syncs
+  the parent directory on Unix. Failed writes remove their temporary file.
+  Identical contents return the current revision without rewriting the file.
+- `edit_file_checked(path, expected, transform)` runs a caller closure (such as
+  `exponential_org::edit`) under the same lock after verifying the revision and
+  UTF-8 validity, surfacing `WriteError::StaleRevision` before calling
+  `transform` if the file changed externally.
