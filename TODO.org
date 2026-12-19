@@ -682,7 +682,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
-** TODO Distinguish scheduled work from deadlines, deferral, snoozing and external blockers
+** DONE Distinguish scheduled work from deadlines, deferral, snoozing and external blockers
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd93e1401c2
 :EXP_KEY: PLAN-2

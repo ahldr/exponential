@@ -84,6 +84,14 @@ from the previous date, `++1w` catches up to the next future occurrence,
 Derive overdue, upcoming and recurring flags from planning data. Only infer
 inactivity when there is recorded activity to measure.
 
+Planning evaluation keeps separate facts: `SCHEDULED` controls when work may
+start; `DEADLINE` controls urgency and does not make work unavailable;
+deferral delays availability; snoozing suppresses reminders only until its
+local date-time; and an external blocker remains an independent availability
+constraint. A date-only deadline is due throughout its local calendar day and
+becomes overdue the next day. Evaluate against caller-supplied local date and
+time; these rules do not read a clock, convert time zones, or define persistence.
+
 ## Hierarchy, properties and order
 
 Use the nearest containing managed headline or file node as parent. Untyped

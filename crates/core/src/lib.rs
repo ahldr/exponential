@@ -4,6 +4,7 @@ mod command;
 mod graph;
 mod lifecycle;
 mod model;
+mod planning;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
 pub use graph::{DependencyBlocker, DependencyStatus};
@@ -12,4 +13,8 @@ pub use lifecycle::{DomainNode, DomainState, LifecycleError, apply};
 pub use model::{
     EntityKind, EntityType, ModelError, NodeId, NodeRef, NodeRelationship, ProvisionalId,
     Relationship, Workflow, WorkflowDeclaration, WorkflowState,
+};
+pub use planning::{
+    LocalDate, LocalDateTime, LocalNow, LocalTime, PlanningConstraints, PlanningStatus,
+    PlanningTime, Urgency,
 };
