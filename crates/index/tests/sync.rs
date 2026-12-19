@@ -302,8 +302,21 @@ fn incremental_subtree_edits_moves_and_deletions_match_fresh_scans() {
     assert_eq!(index.search("Revised").unwrap().len(), 1);
     assert_matches_fresh_rebuild(&index, &config, &["Original", "Revised"]);
 
-    fs::write(&source, source_parent).unwrap();
-    fs::write(&destination, format!("{destination_parent}{edited}")).unwrap();
+    let source_before = fs::read_to_string(&source).unwrap();
+    let destination_before = fs::read_to_string(&destination).unwrap();
+    let moved = exponential_org::refile_subtree_to(
+        &source_before,
+        &source_before,
+        exponential_org::EditTarget::Id("moving"),
+        &destination_before,
+        &destination_before,
+        exponential_org::EditTarget::Id("destination"),
+    )
+    .unwrap();
+    assert_eq!(moved.source, source_parent);
+    assert_eq!(moved.destination, format!("{destination_parent}{edited}"));
+    fs::write(&source, moved.source).unwrap();
+    fs::write(&destination, moved.destination).unwrap();
     index.reconcile_vault(&config).unwrap();
     assert!(index.children("source").unwrap().is_empty());
     assert_eq!(
