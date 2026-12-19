@@ -39,6 +39,9 @@ thread_local! {
     static INTERRUPT_AT: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
     static FAIL_ACK_SYNC: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
     static OBSERVED_STAGES: std::cell::RefCell<Vec<Stage>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FAIL_SYNC_DIRECTORY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static INTERRUPT_SYNC_DIRECTORY: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static OBSERVED_DIRECTORIES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
     static AFTER_FINAL_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
@@ -268,7 +271,7 @@ impl WriteCoordinator {
             checkpoint(file_stage)?;
             let directory = parent(target)?;
             check_ack_sync_failure(directory_stage, directory)?;
-            sync_directory(directory)?;
+            sync_directory_ancestors(directory)?;
             checkpoint(directory_stage)?;
         }
         for (target, expected) in [
@@ -400,11 +403,44 @@ fn remove_unpublished_staging(journal: &Path) -> Result<bool, MoveError> {
     }
 }
 
+fn sync_directory_ancestors(directory: &Path) -> Result<(), MoveError> {
+    let mut synced = std::collections::HashSet::new();
+    for path in directory.ancestors() {
+        let resolved =
+            fs::canonicalize(path).map_err(|source| io_error(path, "resolve directory", source))?;
+        for ancestor in std::iter::once(path).chain(resolved.ancestors()) {
+            if synced.insert(ancestor.to_path_buf()) {
+                sync_directory(ancestor)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 fn sync_directory(path: &Path) -> Result<(), MoveError> {
+    #[cfg(test)]
+    if FAIL_SYNC_DIRECTORY.with(|target| target.borrow().as_deref() == Some(path)) {
+        return Err(io_error(
+            path,
+            "sync directory",
+            io::Error::other("simulated sync failure"),
+        ));
+    }
     File::open(path)
         .and_then(|dir| dir.sync_all())
-        .map_err(|source| io_error(path, "sync directory", source))
+        .map_err(|source| io_error(path, "sync directory", source))?;
+    #[cfg(test)]
+    OBSERVED_DIRECTORIES.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
+    #[cfg(test)]
+    if INTERRUPT_SYNC_DIRECTORY.with(|target| target.borrow().as_deref() == Some(path)) {
+        return Err(io_error(
+            path,
+            "sync directory",
+            io::Error::other("simulated interruption"),
+        ));
+    }
+    Ok(())
 }
 #[cfg(not(unix))]
 fn sync_directory(path: &Path) -> Result<(), MoveError> {
@@ -933,6 +969,132 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn recreated_parent_ancestors_are_synced_before_acknowledgement() {
+        for move_source in [false, true] {
+            let mut fixture = Fixture::new();
+            let outer = fixture.root.join("vault/restored");
+            let inner = outer.join("nested");
+            fs::create_dir_all(&inner).unwrap();
+            let restored = inner.join("restored.org");
+            let (before, after) = if move_source {
+                fixture.journal.source = restored.clone();
+                (SOURCE_OLD, SOURCE_NEW)
+            } else {
+                fixture.journal.destination = restored.clone();
+                (DEST_OLD, DEST_NEW)
+            };
+            fs::write(&restored, before).unwrap();
+            persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+            let journal = fs::read(fixture.coordinator.journal_path()).unwrap();
+
+            fs::remove_file(&restored).unwrap();
+            fs::remove_dir(&inner).unwrap();
+            fs::remove_dir(&outer).unwrap();
+            fs::create_dir_all(&inner).unwrap();
+            fs::write(&restored, after).unwrap();
+            fs::write(&fixture.journal.source, SOURCE_NEW).unwrap();
+            fs::write(&fixture.journal.destination, DEST_NEW).unwrap();
+
+            let canonical = fs::canonicalize(&inner).unwrap();
+            let mut ancestors: Vec<PathBuf> = inner
+                .ancestors()
+                .chain(canonical.ancestors())
+                .map(Path::to_path_buf)
+                .collect();
+            ancestors.sort();
+            ancestors.dedup();
+            for directory in &ancestors {
+                for fail_sync in [false, true] {
+                    if fail_sync {
+                        FAIL_SYNC_DIRECTORY
+                            .with(|target| *target.borrow_mut() = Some(directory.clone()));
+                    } else {
+                        INTERRUPT_SYNC_DIRECTORY
+                            .with(|target| *target.borrow_mut() = Some(directory.clone()));
+                    }
+                    let result = fixture.coordinator.acknowledge_move(
+                        FileRevision::from_bytes(SOURCE_NEW),
+                        FileRevision::from_bytes(DEST_NEW),
+                    );
+                    FAIL_SYNC_DIRECTORY.with(|target| *target.borrow_mut() = None);
+                    INTERRUPT_SYNC_DIRECTORY.with(|target| *target.borrow_mut() = None);
+                    assert!(result.is_err(), "directory {}", directory.display());
+                    assert_eq!(
+                        fs::read(fixture.coordinator.journal_path()).unwrap(),
+                        journal
+                    );
+                    fixture.assert_moved();
+                }
+            }
+            OBSERVED_DIRECTORIES.with(|paths| paths.borrow_mut().clear());
+            assert!(
+                fixture
+                    .coordinator
+                    .acknowledge_move(
+                        FileRevision::from_bytes(SOURCE_NEW),
+                        FileRevision::from_bytes(DEST_NEW),
+                    )
+                    .unwrap()
+            );
+            OBSERVED_DIRECTORIES.with(|paths| {
+                let paths = paths.borrow();
+                for directory in &ancestors {
+                    assert!(
+                        paths.contains(directory),
+                        "directory {}",
+                        directory.display()
+                    );
+                }
+                let inner_at = paths.iter().position(|path| path == &inner).unwrap();
+                let outer_at = paths.iter().position(|path| path == &outer).unwrap();
+                assert!(inner_at < outer_at);
+            });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn acknowledgement_syncs_ancestors_of_intermediate_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let mut fixture = Fixture::new();
+        let vault = fixture.root.join("vault");
+        let intermediate = vault.join("left/middle");
+        let destination = vault.join("right/target");
+        fs::create_dir_all(&intermediate).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        symlink(&intermediate, vault.join("bridge")).unwrap();
+        symlink(&destination, intermediate.join("link")).unwrap();
+        fixture.journal.destination = vault.join("bridge/link/destination.org");
+        fs::write(&fixture.journal.destination, DEST_NEW).unwrap();
+        fs::write(&fixture.journal.source, SOURCE_NEW).unwrap();
+        persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+        let intermediate_parent = fs::canonicalize(vault.join("left")).unwrap();
+        FAIL_SYNC_DIRECTORY.with(|target| *target.borrow_mut() = Some(intermediate_parent.clone()));
+        let result = fixture.coordinator.acknowledge_move(
+            FileRevision::from_bytes(SOURCE_NEW),
+            FileRevision::from_bytes(DEST_NEW),
+        );
+        FAIL_SYNC_DIRECTORY.with(|target| *target.borrow_mut() = None);
+        assert!(result.is_err());
+        assert!(fixture.coordinator.pending_move().unwrap().is_some());
+        fixture.assert_moved();
+        OBSERVED_DIRECTORIES.with(|paths| paths.borrow_mut().clear());
+        assert!(
+            fixture
+                .coordinator
+                .acknowledge_move(
+                    FileRevision::from_bytes(SOURCE_NEW),
+                    FileRevision::from_bytes(DEST_NEW),
+                )
+                .unwrap()
+        );
+        OBSERVED_DIRECTORIES.with(|paths| {
+            assert!(paths.borrow().contains(&intermediate_parent));
+        });
     }
 
     #[test]

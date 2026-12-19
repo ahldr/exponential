@@ -163,14 +163,18 @@ Missing, changed or ambiguous files and corrupt journals are reported without
 discarding the journal.
 
 Use `pending_move` to inspect the recorded paths and exact before/after bytes.
-Before calling `acknowledge_move`, stop external editors, reconcile both files
-and any stale replicas, and retain a separate backup if later stale saves are
-possible. Pass the inspected current file revisions to `acknowledge_move`; it
-syncs both files and their parent directories, rechecks the revisions, then
-removes the journal and unblocks writes. A failed file or parent-directory sync
-leaves the journal in place. If syncing the journal directory fails after
-removal, the call reports an error but the journal may already be absent; both
-files and their directories were synced first. This explicit action relinquishes
+Before calling `acknowledge_move`, stop external editors and sync tools, reconcile
+both files and stale replicas, and prevent file, directory, symlink and mount
+changes through acknowledgement. Retain a separate backup if later stale saves
+are possible. Pass the inspected current file revisions to `acknowledge_move`; it
+syncs both files and their directory ancestors through the filesystem root,
+including resolved symlink targets, rechecks the revisions, then removes the
+journal and unblocks writes. If a required file or directory cannot be synced,
+the journal remains in place. Some filesystems reject directory sync, including
+for an ancestor outside the vault; acknowledgement then cannot complete. If
+syncing the journal directory fails after removal, the call reports an error but
+the journal may already be absent; both files and their directories were synced
+first. This explicit action relinquishes
 that recovery copy. Revision checks do not lock out external editors, so
 quiescence through acknowledgement is essential.
 Recovery never runs as a side effect of reading. The CLI and GUI remain
