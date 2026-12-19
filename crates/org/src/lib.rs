@@ -15,7 +15,7 @@ mod workflow;
 pub use attach::{
     AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,
 };
-pub use diagnostics::{Diagnostic, diagnose};
+pub use diagnostics::{Diagnostic, diagnose, is_syncthing_conflict_copy};
 pub use edit::{
     Edit, EditError, EditTarget, ExtractKind, ExtractResult, LogEntry, RefileResult,
     demote_subtree, edit, extract_subtree, inline_subtree, promote_subtree, refile_subtree,

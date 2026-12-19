@@ -1,5 +1,6 @@
 mod cli;
 mod date;
+mod diagnose;
 mod exit;
 mod files;
 mod output;
@@ -72,6 +73,13 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             match parsed.format {
                 OutputFormat::Human => files::write_human(&mut stdout, &report),
                 OutputFormat::Json => output::write_success(&mut stdout, "files", &report),
+            }
+        }
+        Invocation::Diagnose(request) => {
+            let report = diagnose::run(&request)?;
+            match parsed.format {
+                OutputFormat::Human => diagnose::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "diagnose", &report),
             }
         }
         Invocation::List(request) => {

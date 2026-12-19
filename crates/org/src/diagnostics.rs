@@ -26,7 +26,7 @@ pub fn diagnose(documents: &[(&str, &str)]) -> Vec<Diagnostic> {
     let mut identities = Vec::new();
     let mut counts = HashMap::new();
     for (path, source) in documents {
-        if syncthing_conflict_copy(path) {
+        if is_syncthing_conflict_copy(path) {
             diagnostics.push(Diagnostic {
                 path: (*path).to_owned(),
                 source: 0..0,
@@ -127,7 +127,7 @@ pub(crate) fn conflict_marker(line: &str) -> bool {
     count >= 7 && (line.len() == count || line.as_bytes()[count] == b' ')
 }
 
-fn syncthing_conflict_copy(path: &str) -> bool {
+pub fn is_syncthing_conflict_copy(path: &str) -> bool {
     let Some(name) = std::path::Path::new(path)
         .file_name()
         .and_then(|n| n.to_str())

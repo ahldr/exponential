@@ -49,6 +49,17 @@ pub fn normalize_exclude(path: PathBuf) -> Result<PathBuf, CliError> {
 }
 
 pub fn discover_vault(request: &FilesRequest) -> Result<Vec<PathBuf>, CliError> {
+    discover_vault_matching(request, false)
+}
+
+pub fn discover_diagnostic_files(request: &FilesRequest) -> Result<Vec<PathBuf>, CliError> {
+    discover_vault_matching(request, true)
+}
+
+fn discover_vault_matching(
+    request: &FilesRequest,
+    include_conflict_copies: bool,
+) -> Result<Vec<PathBuf>, CliError> {
     let metadata = fs::symlink_metadata(&request.vault).map_err(|error| {
         CliError::io(format!(
             "cannot inspect vault {}: {error}",
@@ -62,7 +73,7 @@ pub fn discover_vault(request: &FilesRequest) -> Result<Vec<PathBuf>, CliError> 
         )));
     }
 
-    discover(&request.vault, &request.excludes)
+    discover(&request.vault, &request.excludes, include_conflict_copies)
 }
 
 pub fn run(request: &FilesRequest) -> Result<FilesReport, CliError> {
@@ -85,7 +96,11 @@ pub fn write_human(writer: &mut impl Write, report: &FilesReport) -> Result<(), 
     Ok(())
 }
 
-fn discover(root: &Path, excludes: &[PathBuf]) -> Result<Vec<PathBuf>, CliError> {
+fn discover(
+    root: &Path,
+    excludes: &[PathBuf],
+    include_conflict_copies: bool,
+) -> Result<Vec<PathBuf>, CliError> {
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
     while let Some(parent) = pending.pop() {
@@ -116,7 +131,13 @@ fn discover(root: &Path, excludes: &[PathBuf]) -> Result<Vec<PathBuf>, CliError>
             })?;
             if kind.is_dir() {
                 pending.push(relative);
-            } else if kind.is_file() && relative.extension().is_some_and(|ext| ext == "org") {
+            } else if kind.is_file()
+                && (relative.extension().is_some_and(|ext| ext == "org")
+                    || (include_conflict_copies
+                        && exponential_org::is_syncthing_conflict_copy(
+                            &relative.to_string_lossy(),
+                        )))
+            {
                 files.push(relative);
             }
         }

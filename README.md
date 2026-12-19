@@ -5,7 +5,7 @@ Keep your work in plain Org files. Plan it on a board, edit it in
 Emacs, or give an agent the same files and commands.
 
 **Status:** The macOS preview shows the project backlog. The `exp` CLI
-inspects Org vaults (`files`, `list`, `show`, `search`, `query`, `summary`,
+inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`,
 `context`). Both interfaces are read-only.
 
 ## Start here
@@ -40,17 +40,16 @@ JSON envelope and exit codes.
 The embeddable local TCP service and its current methods are described in the
 [JSON-RPC reference](crates/daemon/README.md).
 
+Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
+markers, Syncthing conflict copies and duplicate identities without changing
+files. Non-Org conflict copies are reported by filename without reading them.
+
 The index library provides filesystem reconciliation and a watcher for external
 saves, renames, deletions and checkout changes. Watcher events trigger content
 verification; reported watcher errors and overflow also trigger a full scan.
 Callers must poll or wait on the watcher and request a full rescan after a
 disconnection or suspected silently missed events. The CLI currently rebuilds
 its read-only index rather than running a persistent watcher.
-
-The Org library's `diagnose` reports Git conflict-marker lines, Syncthing
-conflict-copy names and duplicate IDs across supplied documents without
-changing them. Filename diagnostics use an empty byte span at offset zero.
-The CLI does not yet expose these diagnostics or scan non-Org conflict copies.
 
 ## macOS GUI preview
 
