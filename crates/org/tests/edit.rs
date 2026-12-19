@@ -218,6 +218,47 @@ fn revision_check_precedes_even_id_based_edits() {
 }
 
 #[test]
+fn property_edit_preserves_mixed_org_bytes_and_ignores_decoy_text() {
+    let source = concat!(
+        "#+TITLE: 東京\r\n",
+        "# A comment with :EXP_RANK: decoy\r\n",
+        "* TODO Café\r\n",
+        ":PROPERTIES:\r\n:ID: node\r\n:EFFORT: 0:30\r\n:END:\r\n",
+        "| Café | :EXP_RANK: decoy |\r\n",
+        "$$\\alpha + \\beta$$\r\n",
+        "#+begin_src text\r\n:EXP_RANK: decoy\r\n#+end_src\r\n",
+        "#+begin_comment\r\n:EXP_RANK: decoy\r\n#+end_comment\r\n",
+        ":private:\r\n:EXP_RANK: decoy\r\n:END:\r\n",
+        "Tail without newline café",
+    );
+    let expected = concat!(
+        "#+TITLE: 東京\r\n",
+        "# A comment with :EXP_RANK: decoy\r\n",
+        "* TODO Café\r\n",
+        ":PROPERTIES:\r\n:ID: node\r\n:EFFORT: 0:30\r\n:EXP_RANK: m2\r\n:END:\r\n",
+        "| Café | :EXP_RANK: decoy |\r\n",
+        "$$\\alpha + \\beta$$\r\n",
+        "#+begin_src text\r\n:EXP_RANK: decoy\r\n#+end_src\r\n",
+        "#+begin_comment\r\n:EXP_RANK: decoy\r\n#+end_comment\r\n",
+        ":private:\r\n:EXP_RANK: decoy\r\n:END:\r\n",
+        "Tail without newline café",
+    );
+    assert_eq!(
+        edit(
+            source,
+            source,
+            EditTarget::Id("node"),
+            Edit::Property {
+                name: "EXP_RANK",
+                value: "m2",
+            },
+        )
+        .unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn refuses_duplicate_targets_and_fields() {
     let source =
         "* Café\n:PROPERTIES:\n:ID: dup\n:END:\n* Another\n:PROPERTIES:\n:id: dup\n:END:\n";

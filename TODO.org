@@ -196,7 +196,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9a2248d432][ORG-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
-** TODO Check byte-level diffs for Unicode, CRLF, comments, drawers, tables, LaTeX and blocks
+** DONE Check byte-level diffs for Unicode, CRLF, comments, drawers, tables, LaTeX and blocks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9c8713ba26
 :EXP_KEY: ORG-7
