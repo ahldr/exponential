@@ -190,7 +190,7 @@ pub(crate) fn property(source: Text<'_>) -> Option<Property<'_>> {
     })
 }
 
-fn planning(line: Text<'_>) -> Option<Vec<Planning<'_>>> {
+pub(crate) fn planning(line: Text<'_>) -> Option<Vec<Planning<'_>>> {
     let mut rest = line.trim();
     let mut entries = Vec::new();
     while !rest.value.is_empty() {
@@ -243,7 +243,7 @@ fn timestamp(text: Text<'_>, active: bool) -> Option<(Text<'_>, Text<'_>)> {
     Some((text.slice(0..end + 2), text.tail(end + 2)))
 }
 
-fn clock(source: Text<'_>) -> Option<Clock<'_>> {
+pub(crate) fn clock(source: Text<'_>) -> Option<Clock<'_>> {
     let line = source.trim();
     line.value.strip_prefix("CLOCK:")?;
     let (start, rest) = timestamp(line.tail(6).trim_start(), false)?;

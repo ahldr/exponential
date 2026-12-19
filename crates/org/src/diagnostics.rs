@@ -160,25 +160,7 @@ fn diagnose_properties<'a>(
                 });
             }
         }
-        let valid = match name.as_str() {
-            "EXP_SCHEMA" => value == "1",
-            "EXP_TYPE" => [
-                "area",
-                "goal",
-                "project",
-                "epic",
-                "milestone",
-                "task",
-                "note",
-            ]
-            .contains(&value),
-            "EXP_RANK" => {
-                !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
-            }
-            "EXP_ENERGY" => ["low", "medium", "high"].contains(&value),
-            _ => true,
-        };
-        if !valid {
+        if !valid_property_value(&name, value) {
             push(
                 diagnostics,
                 path,
@@ -186,6 +168,25 @@ fn diagnose_properties<'a>(
                 "malformed managed property value",
             );
         }
+    }
+}
+
+pub(crate) fn valid_property_value(name: &str, value: &str) -> bool {
+    match name {
+        "EXP_SCHEMA" => value == "1",
+        "EXP_TYPE" => [
+            "area",
+            "goal",
+            "project",
+            "epic",
+            "milestone",
+            "task",
+            "note",
+        ]
+        .contains(&value),
+        "EXP_RANK" => !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+        "EXP_ENERGY" => ["low", "medium", "high"].contains(&value),
+        _ => true,
     }
 }
 

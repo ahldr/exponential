@@ -382,4 +382,20 @@ fn reads_a_temporary_backlog_copy() {
         })
         .collect::<Vec<_>>();
     assert_eq!(dependencies, ["ORG-1", "CORE-1"]);
+
+    let edited = exponential_org::edit(
+        &input,
+        &input,
+        exponential_org::EditTarget::Id("01a28f40-cd26-7769-b37d-4f974ab59c2c"),
+        exponential_org::Edit::Keyword("TODO"),
+    )
+    .unwrap();
+    assert_eq!(
+        edited,
+        input.replacen(
+            "** DONE Parse agreed constructs",
+            "** TODO Parse agreed constructs",
+            1,
+        )
+    );
 }

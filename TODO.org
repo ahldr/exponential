@@ -172,7 +172,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
-** TODO Patch headlines, planning lines, properties, checklists and log entries in place
+** DONE Patch headlines, planning lines, properties, checklists and log entries in place
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f99acb7a9d1
 :EXP_KEY: ORG-4

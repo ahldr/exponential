@@ -157,7 +157,7 @@ pub(crate) fn directive(line: Text<'_>) -> Option<(Text<'_>, Text<'_>)> {
     ))
 }
 
-fn tag_group(text: Text<'_>) -> Vec<Text<'_>> {
+pub(crate) fn tag_group(text: Text<'_>) -> Vec<Text<'_>> {
     let Some(inner) = text
         .value
         .strip_prefix(':')
@@ -190,6 +190,37 @@ fn parse_heading<'a>(
     body: &[Region<'a>],
     workflow: &Workflow<'_>,
 ) -> Headline<'a> {
+    let HeadingFields {
+        keyword,
+        priority,
+        title,
+        tags,
+    } = heading_fields(source, level, workflow);
+    Headline {
+        source,
+        subtree,
+        level,
+        parent,
+        keyword,
+        priority,
+        title,
+        tags,
+        section: parse_section(body_source, Some(title), body),
+    }
+}
+
+pub(crate) struct HeadingFields<'a> {
+    pub keyword: Option<Text<'a>>,
+    pub priority: Option<(Priority, Text<'a>)>,
+    pub title: Text<'a>,
+    pub tags: Vec<Text<'a>>,
+}
+
+pub(crate) fn heading_fields<'a>(
+    source: Text<'a>,
+    level: usize,
+    workflow: &Workflow<'_>,
+) -> HeadingFields<'a> {
     let mut rest = source.tail(level).trim();
     let word = rest.word();
     let keyword = workflow.terminal(word.value).map(|_| word);
@@ -214,15 +245,10 @@ fn parse_heading<'a>(
     } else {
         rest.slice(0..tags_start).trim()
     };
-    Headline {
-        source,
-        subtree,
-        level,
-        parent,
+    HeadingFields {
         keyword,
         priority,
         title,
         tags,
-        section: parse_section(body_source, Some(title), body),
     }
 }

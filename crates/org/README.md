@@ -1,4 +1,4 @@
-# Org outline parser
+# Org outline parsing and editing
 
 `exponential_org::parse(&str)` reads the source-backed subset used by
 [Org schema v1](../../docs/org-schema.md). It borrows the original UTF-8 input;
@@ -37,4 +37,48 @@ interpret or diagnose opaque block/drawer content, validate full Org markup,
 or resolve relationships. There is no full Org markup or list parser,
 `COMMENT` subtree or
 archive filtering, arbitrary Emacs-local syntax, include expansion, code
-evaluation, ID resolution, inheritance, full schema validation, or editing.
+evaluation, cross-file ID resolution, inheritance, or full schema validation.
+
+## In-memory edits
+
+`edit(current, expected, target, change)` returns patched UTF-8 text. Pass the
+exact snapshot used to select the target as `expected`; any byte difference
+from `current` returns `EditError::StaleRevision` before target resolution.
+Use a case-sensitive local ID, the first star's byte offset in that snapshot,
+or `EditTarget::File` for file properties. Checkbox and log line offsets
+refer to the first byte of the physical line, including indentation. Duplicate
+IDs in the document cannot be bypassed by selecting a headline by offset.
+Callers must resolve vault-wide duplicates and recheck the revision at the
+filesystem write boundary. This API neither reads nor writes files.
+
+One call makes one edit:
+
+- Replace a nonempty headline title (including any inline markup in the
+  selected title span), set a declared/default keyword or priority, or set or
+  clear the trailing tag group. Supply tags in Org form, e.g. `:rust:work:`.
+  State changes do not generate timestamps, log notes, or progress updates.
+- Set a planning timestamp on the first body line, adding a field or line if
+  needed. The parser recognizes active timestamps and ranges for `SCHEDULED`
+  and `DEADLINE`, and one inactive timestamp for `CLOSED`. Calendar rules and
+  repeater semantics are not evaluated.
+- Set a local property value in the canonical drawer, creating the entry or
+  drawer if missing. Names match case-insensitively. Identity (`ID`), the
+  schema version (`EXP_SCHEMA`), and the drawer delimiter (`END`) cannot be
+  edited; duplicate and additive variants of the selected name are refused.
+- Set a recognized checklist marker in the selected headline's own body.
+  Checklist text, other markers and progress cookies stay untouched.
+- Prepend a `- ` log note or `CLOCK:` record in the local `LOGBOOK`, creating
+  the drawer after planning and properties if absent. Replace the payload of
+  an existing visible, same-kind line in that drawer. Org's explicit
+  multiline history-note syntax is not editable. Clock timestamps and elapsed
+  values remain source text. Clocks outside `LOGBOOK` are read-only.
+
+The editor does not reserialize the document. Bytes outside the changed span
+are preserved, including mixed LF/CRLF, indentation, unknown drawers and
+opaque content. Inserted lines use the neighboring newline style. Changing
+hierarchy, deleting fields (other than clearing tags), assigning IDs, and
+interpreting Emacs-local syntax are out of scope. The editor refuses
+unsupported or ambiguous targets, malformed or misplaced property drawers,
+unclosed regions, merge markers, a leading BOM, lone CR line endings, and
+unsupported schema declarations. Headline field edits also require an
+unambiguous workflow, and edits to a recognized `COMMENT` subtree are refused.
