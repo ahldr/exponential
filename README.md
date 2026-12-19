@@ -37,7 +37,7 @@ If `--vault` is omitted, the current directory is the vault. Pass `--json` or
 domain command discovery. See [the CLI reference](crates/cli/README.md) for the
 JSON envelope and exit codes.
 
-The embeddable local TCP service and its current methods are described in the
+The embeddable local TCP and browser preview services are described in the
 [JSON-RPC reference](crates/daemon/README.md).
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
