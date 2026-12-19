@@ -89,16 +89,15 @@ Use a temporary copy when testing the CLI.
 
 ## Design decisions
 
-| ADR | Decision |
-| --- | --- |
-| [0001](docs/adr/0001-local-first-single-user.md) | Single user, offline operation, local web frontend |
-| [0002](docs/adr/0002-org-mode-as-source-of-truth.md) | Org stores current state; SQLite is disposable |
-| [0003](docs/adr/0003-rust-workspace.md) | One Rust core, separate adapters |
-| [0004](docs/adr/0004-immediate-mode-gui.md) | Prototype egui on macOS and web; test Android separately |
-| [0005](docs/adr/0005-command-driven-interaction.md) | Named commands and Vim-first desktop navigation |
-| [0006](docs/adr/0006-external-synchronisation.md) | Git or Syncthing replicates files |
-| [0007](docs/adr/0007-agent-interfaces.md) | Standalone CLI, local TCP, MCP and declarative rules |
-| [0008](docs/adr/0008-org-roam-interoperability.md) | Interoperate with Org Agenda and Org-roam through files |
-| [0009](docs/adr/0009-progressive-org-schema.md) | Keep capture lightweight and give managed nodes stable identities |
-| [0010](docs/adr/0010-cross-file-move-recovery.md) | Journal and recover interrupted cross-file moves |
-| [0011](docs/adr/0011-retain-move-journals.md) | Retain move journals until explicit reconciliation |
+| ADR | Status | Summary |
+| --- | --- | --- |
+| [0001](docs/adr/0001-local-first-single-user.md) | Accepted | Single-user, offline native clients; locally served browser and API |
+| [0002](docs/adr/0002-org-mode-as-source-of-truth.md) | Accepted | Org files own current state; revision-checked edits and a disposable SQLite index |
+| [0003](docs/adr/0003-rust-workspace.md) | Accepted | Shared Rust domain core, separate Org and index crates, and platform adapters |
+| [0004](docs/adr/0004-immediate-mode-gui.md) | Proposed | Prototype egui on macOS and web; evaluate input, accessibility and Android separately |
+| [0005](docs/adr/0005-command-driven-interaction.md) | Accepted | Modal desktop navigation and shared named commands for equivalent inputs |
+| [0006](docs/adr/0006-external-synchronisation.md) | Accepted | Git or Syncthing replication, local writer coordination and conflict detection |
+| [0007](docs/adr/0007-agent-interfaces.md) | Accepted | Offline CLI, authenticated local APIs and validated declarative automation |
+| [0008](docs/adr/0008-org-roam-interoperability.md) | Accepted | Interoperate with Org Agenda and Org-roam using native IDs, links and planning |
+| [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
+| [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
