@@ -35,11 +35,16 @@ state. Consider Astra for failure recovery with credible data-loss risks.
 Reserve GPT-6.3 Astra xhigh for exceptional blockers. First isolate the failure
 and explain why a smaller model or narrower task cannot handle it.
 
-Run at most three task agents at a time, each in an isolated worktree. At most
-two may use Terra or Astra, and at most one may use Astra. The remaining
-agents use Luna. Commit each verified task with an imperative
+Run at most three OpenAI task agents at a time, each in an isolated worktree.
+At most two may use Terra or Astra, and at most one may use Astra. The remaining
+OpenAI agents use Luna. Commit each verified task with an imperative
 `type(scope): summary` subject and a `Task: EXP_KEY` trailer. Change only that
 task's status.
+
+For simple, bounded tasks, up to two additional agents may use
+`opencode/deepseek-v4.1-flash-free` in a separate pool. Review their work and
+verification as for any other agent. They do not consume the OpenAI agent
+slots above.
 
 Keep agent slots occupied when independent, eligible work is available.
 Assign each agent one task, its worktree and verification scope. Match the model
