@@ -321,7 +321,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f988ef27043][ORG-3]]
-** TODO Verify a clean checkout works without Emacs, a daemon, an account or network access
+** DONE Verify a clean checkout works without Emacs, a daemon, an account or network access
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4facea07ac26
 :EXP_KEY: CLI-6
