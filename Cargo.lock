@@ -1030,6 +1030,7 @@ name = "exponential-daemon"
 version = "0.1.0"
 dependencies = [
  "exponential-core",
+ "exponential-index",
  "serde",
  "serde_json",
 ]

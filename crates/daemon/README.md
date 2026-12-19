@@ -82,6 +82,17 @@ scan; repeat if the cursor expires. Subscriptions are polling
 cursors, not server-pushed notifications or durable history. The embedder must
 coordinate its snapshot and subscription to avoid missing concurrent changes.
 
+`VaultChanges` connects a `VaultWatcher` and index to a feed. The embedder must
+run an initial `force_reconcile`, then keep calling `wait_and_reconcile` and
+force a full reconcile after suspected missed events. Successful reconciliation
+with changes publishes `{"kind":"vault.invalidated"}` with actor `filesystem`;
+this identifies the observation source, not who edited the file. Clients must
+refresh authoritative state rather than treating it as a per-file change log.
+Failed reconciliation also publishes an invalidation and returns the error.
+Notification failures are returned separately; the owner must stop relying on
+the feed and arrange client resynchronization. This adapter does not run a
+background watcher or publish changes made outside its reconciliation calls.
+
 A ledger-registered method takes `{"actor":"...","retry_key":"...",
 "command":...}`. Actor and key must be nonblank and at most 128 UTF-8 bytes;
 the encoded command is limited to 65,536 bytes.

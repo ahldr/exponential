@@ -1,13 +1,16 @@
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use exponential_daemon::{
     AuthToken, ChangeFeed, MethodRegistry, RetryLedger, RpcError, RpcServer, ServerConfig,
+    VaultChanges,
 };
+use exponential_index::{Index, VaultConfig, VaultWatcher};
 use serde_json::{Value, json};
 
 struct Client {
@@ -219,4 +222,56 @@ fn failed_feed_registration_does_not_install_half_a_feed() {
         client.call("changes.subscribe", json!({}))["error"]["code"],
         -32601
     );
+}
+
+#[test]
+fn reconciliation_notifies_subscribers_of_external_edits_and_failures() {
+    let temp = std::env::temp_dir().join(format!("exp-rpc-reconcile-{}", std::process::id()));
+    fs::create_dir(&temp).unwrap();
+    let file = temp.join("tasks.org");
+    fs::write(&file, "* TODO Before\n").unwrap();
+    let config = VaultConfig::new(&temp);
+    let watcher = VaultWatcher::new(config).unwrap();
+    let feed = ChangeFeed::new("reconcile-test").unwrap();
+    let mut vault = VaultChanges::new(watcher, Index::open_in_memory().unwrap(), feed.clone());
+    vault.force_reconcile().unwrap();
+    let mut registry = MethodRegistry::new();
+    feed.register(&mut registry).unwrap();
+    let server = server(registry);
+    let mut client = Client::connect(&server);
+    let cursor = client.call("changes.subscribe", json!({}))["result"].clone();
+
+    fs::write(&file, "* TODO After\n").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "watcher did not report the edit");
+        if vault
+            .wait_and_reconcile(remaining)
+            .unwrap()
+            .is_some_and(|report| report.has_changes())
+        {
+            break;
+        }
+    }
+    assert_eq!(vault.index().all_nodes().unwrap()[0].title, "After");
+    let result = client.call("changes.poll", cursor)["result"].clone();
+    assert_eq!(result["events"].as_array().unwrap().len(), 1);
+    assert_eq!(result["events"][0]["actor"], "filesystem");
+    assert_eq!(result["events"][0]["change"]["kind"], "vault.invalidated");
+
+    let next = json!({"stream":result["stream"], "cursor":result["cursor"]});
+    assert!(!vault.force_reconcile().unwrap().has_changes());
+    assert_eq!(
+        client.call("changes.poll", next.clone())["result"]["events"],
+        json!([])
+    );
+    fs::write(&file, [0xff]).unwrap();
+    assert!(vault.force_reconcile().is_err());
+    assert_eq!(
+        client.call("changes.poll", next)["result"]["events"][0]["change"]["kind"],
+        "vault.invalidated"
+    );
+    drop(vault);
+    fs::remove_dir_all(&temp).unwrap();
 }
