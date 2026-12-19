@@ -1057,6 +1057,9 @@ dependencies = [
 [[package]]
 name = "exponential-org"
 version = "0.1.0"
+dependencies = [
+ "sha2",
+]
 
 [[package]]
 name = "fallible-iterator"

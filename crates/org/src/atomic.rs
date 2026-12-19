@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::EditError;
-use crate::sha256::{self, Sha256};
+use sha2::{Digest, Sha256};
 
 const MAX_TEMP_ATTEMPTS: usize = 64;
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -25,7 +25,7 @@ pub struct FileRevision {
 impl FileRevision {
     pub fn from_bytes(bytes: &[u8]) -> Self {
         Self {
-            sha256: sha256::digest(bytes),
+            sha256: Sha256::digest(bytes).into(),
             len: bytes.len() as u64,
         }
     }
@@ -43,7 +43,7 @@ impl FileRevision {
     }
 
     pub fn sha256_hex(&self) -> String {
-        sha256::to_hex(&self.sha256)
+        to_hex(&self.sha256)
     }
 }
 
@@ -433,9 +433,18 @@ fn open_lock_file(lock_path: &Path) -> Result<File, WriteError> {
 fn lock_key_hex(canonical_parent: &Path, file_name: &OsStr) -> String {
     let mut hasher = Sha256::new();
     hasher.update(os_bytes(canonical_parent.as_os_str()));
-    hasher.update(&[0]);
+    hasher.update([0]);
     hasher.update(os_bytes(file_name));
-    sha256::to_hex(&hasher.finalize())
+    to_hex(&hasher.finalize())
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 #[cfg(unix)]
@@ -523,5 +532,24 @@ fn io_error(path: &Path, operation: &'static str, source: io::Error) -> WriteErr
         path: path.to_path_buf(),
         operation,
         source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FileRevision, lock_key_hex};
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    #[test]
+    fn revision_and_lock_keys_keep_sha256_format() {
+        assert_eq!(
+            FileRevision::from_bytes(b"abc").sha256_hex(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            lock_key_hex(Path::new("/vault"), OsStr::new("note.org")),
+            "9c3f0061c4a17aef70ecad7f98be2c0a9fb01906569649dae4801db90fa8c92a"
+        );
     }
 }

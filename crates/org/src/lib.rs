@@ -10,7 +10,6 @@ mod outline;
 mod regions;
 mod roam;
 mod section;
-mod sha256;
 mod text;
 mod workflow;
 
