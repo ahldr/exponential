@@ -382,7 +382,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb2803117fd][SYNC-5]]
-** TODO Exercise concurrent offline edits in two replicas and compare the reconciled indexes
+** DONE Exercise concurrent offline edits in two replicas and compare the reconciled indexes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb42ef0f02c
 :EXP_KEY: SYNC-7
