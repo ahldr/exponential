@@ -49,6 +49,33 @@ pub enum EntityKind {
     Note,
 }
 
+impl EntityKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Area => "area",
+            Self::Goal => "goal",
+            Self::Project => "project",
+            Self::Epic => "epic",
+            Self::Milestone => "milestone",
+            Self::Task => "task",
+            Self::Note => "note",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "area" => Some(Self::Area),
+            "goal" => Some(Self::Goal),
+            "project" => Some(Self::Project),
+            "epic" => Some(Self::Epic),
+            "milestone" => Some(Self::Milestone),
+            "task" => Some(Self::Task),
+            "note" => Some(Self::Note),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EntityType {
     kind: EntityKind,

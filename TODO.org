@@ -237,7 +237,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
-** TODO Expose one query language to the CLI, views and agent interfaces
+** DONE Expose one query language to the CLI, views and agent interfaces
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa29e3efe64
 :EXP_KEY: IDX-4

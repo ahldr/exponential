@@ -139,6 +139,13 @@ pub(crate) fn search(conn: &Connection, query: &str) -> Result<Vec<IndexedNode>,
     let Some(match_expr) = fts_query(query) else {
         return Ok(Vec::new());
     };
+    search_fts(conn, &match_expr)
+}
+
+pub(crate) fn search_fts(
+    conn: &Connection,
+    match_expr: &str,
+) -> Result<Vec<IndexedNode>, IndexError> {
     let sql = format!(
         "SELECT {NODE_COLUMNS}
          FROM nodes_fts

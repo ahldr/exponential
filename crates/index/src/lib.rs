@@ -1,15 +1,20 @@
 //! Deleting the index must never lose project state, including board order and relationships.
 
+mod eval;
 mod ingest;
 mod query;
 mod schema;
+mod timestamp;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use exponential_core::{LocalDate, Query, QueryParseError, parse_query};
 use rusqlite::Connection;
 
+pub use eval::IndexedQueryResults;
 pub use query::{Backlink, IndexedNode};
+pub use timestamp::local_date_from_ymd;
 
 #[derive(Debug)]
 pub enum IndexError {
@@ -19,6 +24,7 @@ pub enum IndexError {
     },
     Sqlite(rusqlite::Error),
     AmbiguousId(String),
+    InvalidQuery(QueryParseError),
 }
 
 impl fmt::Display for IndexError {
@@ -29,6 +35,7 @@ impl fmt::Display for IndexError {
             }
             Self::Sqlite(source) => write!(f, "index sqlite error: {source}"),
             Self::AmbiguousId(id) => write!(f, "ambiguous duplicate node ID: {id}"),
+            Self::InvalidQuery(source) => write!(f, "invalid query: {source}"),
         }
     }
 }
@@ -38,6 +45,7 @@ impl std::error::Error for IndexError {
         match self {
             Self::Open { source, .. } | Self::Sqlite(source) => Some(source),
             Self::AmbiguousId(_) => None,
+            Self::InvalidQuery(source) => Some(source),
         }
     }
 }
@@ -45,6 +53,12 @@ impl std::error::Error for IndexError {
 impl From<rusqlite::Error> for IndexError {
     fn from(source: rusqlite::Error) -> Self {
         Self::Sqlite(source)
+    }
+}
+
+impl From<QueryParseError> for IndexError {
+    fn from(source: QueryParseError) -> Self {
+        Self::InvalidQuery(source)
     }
 }
 
@@ -136,5 +150,22 @@ impl Index {
 
     pub fn search(&self, query: &str) -> Result<Vec<IndexedNode>, IndexError> {
         query::search(&self.conn, query)
+    }
+
+    pub fn query(
+        &self,
+        query: &Query,
+        today: LocalDate,
+    ) -> Result<IndexedQueryResults, IndexError> {
+        eval::run(&self.conn, query, today)
+    }
+
+    pub fn query_str(
+        &self,
+        input: &str,
+        today: LocalDate,
+    ) -> Result<IndexedQueryResults, IndexError> {
+        let query = parse_query(input)?;
+        self.query(&query, today)
     }
 }

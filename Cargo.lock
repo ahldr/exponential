@@ -1040,6 +1040,7 @@ dependencies = [
 name = "exponential-index"
 version = "0.1.0"
 dependencies = [
+ "exponential-core",
  "exponential-org",
  "rusqlite",
 ]

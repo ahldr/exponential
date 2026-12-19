@@ -140,6 +140,41 @@ deadline. Missing sort values remain last in either direction, and equal keys
 break ties by stable node reference. Callers supply archived status because
 archive state belongs to their indexed records.
 
+### Query language syntax
+
+The CLI, views and agent interfaces share one declarative, non-executable query
+string syntax parsed into `Query` (free-text terms plus `SavedQuery`). Terms are
+separated by whitespace:
+
+- Free-text search: bare words or double-quoted phrases (`"..."`, supporting
+  `\"` and `\\` escapes). Multiple terms combine with AND over indexed title,
+  body, tags and `EXP_KEY`. Quote literal text containing whitespace, quotes,
+  backslashes or `:`. Empty or whitespace-only queries match all nodes sorted
+  by ascending title.
+- Filters (AND-combined):
+  - `kind:<area|goal|project|epic|milestone|task|note>`
+  - `state:<KEYWORD>` (case-sensitive workflow keyword)
+  - `tag:<tag>` (case-sensitive; repeatable and AND-combined)
+  - `priority:<A|B|C>`
+  - `scheduled:<today|+Nd|-Nd>` and `deadline:<today|+Nd|-Nd>`
+  - `archived:<true|false>`
+- Grouping: `group:<kind|state|priority>` (at most one).
+- Sorting: `sort:[+|-]<title|state|priority|deadline>` (at most one; defaults
+  to ascending `title`; `-` selects descending).
+
+Clause keys are lowercase. Clause values may be double-quoted when they contain
+whitespace, quotes or backslashes. Unknown keys, empty values, invalid values,
+malformed quotes and duplicate single-valued clauses (all except `tag:`) fail
+with byte-offset diagnostics. Canonical formatting writes text terms first,
+then filters, `group:` and non-default `sort:` (without `+`), so formatted
+queries round-trip identically.
+
+In the SQLite index, active Org timestamps (`<YYYY-MM-DD ...>`) map to
+proleptic Gregorian day numbers (`1970-01-01 = 0`), optional `HH:MM` times are
+preserved as local wall time, and nodes with the effective `ARCHIVE` tag are
+treated as archived. Nodes with unrecognized `EXP_TYPE` values do not match
+positive `kind:` filters.
+
 ## Relationships
 
 Use one labelled line per relationship in the node's own body. Start at
