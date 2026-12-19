@@ -1,0 +1,699 @@
+use std::fmt;
+#[cfg(unix)]
+use std::fs::File;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+use crate::{
+    EditError, EditTarget, FileRevision, WriteCoordinator, WriteError, read_revision,
+    refile_subtree_to,
+};
+
+const MAGIC: &[u8] = b"EXPMOVE1";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Staged,
+    Published,
+    JournalSynced,
+    DestinationWritten,
+    DestinationSynced,
+    SourceWritten,
+    SourceSynced,
+    JournalRemoved,
+}
+
+#[cfg(test)]
+thread_local! {
+    static INTERRUPT_AT: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
+}
+
+fn checkpoint(stage: Stage) -> Result<(), MoveError> {
+    #[cfg(test)]
+    if INTERRUPT_AT.get() == Some(stage) {
+        return Err(MoveError::InvalidInput("simulated interruption"));
+    }
+    let _ = stage;
+    Ok(())
+}
+
+pub struct MoveEndpoint<'a> {
+    pub path: &'a Path,
+    pub revision: FileRevision,
+    pub target: EditTarget<'a>,
+}
+
+#[derive(Debug)]
+pub enum MoveError {
+    Write(WriteError),
+    Edit(EditError),
+    Io {
+        path: PathBuf,
+        operation: &'static str,
+        source: io::Error,
+    },
+    Conflict {
+        path: PathBuf,
+    },
+    InvalidJournal,
+    InvalidInput(&'static str),
+}
+
+impl fmt::Display for MoveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Write(error) => error.fmt(f),
+            Self::Edit(error) => error.fmt(f),
+            Self::Io {
+                path,
+                operation,
+                source,
+            } => write!(f, "cannot {operation} {}: {source}", path.display()),
+            Self::Conflict { path } => write!(
+                f,
+                "move recovery conflict at {}; retain the journal and resolve manually",
+                path.display()
+            ),
+            Self::InvalidJournal => {
+                f.write_str("invalid move journal; retain it and resolve manually")
+            }
+            Self::InvalidInput(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MoveError {}
+impl From<WriteError> for MoveError {
+    fn from(value: WriteError) -> Self {
+        Self::Write(value)
+    }
+}
+impl From<EditError> for MoveError {
+    fn from(value: EditError) -> Self {
+        Self::Edit(value)
+    }
+}
+
+struct Journal {
+    source: PathBuf,
+    destination: PathBuf,
+    source_before: Vec<u8>,
+    source_after: Vec<u8>,
+    destination_before: Vec<u8>,
+    destination_after: Vec<u8>,
+}
+
+impl WriteCoordinator {
+    pub fn move_subtree_checked(
+        &self,
+        source: MoveEndpoint<'_>,
+        destination: MoveEndpoint<'_>,
+    ) -> Result<(), MoveError> {
+        let journal_path = self.journal_path();
+        let journal_dir = parent(&journal_path)?;
+        if !journal_dir.is_dir() {
+            return Err(MoveError::InvalidInput(
+                "move journal directory must already exist",
+            ));
+        }
+        let _gate = self.lock_gate()?;
+        self.ensure_no_pending_move()?;
+        let source_path = canonical_target(source.path)?;
+        let destination_path = canonical_target(destination.path)?;
+        if source_path == destination_path {
+            return Err(MoveError::InvalidInput(
+                "cross-file move requires distinct files",
+            ));
+        }
+        sync_directory(parent(journal_dir)?)?;
+        sync_directory(journal_dir)?;
+        sync_directory(parent(&source_path)?)?;
+        sync_directory(parent(&destination_path)?)?;
+        let src = read_revision(&source_path)?;
+        let dst = read_revision(&destination_path)?;
+        if src.revision != source.revision {
+            return Err(WriteError::StaleRevision {
+                path: source_path,
+                expected: source.revision,
+                actual: Some(src.revision),
+            }
+            .into());
+        }
+        if dst.revision != destination.revision {
+            return Err(WriteError::StaleRevision {
+                path: destination_path,
+                expected: destination.revision,
+                actual: Some(dst.revision),
+            }
+            .into());
+        }
+        let src_text = std::str::from_utf8(&src.bytes)
+            .map_err(|_| MoveError::InvalidInput("source is not UTF-8"))?;
+        let dst_text = std::str::from_utf8(&dst.bytes)
+            .map_err(|_| MoveError::InvalidInput("destination is not UTF-8"))?;
+        let result = refile_subtree_to(
+            src_text,
+            src_text,
+            source.target,
+            dst_text,
+            dst_text,
+            destination.target,
+        )?;
+        let journal = Journal {
+            source: source_path,
+            destination: destination_path,
+            source_before: src.bytes,
+            source_after: result.source.into_bytes(),
+            destination_before: dst.bytes,
+            destination_after: result.destination.into_bytes(),
+        };
+        persist_journal(&self.journal_path(), &journal)?;
+        self.finish_move(&journal)
+    }
+
+    pub fn recover_move(&self) -> Result<bool, MoveError> {
+        let _gate = self.lock_gate()?;
+        let path = self.journal_path();
+        let snapshot = match read_revision(&path) {
+            Ok(snapshot) => snapshot,
+            Err(WriteError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                let staging = parent(&path)?.join("move.journal.staging");
+                match fs::symlink_metadata(&staging) {
+                    Ok(metadata) if metadata.file_type().is_file() => {
+                        fs::remove_file(&staging).map_err(|source| {
+                            io_error(&staging, "remove unpublished journal", source)
+                        })?;
+                        sync_directory(parent(&staging)?)?;
+                        return Ok(true);
+                    }
+                    Ok(_) => return Err(MoveError::InvalidJournal),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                    Err(source) => {
+                        return Err(io_error(&staging, "inspect unpublished journal", source));
+                    }
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let journal = Journal::decode(&snapshot.bytes)?;
+        sync_directory(parent(&path)?)?;
+        self.finish_move(&journal)?;
+        Ok(true)
+    }
+
+    fn finish_move(&self, journal: &Journal) -> Result<(), MoveError> {
+        let source = read_revision(&journal.source)?;
+        let destination = read_revision(&journal.destination)?;
+        let source_old = source.bytes == journal.source_before;
+        let source_new = source.bytes == journal.source_after;
+        let destination_old = destination.bytes == journal.destination_before;
+        let destination_new = destination.bytes == journal.destination_after;
+        if !source_old && !source_new {
+            return Err(MoveError::Conflict {
+                path: journal.source.clone(),
+            });
+        }
+        if !destination_old && !destination_new {
+            return Err(MoveError::Conflict {
+                path: journal.destination.clone(),
+            });
+        }
+        if source_new && destination_old {
+            return Err(MoveError::Conflict {
+                path: journal.source.clone(),
+            });
+        }
+        if destination_old {
+            self.write_checked_locked(
+                &journal.destination,
+                destination.revision,
+                &journal.destination_after,
+            )?;
+            checkpoint(Stage::DestinationWritten)?;
+        }
+        sync_directory(parent(&journal.destination)?)?;
+        checkpoint(Stage::DestinationSynced)?;
+        if source_old {
+            // Recheck the destination after the first replacement before removing the source.
+            if read_revision(&journal.destination)?.bytes != journal.destination_after {
+                return Err(MoveError::Conflict {
+                    path: journal.destination.clone(),
+                });
+            }
+            self.write_checked_locked(&journal.source, source.revision, &journal.source_after)?;
+            checkpoint(Stage::SourceWritten)?;
+        }
+        sync_directory(parent(&journal.source)?)?;
+        checkpoint(Stage::SourceSynced)?;
+        let path = self.journal_path();
+        fs::remove_file(&path)
+            .map_err(|source| io_error(&path, "remove completed move journal", source))?;
+        checkpoint(Stage::JournalRemoved)?;
+        sync_directory(parent(&path)?)?;
+        Ok(())
+    }
+}
+
+fn canonical_target(path: &Path) -> Result<PathBuf, MoveError> {
+    read_revision(path)?;
+    let name = path
+        .file_name()
+        .ok_or(MoveError::InvalidInput("invalid move target"))?;
+    let parent = parent(path)?;
+    let resolved = fs::canonicalize(parent)
+        .map_err(|source| io_error(parent, "resolve directory", source))?
+        .join(name);
+    if resolved.to_str().is_none() {
+        return Err(MoveError::InvalidInput("move paths must be UTF-8"));
+    }
+    Ok(resolved)
+}
+
+fn parent(path: &Path) -> Result<&Path, MoveError> {
+    match path.parent() {
+        Some(p) if p.as_os_str().is_empty() => Ok(Path::new(".")),
+        Some(p) => Ok(p),
+        None => Err(MoveError::InvalidInput("path has no parent")),
+    }
+}
+
+fn io_error(path: &Path, operation: &'static str, source: io::Error) -> MoveError {
+    MoveError::Io {
+        path: path.to_path_buf(),
+        operation,
+        source,
+    }
+}
+
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> Result<(), MoveError> {
+    File::open(path)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|source| io_error(path, "sync directory", source))
+}
+#[cfg(not(unix))]
+fn sync_directory(path: &Path) -> Result<(), MoveError> {
+    Err(io_error(
+        path,
+        "sync directory",
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "durable move recovery requires directory sync",
+        ),
+    ))
+}
+
+fn persist_journal(path: &Path, journal: &Journal) -> Result<(), MoveError> {
+    let dir = parent(path)?;
+    // The staging file is never interpreted as a journal after an interruption.
+    let staging = dir.join("move.journal.staging");
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options
+        .open(&staging)
+        .map_err(|source| io_error(&staging, "create journal staging file", source))?;
+    file.write_all(&journal.encode()?)
+        .and_then(|()| file.sync_all())
+        .map_err(|source| io_error(&staging, "persist journal staging file", source))?;
+    drop(file);
+    checkpoint(Stage::Staged)?;
+    fs::rename(&staging, path).map_err(|source| io_error(path, "publish move journal", source))?;
+    checkpoint(Stage::Published)?;
+    sync_directory(dir)?;
+    checkpoint(Stage::JournalSynced)
+}
+
+impl Journal {
+    fn encode(&self) -> Result<Vec<u8>, MoveError> {
+        let source = self
+            .source
+            .to_str()
+            .ok_or(MoveError::InvalidInput("move paths must be UTF-8"))?;
+        let destination = self
+            .destination
+            .to_str()
+            .ok_or(MoveError::InvalidInput("move paths must be UTF-8"))?;
+        let mut bytes = MAGIC.to_vec();
+        for field in [
+            source.as_bytes(),
+            destination.as_bytes(),
+            &self.source_before,
+            &self.source_after,
+            &self.destination_before,
+            &self.destination_after,
+        ] {
+            bytes.extend_from_slice(&(field.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(field);
+        }
+        bytes.extend_from_slice(&Sha256::digest(&bytes));
+        Ok(bytes)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, MoveError> {
+        let body = bytes
+            .get(
+                ..bytes
+                    .len()
+                    .checked_sub(32)
+                    .ok_or(MoveError::InvalidJournal)?,
+            )
+            .ok_or(MoveError::InvalidJournal)?;
+        if !body.starts_with(MAGIC) || Sha256::digest(body).as_slice() != &bytes[body.len()..] {
+            return Err(MoveError::InvalidJournal);
+        }
+        let mut rest = &body[MAGIC.len()..];
+        let mut next = || -> Result<Vec<u8>, MoveError> {
+            let len = u64::from_le_bytes(
+                rest.get(..8)
+                    .ok_or(MoveError::InvalidJournal)?
+                    .try_into()
+                    .map_err(|_| MoveError::InvalidJournal)?,
+            );
+            let len = usize::try_from(len).map_err(|_| MoveError::InvalidJournal)?;
+            rest = &rest[8..];
+            let value = rest.get(..len).ok_or(MoveError::InvalidJournal)?.to_vec();
+            rest = &rest[len..];
+            Ok(value)
+        };
+        let source =
+            PathBuf::from(String::from_utf8(next()?).map_err(|_| MoveError::InvalidJournal)?);
+        let destination =
+            PathBuf::from(String::from_utf8(next()?).map_err(|_| MoveError::InvalidJournal)?);
+        let journal = Self {
+            source,
+            destination,
+            source_before: next()?,
+            source_after: next()?,
+            destination_before: next()?,
+            destination_after: next()?,
+        };
+        if !rest.is_empty()
+            || !journal.source.is_absolute()
+            || !journal.destination.is_absolute()
+            || journal.source == journal.destination
+        {
+            return Err(MoveError::InvalidJournal);
+        }
+        Ok(journal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    const SOURCE_OLD: &[u8] = b"# comment\r\n* Parent\r\n** TODO Move\r\n:PROPERTIES:\r\n:ID: move-id\r\n:END:\r\n#+begin_example\r\nbytes\r\n#+end_example\r\n* Keep\r\n";
+    const SOURCE_NEW: &[u8] = b"# comment\r\n* Parent\r\n* Keep\r\n";
+    const DEST_OLD: &[u8] = b"# destination\r\n* Target\r\n";
+    const DEST_NEW: &[u8] = b"# destination\r\n* Target\r\n** TODO Move\r\n:PROPERTIES:\r\n:ID: move-id\r\n:END:\r\n#+begin_example\r\nbytes\r\n#+end_example\r\n";
+
+    struct Fixture {
+        root: PathBuf,
+        journal: Journal,
+        coordinator: WriteCoordinator,
+    }
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "exp-move-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let vault = root.join("vault");
+            let state = root.join("state");
+            fs::create_dir_all(&vault).unwrap();
+            fs::create_dir_all(&state).unwrap();
+            let source = vault.join("source.org");
+            let destination = vault.join("destination.org");
+            fs::write(&source, SOURCE_OLD).unwrap();
+            fs::write(&destination, DEST_OLD).unwrap();
+            Self {
+                root,
+                journal: Journal {
+                    source,
+                    destination,
+                    source_before: SOURCE_OLD.to_vec(),
+                    source_after: SOURCE_NEW.to_vec(),
+                    destination_before: DEST_OLD.to_vec(),
+                    destination_after: DEST_NEW.to_vec(),
+                },
+                coordinator: WriteCoordinator::new(state),
+            }
+        }
+        fn assert_original(&self) {
+            assert_eq!(fs::read(&self.journal.source).unwrap(), SOURCE_OLD);
+            assert_eq!(fs::read(&self.journal.destination).unwrap(), DEST_OLD);
+        }
+        fn assert_moved(&self) {
+            assert_eq!(fs::read(&self.journal.source).unwrap(), SOURCE_NEW);
+            assert_eq!(fs::read(&self.journal.destination).unwrap(), DEST_NEW);
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.root).unwrap();
+        }
+    }
+
+    #[test]
+    fn move_preserves_exact_bytes_and_id() {
+        let fixture = Fixture::new();
+        fixture
+            .coordinator
+            .move_subtree_checked(
+                MoveEndpoint {
+                    path: &fixture.journal.source,
+                    revision: FileRevision::from_bytes(SOURCE_OLD),
+                    target: EditTarget::Id("move-id"),
+                },
+                MoveEndpoint {
+                    path: &fixture.journal.destination,
+                    revision: FileRevision::from_bytes(DEST_OLD),
+                    target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+                },
+            )
+            .unwrap();
+        fixture.assert_moved();
+        assert!(!fixture.coordinator.recover_move().unwrap());
+    }
+
+    #[test]
+    fn incomplete_staging_file_is_discarded_without_touching_files() {
+        let fixture = Fixture::new();
+        let staging = parent(&fixture.coordinator.journal_path())
+            .unwrap()
+            .join("move.journal.staging");
+        fs::write(&staging, b"partial journal").unwrap();
+        assert!(fixture.coordinator.recover_move().unwrap());
+        fixture.assert_original();
+        assert!(!staging.exists());
+        assert!(!fixture.coordinator.recover_move().unwrap());
+    }
+
+    #[test]
+    fn interrupted_move_at_each_persistence_step_recovers() {
+        for stage in [
+            Stage::Staged,
+            Stage::Published,
+            Stage::JournalSynced,
+            Stage::DestinationWritten,
+            Stage::DestinationSynced,
+            Stage::SourceWritten,
+            Stage::SourceSynced,
+            Stage::JournalRemoved,
+        ] {
+            let fixture = Fixture::new();
+            INTERRUPT_AT.set(Some(stage));
+            let result = fixture.coordinator.move_subtree_checked(
+                MoveEndpoint {
+                    path: &fixture.journal.source,
+                    revision: FileRevision::from_bytes(SOURCE_OLD),
+                    target: EditTarget::Id("move-id"),
+                },
+                MoveEndpoint {
+                    path: &fixture.journal.destination,
+                    revision: FileRevision::from_bytes(DEST_OLD),
+                    target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+                },
+            );
+            INTERRUPT_AT.set(None);
+            assert!(result.is_err());
+            assert_eq!(
+                fixture.coordinator.recover_move().unwrap(),
+                stage != Stage::JournalRemoved
+            );
+            if stage == Stage::Staged {
+                fixture.assert_original();
+            } else {
+                fixture.assert_moved();
+            }
+            assert!(!fixture.coordinator.recover_move().unwrap());
+        }
+    }
+
+    #[test]
+    fn recovery_itself_can_be_interrupted_and_retried() {
+        for stage in [
+            Stage::DestinationWritten,
+            Stage::DestinationSynced,
+            Stage::SourceWritten,
+            Stage::SourceSynced,
+            Stage::JournalRemoved,
+        ] {
+            let fixture = Fixture::new();
+            persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+            INTERRUPT_AT.set(Some(stage));
+            let result = fixture.coordinator.recover_move();
+            INTERRUPT_AT.set(None);
+            assert!(result.is_err());
+            assert_eq!(
+                fixture.coordinator.recover_move().unwrap(),
+                stage != Stage::JournalRemoved
+            );
+            fixture.assert_moved();
+            assert!(!fixture.coordinator.recover_move().unwrap());
+        }
+    }
+
+    #[test]
+    fn external_edits_and_invalid_states_leave_every_byte_untouched() {
+        for stage in 0..4 {
+            let fixture = Fixture::new();
+            let path = fixture.coordinator.journal_path();
+            persist_journal(&path, &fixture.journal).unwrap();
+            match stage {
+                0 => fs::write(&fixture.journal.source, b"external source").unwrap(),
+                1 => fs::write(&fixture.journal.destination, b"external destination").unwrap(),
+                2 => {
+                    fs::write(&fixture.journal.source, SOURCE_NEW).unwrap();
+                }
+                _ => {
+                    fs::write(&fixture.journal.destination, DEST_NEW).unwrap();
+                    fs::write(&fixture.journal.source, b"external source").unwrap();
+                }
+            }
+            let src = fs::read(&fixture.journal.source).unwrap();
+            let dst = fs::read(&fixture.journal.destination).unwrap();
+            let journal = fs::read(&path).unwrap();
+            assert!(matches!(
+                fixture.coordinator.recover_move(),
+                Err(MoveError::Conflict { .. })
+            ));
+            assert_eq!(fs::read(&fixture.journal.source).unwrap(), src);
+            assert_eq!(fs::read(&fixture.journal.destination).unwrap(), dst);
+            assert_eq!(fs::read(&path).unwrap(), journal);
+            assert!(matches!(
+                fixture.coordinator.write_checked(
+                    &fixture.journal.source,
+                    FileRevision::from_bytes(&src),
+                    b"overwrite"
+                ),
+                Err(WriteError::PendingMove { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn corrupt_journal_is_retained_and_blocks_writes() {
+        let fixture = Fixture::new();
+        let path = fixture.coordinator.journal_path();
+        fs::write(&path, b"truncated").unwrap();
+        assert!(matches!(
+            fixture.coordinator.recover_move(),
+            Err(MoveError::InvalidJournal)
+        ));
+        fixture.assert_original();
+        assert_eq!(fs::read(&path).unwrap(), b"truncated");
+        assert!(matches!(
+            fixture.coordinator.write_checked(
+                &fixture.journal.source,
+                FileRevision::from_bytes(SOURCE_OLD),
+                b"overwrite"
+            ),
+            Err(WriteError::PendingMove { .. })
+        ));
+    }
+
+    #[test]
+    fn stale_move_and_deleted_recovery_target_preserve_remaining_data() {
+        let fixture = Fixture::new();
+        fs::write(&fixture.journal.source, b"external source").unwrap();
+        assert!(matches!(
+            fixture.coordinator.move_subtree_checked(
+                MoveEndpoint {
+                    path: &fixture.journal.source,
+                    revision: FileRevision::from_bytes(SOURCE_OLD),
+                    target: EditTarget::Id("move-id"),
+                },
+                MoveEndpoint {
+                    path: &fixture.journal.destination,
+                    revision: FileRevision::from_bytes(DEST_OLD),
+                    target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+                },
+            ),
+            Err(MoveError::Write(WriteError::StaleRevision { .. }))
+        ));
+        assert_eq!(
+            fs::read(&fixture.journal.source).unwrap(),
+            b"external source"
+        );
+        assert_eq!(fs::read(&fixture.journal.destination).unwrap(), DEST_OLD);
+        assert!(!fixture.coordinator.journal_path().exists());
+
+        fs::write(&fixture.journal.source, SOURCE_OLD).unwrap();
+        persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+        fs::remove_file(&fixture.journal.destination).unwrap();
+        assert!(fixture.coordinator.recover_move().is_err());
+        assert_eq!(fs::read(&fixture.journal.source).unwrap(), SOURCE_OLD);
+        assert!(fixture.coordinator.journal_path().exists());
+        assert!(!fixture.journal.destination.exists());
+    }
+
+    #[test]
+    fn moves_a_backlog_copy_without_changing_other_bytes() {
+        let fixture = Fixture::new();
+        let backlog = include_str!("../../../TODO.org");
+        let subtree = "** DONE Coordinate local writers and check source revisions before atomic replacement\n\
+:PROPERTIES:\n\
+:ID: 01a28f40-cd26-7769-b37d-4faf43b222d8\n\
+:EXP_KEY: SYNC-2\n\
+:EXP_MODEL: openai/gpt-6.2-sol#high\n\
+:END:\n\
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]\n";
+        assert_eq!(backlog.matches(subtree).count(), 1);
+        fs::write(&fixture.journal.source, backlog).unwrap();
+        fs::write(&fixture.journal.destination, "* Destination\n").unwrap();
+        fixture
+            .coordinator
+            .move_subtree_checked(
+                MoveEndpoint {
+                    path: &fixture.journal.source,
+                    revision: FileRevision::from_bytes(backlog.as_bytes()),
+                    target: EditTarget::Id("01a28f40-cd26-7769-b37d-4faf43b222d8"),
+                },
+                MoveEndpoint {
+                    path: &fixture.journal.destination,
+                    revision: FileRevision::from_bytes(b"* Destination\n"),
+                    target: EditTarget::HeadlineAt(0),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read(&fixture.journal.source).unwrap(),
+            backlog.replacen(subtree, "", 1).as_bytes()
+        );
+        assert_eq!(
+            fs::read(&fixture.journal.destination).unwrap(),
+            format!("* Destination\n{subtree}").as_bytes()
+        );
+    }
+}

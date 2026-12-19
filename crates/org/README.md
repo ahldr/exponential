@@ -145,3 +145,27 @@ revision is checked again after temporary-file sync, just
 before replacement. External editors do not honor these locks: an external
 change between that final check and the rename can still be overwritten.
 Atomic replacement also cannot make cross-file edits atomic.
+
+## Recoverable cross-file refiles
+
+`WriteCoordinator::move_subtree_checked` takes the paths, expected revisions
+and edit targets of two existing files. It validates and plans the refile, then
+persists a journal and installs the destination before removing the source.
+The journal contains exact before and after bytes for both files. The coordination
+directory must already exist, persist across restarts, be private and stay outside
+the synced vault. Use the same directory for every cooperating local writer.
+
+Call `recover_move` before further writes after an interrupted move. It returns
+`true` when it recovered a move or discarded an unpublished staging file and
+`false` when nothing was pending. A pending journal blocks coordinated writes.
+Recovery completes only when both files match journaled states. Missing, changed
+or ambiguous files and corrupt journals are reported; preserve the journal and
+both files for manual reconciliation. Recovery never runs as a side effect of
+reading. The CLI and GUI remain read-only and do not yet invoke this API.
+
+On Unix, journal and directory sync failures are errors; on other platforms,
+cross-file moves are refused. Durability requires a filesystem that honors
+sync and atomic same-directory rename. A non-cooperating editor can still race
+the final revision check. Other devices may see an intermediate duplicate, and
+loss of the device-local journal can require manual recovery. See
+[ADR 0010](../../docs/adr/0010-cross-file-move-recovery.md).

@@ -48,6 +48,9 @@ pub struct FileSnapshot {
 
 #[derive(Debug)]
 pub enum WriteError {
+    PendingMove {
+        path: PathBuf,
+    },
     StaleRevision {
         path: PathBuf,
         expected: FileRevision,
@@ -72,6 +75,11 @@ pub enum WriteError {
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PendingMove { path } => write!(
+                f,
+                "interrupted move at {}; recover it before writing",
+                path.display()
+            ),
             Self::StaleRevision {
                 path,
                 expected,
@@ -113,6 +121,7 @@ impl std::error::Error for WriteError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::StaleRevision { .. }
+            | Self::PendingMove { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
             | Self::InvalidPath { .. } => None,
@@ -145,6 +154,32 @@ impl WriteCoordinator {
         expected: FileRevision,
         contents: &[u8],
     ) -> Result<FileRevision, WriteError> {
+        reject_non_regular_if_present(path)?;
+        let _gate = self.lock_gate()?;
+        self.ensure_no_pending_move()?;
+        self.write_checked_locked(path, expected, contents)
+    }
+
+    pub(crate) fn ensure_no_pending_move(&self) -> Result<(), WriteError> {
+        for path in [
+            self.journal_path(),
+            self.lock_dir.join("move.journal.staging"),
+        ] {
+            match fs::symlink_metadata(&path) {
+                Ok(_) => return Err(WriteError::PendingMove { path }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error(&path, "inspect move journal", source)),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_checked_locked(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
         self.with_target_lock(path, |canonical_parent, canonical_target| {
             let (current, actual, metadata) =
                 read_locked_target(&canonical_target, path, expected)?;
@@ -160,6 +195,20 @@ impl WriteCoordinator {
                 expected,
             )
         })
+    }
+
+    pub(crate) fn journal_path(&self) -> PathBuf {
+        self.lock_dir.join("move.journal")
+    }
+
+    pub(crate) fn lock_gate(&self) -> Result<LockGuard, WriteError> {
+        fs::create_dir_all(&self.lock_dir)
+            .map_err(|source| io_error(&self.lock_dir, "create lock directory", source))?;
+        let path = self.lock_dir.join("move-gate.lock");
+        let file = open_lock_file(&path)?;
+        file.lock()
+            .map_err(|source| io_error(&path, "lock", source))?;
+        Ok(LockGuard { file })
     }
 
     fn with_target_lock<T, F>(&self, path: &Path, action: F) -> Result<T, WriteError>
@@ -191,7 +240,7 @@ impl WriteCoordinator {
     }
 }
 
-struct LockGuard {
+pub(crate) struct LockGuard {
     file: File,
 }
 

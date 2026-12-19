@@ -82,3 +82,4 @@ Use a temporary copy when testing the CLI.
 | [0007](docs/adr/0007-agent-interfaces.md) | Standalone CLI, local TCP, MCP and declarative rules |
 | [0008](docs/adr/0008-org-roam-interoperability.md) | Interoperate with Org Agenda and Org-roam through files |
 | [0009](docs/adr/0009-progressive-org-schema.md) | Keep capture lightweight and give managed nodes stable identities |
+| [0010](docs/adr/0010-cross-file-move-recovery.md) | Journal and recover interrupted cross-file moves |

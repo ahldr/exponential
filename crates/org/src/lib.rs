@@ -6,6 +6,7 @@ mod diagnostics;
 mod edit;
 mod fold;
 mod links;
+mod move_recovery;
 mod outline;
 mod regions;
 mod roam;
@@ -25,6 +26,7 @@ pub use edit::{
 };
 pub use fold::{FoldState, Visibility, fold_visibility};
 pub use links::{AttachmentLink, IdLink, Relationship, RelationshipKind};
+pub use move_recovery::{MoveEndpoint, MoveError};
 pub use outline::{Document, Headline, Priority, parse};
 pub use roam::{RoamAliasError, parse_roam_aliases, section_roam_aliases};
 pub use section::{
