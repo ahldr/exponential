@@ -1077,6 +1077,7 @@ dependencies = [
  "exponential-org",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

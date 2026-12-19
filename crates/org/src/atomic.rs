@@ -577,7 +577,10 @@ fn commit_replacement(
     Ok(())
 }
 
-fn create_temp_file(parent: &Path, display_path: &Path) -> Result<(File, PathBuf), WriteError> {
+pub(crate) fn create_temp_file(
+    parent: &Path,
+    display_path: &Path,
+) -> Result<(File, PathBuf), WriteError> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

@@ -44,15 +44,11 @@ fn output_error(error: std::io::Error) -> CliError {
 
 pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
     let coordinator = coordinator(Path::new(&args[0]))?;
-    let Some(journal) = coordinator.pending_move().map_err(move_error)? else {
+    let Some(pending) = coordinator.pending_move_snapshot().map_err(move_error)? else {
         return writeln!(writer, "No pending move").map_err(output_error);
     };
-    writeln!(
-        writer,
-        "journal revision: {}",
-        journal.revision().map_err(move_error)?
-    )
-    .map_err(output_error)?;
+    writeln!(writer, "journal revision: {}", pending.revision).map_err(output_error)?;
+    let journal = pending.journal;
     for (label, path, before, after) in [
         (
             "source",
@@ -111,8 +107,8 @@ fn checked_revision(path: &Path, expected: &str) -> Result<FileRevision, CliErro
 
 pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
     let coordinator = coordinator(Path::new(&args[0]))?;
-    let journal = coordinator
-        .pending_move()
+    let pending = coordinator
+        .pending_move_snapshot()
         .map_err(move_error)?
         .ok_or_else(|| CliError::conflict("no pending move; inspect again"))?;
     let token = |index: usize| {
@@ -120,13 +116,14 @@ pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), Cli
             .to_str()
             .ok_or_else(|| CliError::validation("revision must be UTF-8"))
     };
-    if journal.revision().map_err(move_error)?.to_string() != token(1)? {
+    if pending.revision.to_string() != token(1)? {
         return Err(CliError::conflict("move journal changed; inspect again"));
     }
+    let journal = pending.journal;
     let source = checked_revision(&journal.source, token(2)?)?;
     let destination = checked_revision(&journal.destination, token(3)?)?;
     if !coordinator
-        .acknowledge_established_move(&journal, source, destination)
+        .acknowledge_established_move(&journal, pending.revision, source, destination)
         .map_err(move_error)?
     {
         return Err(CliError::conflict(

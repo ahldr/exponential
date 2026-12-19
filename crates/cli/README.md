@@ -87,6 +87,8 @@ directory, not an authorization boundary; keep the directory private.
 `exp move-inspect STATE_DIR` displays the journal revision, both paths, current
 file revisions, and the exact before and after images as hexadecimal bytes. It
 acquires a coordination lock and may create lock files in the state directory.
+The journal revision identifies its exact stored bytes; recovery may upgrade a
+legacy journal, requiring a fresh inspection before acknowledgement.
 `exp move-recover STATE_DIR` rolls an interrupted move forward only if both files
 match recorded images; it retains the journal even after success. An unexpected
 image is a conflict: preserve the files and journal and reconcile manually.

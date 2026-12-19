@@ -7,6 +7,7 @@ use std::{
 };
 
 use exponential_org::{EditTarget, MoveEndpoint, WriteCoordinator, read_revision};
+use sha2::{Digest, Sha256};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -236,4 +237,46 @@ fn staging_cleanup_is_not_reported_as_journal_recovery() {
         String::from_utf8(f.run("move-recover", &[]).stdout).unwrap(),
         "No published move to recover\n"
     );
+}
+
+#[test]
+fn legacy_journal_revision_matches_stored_bytes_and_upgrade_invalidates_token() {
+    for upgrade in [false, true] {
+        let f = Fixture::new();
+        let path = f.state.join("move.journal");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[..8].copy_from_slice(b"EXPMOVE1");
+        let body_len = bytes.len() - 32;
+        let digest = Sha256::digest(&bytes[..body_len]);
+        bytes[body_len..].copy_from_slice(&digest);
+        fs::write(&path, &bytes).unwrap();
+        let text = String::from_utf8(f.run("move-inspect", &[]).stdout).unwrap();
+        let journal = token(&text, "journal revision: ");
+        let source = token(&text, "source revision: ");
+        let destination = token(&text, "destination revision: ");
+        assert_eq!(journal, read_revision(&path).unwrap().revision.to_string());
+        if upgrade {
+            assert!(f.run("move-recover", &[]).status.success());
+            assert_eq!(
+                f.run("move-ack", &[journal, source, destination])
+                    .status
+                    .code(),
+                Some(5)
+            );
+            let refreshed = String::from_utf8(f.run("move-inspect", &[]).stdout).unwrap();
+            let new_journal = token(&refreshed, "journal revision: ");
+            assert_ne!(journal, new_journal);
+            assert!(
+                f.run("move-ack", &[new_journal, source, destination])
+                    .status
+                    .success()
+            );
+        } else {
+            assert!(
+                f.run("move-ack", &[journal, source, destination])
+                    .status
+                    .success()
+            );
+        }
+    }
 }

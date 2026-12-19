@@ -160,7 +160,10 @@ Before staging a new journal it also creates and syncs a versioned
 `move-coordinator` marker and its directory ancestors. `validate_move_directory`
 checks that marker without creating files. The marker is not an authorization
 boundary. Existing unmarked journals remain compatible with the original library
-recovery API, but the CLI refuses them.
+recovery API, but the CLI refuses them. Marker publication uses a synced,
+unique temporary file and a no-replace hard link, requiring hard-link support.
+Interrupted staging may leave an unreferenced `.exp-tmp-*` file for manual
+inspection and cleanup.
 
 Successful moves and recovery retain the journal and block coordinated writes.
 `recover_move` returns `true` while a published journal remains or after it
@@ -168,11 +171,14 @@ discards an unpublished staging file; it returns `false` when nothing is pending
 `recover_move_status` distinguishes these three outcomes. The
 `recover_established_move` and `acknowledge_established_move` variants require
 the marker both before acquiring the writer gate and under the gate.
+`acknowledge_established_move` also checks the inspected journal revision under
+the gate, so a format upgrade invalidates an earlier inspection.
 It only applies journaled changes when both files match expected states.
 Missing, changed or ambiguous files and corrupt journals are reported without
 discarding the journal.
 
 Use `pending_move` to inspect the recorded paths and exact before/after bytes.
+`pending_move_snapshot` also returns a revision of the exact stored journal.
 Before calling `acknowledge_move`, stop external editors and sync tools, reconcile
 both files and stale replicas, and prevent file, directory, symlink and mount
 changes through acknowledgement. Retain a separate backup if later stale saves
