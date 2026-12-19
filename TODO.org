@@ -188,7 +188,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
-** TODO Preserve IDs, links and inherited meaning when moving between files
+** DONE Preserve IDs, links and inherited meaning when moving between files
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9b03d867f6
 :EXP_KEY: ORG-6

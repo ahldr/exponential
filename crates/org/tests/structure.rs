@@ -355,11 +355,11 @@ fn extract_and_inline_standalone_task_matches_schema_v1() {
     );
     assert_eq!(inlined, expected_inlined);
 
-    let untyped_host = "* Inbox\n";
+    let untyped_host = "#+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED\n* Inbox\n";
     let kept_parent = inline_subtree(
         untyped_host,
         untyped_host,
-        EditTarget::HeadlineAt(0),
+        moving_at(untyped_host, "* Inbox"),
         &extracted.extracted,
         &extracted.extracted,
     )

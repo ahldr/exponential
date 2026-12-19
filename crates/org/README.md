@@ -99,11 +99,25 @@ duplicate-ID checks as `edit`:
 - `refile_subtree` moves a subtree under a destination headline or top-level
   (`EditTarget::File`), adjusting depth and boundary newlines while rejecting
   self/descendant targets. `refile_subtree_to` moves a subtree to another
-  document and rejects ID collisions.
+  document, rejects ID collisions, incompatible or unsupported workflows, and
+  malformed `#+FILETAGS`, preserves `ID`, `id:` links, and `ROAM_ALIASES`, and
+  materializes missing inherited tags, `EXP_ENERGY`, and attachment `:DIR:`
+  (when any moved node has `attachment:` links relying on an ancestor or file
+  `:DIR:` / `:ATTACH_DIR:`).
 - `extract_subtree` moves a subtree into a new schema-v1 document using either
-  `ExtractKind::Headline` (keeps the node on a `*` headline with `EXP_PARENT`)
-  or `ExtractKind::ContainerFile` (moves ID/type/tags into file metadata and
+  `ExtractKind::Headline` (keeps the node on a `*` headline with `EXP_PARENT`,
+  materializing inherited tags, `EXP_ENERGY`, and attachment `:DIR:` on the
+  headline) or `ExtractKind::ContainerFile` (moves ID, type, tags, and missing
+  inherited tags/`EXP_ENERGY`/attachment `:DIR:` into file metadata and
   promotes children; refuses headlines with a workflow keyword, priority, or
-  planning line).
-- `inline_subtree` reinserts a standalone or container file at the target depth
-  and drops `EXP_PARENT` only when it matches the inline parent's nearest ID.
+  planning line). Both carry over a declared `#+TODO:` line.
+- `inline_subtree` reinserts a standalone or container file at the target depth,
+  checks workflow compatibility and `#+FILETAGS` validity, drops `EXP_PARENT`
+  only when it matches the inline parent's nearest ID, materializes file-level
+  `#+FILETAGS`, `EXP_ENERGY`, and needed attachment `:DIR:` onto standalone
+  top-level headlines when absent at the destination, and strips tags,
+  `EXP_ENERGY`, and unshadowed `:DIR:` / `:ATTACH_DIR:` that are redundantly
+  inherited from the destination.
+
+Cross-file edits operate on in-memory text without file paths, so materialized
+relative `:DIR:` values preserve the source value verbatim.
