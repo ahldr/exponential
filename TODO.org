@@ -992,6 +992,8 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff308ccbec9][WEB-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4feba41c2f16][MAC-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4facea07ac26][CLI-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
+Verify every GUI artifact containing IBM Plex includes the full OFL text and
+the applicable font copyright notices.
 ** TODO Document installation, upgrades, supported Org features and diagnostic collection
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-5000672684d9
