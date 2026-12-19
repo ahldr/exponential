@@ -162,6 +162,13 @@ impl Workflow {
             .find(|state| state.keyword == keyword)
             .cloned()
     }
+
+    pub fn first_active(&self) -> Option<WorkflowState> {
+        self.states
+            .iter()
+            .find(|state| !state.is_terminal())
+            .cloned()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

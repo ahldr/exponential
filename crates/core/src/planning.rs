@@ -1,4 +1,4 @@
-/// A local calendar date represented by its day number in a caller-chosen calendar.
+/// A local calendar date represented by its proleptic Gregorian day number (`1970-01-01 = 0`).
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct LocalDate(i32);
 
@@ -9,6 +9,92 @@ impl LocalDate {
 
     pub const fn day_number(self) -> i32 {
         self.0
+    }
+
+    pub const fn is_leap_year(year: i32) -> bool {
+        let y = year as i64;
+        (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    }
+
+    pub const fn days_in_month(year: i32, month: u8) -> u8 {
+        match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if Self::is_leap_year(year) => 29,
+            2 => 28,
+            _ => 0,
+        }
+    }
+
+    pub const fn from_ymd(year: i32, month: u8, day: u8) -> Option<Self> {
+        let max_day = Self::days_in_month(year, month);
+        if max_day == 0 || day == 0 || day > max_day {
+            return None;
+        }
+        let y = year as i64 - if month <= 2 { 1 } else { 0 };
+        let era = y.div_euclid(400);
+        let yoe = y - era * 400;
+        let m = month as i64;
+        let d = day as i64;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        if days < i32::MIN as i64 || days > i32::MAX as i64 {
+            return None;
+        }
+        Some(Self(days as i32))
+    }
+
+    pub const fn to_ymd(self) -> (i32, u8, u8) {
+        let z = self.0 as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let mut y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        if m <= 2 {
+            y += 1;
+        }
+        (y as i32, m as u8, d as u8)
+    }
+
+    pub const fn add_days(self, days: i64) -> Option<Self> {
+        let Some(next) = (self.0 as i64).checked_add(days) else {
+            return None;
+        };
+        if next < i32::MIN as i64 || next > i32::MAX as i64 {
+            return None;
+        }
+        Some(Self(next as i32))
+    }
+
+    /// Add calendar months, clamping the day to the target month's last day (e.g. Jan 31 + 1m -> Feb 28/29).
+    pub const fn add_months(self, months: i64) -> Option<Self> {
+        let (year, month, day) = self.to_ymd();
+        let total = year as i64 * 12 + (month as i64 - 1);
+        let Some(target) = total.checked_add(months) else {
+            return None;
+        };
+        let target_year_i64 = target.div_euclid(12);
+        if target_year_i64 < i32::MIN as i64 || target_year_i64 > i32::MAX as i64 {
+            return None;
+        }
+        let target_year = target_year_i64 as i32;
+        let target_month = (target.rem_euclid(12) + 1) as u8;
+        let max_day = Self::days_in_month(target_year, target_month);
+        let target_day = if day < max_day { day } else { max_day };
+        Self::from_ymd(target_year, target_month, target_day)
+    }
+
+    /// Add calendar years, clamping Feb 29 to Feb 28 in non-leap years.
+    pub const fn add_years(self, years: i64) -> Option<Self> {
+        let Some(months) = years.checked_mul(12) else {
+            return None;
+        };
+        self.add_months(months)
     }
 }
 
@@ -23,6 +109,18 @@ impl LocalTime {
         } else {
             None
         }
+    }
+
+    pub const fn minutes(self) -> u16 {
+        self.0
+    }
+
+    pub const fn hour(self) -> u8 {
+        (self.0 / 60) as u8
+    }
+
+    pub const fn minute(self) -> u8 {
+        (self.0 % 60) as u8
     }
 }
 

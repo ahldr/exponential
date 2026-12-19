@@ -92,6 +92,40 @@ constraint. A date-only deadline is due throughout its local calendar day and
 becomes overdue the next day. Evaluate against caller-supplied local date and
 time; these rules do not read a clock, convert time zones, or define persistence.
 
+### Repeaters, habits and completion logs
+
+Repeaters accept `+` (cumulative), `++` (catch-up) or `.+` (restart) followed
+by a positive integer and a lowercase unit: `h`, `d`, `w`, `m` or `y` (rejecting
+zero values, unknown units and extra prefixes). Month and year addition uses
+proleptic Gregorian calendar math (`1970-01-01 = 0`) and clamps end-of-month
+days to the target month's length (for example `2026-01-31 + 1m -> 2026-02-28`,
+`2024-01-31 + 1m -> 2024-02-29`, `2024-02-29 + 1y -> 2025-02-28`). Catch-up
+(`++`) advances by multiples of the interval from the original anchor (at least
+one interval forward) until strictly after the completion instant, avoiding
+day-of-month drift (`2026-01-31` catching up past `2026-03-15` lands on
+`2026-03-31`). Units `d`, `w`, `m` and `y` preserve wall-clock time on
+date-time timestamps; `h` advances exact hours across day boundaries and
+treats date-only timestamps as `00:00`.
+
+Habits (`STYLE: habit`) pair a scheduled timestamp and repeater with an
+optional maximum bound (`min/max`, e.g. `.+2d/4d`). Date-granularity evaluation
+deduplicates same-day completions and ignores future dates. A habit stays `Due`
+through `last_completion + max` (or `scheduled` without a max bound), counts
+consecutive completions within the allowed interval (still alive while due),
+and counts missed occurrences strictly before `today`.
+
+Completing a repeating task retains its `ID`, advances each `SCHEDULED` or
+`DEADLINE` timestamp that carries a repeater, resets the workflow keyword to
+the explicit reopen state (or the workflow's first active state) and records a
+structured completion log entry formatted for `:LOGBOOK:` as:
+
+```org
+- State "DONE"       from "TODO"       [2026-12-19 Sat 09:30]
+```
+
+Optional non-empty notes append ` \\` followed by each line indented by two
+spaces.
+
 ## Hierarchy, properties and order
 
 Use the nearest containing managed headline or file node as parent. Untyped

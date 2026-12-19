@@ -689,7 +689,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
-** TODO Support calendar-based and completion-relative repeats, habits and completion logs
+** DONE Support calendar-based and completion-relative repeats, habits and completion logs
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fda2486c2a7
 :EXP_KEY: PLAN-3

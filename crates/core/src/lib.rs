@@ -7,6 +7,7 @@ mod model;
 mod planning;
 mod query;
 mod query_lang;
+mod recurrence;
 mod rules;
 mod transaction;
 
@@ -27,6 +28,11 @@ pub use query::{
     SavedQuery, SortDirection,
 };
 pub use query_lang::{Query, QueryParseError, QueryParseErrorKind, QuerySpan, parse_query};
+pub use recurrence::{
+    CompletionLogEntry, HabitError, HabitEvaluation, HabitSpec, HabitStatus, RepeatCompletion,
+    RepeatError, RepeatInterval, RepeatUnit, Repeater, RepeaterError, RepeaterKind, RepeatingTask,
+    RepeatingTimestamp, complete_repeating, parse_habit_repeater, parse_repeater,
+};
 pub use rules::{
     ResolvedRuleAction, Rule, RuleAction, RuleActionError, RuleContext, RuleEvent, RuleId,
     RuleMatch, RulePredicate, RuleSchedule, RuleTarget, RuleTrigger, RuleTriggerInput,
