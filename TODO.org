@@ -584,7 +584,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
-** TODO Publish protocol versions, command discovery, structured errors and sample requests
+** DONE Publish protocol versions, command discovery, structured errors and sample requests
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcd0b0cde40
 :EXP_KEY: RPC-2
