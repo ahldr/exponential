@@ -333,10 +333,7 @@ fn parse_org_timestamp(raw: &str) -> Option<PlanningTime> {
     let rest = raw.trim().strip_prefix('<')?;
     let end = rest.find('>')?;
     let inner = &rest[..end];
-    if inner.len() < 10 {
-        return None;
-    }
-    let date = parse_ymd(&inner[..10])?;
+    let date = parse_ymd(inner.get(..10)?)?;
     let tail = &inner[10..];
     if tail.is_empty() {
         return Some(PlanningTime::Date(date));
@@ -355,7 +352,7 @@ fn parse_org_timestamp(raw: &str) -> Option<PlanningTime> {
 
 fn parse_ymd(slice: &str) -> Option<LocalDate> {
     let bytes = slice.as_bytes();
-    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+    if bytes.len() != 10 || !slice.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
     let year = parse_digits(&slice[0..4])? as i32;
@@ -416,6 +413,12 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn malformed_unicode_timestamps_are_ignored() {
+        assert_eq!(parse_org_timestamp("<2026-12-☃>"), None);
+        assert_eq!(parse_org_timestamp("<☃026-12-20>"), None);
+    }
 
     fn make_temp_dir(label: &str) -> PathBuf {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
