@@ -13,6 +13,17 @@ pub enum CommandName {
 }
 
 impl CommandName {
+    pub const ALL: &'static [Self] = &[
+        Self::CreateNode,
+        Self::SetWorkflowState,
+        Self::SetParent,
+        Self::SetRank,
+        Self::AddRelationship,
+        Self::EditTitle,
+        Self::ArchiveNode,
+        Self::DeleteNode,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::CreateNode => "node.create",

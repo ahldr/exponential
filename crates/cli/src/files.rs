@@ -1,0 +1,113 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::Serialize;
+
+use crate::exit::CliError;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FilesRequest {
+    pub vault: PathBuf,
+    pub excludes: Vec<PathBuf>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct FilesReport {
+    pub vault: String,
+    pub excludes: Vec<String>,
+    pub files: Vec<String>,
+}
+
+pub fn normalize_exclude(path: PathBuf) -> Result<PathBuf, CliError> {
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|component| component == Component::ParentDir)
+    {
+        return Err(CliError::validation(format!(
+            "exclusion must be a relative path inside the vault: {}",
+            path.display()
+        )));
+    }
+    Ok(path.strip_prefix(".").unwrap_or(&path).to_owned())
+}
+
+pub fn run(request: &FilesRequest) -> Result<FilesReport, CliError> {
+    let metadata = fs::symlink_metadata(&request.vault).map_err(|error| {
+        CliError::io(format!(
+            "cannot inspect vault {}: {error}",
+            request.vault.display()
+        ))
+    })?;
+    if !metadata.is_dir() {
+        return Err(CliError::io(format!(
+            "vault {} is not a directory",
+            request.vault.display()
+        )));
+    }
+
+    let files = discover(&request.vault, &request.excludes)?;
+    Ok(FilesReport {
+        vault: request.vault.display().to_string(),
+        excludes: request
+            .excludes
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+        files: files
+            .into_iter()
+            .map(|path| path.display().to_string())
+            .collect(),
+    })
+}
+
+pub fn write_human(writer: &mut impl Write, report: &FilesReport) -> Result<(), CliError> {
+    for file in &report.files {
+        writeln!(writer, "{file}")
+            .map_err(|error| CliError::io(format!("cannot list files: {error}")))?;
+    }
+    Ok(())
+}
+
+fn discover(root: &Path, excludes: &[PathBuf]) -> Result<Vec<PathBuf>, CliError> {
+    let mut pending = vec![PathBuf::new()];
+    let mut files = Vec::new();
+    while let Some(parent) = pending.pop() {
+        let directory = root.join(&parent);
+        let entries = fs::read_dir(&directory).map_err(|error| {
+            CliError::io(format!(
+                "cannot read directory {}: {error}",
+                directory.display()
+            ))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                CliError::io(format!(
+                    "cannot read entry in {}: {error}",
+                    directory.display()
+                ))
+            })?;
+            let name = entry.file_name();
+            let relative = parent.join(&name);
+            if name == ".git" || excludes.iter().any(|exclude| relative.starts_with(exclude)) {
+                continue;
+            }
+            let kind = entry.file_type().map_err(|error| {
+                CliError::io(format!(
+                    "cannot inspect {}: {error}",
+                    entry.path().display()
+                ))
+            })?;
+            if kind.is_dir() {
+                pending.push(relative);
+            } else if kind.is_file() && relative.extension().is_some_and(|ext| ext == "org") {
+                files.push(relative);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}

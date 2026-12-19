@@ -1,0 +1,209 @@
+use std::io::Write;
+
+use exponential_core::CommandName;
+use serde::Serialize;
+
+use crate::{
+    exit::{CliError, ExitStatus},
+    output::{JSON_SCHEMA_VERSION, OutputFormat},
+};
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct SchemaDocument {
+    pub cli_version: &'static str,
+    pub json_schema_version: u32,
+    pub output_formats: Vec<&'static str>,
+    pub global_flags: Vec<FlagSpec>,
+    pub commands: Vec<CommandSpec>,
+    pub domain_commands: Vec<DomainCommandSpec>,
+    pub exit_codes: Vec<ExitCodeSpec>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct FlagSpec {
+    pub name: &'static str,
+    pub value: Option<&'static str>,
+    pub repeatable: bool,
+    pub description: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct CommandSpec {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub read_only: bool,
+    pub flags: Vec<FlagSpec>,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct DomainCommandSpec {
+    pub name: &'static str,
+    pub summary: &'static str,
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct ExitCodeSpec {
+    pub code: u8,
+    pub name: &'static str,
+    pub description: &'static str,
+}
+
+pub fn build() -> SchemaDocument {
+    SchemaDocument {
+        cli_version: env!("CARGO_PKG_VERSION"),
+        json_schema_version: JSON_SCHEMA_VERSION,
+        output_formats: OutputFormat::ALL
+            .iter()
+            .map(|format| format.as_str())
+            .collect(),
+        global_flags: vec![
+            FlagSpec {
+                name: "--format",
+                value: Some("human|json"),
+                repeatable: false,
+                description: "Select output format (default: human)",
+            },
+            FlagSpec {
+                name: "--json",
+                value: None,
+                repeatable: false,
+                description: "Shorthand for --format json",
+            },
+            FlagSpec {
+                name: "--help",
+                value: None,
+                repeatable: false,
+                description: "Print CLI usage (alias: -h)",
+            },
+        ],
+        commands: vec![
+            CommandSpec {
+                name: "files",
+                summary: "List Org files in a vault without modifying files",
+                read_only: true,
+                flags: vec![
+                    FlagSpec {
+                        name: "--vault",
+                        value: Some("PATH"),
+                        repeatable: false,
+                        description: "Vault root directory (default: .)",
+                    },
+                    FlagSpec {
+                        name: "--exclude",
+                        value: Some("PATH"),
+                        repeatable: true,
+                        description: "Exclude a vault-relative file or directory",
+                    },
+                ],
+            },
+            CommandSpec {
+                name: "schema",
+                summary: "Describe CLI commands, flags, exit codes and shared domain commands",
+                read_only: true,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "version",
+                summary: "Print CLI and JSON schema versions (alias: --version)",
+                read_only: true,
+                flags: Vec::new(),
+            },
+        ],
+        domain_commands: CommandName::ALL
+            .iter()
+            .copied()
+            .map(domain_command_spec)
+            .collect(),
+        exit_codes: ExitStatus::ALL
+            .iter()
+            .copied()
+            .map(|status| ExitCodeSpec {
+                code: status.code(),
+                name: status.name(),
+                description: status.description(),
+            })
+            .collect(),
+    }
+}
+
+pub fn write_human(writer: &mut impl Write, schema: &SchemaDocument) -> Result<(), CliError> {
+    let write_err = |error| CliError::io(format!("cannot write schema: {error}"));
+    writeln!(
+        writer,
+        "exp {} (json schema v{})",
+        schema.cli_version, schema.json_schema_version
+    )
+    .map_err(write_err)?;
+    writeln!(
+        writer,
+        "Output formats: {}",
+        schema.output_formats.join(", ")
+    )
+    .map_err(write_err)?;
+
+    writeln!(writer, "\nGlobal flags:").map_err(write_err)?;
+    for flag in &schema.global_flags {
+        write_flag(writer, flag, "  ")?;
+    }
+
+    writeln!(writer, "\nCLI commands:").map_err(write_err)?;
+    for command in &schema.commands {
+        let access = if command.read_only {
+            "read-only"
+        } else {
+            "mutating"
+        };
+        writeln!(writer, "  {} ({access}): {}", command.name, command.summary)
+            .map_err(write_err)?;
+        for flag in &command.flags {
+            write_flag(writer, flag, "    ")?;
+        }
+    }
+
+    writeln!(writer, "\nDomain commands:").map_err(write_err)?;
+    for command in &schema.domain_commands {
+        writeln!(writer, "  {}: {}", command.name, command.summary).map_err(write_err)?;
+    }
+
+    writeln!(writer, "\nExit codes:").map_err(write_err)?;
+    for exit_code in &schema.exit_codes {
+        writeln!(
+            writer,
+            "  {} ({}): {}",
+            exit_code.code, exit_code.name, exit_code.description
+        )
+        .map_err(write_err)?;
+    }
+
+    Ok(())
+}
+
+fn write_flag(writer: &mut impl Write, flag: &FlagSpec, indent: &str) -> Result<(), CliError> {
+    let value = flag.value.map(|v| format!(" {v}")).unwrap_or_default();
+    let repeatable = if flag.repeatable { " (repeatable)" } else { "" };
+    writeln!(
+        writer,
+        "{indent}{}{value}{repeatable}: {}",
+        flag.name, flag.description
+    )
+    .map_err(|error| CliError::io(format!("cannot write schema: {error}")))
+}
+
+const fn domain_command_spec(name: CommandName) -> DomainCommandSpec {
+    let summary = match name {
+        CommandName::CreateNode => {
+            "Create a node with identity, title, entity type and optional parent"
+        }
+        CommandName::SetWorkflowState => "Set a node's workflow state",
+        CommandName::SetParent => "Set or clear a node's parent",
+        CommandName::SetRank => "Set or clear a node's manual board rank",
+        CommandName::AddRelationship => "Add a typed relationship between two nodes",
+        CommandName::EditTitle => "Replace a node's headline title",
+        CommandName::ArchiveNode => "Archive a node",
+        CommandName::DeleteNode => "Delete a node",
+    };
+    DomainCommandSpec {
+        name: name.as_str(),
+        summary,
+    }
+}

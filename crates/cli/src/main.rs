@@ -1,106 +1,91 @@
+mod cli;
+mod exit;
+mod files;
+mod output;
+mod schema;
+
 use std::{
-    env, fs,
+    env,
     io::{self, Write},
-    path::{Component, Path, PathBuf},
     process::ExitCode,
 };
 
+use serde::Serialize;
+
+use crate::{
+    cli::{Invocation, ParsedInvocation, USAGE},
+    exit::{CliError, ExitStatus},
+    output::{JSON_SCHEMA_VERSION, OutputFormat},
+};
+
+#[derive(Serialize)]
+struct VersionReport {
+    name: &'static str,
+    version: &'static str,
+    json_schema_version: u32,
+}
+
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("exp: {error}");
-            ExitCode::from(2)
-        }
+    let parsed = match cli::parse_args(env::args_os().skip(1)) {
+        Ok(parsed) => parsed,
+        Err(failure) => return report_error(failure.format, failure.command, &failure.error),
+    };
+
+    let command = parsed.invocation.command_name();
+    let format = parsed.format;
+    match execute(parsed) {
+        Ok(()) => ExitStatus::Ok.into(),
+        Err(error) => report_error(format, command, &error),
     }
 }
 
-const USAGE: &str = "Usage: exp --version | exp files [--vault PATH] [--exclude PATH]...";
-
-fn run() -> Result<(), String> {
-    let mut args = env::args_os().skip(1);
-    match args.next().as_deref().and_then(|arg| arg.to_str()) {
-        Some("--version") if args.next().is_none() => {
-            println!("exp {}", env!("CARGO_PKG_VERSION"));
-            return Ok(());
-        }
-        Some("files") => {}
-        _ => return Err(USAGE.into()),
-    }
-
-    let mut vault = None;
-    let mut excludes = Vec::new();
-    while let Some(arg) = args.next() {
-        let option = arg.to_string_lossy();
-        let mut path = || {
-            args.next()
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-                .ok_or_else(|| format!("{option} requires a path; {USAGE}"))
-        };
-        match option.as_ref() {
-            "--vault" if vault.is_none() => vault = Some(path()?),
-            "--vault" => return Err("specify --vault only once".into()),
-            "--exclude" => {
-                let exclude = path()?;
-                if exclude.is_absolute()
-                    || exclude
-                        .components()
-                        .any(|component| component == Component::ParentDir)
-                {
-                    return Err(format!(
-                        "exclusion must be a relative path inside the vault: {}",
-                        exclude.display()
-                    ));
-                }
-                excludes.push(exclude.strip_prefix(".").unwrap_or(&exclude).to_owned());
-            }
-            _ => return Err(format!("unknown option {option:?}; {USAGE}")),
-        }
-    }
-
-    let root = vault.unwrap_or_else(|| PathBuf::from("."));
-    let metadata = fs::symlink_metadata(&root)
-        .map_err(|error| format!("cannot inspect vault {}: {error}", root.display()))?;
-    if !metadata.is_dir() {
-        return Err(format!("vault {} is not a directory", root.display()));
-    }
-
-    let files = discover(&root, &excludes)?;
+fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
     let mut stdout = io::stdout().lock();
-    for file in files {
-        writeln!(stdout, "{}", file.display())
-            .map_err(|error| format!("cannot list files: {error}"))?;
-    }
-    Ok(())
-}
-
-fn discover(root: &Path, excludes: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
-    let mut pending = vec![PathBuf::new()];
-    let mut files = Vec::new();
-    while let Some(parent) = pending.pop() {
-        let directory = root.join(&parent);
-        let entries = fs::read_dir(&directory)
-            .map_err(|error| format!("cannot read directory {}: {error}", directory.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|error| {
-                format!("cannot read entry in {}: {error}", directory.display())
-            })?;
-            let name = entry.file_name();
-            let relative = parent.join(&name);
-            if name == ".git" || excludes.iter().any(|exclude| relative.starts_with(exclude)) {
-                continue;
+    match parsed.invocation {
+        Invocation::Help => writeln!(stdout, "{USAGE}")
+            .map_err(|error| CliError::io(format!("cannot write usage: {error}"))),
+        Invocation::Version => {
+            let report = VersionReport {
+                name: "exp",
+                version: env!("CARGO_PKG_VERSION"),
+                json_schema_version: JSON_SCHEMA_VERSION,
+            };
+            match parsed.format {
+                OutputFormat::Human => writeln!(stdout, "{} {}", report.name, report.version)
+                    .map_err(|error| CliError::io(format!("cannot write version: {error}"))),
+                OutputFormat::Json => output::write_success(&mut stdout, "version", &report),
             }
-            let kind = entry
-                .file_type()
-                .map_err(|error| format!("cannot inspect {}: {error}", entry.path().display()))?;
-            if kind.is_dir() {
-                pending.push(relative);
-            } else if kind.is_file() && relative.extension().is_some_and(|ext| ext == "org") {
-                files.push(relative);
+        }
+        Invocation::Schema => {
+            let document = schema::build();
+            match parsed.format {
+                OutputFormat::Human => schema::write_human(&mut stdout, &document),
+                OutputFormat::Json => output::write_success(&mut stdout, "schema", &document),
+            }
+        }
+        Invocation::Files(request) => {
+            let report = files::run(&request)?;
+            match parsed.format {
+                OutputFormat::Human => files::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "files", &report),
             }
         }
     }
-    files.sort();
-    Ok(files)
+}
+
+fn report_error(format: OutputFormat, command: Option<&'static str>, error: &CliError) -> ExitCode {
+    match format {
+        OutputFormat::Human => {
+            eprintln!("exp: {}", error.message());
+            error.status().into()
+        }
+        OutputFormat::Json => {
+            let mut stdout = io::stdout().lock();
+            if let Err(write_error) = output::write_error(&mut stdout, command, error) {
+                eprintln!("exp: {}", write_error.message());
+                return write_error.status().into();
+            }
+            error.status().into()
+        }
+    }
 }

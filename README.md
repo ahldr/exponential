@@ -24,12 +24,17 @@ List `.org` files in the current directory tree, or select a vault explicitly:
 just files
 just files ~/Documents/projects
 just cli files --vault ~/Documents/projects --exclude archive --exclude private.org
+just cli files --vault ~/Documents/projects --json
+just cli schema --json
 ```
 
 Paths are printed relative to the vault in deterministic order. Discovery does
 not follow symlinks, never traverses `.git`, and skips the specified relative
 file or directory paths. The command does not create an index or modify files.
-If `--vault` is omitted, the current directory is the vault.
+If `--vault` is omitted, the current directory is the vault. Pass `--json` or
+`--format json` for structured JSON output and run `exp schema` for CLI and
+domain command discovery. See [the CLI reference](crates/cli/README.md) for the
+JSON envelope and exit codes.
 
 ## macOS GUI preview
 
