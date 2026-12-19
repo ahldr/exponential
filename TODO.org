@@ -108,7 +108,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 :EXP_KEY: CORE-1
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
-** TODO Implement capture, edit, complete, reopen, archive and delete operations
+** DONE Implement capture, edit, complete, reopen, archive and delete operations
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f905f180041
 :EXP_KEY: CORE-2

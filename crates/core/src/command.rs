@@ -6,6 +6,9 @@ pub enum CommandName {
     SetWorkflowState,
     SetParent,
     AddRelationship,
+    EditTitle,
+    ArchiveNode,
+    DeleteNode,
 }
 
 impl CommandName {
@@ -15,6 +18,9 @@ impl CommandName {
             Self::SetWorkflowState => "node.set_workflow_state",
             Self::SetParent => "node.set_parent",
             Self::AddRelationship => "relationship.add",
+            Self::EditTitle => "node.edit_title",
+            Self::ArchiveNode => "node.archive",
+            Self::DeleteNode => "node.delete",
         }
     }
 }
@@ -36,6 +42,16 @@ pub enum Command {
         parent: Option<NodeRef>,
     },
     AddRelationship(NodeRelationship),
+    EditTitle {
+        target: NodeRef,
+        title: String,
+    },
+    ArchiveNode {
+        target: NodeRef,
+    },
+    DeleteNode {
+        target: NodeRef,
+    },
 }
 
 impl Command {
@@ -45,6 +61,9 @@ impl Command {
             Self::SetWorkflowState { .. } => CommandName::SetWorkflowState,
             Self::SetParent { .. } => CommandName::SetParent,
             Self::AddRelationship(_) => CommandName::AddRelationship,
+            Self::EditTitle { .. } => CommandName::EditTitle,
+            Self::ArchiveNode { .. } => CommandName::ArchiveNode,
+            Self::DeleteNode { .. } => CommandName::DeleteNode,
         }
     }
 
@@ -53,12 +72,7 @@ impl Command {
             Self::CreateNode {
                 title, id, parent, ..
             } => {
-                if title.trim().is_empty() {
-                    return Err(CommandValidationError::EmptyTitle);
-                }
-                if title.contains(['\r', '\n']) {
-                    return Err(CommandValidationError::MultilineTitle);
-                }
+                validate_title(title)?;
                 if parent.as_ref() == Some(id) {
                     return Err(CommandValidationError::SelfParent);
                 }
@@ -72,10 +86,21 @@ impl Command {
             Self::AddRelationship(edge) if edge.source == edge.target => {
                 return Err(CommandValidationError::SelfRelationship);
             }
+            Self::EditTitle { title, .. } => validate_title(title)?,
             _ => {}
         }
         Ok(())
     }
+}
+
+fn validate_title(title: &str) -> Result<(), CommandValidationError> {
+    if title.trim().is_empty() {
+        return Err(CommandValidationError::EmptyTitle);
+    }
+    if title.contains(['\r', '\n']) {
+        return Err(CommandValidationError::MultilineTitle);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -92,6 +117,16 @@ pub enum Change {
         parent: Option<NodeRef>,
     },
     RelationshipAdded(NodeRelationship),
+    TitleChanged {
+        target: NodeRef,
+        title: String,
+    },
+    NodeArchived {
+        target: NodeRef,
+    },
+    NodeDeleted {
+        target: NodeRef,
+    },
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
