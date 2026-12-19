@@ -397,7 +397,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 :ID: 01a28f40-cd26-7769-b37d-4fb5473d2a64
 :EXP_TYPE: epic
 :END:
-** TODO Render a dense list, outline and board with egui, eframe and wgpu on macOS
+** DONE Render a dense list, outline and board with egui, eframe and wgpu on macOS
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb609c8e877
 :EXP_KEY: GUI-1

@@ -1,29 +1,46 @@
 # Exponential
 
 A single-user, local-first project manager for personal projects and everyday life.
-Keep your work in plain Org files. Plan it on a keyboard-driven board, edit it in
+Keep your work in plain Org files. Plan it on a board, edit it in
 Emacs, or give an agent the same files and commands.
 
-**Status:** Early implementation. `exp` can discover Org files read-only; other
-vault operations and clients are not available yet.
+**Status:** The macOS preview shows the project backlog. The `exp` CLI
+discovers Org files in a vault. Both interfaces are read-only.
 
 ## Start here
 
 ```sh
-nix develop -c cargo run --locked --bin exp -- --version
+just run       # Open the macOS backlog preview
+just test-ui   # Run GUI tests headlessly
+just check     # Check formatting, build, lint and test the workspace
 ```
+
+Run `just` to list all recipes. Each recipe uses the pinned Nix environment.
+If you only have Nix installed, use `nix develop -c just run`.
 
 List `.org` files in the current directory tree, or select a vault explicitly:
 
 ```sh
-exp files --vault ~/Documents/projects
-exp files --vault ~/Documents/projects --exclude archive --exclude private.org
+just files
+just files ~/Documents/projects
+just cli files --vault ~/Documents/projects --exclude archive --exclude private.org
 ```
 
 Paths are printed relative to the vault in deterministic order. Discovery does
 not follow symlinks, never traverses `.git`, and skips the specified relative
 file or directory paths. The command does not create an index or modify files.
 If `--vault` is omitted, the current directory is the vault.
+
+## macOS GUI preview
+
+`just run` builds the preview with a snapshot of `TODO.org`. Run it again
+after changing the backlog to refresh the snapshot. Click a tab or press
+`1` (List), `2` (Outline) or `3` (Board).
+
+Scroll with a mouse or trackpad to browse without changing selection.
+Click a row or card to select it in place. `j`/`k` and the up/down arrows
+move the selection, scrolling only when needed to reveal the new target.
+The preview supports navigation only.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
