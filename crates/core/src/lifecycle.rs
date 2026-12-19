@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::command::valid_rank;
 use crate::graph::{self, DependencyStatus};
+use crate::transaction::Revision;
 use crate::{
     Change, ChangeResult, Command, CommandValidationError, EntityType, NodeRef, NodeRelationship,
     Relationship, Workflow, WorkflowState,
@@ -19,8 +20,9 @@ pub struct DomainNode {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DomainState {
-    nodes: HashMap<NodeRef, DomainNode>,
-    relationships: Vec<NodeRelationship>,
+    pub(crate) nodes: HashMap<NodeRef, DomainNode>,
+    pub(crate) relationships: Vec<NodeRelationship>,
+    pub(crate) revision: Revision,
 }
 
 impl DomainState {
@@ -50,6 +52,20 @@ impl DomainState {
             return Err(LifecycleError::ParentCycle(path));
         }
         Ok(state)
+    }
+
+    pub fn with_revision(mut self, revision: Revision) -> Self {
+        self.revision = revision;
+        self
+    }
+
+    pub const fn revision(&self) -> Revision {
+        self.revision
+    }
+
+    pub fn record_external_change(&mut self) -> Revision {
+        self.revision = self.revision.next();
+        self.revision
     }
 
     pub fn get(&self, id: &NodeRef) -> Option<&DomainNode> {
@@ -108,6 +124,18 @@ pub fn apply(
     workflow: &Workflow,
     command: Command,
 ) -> Result<ChangeResult, LifecycleError> {
+    let change = apply_step(state, workflow, command)?;
+    state.revision = state.revision.next();
+    Ok(ChangeResult {
+        changes: vec![change],
+    })
+}
+
+pub(crate) fn apply_step(
+    state: &mut DomainState,
+    workflow: &Workflow,
+    command: Command,
+) -> Result<Change, LifecycleError> {
     command.validate().map_err(LifecycleError::InvalidCommand)?;
     let change = match command {
         Command::CreateNode {
@@ -239,9 +267,7 @@ pub fn apply(
             Change::NodeDeleted { target }
         }
     };
-    Ok(ChangeResult {
-        changes: vec![change],
-    })
+    Ok(change)
 }
 
 fn validate_workflow_state(

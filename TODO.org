@@ -129,7 +129,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
-** TODO Support previews, batch edits and undo with stale-revision checks
+** DONE Support previews, batch edits and undo with stale-revision checks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f93f7a04269
 :EXP_KEY: CORE-5

@@ -6,6 +6,7 @@ mod lifecycle;
 mod model;
 mod planning;
 mod query;
+mod transaction;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
 pub use graph::{DependencyBlocker, DependencyStatus};
@@ -22,4 +23,8 @@ pub use planning::{
 pub use query::{
     QueryFilter, QueryGroup, QueryGroupKey, QueryItem, QueryResults, QuerySort, RelativeDate,
     SavedQuery, SortDirection,
+};
+pub use transaction::{
+    BatchPreview, CommittedBatch, Revision, TransactionError, UndoEntry, UndoPreview, UndoResult,
+    apply_batch, apply_checked, preview, preview_batch, preview_undo, undo,
 };
