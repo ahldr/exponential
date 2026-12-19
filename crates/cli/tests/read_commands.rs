@@ -235,6 +235,54 @@ Contributes to: [[id:linked-goal]]
 }
 
 #[test]
+fn context_orders_date_only_activity_before_timed_entries_on_the_same_day() {
+    let vault = TempVault::new("activity-order");
+    vault.write(
+        "work.org",
+        "\
+#+TODO: TODO | DONE
+* TODO Work
+:PROPERTIES:
+:ID: work
+:END:
+:LOGBOOK:
+- State \"DONE\" from \"TODO\" [2026-01-02 Fri 23:00]
+- State \"DONE\" from \"TODO\" [2026-01-03 Sat]
+- State \"DONE\" from \"TODO\" [2026-01-03 Sat 09:00]
+- State \"DONE\" from \"TODO\" [2026-01-03 Sat 15:00]
+:END:
+",
+    );
+    let output = exp()
+        .args(["context", "work", "--vault"])
+        .arg(&vault.0)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let payload = parse_json(&output.stdout);
+    let timestamps: Vec<_> = payload["data"]["recent_activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|activity| activity["timestamp"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        timestamps,
+        [
+            "2026-01-03 Sat",
+            "2026-01-03 Sat 15:00",
+            "2026-01-03 Sat 09:00",
+            "2026-01-02 Fri 23:00"
+        ]
+    );
+}
+
+#[test]
 fn context_caps_collections_and_unicode_text_and_reports_truncation() {
     let vault = TempVault::new("bounded-context");
     let mut source = format!(

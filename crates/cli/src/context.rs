@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{cmp::Ordering, collections::HashSet};
 
 use exponential_core::{PrerequisiteStatus, prerequisite_status};
 use exponential_index::{Backlink, IndexedNode};
@@ -145,9 +145,16 @@ fn activity_in_section(vault: &LoadedVault, path: &str, section: &Section<'_>) -
         }
     }
     entries.sort_by(|a, b| {
-        activity_key(&b.timestamp)
-            .cmp(&activity_key(&a.timestamp))
-            .then(b.line.cmp(&a.line))
+        let (a_date, a_time) = activity_key(&a.timestamp);
+        let (b_date, b_time) = activity_key(&b.timestamp);
+        b_date
+            .cmp(a_date)
+            .then_with(|| match (a_time.is_empty(), b_time.is_empty()) {
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                _ => b_time.cmp(a_time),
+            })
+            .then_with(|| b.line.cmp(&a.line))
     });
     entries
 }
