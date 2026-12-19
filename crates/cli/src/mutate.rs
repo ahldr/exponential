@@ -4,7 +4,12 @@ use exponential_core::{Command, NodeId};
 use exponential_org::{Edit, EditTarget, FileRevision, WriteCoordinator, WriteError, edit};
 use serde::Serialize;
 
-use crate::{exit::CliError, files::FilesRequest, vault::LoadedVault};
+use crate::{
+    exit::CliError,
+    files::FilesRequest,
+    output::{self, OutputFormat},
+    vault::LoadedVault,
+};
 
 #[derive(Serialize)]
 pub struct MutationReport {
@@ -111,11 +116,85 @@ pub fn run(command: &str, args: &[OsString]) -> Result<MutationReport, CliError>
     })
 }
 
-pub fn write_human(writer: &mut impl Write, report: &MutationReport) -> Result<(), CliError> {
-    writeln!(
-        writer,
-        "{}: {} (revision: {})",
-        report.path, report.id, report.revision
-    )
-    .map_err(|error| CliError::io(format!("cannot report mutation: {error}")))
+pub fn write_result(
+    writer: &mut impl Write,
+    format: OutputFormat,
+    command: &'static str,
+    vault: &std::ffi::OsStr,
+    report: &MutationReport,
+) -> Result<(), CliError> {
+    let result = match format {
+        OutputFormat::Human => writeln!(
+            writer,
+            "{}: {} (revision: {})",
+            report.path, report.id, report.revision
+        )
+        .map_err(|error| CliError::io(format!("cannot report mutation: {error}"))),
+        OutputFormat::Json => output::write_success(writer, command, report),
+    };
+    result
+        .and_then(|()| writer.flush().map_err(|error| CliError::io(error.to_string())))
+        .map_err(|error| {
+            CliError::committed_output(format!(
+                "mutation committed to {:?}; revision: {}; output failed: {}; inspect before retrying",
+                Path::new(vault).join(&report.path),
+                report.revision,
+                error.message()
+            ))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        ffi::OsStr,
+        io::{self, Write},
+    };
+
+    use super::{MutationReport, OutputFormat, write_result};
+    use crate::exit::ExitStatus;
+
+    struct FailingWriter {
+        fail_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_flush {
+                Ok(bytes.len())
+            } else {
+                Err(io::Error::other("write failed"))
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("flush failed"))
+        }
+    }
+
+    #[test]
+    fn output_failure_reports_committed_path_and_revision() {
+        let report = MutationReport {
+            path: "tasks.org".into(),
+            id: "task".into(),
+            revision: "revision-token".into(),
+        };
+        for format in [OutputFormat::Human, OutputFormat::Json] {
+            for fail_flush in [false, true] {
+                let error = write_result(
+                    &mut FailingWriter { fail_flush },
+                    format,
+                    "edit-title",
+                    OsStr::new("/vault"),
+                    &report,
+                )
+                .unwrap_err();
+                assert_eq!(error.status(), ExitStatus::Io);
+                assert!(error.stderr_only());
+                assert!(error.message().contains("mutation committed"));
+                assert!(error.message().contains("/vault/tasks.org"));
+                assert!(error.message().contains("revision-token"));
+                assert!(error.message().contains("inspect before retrying"));
+            }
+        }
+    }
 }

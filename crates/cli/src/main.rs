@@ -91,10 +91,7 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
         Invocation::EditTitle(args) | Invocation::SetRank(args) => {
             let command = command_name.unwrap_or_default();
             let report = mutate::run(command, &args)?;
-            match parsed.format {
-                OutputFormat::Human => mutate::write_human(&mut stdout, &report),
-                OutputFormat::Json => output::write_success(&mut stdout, command, &report),
-            }
+            mutate::write_result(&mut stdout, parsed.format, command, &args[0], &report)
         }
         Invocation::List(request) => {
             let report = read::run_list(&request)?;
@@ -142,6 +139,10 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
 }
 
 fn report_error(format: OutputFormat, command: Option<&'static str>, error: &CliError) -> ExitCode {
+    if error.stderr_only() {
+        eprintln!("exp: {}", error.message());
+        return error.status().into();
+    }
     match format {
         OutputFormat::Human => {
             eprintln!("exp: {}", error.message());
