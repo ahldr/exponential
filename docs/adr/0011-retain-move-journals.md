@@ -1,0 +1,44 @@
+# 0011. Retain move journals until explicit reconciliation
+
+**Status:** Accepted. Supersedes [0010](0010-cross-file-move-recovery.md).
+
+## Context
+
+A non-cooperating editor can save a stale destination after its final check and
+before the completed journal is removed. This can erase the moved subtree from
+both Org files and the journal even when neither individual replacement races an
+editor. Checking again cannot make a cross-file check and journal removal atomic.
+
+## Decision
+
+Retain the durable journal after every published move, including a successful
+move or recovery. Block coordinated writes until explicit acknowledgement. Expose
+the recorded paths and exact before and after bytes so a caller can inspect and
+reconcile the files without guessing. An explicit acknowledgement takes the
+current revisions of both files, checks them again and removes the journal only
+if they match. The caller must stop external writers and reconcile stale replicas
+before acknowledging, and retain a separate backup when later stale saves are
+possible. Acknowledgement explicitly relinquishes the journal's recovery copy.
+The application never acknowledges automatically.
+
+Use a new journal format marker so older implementations reject new journals
+instead of automatically deleting them. Recovery upgrades existing version 1
+journals before replacing either file. Stop older implementations before handling
+version 1 journals; do not roll back while a version 2 journal is pending.
+Unpublished staging files contain no committed move and may still be discarded.
+
+## Alternatives
+
+A final recheck alone leaves a check-to-removal race. Requiring all editors and
+replication tools to honor advisory locks is not enforceable. Keeping a hidden,
+automatically pruned backup merely moves the same race to backup deletion.
+
+## Consequences
+
+Even successful moves require explicit reconciliation before further coordinated
+writes. Journals contain private copies of whole files and must remain protected
+and durable. Revision checks at acknowledgement cannot exclude non-cooperating
+writers, so the caller must establish quiescence. Later stale writes can still
+remove the subtree after acknowledgement; backups and replica coordination remain
+the user's responsibility. Atomic file replacement retains the external-editor
+race described in ADR 0006. The CLI and GUI do not yet provide this workflow.

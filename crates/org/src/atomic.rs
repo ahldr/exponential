@@ -86,7 +86,7 @@ impl fmt::Display for WriteError {
         match self {
             Self::PendingMove { path } => write!(
                 f,
-                "interrupted move at {}; recover it before writing",
+                "pending move at {}; recover or reconcile and acknowledge it before writing",
                 path.display()
             ),
             Self::StaleRevision {

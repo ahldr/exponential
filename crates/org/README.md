@@ -155,19 +155,31 @@ The journal contains exact before and after bytes for both files. The coordinati
 directory must already exist, persist across restarts, be private and stay outside
 the synced vault. Use the same directory for every cooperating local writer.
 
-Call `recover_move` before further writes after an interrupted move. It returns
-`true` when it recovered a move or discarded an unpublished staging file and
-`false` when nothing was pending. A pending journal blocks coordinated writes.
-Recovery completes only when both files match journaled states. Missing, changed
-or ambiguous files and corrupt journals are reported; preserve the journal and
-both files for manual reconciliation. Recovery never runs as a side effect of
-reading. The CLI and GUI remain read-only and do not yet invoke this API.
+Successful moves and recovery retain the journal and block coordinated writes.
+`recover_move` returns `true` while a published journal remains or after it
+discards an unpublished staging file; it returns `false` when nothing is pending.
+It only applies journaled changes when both files match expected states.
+Missing, changed or ambiguous files and corrupt journals are reported without
+discarding the journal.
+
+Use `pending_move` to inspect the recorded paths and exact before/after bytes.
+Before calling `acknowledge_move`, stop external editors, reconcile both files
+and any stale replicas, and retain a separate backup if later stale saves are
+possible. Pass the inspected current file revisions to `acknowledge_move`; it
+refuses changed files, otherwise removes the journal and unblocks writes. This
+explicit action relinquishes that recovery copy. Its revision checks do not
+lock out external editors, so quiescence through acknowledgement is essential.
+Recovery never runs as a side effect of reading. The CLI and GUI remain
+read-only and do not yet invoke this API.
+
+New journals use format `EXPMOVE2`, which older implementations reject rather
+than automatically remove. Stop older implementations before recovering an
+existing `EXPMOVE1` journal; recovery upgrades it before changing either file.
+Do not roll back to an older version while a new journal is pending.
 
 On Unix, journal and directory sync failures are errors; on other platforms,
 cross-file moves are refused. Durability requires a filesystem that honors
-sync and atomic same-directory rename. Both files are checked again after the
-source replacement; a mismatch retains the journal. A non-cooperating editor
-can still change either file after its final check and before journal removal,
-or race a file replacement. Other devices may see an intermediate duplicate, and
-loss of the device-local journal can require manual recovery. See
-[ADR 0010](../../docs/adr/0010-cross-file-move-recovery.md).
+sync and atomic same-directory rename. A non-cooperating editor can still race
+a file replacement. Other devices may see an intermediate duplicate, and loss
+of the device-local journal can require manual recovery. See
+[ADR 0011](../../docs/adr/0011-retain-move-journals.md).

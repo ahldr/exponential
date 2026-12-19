@@ -1,6 +1,6 @@
 # 0010. Recover cross-file moves with a local journal
 
-**Status:** Accepted
+**Status:** Superseded by [0011](0011-retain-move-journals.md)
 
 ## Context
 
