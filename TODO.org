@@ -165,7 +165,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9697d9c74b][ORG-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
-** TODO Report diagnostics with paths and locations for ambiguous or malformed data
+** DONE Report diagnostics with paths and locations for ambiguous or malformed data
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f988ef27043
 :EXP_KEY: ORG-3

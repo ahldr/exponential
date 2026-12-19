@@ -174,7 +174,7 @@ fn properties(region: Region<'_>) -> Option<Properties<'_>> {
     Some(Properties { source, entries })
 }
 
-fn property(source: Text<'_>) -> Option<Property<'_>> {
+pub(crate) fn property(source: Text<'_>) -> Option<Property<'_>> {
     let line = source.trim_start();
     let (name, value) = line.value.strip_prefix(':')?.split_once(':')?;
     if name.is_empty()

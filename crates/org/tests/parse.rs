@@ -2,7 +2,7 @@ use std::io::Write;
 
 use exponential_org::{
     CheckboxState, Document, PlanningKind, Priority, RelationshipKind, Section, Text, Workflow,
-    parse,
+    diagnose, parse,
 };
 
 fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
@@ -13,6 +13,124 @@ fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
         .iter()
         .find(|property| property.name.as_str() == name)
         .map(|property| property.value.as_str())
+}
+
+#[test]
+fn diagnostics_locate_cross_document_duplicates_and_opaque_structures() {
+    let first = ":PROPERTIES:\r\n:ID: café\r\n:EXP_KEY: K-1\r\n:END:\r\n";
+    let second = "* TODO Other\r\n:PROPERTIES:\r\n:ID: café\r\n:EXP_KEY: K-1\r\n:EXP_ENERGY: urgent\r\n:END:\r\n#+BEGIN_SRC\r\n:PROPERTIES:\r\n:ID: ignored\r\n";
+    let diagnostics = diagnose(&[("a.org", first), ("b.org", second)]);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|item| item.message.contains("duplicate ID"))
+            .count(),
+        2
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|item| item.message.contains("duplicate key"))
+            .count(),
+        2
+    );
+    let energy = diagnostics
+        .iter()
+        .find(|item| item.message == "malformed managed property value")
+        .unwrap();
+    assert_eq!(energy.path, "b.org");
+    assert_eq!(&second[energy.source.clone()], "urgent");
+    let block = diagnostics
+        .iter()
+        .find(|item| item.message == "unclosed Org structure")
+        .unwrap();
+    assert_eq!(&second[block.source.clone()], "#+BEGIN_SRC");
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|item| item.message.contains("ignored"))
+    );
+}
+
+#[test]
+fn diagnostics_share_region_and_property_parsing() {
+    let source = concat!(
+        "#+begin_quote\n",
+        "#+BEGIN_EXAMPLE\n",
+        "# Local Variables:\n",
+        "#+END_EXAMPLE\n",
+        "#+end_quote\n",
+        "* TODO Data\n",
+        ":PROPERTIES:\n",
+        ":ID:missing-space\n",
+        ":EXP_KEY broken\n",
+        ":END:\n",
+    );
+    let diagnostics = diagnose(&[("unicode.org", source)]);
+    let malformed: Vec<_> = diagnostics
+        .iter()
+        .filter(|item| item.message == "malformed managed property syntax")
+        .collect();
+    assert_eq!(malformed.len(), 2);
+    assert_eq!(&source[malformed[0].source.clone()], ":ID:missing-space");
+    assert_eq!(&source[malformed[1].source.clone()], ":EXP_KEY broken");
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|item| item.message == "unclosed Org structure")
+    );
+}
+
+#[test]
+fn diagnostics_use_shared_unclosed_region_locations() {
+    let block = "#+begin_src rust\n# Local Variables:\n";
+    let drawer = "* TODO Node\n:PROPERTIES:\n:ID: unfinished\n";
+    let diagnostics = diagnose(&[("block.org", block), ("drawer.org", drawer)]);
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0].path, "block.org");
+    assert_eq!(&block[diagnostics[0].source.clone()], "#+begin_src rust");
+    assert_eq!(diagnostics[1].path, "drawer.org");
+    assert_eq!(&drawer[diagnostics[1].source.clone()], ":PROPERTIES:");
+}
+
+#[test]
+fn duplicate_diagnostics_are_deterministic_and_bounded() {
+    let sources = [
+        ("a.org", ":PROPERTIES:\n:ID: same\n:END:\n"),
+        ("b.org", ":PROPERTIES:\n:ID: same\n:END:\n"),
+        ("c.org", ":PROPERTIES:\n:ID: same\n:END:\n"),
+    ];
+    let diagnostics = diagnose(&sources);
+    let duplicates: Vec<_> = diagnostics
+        .iter()
+        .filter(|item| item.message.starts_with("duplicate ID"))
+        .collect();
+    assert_eq!(duplicates.len(), 3);
+    assert!(
+        duplicates
+            .iter()
+            .all(|item| item.message == "duplicate ID \"same\" (3 locations)")
+    );
+    assert_eq!(
+        duplicates
+            .iter()
+            .map(|item| item.path.as_str())
+            .collect::<Vec<_>>(),
+        ["a.org", "b.org", "c.org"]
+    );
+}
+
+#[test]
+fn rejected_drawers_cannot_introduce_duplicate_identities() {
+    let source = concat!(
+        "* Broken\n:PROPERTIES:\n#+begin_src org\n:ID: real\n#+end_src\n:END:\n",
+        "* Misplaced\ntext\n:PROPERTIES:\n:ID: real\n:END:\n",
+        "* Valid\n:PROPERTIES:\n:ID: real\n:END:\n",
+    );
+    let diagnostics = diagnose(&[("notes.org", source)]);
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(&source[diagnostics[0].source.clone()], "#+begin_src org");
+    assert_eq!(diagnostics[1].message, "misplaced property drawer");
 }
 
 fn texts<'a>(parts: &[Text<'a>]) -> Vec<&'a str> {
@@ -228,6 +346,7 @@ fn reads_a_temporary_backlog_copy() {
     drop(copy);
     let input = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(path).unwrap();
+    assert!(diagnose(&[("TODO.org", &input)]).is_empty());
     let doc = parse(&input);
     assert_eq!(doc.source.as_str(), original);
     assert_eq!(texts(&doc.titles), ["Exponential backlog"]);

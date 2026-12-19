@@ -149,7 +149,7 @@ fn file_metadata<'a>(regions: &[Region<'a>]) -> Metadata<'a> {
     }
 }
 
-fn directive(line: Text<'_>) -> Option<(Text<'_>, Text<'_>)> {
+pub(crate) fn directive(line: Text<'_>) -> Option<(Text<'_>, Text<'_>)> {
     let (key, _) = line.value.strip_prefix("#+")?.split_once(':')?;
     Some((
         line.slice(2..key.len() + 2),

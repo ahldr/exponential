@@ -8,6 +8,7 @@ pub(crate) enum Region<'a> {
         name: &'a str,
         body: Text<'a>,
     },
+    Unclosed(Text<'a>),
     Opaque,
 }
 
@@ -20,8 +21,11 @@ pub(crate) fn regions(source: Text<'_>) -> impl Iterator<Item = Region<'_>> {
             return Some(Region::Opaque);
         }
         if let Some(block) = Block::opening(line) {
-            skip_block(block, &mut lines);
-            return Some(Region::Opaque);
+            return Some(if skip_block(block, &mut lines) {
+                Region::Opaque
+            } else {
+                Region::Unclosed(line)
+            });
         }
         if let Some(name) = drawer_name(line) {
             if name.eq_ignore_ascii_case("END") {
@@ -37,11 +41,13 @@ pub(crate) fn regions(source: Text<'_>) -> impl Iterator<Item = Region<'_>> {
                         body: source.slice(body_start..closing.start - source.start),
                     });
                 }
-                if let Some(block) = Block::opening(inside) {
-                    skip_block(block, &mut lines);
+                if let Some(block) = Block::opening(inside)
+                    && !skip_block(block, &mut lines)
+                {
+                    return Some(Region::Unclosed(inside));
                 }
             }
-            return Some(Region::Opaque);
+            return Some(Region::Unclosed(line));
         }
         Some(Region::Line(line))
     })
@@ -99,7 +105,10 @@ impl<'a> Block<'a> {
     }
 }
 
-fn skip_block<'a>(block: Block<'a>, lines: &mut impl Iterator<Item = (Text<'a>, Text<'a>)>) {
+fn skip_block<'a>(
+    block: Block<'a>,
+    lines: &mut impl Iterator<Item = (Text<'a>, Text<'a>)>,
+) -> bool {
     let mut open = vec![block];
     for (_, line) in lines {
         let Some(current) = open.last().copied() else {
@@ -108,7 +117,7 @@ fn skip_block<'a>(block: Block<'a>, lines: &mut impl Iterator<Item = (Text<'a>, 
         if current.closes(line) {
             open.pop();
             if open.is_empty() {
-                break;
+                return true;
             }
         } else if !current.literal()
             && let Some(nested) = Block::opening(line)
@@ -116,4 +125,5 @@ fn skip_block<'a>(block: Block<'a>, lines: &mut impl Iterator<Item = (Text<'a>, 
             open.push(nested);
         }
     }
+    false
 }
