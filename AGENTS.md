@@ -39,11 +39,26 @@ Run at most two task agents at a time, each in an isolated worktree. Commit
 each verified task with an imperative `type(scope): summary` subject and a
 `Task: EXP_KEY` trailer. Change only that task's status.
 
+Keep both agent slots occupied when independent, eligible work is available.
+Assign each agent one task, its worktree and verification scope. Match the model
+and effort to the task, not just its estimate. A diagnosis is not completion:
+continue implementation unless a required resource or decision is missing.
+Inspect existing worktrees and preserve uncommitted work before resuming them.
+Never count an unmerged PR as a completed prerequisite.
+
 The coordinator reviews and integrates verified, low-risk work directly on
-`master`. Open a PR against `master` when user review is needed, especially for
-vault writes, security boundaries or changes to accepted contracts. Include
-the task key, checks and remaining limitations. Notify the user when review
-or a decision is needed. A pending PR does not unblock work.
+`master`, runs checks against the integrated result and pushes it. Open a focused
+PR against `master` when user review is needed, especially for vault writes,
+security boundaries or changes to accepted contracts. Integrate separable
+low-risk changes first; avoid asking for review of unrelated bulk. Include the
+task key, checks, remaining limitations and the decision needed. Notify the
+user when review or a decision is needed. Keep incomplete work open and report
+unavailable target-platform checks rather than marking it done.
+
+Use concise Conventional Commit messages, compressed to intent, with normal
+prose in code, documentation and PRs. Keep status updates concise. When handing
+off between sessions or agents, use `TODO.org`, Git history, worktrees and PRs
+as the source of truth; report active tasks, checks, blockers and unmerged work.
 
 ## Boundaries
 
