@@ -45,6 +45,8 @@ and effort to the task, not just its estimate. A diagnosis is not completion:
 continue implementation unless a required resource or decision is missing.
 Inspect existing worktrees and preserve uncommitted work before resuming them.
 Never count an unmerged PR as a completed prerequisite.
+Remove clean worktrees after their work is integrated or otherwise finished.
+Preserve worktrees containing uncommitted changes or unfinished work.
 
 The coordinator reviews and integrates verified, low-risk work directly on
 `master`, runs checks against the integrated result and pushes it. Open a focused
