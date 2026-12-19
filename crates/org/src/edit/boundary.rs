@@ -5,10 +5,17 @@ use crate::regions::{Region, regions};
 use crate::{Document, Headline, Text, Workflow, parse};
 
 use super::metadata::{insert_into_drawer, property_patch};
-use super::structure::{insert_snippet, shift_headlines_in, subtree_end};
+use super::preserve::{
+    apply_properties_at, check_filetags, check_workflow_compatible, dedupe_tags,
+    effective_attach_dir, effective_property, effective_tags, format_tag_group, inherited_tags,
+    local_attach_dir, local_property, missing_inherited_tags, move_properties,
+    subtree_needs_attach_dir, tag_patch_for_inline, tag_patch_for_move, unshadowed_attach_prop,
+};
+use super::structure::{insert_snippet, level_patches, shift_headlines_in, subtree_end};
 use super::{
-    EditError, EditTarget, Node, check_no_id_overlap, check_structure, check_subtree_ids, ending,
-    headline_index, line_ending_at, nearest_id, nodes, resolve, resolve_headline, single_id,
+    EditError, EditTarget, Node, apply_patches, check_no_id_overlap, check_structure,
+    check_subtree_ids, ending, headline_index, line_ending_at, nearest_id, nodes, resolve,
+    resolve_headline, single_id,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +44,7 @@ pub fn extract_subtree(
     if matches!(doc.workflow, Workflow::Unsupported) {
         return Err(EditError::Unsupported("ambiguous workflow declaration"));
     }
+    check_filetags(&doc)?;
 
     let idx = resolve_headline(&doc, target)?;
     let end = subtree_end(&doc, idx);
@@ -47,17 +55,28 @@ pub fn extract_subtree(
         Node::Heading(&doc.headlines[parent])
     });
     let parent_id = nearest_id(&doc, parent_id)?;
+    let props = move_properties(&doc, idx..end, None, None)?;
     let eol = line_ending_at(current, headline.source.start, "\n");
     let todo = todo_line(&doc);
 
     let extracted = match kind {
-        ExtractKind::Headline => extract_headline(&doc, idx..end, parent_id, todo, eol)?,
-        ExtractKind::ContainerFile => extract_container(&doc, idx..end, parent_id, todo, eol)?,
+        ExtractKind::Headline => extract_headline(&doc, idx..end, parent_id, &props, todo, eol)?,
+        ExtractKind::ContainerFile => {
+            extract_container(&doc, idx..end, parent_id, &props, todo, eol)?
+        }
     };
 
     let mut source = current.to_owned();
     source.replace_range(headline.subtree.span(), "");
     Ok(ExtractResult { source, extracted })
+}
+
+struct InlineContext<'a> {
+    parent_id: Option<&'a str>,
+    tags: &'a [&'a str],
+    energy: Option<&'a str>,
+    attach_dir: Option<&'a str>,
+    eol: &'a str,
 }
 
 pub fn inline_subtree(
@@ -74,11 +93,13 @@ pub fn inline_subtree(
     let extracted_doc = parse(extracted_current);
     check_structure(&target_doc)?;
     check_structure(&extracted_doc)?;
-    if matches!(target_doc.workflow, Workflow::Unsupported)
-        || matches!(extracted_doc.workflow, Workflow::Unsupported)
-    {
-        return Err(EditError::Unsupported("ambiguous workflow declaration"));
-    }
+    check_filetags(&target_doc)?;
+    check_filetags(&extracted_doc)?;
+    check_workflow_compatible(
+        &extracted_doc.workflow,
+        &target_doc.workflow,
+        &extracted_doc.headlines,
+    )?;
 
     let parent_node = resolve(&target_doc, parent)?;
     let inline_parent_id = nearest_id(&target_doc, parent_node)?;
@@ -90,15 +111,25 @@ pub fn inline_subtree(
     let extracted_ids = collect_document_ids(&extracted_doc)?;
     check_no_id_overlap(&target_doc, &extracted_ids)?;
 
+    let target_tags = effective_tags(&target_doc, parent_node);
+    let target_energy = effective_property(&target_doc, parent_node, "EXP_ENERGY")?;
+    let target_attach_dir = effective_attach_dir(&target_doc, parent_node)?;
     let eol = line_ending_at(
         target_current,
         dest_end,
         line_ending_at(extracted_current, 0, "\n"),
     );
+    let ctx = InlineContext {
+        parent_id: inline_parent_id,
+        tags: &target_tags,
+        energy: target_energy,
+        attach_dir: target_attach_dir,
+        eol,
+    };
     let snippet = if is_container_file(&extracted_doc)? {
-        inline_container(&extracted_doc, dest_level, inline_parent_id, eol)?
+        inline_container(&extracted_doc, dest_level, &ctx)?
     } else {
-        inline_headlines(&extracted_doc, dest_level, inline_parent_id)?
+        inline_headlines(&extracted_doc, dest_level, &ctx)?
     };
 
     let mut out = target_current.to_owned();
@@ -110,24 +141,19 @@ fn extract_headline(
     doc: &Document<'_>,
     range: std::ops::Range<usize>,
     parent_id: Option<&str>,
+    props: &[(&str, &str)],
     todo: Option<&str>,
     eol: &str,
 ) -> Result<String, EditError> {
     let headline = &doc.headlines[range.start];
     let raw = &doc.source.value[headline.subtree.span()];
     let delta = 1 - headline.level as isize;
-    let mut body = shift_headlines_in(raw, &doc.headlines[range], headline.source.start, delta)?;
-
-    if let Some(pid) = parent_id {
-        let shifted = parse(&body);
-        let patch = property_patch(
-            &shifted,
-            Node::Heading(&shifted.headlines[0]),
-            "EXP_PARENT",
-            pid,
-        )?;
-        body = patch.apply(&body);
+    let src_tags = inherited_tags(doc, headline);
+    let mut patches = level_patches(&doc.headlines[range], headline.source.start, delta)?;
+    if let Some(patch) = tag_patch_for_move(headline, headline.source.start, &src_tags, &[]) {
+        patches.push(patch);
     }
+    let body = apply_patches(raw, patches);
 
     let mut out = String::new();
     out.push_str(":PROPERTIES:");
@@ -145,13 +171,20 @@ fn extract_headline(
     }
     out.push_str(eol);
     out.push_str(&body);
-    Ok(out)
+
+    let mut all_props = Vec::with_capacity(props.len() + usize::from(parent_id.is_some()));
+    if let Some(pid) = parent_id {
+        all_props.push(("EXP_PARENT", pid));
+    }
+    all_props.extend_from_slice(props);
+    apply_properties_at(&out, 0, eol, &all_props)
 }
 
 fn extract_container(
     doc: &Document<'_>,
     range: std::ops::Range<usize>,
     parent_id: Option<&str>,
+    props: &[(&str, &str)],
     todo: Option<&str>,
     eol: &str,
 ) -> Result<String, EditError> {
@@ -167,7 +200,7 @@ fn extract_container(
         ));
     }
 
-    let mut out = build_container_drawer(headline, parent_id, eol)?;
+    let mut out = build_container_drawer(headline, parent_id, props, eol)?;
     out.push_str("#+TITLE: ");
     out.push_str(&clean_title(headline));
     out.push_str(eol);
@@ -175,7 +208,15 @@ fn extract_container(
         out.push_str(line);
         out.push_str(eol);
     }
-    if let (Some(first), Some(last)) = (headline.tags.first(), headline.tags.last()) {
+    let src_tags = inherited_tags(doc, headline);
+    let local_tags: Vec<_> = headline.tags.iter().map(|tag| tag.as_str()).collect();
+    let missing_tags = missing_inherited_tags(&src_tags, &[], &local_tags);
+    if !missing_tags.is_empty() {
+        let merged = dedupe_tags(missing_tags.into_iter().chain(local_tags));
+        out.push_str("#+FILETAGS: ");
+        out.push_str(&format_tag_group(&merged));
+        out.push_str(eol);
+    } else if let (Some(first), Some(last)) = (headline.tags.first(), headline.tags.last()) {
         let group = &doc.source.value[first.start - 1..last.span().end + 1];
         out.push_str("#+FILETAGS: ");
         out.push_str(group);
@@ -216,36 +257,33 @@ fn extract_container(
 fn build_container_drawer(
     headline: &Headline<'_>,
     parent_id: Option<&str>,
+    props: &[(&str, &str)],
     eol: &str,
 ) -> Result<String, EditError> {
-    let Some(drawer) = &headline.section.properties else {
-        let mut out = format!(":PROPERTIES:{eol}:EXP_SCHEMA: 1{eol}");
-        if let Some(pid) = parent_id {
-            out.push_str(":EXP_PARENT: ");
-            out.push_str(pid);
-            out.push_str(eol);
+    let mut shifted = match &headline.section.properties {
+        Some(drawer) => {
+            let local_drawer = Text {
+                start: 0,
+                value: drawer.source.as_str(),
+            };
+            insert_into_drawer(local_drawer, ":EXP_SCHEMA: 1", true).apply(local_drawer.value)
         }
-        out.push_str(":END:");
-        out.push_str(eol);
-        return Ok(out);
+        None => format!(":PROPERTIES:{eol}:EXP_SCHEMA: 1{eol}:END:{eol}"),
     };
-
-    let local_drawer = Text {
-        start: 0,
-        value: drawer.source.as_str(),
-    };
-    let mut shifted =
-        insert_into_drawer(local_drawer, ":EXP_SCHEMA: 1", true).apply(local_drawer.value);
     if !shifted.ends_with('\n') {
         shifted.push_str(eol);
     }
+    let mut all_props = Vec::with_capacity(props.len() + usize::from(parent_id.is_some()));
     if let Some(pid) = parent_id {
-        let parsed = parse(&shifted);
-        let patch = property_patch(&parsed, Node::File(&parsed.preamble), "EXP_PARENT", pid)?;
-        Ok(patch.apply(&shifted))
-    } else {
-        Ok(shifted)
+        all_props.push(("EXP_PARENT", pid));
     }
+    all_props.extend_from_slice(props);
+    for (name, value) in all_props {
+        let parsed = parse(&shifted);
+        let patch = property_patch(&parsed, Node::File(&parsed.preamble), name, value)?;
+        shifted = patch.apply(&shifted);
+    }
+    Ok(shifted)
 }
 
 fn is_container_file(doc: &Document<'_>) -> Result<bool, EditError> {
@@ -275,14 +313,14 @@ fn is_container_file(doc: &Document<'_>) -> Result<bool, EditError> {
 fn inline_headlines(
     doc: &Document<'_>,
     dest_level: usize,
-    inline_parent_id: Option<&str>,
+    ctx: &InlineContext<'_>,
 ) -> Result<String, EditError> {
     if doc.headlines.is_empty() {
         return Err(EditError::Invalid("extracted file has no node to inline"));
     }
-    if has_malformed_filetags(doc) {
-        return Err(EditError::Unsupported("malformed #+FILETAGS directive"));
-    }
+    let file_tags = dedupe_tags(doc.file_tags.iter().map(|tag| tag.as_str()));
+    let file_energy = local_property(&doc.preamble, "EXP_ENERGY")?;
+    let file_attach_dir = local_attach_dir(&doc.preamble)?;
     let min_level = doc
         .headlines
         .iter()
@@ -291,65 +329,122 @@ fn inline_headlines(
         .unwrap();
     let base_offset = doc.headlines[0].source.start;
     let delta = dest_level as isize - min_level as isize;
-    let mut body = shift_headlines_in(
-        &doc.source.value[base_offset..],
-        &doc.headlines,
-        base_offset,
-        delta,
-    )?;
+    let mut patches = level_patches(&doc.headlines, base_offset, delta)?;
+    for headline in &doc.headlines {
+        if headline.parent.is_none()
+            && let Some(patch) = tag_patch_for_inline(headline, base_offset, &file_tags, ctx.tags)
+        {
+            patches.push(patch);
+        }
+    }
+    let mut body = apply_patches(&doc.source.value[base_offset..], patches);
 
-    if let Some(pid) = inline_parent_id {
-        let mut parsed = parse(&body);
-        let top_indices: Vec<_> = parsed
+    let top_indices: Vec<_> = {
+        let parsed = parse(&body);
+        parsed
             .headlines
             .iter()
             .filter(|headline| headline.parent.is_none())
             .map(|headline| headline_index(&parsed, headline))
-            .collect();
-        for idx in top_indices.into_iter().rev() {
-            if parsed.headlines[idx].title.word().as_str() == "COMMENT" {
-                return Err(EditError::Unsupported("COMMENT subtree"));
-            }
-            if let Some(next) = remove_matching_property(&parsed.headlines[idx], "EXP_PARENT", pid)?
-            {
-                body = next.apply(&body);
-                parsed = parse(&body);
-            }
-        }
-    } else {
-        for headline in &doc.headlines {
-            if headline.parent.is_none() && headline.title.word().as_str() == "COMMENT" {
-                return Err(EditError::Unsupported("COMMENT subtree"));
-            }
-        }
+            .collect()
+    };
+    for idx in top_indices.into_iter().rev() {
+        body = reconcile_inlined_headline(body, idx, file_energy, file_attach_dir, ctx)?;
     }
     Ok(body)
+}
+
+fn reconcile_inlined_headline(
+    mut body: String,
+    idx: usize,
+    file_energy: Option<&str>,
+    file_attach_dir: Option<&str>,
+    ctx: &InlineContext<'_>,
+) -> Result<String, EditError> {
+    let mut parsed = parse(&body);
+    if parsed.headlines[idx].title.word().as_str() == "COMMENT" {
+        return Err(EditError::Unsupported("COMMENT subtree"));
+    }
+    if let Some(pid) = ctx.parent_id
+        && let Some(patch) = remove_matching_property(&parsed.headlines[idx], "EXP_PARENT", pid)?
+    {
+        body = patch.apply(&body);
+        parsed = parse(&body);
+    }
+
+    let mut to_add = Vec::new();
+    let energy_remove = match local_property(&parsed.headlines[idx].section, "EXP_ENERGY")? {
+        Some(local_energy) => (ctx.energy == Some(local_energy)).then_some(local_energy),
+        None => {
+            if let Some(val) = file_energy
+                && ctx.energy != Some(val)
+            {
+                to_add.push(("EXP_ENERGY", val));
+            }
+            None
+        }
+    };
+    if let Some(val) = energy_remove
+        && let Some(patch) = remove_matching_property(&parsed.headlines[idx], "EXP_ENERGY", val)?
+    {
+        body = patch.apply(&body);
+        parsed = parse(&body);
+    }
+
+    let top_end = subtree_end(&parsed, idx);
+    let attach_remove = match local_attach_dir(&parsed.headlines[idx].section)? {
+        Some(local_dir) => (ctx.attach_dir == Some(local_dir))
+            .then(|| unshadowed_attach_prop(&parsed.headlines[idx].section, local_dir))
+            .flatten()
+            .map(|prop| (prop, local_dir)),
+        None => {
+            if let Some(val) = file_attach_dir
+                && ctx.attach_dir != Some(val)
+                && subtree_needs_attach_dir(&parsed, idx..top_end)?
+            {
+                to_add.push(("DIR", val));
+            }
+            None
+        }
+    };
+    if let Some((prop, val)) = attach_remove
+        && let Some(patch) = remove_matching_property(&parsed.headlines[idx], prop, val)?
+    {
+        body = patch.apply(&body);
+    }
+
+    apply_properties_at(&body, idx, ctx.eol, &to_add)
 }
 
 fn inline_container(
     doc: &Document<'_>,
     dest_level: usize,
-    inline_parent_id: Option<&str>,
-    eol: &str,
+    ctx: &InlineContext<'_>,
 ) -> Result<String, EditError> {
     let title = match doc.titles.as_slice() {
         [title] if !title.as_str().is_empty() => title.as_str(),
         [] => return Err(EditError::Invalid("container file requires #+TITLE")),
         _ => return Err(EditError::Ambiguous("multiple #+TITLE directives")),
     };
-    if has_malformed_filetags(doc) {
-        return Err(EditError::Unsupported("malformed #+FILETAGS directive"));
-    }
+    let container_energy = local_property(&doc.preamble, "EXP_ENERGY")?;
+    let drop_energy = container_energy.is_some() && container_energy == ctx.energy;
+    let container_dir = local_attach_dir(&doc.preamble)?;
+    let drop_attach_prop = container_dir
+        .filter(|dir| ctx.attach_dir == Some(*dir))
+        .and_then(|dir| unshadowed_attach_prop(&doc.preamble, dir));
 
     let mut out = format!("{} {title}", "*".repeat(dest_level));
-    if !doc.file_tags.is_empty() {
-        out.push_str(" :");
-        for tag in &doc.file_tags {
-            out.push_str(tag.as_str());
-            out.push(':');
-        }
+    let kept_tags = dedupe_tags(
+        doc.file_tags
+            .iter()
+            .map(|tag| tag.as_str())
+            .filter(|tag| !ctx.tags.contains(tag)),
+    );
+    if !kept_tags.is_empty() {
+        out.push(' ');
+        out.push_str(&format_tag_group(&kept_tags));
     }
-    out.push_str(eol);
+    out.push_str(ctx.eol);
 
     if let Some(drawer) = &doc.preamble.properties {
         let mut lines = drawer.source.lines();
@@ -368,14 +463,20 @@ fn inline_container(
                     return Err(EditError::Ambiguous("duplicate or additive property"));
                 }
                 seen_parent = true;
-                if inline_parent_id == Some(entry.value.value) {
+                if ctx.parent_id == Some(entry.value.value) {
                     continue;
                 }
+            }
+            if drop_energy && base.eq_ignore_ascii_case("EXP_ENERGY") {
+                continue;
+            }
+            if drop_attach_prop.is_some_and(|prop| base.eq_ignore_ascii_case(prop)) {
+                continue;
             }
             let (full, line) = full_line(doc.source, entry.source);
             let line_eol = ending(full, line);
             if line_eol.is_empty() {
-                kept.push(format!("{}{eol}", line.as_str()));
+                kept.push(format!("{}{}", line.as_str(), ctx.eol));
             } else {
                 kept.push(full.as_str().to_owned());
             }
@@ -383,14 +484,14 @@ fn inline_container(
         if !kept.is_empty() {
             out.push_str(opening_full.as_str());
             if ending(opening_full, opening).is_empty() {
-                out.push_str(eol);
+                out.push_str(ctx.eol);
             }
             for line in kept {
                 out.push_str(&line);
             }
             out.push_str(closing.as_str());
             if !out.ends_with('\n') {
-                out.push_str(eol);
+                out.push_str(ctx.eol);
             }
         }
     }
@@ -525,22 +626,6 @@ fn todo_line<'a>(doc: &Document<'a>) -> Option<&'a str> {
         }
         _ => None,
     })
-}
-
-fn has_malformed_filetags(doc: &Document<'_>) -> bool {
-    let mut has_directive = false;
-    for region in regions(doc.source) {
-        if let Region::Line(line) = region
-            && let Some((key, value)) = directive(line)
-            && key.as_str().eq_ignore_ascii_case("FILETAGS")
-        {
-            has_directive = true;
-            if crate::outline::tag_group(value).is_empty() {
-                return true;
-            }
-        }
-    }
-    has_directive && doc.file_tags.is_empty()
 }
 
 fn full_line<'a>(source: Text<'a>, target: Text<'_>) -> (Text<'a>, Text<'a>) {

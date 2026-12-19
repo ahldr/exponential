@@ -1028,6 +1028,11 @@ version = "0.1.0"
 [[package]]
 name = "exponential-daemon"
 version = "0.1.0"
+dependencies = [
+ "exponential-core",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "exponential-gui"

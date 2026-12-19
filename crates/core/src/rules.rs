@@ -195,7 +195,7 @@ impl RuleSchedule {
                 current.time == at && Weekday::from_date(current.date) == weekday
             }
             Self::Monthly { day, at } => {
-                (1..=31).contains(&day) && current.time == at && day_of_month(current.date) == day
+                (1..=31).contains(&day) && current.time == at && current.date.to_ymd().2 == day
             }
             Self::IntervalDays { every, anchor, at } => {
                 if every == 0 || current.time != at {
@@ -533,16 +533,6 @@ fn validate_predicate(predicate: &RulePredicate) -> Result<(), RuleValidationErr
         }
         RulePredicate::Not(inner) => validate_predicate(inner),
     }
-}
-
-fn day_of_month(date: LocalDate) -> u8 {
-    let z = i64::from(date.day_number()) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    (doy - (153 * mp + 2) / 5 + 1) as u8
 }
 
 #[cfg(test)]
