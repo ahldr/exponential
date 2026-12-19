@@ -499,6 +499,10 @@ fn persist_journal(path: &Path, journal: &MoveJournal) -> Result<(), MoveError> 
 }
 
 impl MoveJournal {
+    pub fn revision(&self) -> Result<FileRevision, MoveError> {
+        Ok(FileRevision::from_bytes(&self.encode()?))
+    }
+
     fn encode(&self) -> Result<Vec<u8>, MoveError> {
         let source = self
             .source

@@ -1,0 +1,174 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use exponential_org::{EditTarget, MoveEndpoint, WriteCoordinator, read_revision};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+    state: PathBuf,
+    source: PathBuf,
+    destination: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "exp-cli-move-{}-{nonce}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let state = root.join("state");
+        let vault = root.join("vault");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&vault).unwrap();
+        let source = vault.join("source.org");
+        let destination = vault.join("destination.org");
+        fs::write(
+            &source,
+            b"* TODO Move\r\n:PROPERTIES:\r\n:ID: move\r\n:END:\r\n",
+        )
+        .unwrap();
+        fs::write(&destination, b"* Target\r\n").unwrap();
+        let coordinator = WriteCoordinator::new(&state);
+        coordinator
+            .move_subtree_checked(
+                MoveEndpoint {
+                    path: &source,
+                    revision: read_revision(&source).unwrap().revision,
+                    target: EditTarget::Id("move"),
+                },
+                MoveEndpoint {
+                    path: &destination,
+                    revision: read_revision(&destination).unwrap().revision,
+                    target: EditTarget::HeadlineAt(0),
+                },
+            )
+            .unwrap();
+        Self {
+            root,
+            state,
+            source,
+            destination,
+        }
+    }
+
+    fn run(&self, command: &str, tokens: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_exp"))
+            .arg(command)
+            .arg(&self.state)
+            .args(tokens)
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.root).unwrap();
+    }
+}
+
+fn token<'a>(text: &'a str, label: &str) -> &'a str {
+    text.lines()
+        .find_map(|line| line.strip_prefix(label))
+        .unwrap()
+}
+
+fn snapshot(path: &Path) -> Vec<u8> {
+    fs::read(path).unwrap()
+}
+
+#[test]
+fn inspect_recover_and_explicitly_acknowledge_retained_move() {
+    let f = Fixture::new();
+    let before_source = snapshot(&f.source);
+    let before_destination = snapshot(&f.destination);
+    let output = f.run("move-inspect", &[]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("source before hex: 2a20544f444f204d6f76650d0a"));
+    let journal = token(&text, "journal revision: ");
+    let source = token(&text, "source revision: ");
+    let destination = token(&text, "destination revision: ");
+    assert!(f.run("move-recover", &[]).status.success());
+    assert!(
+        WriteCoordinator::new(&f.state)
+            .pending_move()
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(snapshot(&f.source), before_source);
+    assert_eq!(snapshot(&f.destination), before_destination);
+    assert_eq!(
+        f.run("move-ack", &["stale", source, destination])
+            .status
+            .code(),
+        Some(5)
+    );
+    assert!(
+        WriteCoordinator::new(&f.state)
+            .pending_move()
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        f.run("move-ack", &[journal, source, destination])
+            .status
+            .success()
+    );
+    assert!(
+        WriteCoordinator::new(&f.state)
+            .pending_move()
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(snapshot(&f.source), before_source);
+    assert_eq!(snapshot(&f.destination), before_destination);
+}
+
+#[test]
+fn changed_file_blocks_recovery_and_stale_acknowledgement() {
+    let f = Fixture::new();
+    let text = String::from_utf8(f.run("move-inspect", &[]).stdout).unwrap();
+    let journal = token(&text, "journal revision: ");
+    let source = token(&text, "source revision: ");
+    let destination = token(&text, "destination revision: ");
+    fs::write(&f.destination, b"external edit\n").unwrap();
+    assert_eq!(f.run("move-recover", &[]).status.code(), Some(5));
+    assert_eq!(
+        f.run("move-ack", &[journal, source, destination])
+            .status
+            .code(),
+        Some(5)
+    );
+    assert_eq!(snapshot(&f.destination), b"external edit\n");
+    assert!(
+        WriteCoordinator::new(&f.state)
+            .pending_move()
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn recovery_finishes_an_interrupted_move_without_removing_journal() {
+    let f = Fixture::new();
+    let coordinator = WriteCoordinator::new(&f.state);
+    let journal = coordinator.pending_move().unwrap().unwrap();
+    fs::write(&f.source, &journal.source_before).unwrap();
+    assert!(f.run("move-recover", &[]).status.success());
+    assert_eq!(snapshot(&f.source), journal.source_after);
+    assert_eq!(snapshot(&f.destination), journal.destination_after);
+    assert!(coordinator.pending_move().unwrap().is_some());
+}

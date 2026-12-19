@@ -1,0 +1,134 @@
+use std::{ffi::OsString, io::Write, path::Path};
+
+use exponential_org::{FileRevision, MoveError, WriteCoordinator, WriteError, read_revision};
+
+use crate::exit::CliError;
+
+fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
+    if !path.is_dir() {
+        return Err(CliError::validation(format!(
+            "coordination directory {} must already exist",
+            path.display()
+        )));
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|error| CliError::io(format!("cannot resolve {}: {error}", path.display())))?;
+    Ok(WriteCoordinator::new(path))
+}
+
+fn move_error(error: MoveError) -> CliError {
+    match error {
+        MoveError::Conflict { .. }
+        | MoveError::Write(WriteError::StaleRevision { .. })
+        | MoveError::Write(WriteError::PendingMove { .. }) => CliError::conflict(error.to_string()),
+        MoveError::Edit(_) | MoveError::InvalidInput(_) | MoveError::InvalidJournal => {
+            CliError::validation(error.to_string())
+        }
+        _ => CliError::io(error.to_string()),
+    }
+}
+
+fn write_hex(writer: &mut impl Write, label: &str, bytes: &[u8]) -> Result<(), CliError> {
+    write!(writer, "{label}: ").map_err(output_error)?;
+    for byte in bytes {
+        write!(writer, "{byte:02x}").map_err(output_error)?;
+    }
+    writeln!(writer).map_err(output_error)
+}
+
+fn output_error(error: std::io::Error) -> CliError {
+    CliError::io(format!("cannot display move journal: {error}"))
+}
+
+pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
+    let coordinator = coordinator(Path::new(&args[0]))?;
+    let Some(journal) = coordinator.pending_move().map_err(move_error)? else {
+        return writeln!(writer, "No pending move").map_err(output_error);
+    };
+    writeln!(
+        writer,
+        "journal revision: {}",
+        journal.revision().map_err(move_error)?
+    )
+    .map_err(output_error)?;
+    for (label, path, before, after) in [
+        (
+            "source",
+            &journal.source,
+            &journal.source_before,
+            &journal.source_after,
+        ),
+        (
+            "destination",
+            &journal.destination,
+            &journal.destination_before,
+            &journal.destination_after,
+        ),
+    ] {
+        writeln!(writer, "{label} path: {path:?}").map_err(output_error)?;
+        match read_revision(path) {
+            Ok(snapshot) => writeln!(writer, "{label} revision: {}", snapshot.revision),
+            Err(error) => writeln!(writer, "{label} revision unavailable: {error}"),
+        }
+        .map_err(output_error)?;
+        write_hex(writer, &format!("{label} before hex"), before)?;
+        write_hex(writer, &format!("{label} after hex"), after)?;
+    }
+    Ok(())
+}
+
+pub fn recover(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
+    let coordinator = coordinator(Path::new(&args[0]))?;
+    let recovered = coordinator.recover_move().map_err(move_error)?;
+    writeln!(
+        writer,
+        "{}",
+        if recovered {
+            "Recovery completed; any published journal remains for explicit acknowledgement"
+        } else {
+            "No published move to recover"
+        }
+    )
+    .map_err(output_error)
+}
+
+fn checked_revision(path: &Path, expected: &str) -> Result<FileRevision, CliError> {
+    let snapshot = read_revision(path).map_err(|error| {
+        CliError::conflict(format!("cannot recheck {}: {error}", path.display()))
+    })?;
+    if snapshot.revision.to_string() != expected {
+        return Err(CliError::conflict(format!(
+            "{} changed; inspect the move again",
+            path.display()
+        )));
+    }
+    Ok(snapshot.revision)
+}
+
+pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
+    let coordinator = coordinator(Path::new(&args[0]))?;
+    let journal = coordinator
+        .pending_move()
+        .map_err(move_error)?
+        .ok_or_else(|| CliError::conflict("no pending move; inspect again"))?;
+    let token = |index: usize| {
+        args[index]
+            .to_str()
+            .ok_or_else(|| CliError::validation("revision must be UTF-8"))
+    };
+    if journal.revision().map_err(move_error)?.to_string() != token(1)? {
+        return Err(CliError::conflict("move journal changed; inspect again"));
+    }
+    let source = checked_revision(&journal.source, token(2)?)?;
+    let destination = checked_revision(&journal.destination, token(3)?)?;
+    if !coordinator
+        .acknowledge_move(&journal, source, destination)
+        .map_err(move_error)?
+    {
+        return Err(CliError::conflict(
+            "move journal disappeared; inspect again",
+        ));
+    }
+    writeln!(writer, "Move journal acknowledged").map_err(output_error)
+}
