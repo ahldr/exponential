@@ -1,4 +1,5 @@
 mod cli;
+mod conflict;
 mod context;
 mod date;
 mod diagnose;
@@ -83,6 +84,8 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
                 OutputFormat::Json => output::write_success(&mut stdout, "diagnose", &report),
             }
         }
+        Invocation::ConflictSources(args) => conflict::show(&args, &mut stdout),
+        Invocation::ConflictResolve(args) => conflict::resolve(&args, &mut stdout),
         Invocation::List(request) => {
             let report = read::run_list(&request)?;
             match parsed.format {

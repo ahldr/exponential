@@ -126,6 +126,49 @@ pub fn read_revision(path: &Path) -> Result<FileSnapshot, WriteError> {
     Ok(FileSnapshot { bytes, revision })
 }
 
+pub fn create_resolution(
+    left: (&Path, FileRevision),
+    right: (&Path, FileRevision),
+    destination: &Path,
+    contents: &[u8],
+) -> Result<(), WriteError> {
+    let (parent, name) = split_target(destination)?;
+    let canonical_parent =
+        fs::canonicalize(parent).map_err(|source| io_error(parent, "resolve", source))?;
+    read_locked_target(left.0, left.0, left.1)?;
+    read_locked_target(right.0, right.0, right.1)?;
+    let (mut file, path) = create_temp_file(&canonical_parent, destination)?;
+    let guard = TempFileGuard { path, armed: true };
+    file.write_all(contents)
+        .map_err(|source| io_error(&guard.path, "write temporary file", source))?;
+    file.sync_all()
+        .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
+    drop(file);
+    let canonical_destination = canonical_parent.join(name);
+    publish_resolution(
+        guard,
+        left,
+        right,
+        &canonical_destination,
+        &canonical_parent,
+    )
+}
+
+fn publish_resolution(
+    guard: TempFileGuard,
+    left: (&Path, FileRevision),
+    right: (&Path, FileRevision),
+    destination: &Path,
+    canonical_parent: &Path,
+) -> Result<(), WriteError> {
+    read_locked_target(left.0, left.0, left.1)?;
+    read_locked_target(right.0, right.0, right.1)?;
+    fs::hard_link(&guard.path, destination)
+        .map_err(|source| io_error(destination, "create resolution without replacing", source))?;
+    sync_parent_dir(canonical_parent);
+    Ok(())
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteCoordinator {
     lock_dir: PathBuf,
@@ -496,7 +539,7 @@ fn io_error(path: &Path, operation: &'static str, source: io::Error) -> WriteErr
 mod tests {
     use super::{
         FileRevision, TempFileGuard, WriteError, commit_replacement, create_temp_file,
-        lock_key_hex, stage_replacement,
+        lock_key_hex, publish_resolution, stage_replacement,
     };
     use std::ffi::OsStr;
     use std::fs;
@@ -541,6 +584,46 @@ mod tests {
             Err(WriteError::StaleRevision { .. })
         ));
         assert_eq!(fs::read(&target).unwrap(), b"external");
+        assert!(!staged_path.exists());
+    }
+
+    #[test]
+    fn resolution_rechecks_both_sources_after_staging() {
+        let parent = std::env::temp_dir();
+        let (mut left_file, left) = create_temp_file(&parent, &parent).unwrap();
+        let _left_guard = TempFileGuard {
+            path: left.clone(),
+            armed: true,
+        };
+        left_file.write_all(b"left").unwrap();
+        let (mut right_file, right) = create_temp_file(&parent, &parent).unwrap();
+        let _right_guard = TempFileGuard {
+            path: right.clone(),
+            armed: true,
+        };
+        right_file.write_all(b"right").unwrap();
+        let permissions = right_file.metadata().unwrap().permissions();
+        drop(left_file);
+        drop(right_file);
+        let staged = stage_replacement(&parent, &left, b"resolution", permissions).unwrap();
+        let staged_path = staged.path.clone();
+        let (destination_file, destination) = create_temp_file(&parent, &parent).unwrap();
+        drop(destination_file);
+        fs::remove_file(&destination).unwrap();
+        fs::write(&right, b"changed").unwrap();
+        assert!(matches!(
+            publish_resolution(
+                staged,
+                (&left, FileRevision::from_bytes(b"left")),
+                (&right, FileRevision::from_bytes(b"right")),
+                &destination,
+                &parent
+            ),
+            Err(WriteError::StaleRevision { .. })
+        ));
+        assert_eq!(fs::read(&left).unwrap(), b"left");
+        assert_eq!(fs::read(&right).unwrap(), b"changed");
+        assert!(!destination.exists());
         assert!(!staged_path.exists());
     }
 }

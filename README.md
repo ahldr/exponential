@@ -6,7 +6,8 @@ Emacs, or give an agent the same files and commands.
 
 **Status:** The macOS preview shows the project backlog. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`,
-`context`). Both interfaces are read-only.
+`context`). The CLI can also prepare a separate conflict resolution; the preview
+is read-only.
 
 ## Start here
 
@@ -43,6 +44,7 @@ The embeddable local TCP and browser preview services are described in the
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing
 files. Non-Org conflict copies are reported by filename without reading them.
+For manual conflict resolution, see [the CLI reference](crates/cli/README.md#conflict-resolution).
 
 The index library provides filesystem reconciliation and a watcher for external
 saves, renames, deletions and checkout changes. Watcher events trigger content

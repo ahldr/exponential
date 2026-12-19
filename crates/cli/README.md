@@ -1,12 +1,15 @@
 # `exp` CLI
 
-Standalone, offline CLI for inspecting Exponential Org vaults.
+Standalone, offline CLI for inspecting Exponential Org vaults and preparing
+separate conflict resolutions.
 
 ## Commands
 
 ```sh
 exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp conflict-sources LEFT RIGHT
+exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -19,8 +22,8 @@ exp --version [--json | --format human|json]
 exp --help
 ```
 
-`--json` is shorthand for `--format json` and may appear before or after the
-subcommand. Index-backed read commands build an in-memory index over discovered
+Except for the human-only conflict commands, `--json` is shorthand for `--format
+json` and may appear before or after the subcommand. Index-backed read commands build an in-memory index over discovered
 `.org` files without modifying the vault or writing an index file.
 
 ### Read commands
@@ -37,6 +40,32 @@ subcommand. Index-backed read commands build an in-memory index over discovered
   code `0` means the scan completed, even when findings are present; inspect
   `count` or `diagnostics` in JSON to distinguish a clean scan. This command
   does not resolve or modify conflicts.
+
+### Conflict resolution
+
+Run `exp conflict-sources LEFT RIGHT` with two UTF-8 files to display their
+contents and revision tokens. This also works when both sides are in one file:
+pass the same path twice and resolve its markers manually. Prepare the desired
+bytes in a separate file, then run:
+
+```sh
+exp conflict-resolve LEFT 'LEFT_REV' RIGHT 'RIGHT_REV' RESOLUTION DEST
+```
+
+Replace each quoted revision with the complete corresponding token from the
+display. `DEST` must not exist; place it outside the vault so it does not
+introduce duplicate identities. The command creates it from `RESOLUTION` without
+changing either source. It checks both source revisions again before publishing;
+a stale revision exits with code 5 and requires a fresh inspection. Publication
+requires hard-link support in the destination directory. The check cannot prevent
+an unrelated editor or sync tool changing a source immediately afterward.
+
+Review the result, stop synchronization or other writers, and manually retain
+the original files outside the active vault before placing the chosen resolution
+in the vault. Then run `exp diagnose` again. The command does not move, delete,
+merge, or automatically resolve the original sources.
+
+### Other read commands
 - `list`: list indexed nodes with key/ID, workflow state, kind, title and location.
 - `show <ID_OR_KEY>`: inspect a single node by exact `ID` or `EXP_KEY`. Missing
   and duplicate/ambiguous matches fail with exit code `3` (`validation_error`),
