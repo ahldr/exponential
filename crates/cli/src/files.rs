@@ -14,6 +14,19 @@ pub struct FilesRequest {
     pub excludes: Vec<PathBuf>,
 }
 
+impl FilesRequest {
+    pub fn vault_display(&self) -> String {
+        self.vault.display().to_string()
+    }
+
+    pub fn excludes_display(&self) -> Vec<String> {
+        self.excludes
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect()
+    }
+}
+
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct FilesReport {
     pub vault: String,
@@ -35,7 +48,7 @@ pub fn normalize_exclude(path: PathBuf) -> Result<PathBuf, CliError> {
     Ok(path.strip_prefix(".").unwrap_or(&path).to_owned())
 }
 
-pub fn run(request: &FilesRequest) -> Result<FilesReport, CliError> {
+pub fn discover_vault(request: &FilesRequest) -> Result<Vec<PathBuf>, CliError> {
     let metadata = fs::symlink_metadata(&request.vault).map_err(|error| {
         CliError::io(format!(
             "cannot inspect vault {}: {error}",
@@ -49,14 +62,14 @@ pub fn run(request: &FilesRequest) -> Result<FilesReport, CliError> {
         )));
     }
 
-    let files = discover(&request.vault, &request.excludes)?;
+    discover(&request.vault, &request.excludes)
+}
+
+pub fn run(request: &FilesRequest) -> Result<FilesReport, CliError> {
+    let files = discover_vault(request)?;
     Ok(FilesReport {
-        vault: request.vault.display().to_string(),
-        excludes: request
-            .excludes
-            .iter()
-            .map(|path| path.display().to_string())
-            .collect(),
+        vault: request.vault_display(),
+        excludes: request.excludes_display(),
         files: files
             .into_iter()
             .map(|path| path.display().to_string())

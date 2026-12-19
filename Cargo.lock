@@ -1015,6 +1015,8 @@ name = "exponential-cli"
 version = "0.1.0"
 dependencies = [
  "exponential-core",
+ "exponential-index",
+ "exponential-org",
  "serde",
  "serde_json",
 ]

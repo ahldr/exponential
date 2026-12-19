@@ -1,8 +1,12 @@
 mod cli;
+mod date;
 mod exit;
 mod files;
 mod output;
+mod read;
 mod schema;
+mod summary;
+mod vault;
 
 use std::{
     env,
@@ -68,6 +72,48 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             match parsed.format {
                 OutputFormat::Human => files::write_human(&mut stdout, &report),
                 OutputFormat::Json => output::write_success(&mut stdout, "files", &report),
+            }
+        }
+        Invocation::List(request) => {
+            let report = read::run_list(&request)?;
+            match parsed.format {
+                OutputFormat::Human => read::write_node_list_human(&mut stdout, &report.nodes),
+                OutputFormat::Json => output::write_success(&mut stdout, "list", &report),
+            }
+        }
+        Invocation::Show(request) => {
+            let report = read::run_show(&request)?;
+            match parsed.format {
+                OutputFormat::Human => read::write_show_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "show", &report),
+            }
+        }
+        Invocation::Search(request) => {
+            let report = read::run_search(&request)?;
+            match parsed.format {
+                OutputFormat::Human => read::write_node_list_human(&mut stdout, &report.nodes),
+                OutputFormat::Json => output::write_success(&mut stdout, "search", &report),
+            }
+        }
+        Invocation::Query(request) => {
+            let report = read::run_query(&request)?;
+            match parsed.format {
+                OutputFormat::Human => read::write_query_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "query", &report),
+            }
+        }
+        Invocation::Summary(request) => {
+            let report = summary::run(&request)?;
+            match parsed.format {
+                OutputFormat::Human => summary::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "summary", &report),
+            }
+        }
+        Invocation::Context(request) => {
+            let report = read::run_context(&request)?;
+            match parsed.format {
+                OutputFormat::Human => read::write_context_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "context", &report),
             }
         }
     }

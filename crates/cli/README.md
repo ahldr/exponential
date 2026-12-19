@@ -6,6 +6,12 @@ Standalone, offline CLI for inspecting Exponential Org vaults.
 
 ```sh
 exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
+exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
+exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp schema [--json | --format human|json]
 exp version [--json | --format human|json]
 exp --version [--json | --format human|json]
@@ -13,7 +19,25 @@ exp --help
 ```
 
 `--json` is shorthand for `--format json` and may appear before or after the
-subcommand.
+subcommand. All read commands build an in-memory index over discovered `.org`
+files without modifying the vault or writing an index file.
+
+### Read commands
+
+- `files`: list discovered vault-relative `.org` files in deterministic order.
+- `list`: list indexed nodes with key/ID, workflow state, kind, title and location.
+- `show <ID_OR_KEY>`: inspect a single node by exact `ID` or `EXP_KEY`. Missing
+  and duplicate/ambiguous matches fail with exit code `3` (`validation_error`),
+  listing every matching location.
+- `search <TEXT>`: full-text search across indexed titles, bodies, tags and keys.
+- `query <QUERY>`: evaluate the shared declarative query language (`kind:`,
+  `state:`, `tag:`, `priority:`, `scheduled:`, `deadline:`, `archived:`,
+  `group:`, `sort:` and free-text terms). Pass `--today YYYY-MM-DD` for
+  deterministic relative date evaluation (defaults to the current UTC date).
+- `summary [<PROJECT_ID_OR_KEY>]`: summarize node counts by kind and workflow
+  state (open, terminal, total) plus project and epic breakdowns.
+- `context <ID_OR_KEY>`: retrieve a node together with its ancestor chain,
+  direct children, outgoing links/relationships and incoming backlinks.
 
 ## Output formats
 

@@ -5,7 +5,8 @@ Keep your work in plain Org files. Plan it on a board, edit it in
 Emacs, or give an agent the same files and commands.
 
 **Status:** The macOS preview shows the project backlog. The `exp` CLI
-discovers Org files in a vault. Both interfaces are read-only.
+inspects Org vaults (`files`, `list`, `show`, `search`, `query`, `summary`,
+`context`). Both interfaces are read-only.
 
 ## Start here
 

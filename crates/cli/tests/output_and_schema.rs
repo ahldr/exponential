@@ -143,7 +143,12 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
         .iter()
         .map(|entry| entry["name"].as_str().unwrap())
         .collect();
-    assert_eq!(cli_commands, vec!["files", "schema", "version"]);
+    assert_eq!(
+        cli_commands,
+        vec![
+            "context", "files", "list", "query", "schema", "search", "show", "summary", "version"
+        ]
+    );
 
     let domain_commands: Vec<&str> = data["domain_commands"]
         .as_array()

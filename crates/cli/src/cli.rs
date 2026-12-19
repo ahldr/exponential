@@ -1,14 +1,25 @@
 use std::{ffi::OsString, path::PathBuf};
 
+use exponential_core::LocalDate;
+
 use crate::{
+    date,
     exit::CliError,
     files::{self, FilesRequest},
     output::OutputFormat,
+    read::{ContextRequest, ListRequest, QueryRequest, SearchRequest, ShowRequest},
+    summary::SummaryRequest,
 };
 
 pub const USAGE: &str = "\
 Usage:
   exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
+  exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
+  exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp schema [--json | --format human|json]
   exp version [--json | --format human|json]
   exp --version [--json | --format human|json]";
@@ -19,6 +30,12 @@ pub enum Invocation {
     Version,
     Schema,
     Files(FilesRequest),
+    List(ListRequest),
+    Show(ShowRequest),
+    Search(SearchRequest),
+    Query(QueryRequest),
+    Summary(SummaryRequest),
+    Context(ContextRequest),
 }
 
 impl Invocation {
@@ -28,6 +45,12 @@ impl Invocation {
             Self::Version => Some("version"),
             Self::Schema => Some("schema"),
             Self::Files(_) => Some("files"),
+            Self::List(_) => Some("list"),
+            Self::Show(_) => Some("show"),
+            Self::Search(_) => Some("search"),
+            Self::Query(_) => Some("query"),
+            Self::Summary(_) => Some("summary"),
+            Self::Context(_) => Some("context"),
         }
     }
 }
@@ -43,6 +66,27 @@ pub struct ParseFailure {
     pub format: OutputFormat,
     pub command: Option<&'static str>,
     pub error: CliError,
+}
+
+#[derive(Clone, Copy)]
+enum PositionalArg {
+    None,
+    Optional,
+    Required(&'static str),
+}
+
+#[derive(Clone, Copy)]
+struct VaultCommandSpec {
+    name: &'static str,
+    allow_today: bool,
+    positional: PositionalArg,
+}
+
+struct ParsedVaultArgs {
+    format: OutputFormat,
+    files: FilesRequest,
+    today: Option<LocalDate>,
+    positional: Option<String>,
 }
 
 pub fn parse_args(
@@ -85,7 +129,107 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
-        Some("files") => parse_files(&mut iter, format),
+        Some("files") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "files",
+                allow_today: false,
+                positional: PositionalArg::None,
+            },
+            &mut iter,
+            format,
+            |parsed| Invocation::Files(parsed.files),
+        ),
+        Some("list") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "list",
+                allow_today: true,
+                positional: PositionalArg::None,
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::List(ListRequest {
+                    files: parsed.files,
+                    today: parsed.today,
+                })
+            },
+        ),
+        Some("show") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "show",
+                allow_today: false,
+                positional: PositionalArg::Required("ID_OR_KEY"),
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::Show(ShowRequest {
+                    files: parsed.files,
+                    selector: parsed.positional.unwrap_or_default(),
+                })
+            },
+        ),
+        Some("search") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "search",
+                allow_today: false,
+                positional: PositionalArg::Required("TEXT"),
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::Search(SearchRequest {
+                    files: parsed.files,
+                    text: parsed.positional.unwrap_or_default(),
+                })
+            },
+        ),
+        Some("query") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "query",
+                allow_today: true,
+                positional: PositionalArg::Required("QUERY"),
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::Query(QueryRequest {
+                    files: parsed.files,
+                    query: parsed.positional.unwrap_or_default(),
+                    today: parsed.today,
+                })
+            },
+        ),
+        Some("summary") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "summary",
+                allow_today: false,
+                positional: PositionalArg::Optional,
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::Summary(SummaryRequest {
+                    files: parsed.files,
+                    target: parsed.positional,
+                })
+            },
+        ),
+        Some("context") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "context",
+                allow_today: false,
+                positional: PositionalArg::Required("ID_OR_KEY"),
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::Context(ContextRequest {
+                    files: parsed.files,
+                    selector: parsed.positional.unwrap_or_default(),
+                })
+            },
+        ),
         _ => {
             let unknown = command_arg.to_string_lossy();
             Err(ParseFailure {
@@ -136,74 +280,152 @@ fn parse_flagless_command(
     })
 }
 
-fn parse_files(
+fn parse_vault_invocation(
+    spec: VaultCommandSpec,
+    iter: &mut std::slice::Iter<'_, OsString>,
+    format: Option<OutputFormat>,
+    build: impl FnOnce(ParsedVaultArgs) -> Invocation,
+) -> Result<ParsedInvocation, ParseFailure> {
+    match parse_vault_args(spec, iter, format)? {
+        Some(parsed) => Ok(ParsedInvocation {
+            format: parsed.format,
+            invocation: build(parsed),
+        }),
+        None => Ok(ParsedInvocation {
+            format: OutputFormat::Human,
+            invocation: Invocation::Help,
+        }),
+    }
+}
+
+fn parse_vault_args(
+    spec: VaultCommandSpec,
     iter: &mut std::slice::Iter<'_, OsString>,
     mut format: Option<OutputFormat>,
-) -> Result<ParsedInvocation, ParseFailure> {
+) -> Result<Option<ParsedVaultArgs>, ParseFailure> {
     let mut vault = None;
     let mut excludes = Vec::new();
+    let mut today = None;
+    let mut positional = None;
+    let mut options_ended = false;
 
     while let Some(arg) = iter.next() {
         let option = arg.to_string_lossy();
-        if matches!(option.as_ref(), "--help" | "-h") {
-            return Ok(ParsedInvocation {
-                format: OutputFormat::Human,
-                invocation: Invocation::Help,
-            });
-        }
-        match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => {
-                return Err(ParseFailure {
-                    format: resolve_error_format(format, iter.as_slice()),
-                    command: Some("files"),
-                    error,
-                });
-            }
-        }
-
-        let fail = |error, remaining: &[OsString]| ParseFailure {
+        let fail = |error, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
             format: resolve_error_format(format, remaining),
-            command: Some("files"),
+            command: Some(spec.name),
             error,
         };
 
-        match option.as_ref() {
-            "--vault" if vault.is_none() => {
-                let path =
-                    next_path(iter, "--vault").map_err(|error| fail(error, iter.as_slice()))?;
-                vault = Some(path);
+        if !options_ended {
+            if matches!(option.as_ref(), "--help" | "-h") {
+                return Ok(None);
             }
-            "--vault" => {
-                return Err(fail(
-                    CliError::usage("specify --vault only once"),
-                    iter.as_slice(),
-                ));
+            if option.as_ref() == "--" {
+                options_ended = true;
+                continue;
             }
-            "--exclude" => {
-                let path =
-                    next_path(iter, "--exclude").map_err(|error| fail(error, iter.as_slice()))?;
-                let normalized =
-                    files::normalize_exclude(path).map_err(|error| fail(error, iter.as_slice()))?;
-                excludes.push(normalized);
+            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return Err(fail(error, iter.as_slice(), format)),
             }
-            _ => {
+
+            match option.as_ref() {
+                "--vault" if vault.is_none() => {
+                    let path = next_path(iter, "--vault")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    vault = Some(path);
+                    continue;
+                }
+                "--vault" => {
+                    return Err(fail(
+                        CliError::usage("specify --vault only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                "--exclude" => {
+                    let path = next_path(iter, "--exclude")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    let normalized = files::normalize_exclude(path)
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    excludes.push(normalized);
+                    continue;
+                }
+                "--today" if spec.allow_today && today.is_none() => {
+                    let value = next_str(iter, "--today", "a YYYY-MM-DD date")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    let parsed_date = date::parse_iso_date(value)
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    today = Some(parsed_date);
+                    continue;
+                }
+                "--today" if spec.allow_today => {
+                    return Err(fail(
+                        CliError::usage("specify --today only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                raw if raw.starts_with('-') => {
+                    return Err(fail(
+                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        match spec.positional {
+            PositionalArg::None => {
                 return Err(fail(
                     CliError::usage(format!("unknown option {option:?}\n{USAGE}")),
                     iter.as_slice(),
+                    format,
+                ));
+            }
+            PositionalArg::Optional | PositionalArg::Required(_) if positional.is_none() => {
+                let text = arg.to_str().ok_or_else(|| {
+                    fail(
+                        CliError::usage(format!("non-UTF-8 argument {option:?}")),
+                        iter.as_slice(),
+                        format,
+                    )
+                })?;
+                positional = Some(text.to_owned());
+            }
+            PositionalArg::Optional | PositionalArg::Required(_) => {
+                return Err(fail(
+                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
+                    iter.as_slice(),
+                    format,
                 ));
             }
         }
     }
 
-    Ok(ParsedInvocation {
+    if let PositionalArg::Required(label) = spec.positional
+        && positional.is_none()
+    {
+        return Err(ParseFailure {
+            format: format.unwrap_or_default(),
+            command: Some(spec.name),
+            error: CliError::usage(format!("{} requires <{label}>\n{USAGE}", spec.name)),
+        });
+    }
+
+    Ok(Some(ParsedVaultArgs {
         format: format.unwrap_or_default(),
-        invocation: Invocation::Files(FilesRequest {
+        files: FilesRequest {
             vault: vault.unwrap_or_else(|| PathBuf::from(".")),
             excludes,
-        }),
-    })
+        },
+        today,
+        positional,
+    }))
 }
 
 fn next_path(iter: &mut std::slice::Iter<'_, OsString>, option: &str) -> Result<PathBuf, CliError> {
@@ -211,6 +433,17 @@ fn next_path(iter: &mut std::slice::Iter<'_, OsString>, option: &str) -> Result<
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| CliError::usage(format!("{option} requires a path\n{USAGE}")))
+}
+
+fn next_str<'a>(
+    iter: &mut std::slice::Iter<'a, OsString>,
+    option: &str,
+    expected: &str,
+) -> Result<&'a str, CliError> {
+    iter.next()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CliError::usage(format!("{option} requires {expected}\n{USAGE}")))
 }
 
 fn try_parse_format_flag(
@@ -221,13 +454,7 @@ fn try_parse_format_flag(
     let parsed = match option {
         "--json" => OutputFormat::Json,
         "--format" => {
-            let value = iter
-                .next()
-                .and_then(|arg| arg.to_str())
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    CliError::usage(format!("--format requires human or json\n{USAGE}"))
-                })?;
+            let value = next_str(iter, "--format", "human or json")?;
             OutputFormat::parse(value).ok_or_else(|| {
                 CliError::usage(format!(
                     "unsupported output format {value:?}; expected human or json"
@@ -254,6 +481,7 @@ fn has_json_flag(args: &[OsString]) -> bool {
     let mut index = 0;
     while index < args.len() {
         match args[index].to_str() {
+            Some("--") => break,
             Some("--json") => return true,
             Some("--format") => {
                 if args.get(index + 1).and_then(|arg| arg.to_str()) == Some("json") {
@@ -262,7 +490,7 @@ fn has_json_flag(args: &[OsString]) -> bool {
                 index += 2;
                 continue;
             }
-            Some("--vault" | "--exclude") => {
+            Some("--vault" | "--exclude" | "--today") => {
                 index += 2;
                 continue;
             }

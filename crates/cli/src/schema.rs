@@ -78,29 +78,52 @@ pub fn build() -> SchemaDocument {
         ],
         commands: vec![
             CommandSpec {
+                name: "context",
+                summary: "Retrieve a node with ancestors, children, outgoing links and backlinks",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
                 name: "files",
                 summary: "List Org files in a vault without modifying files",
                 read_only: true,
-                flags: vec![
-                    FlagSpec {
-                        name: "--vault",
-                        value: Some("PATH"),
-                        repeatable: false,
-                        description: "Vault root directory (default: .)",
-                    },
-                    FlagSpec {
-                        name: "--exclude",
-                        value: Some("PATH"),
-                        repeatable: true,
-                        description: "Exclude a vault-relative file or directory",
-                    },
-                ],
+                flags: vault_flags(),
+            },
+            CommandSpec {
+                name: "list",
+                summary: "List indexed nodes in a vault",
+                read_only: true,
+                flags: vault_and_today_flags(),
+            },
+            CommandSpec {
+                name: "query",
+                summary: "Evaluate a declarative query against indexed vault nodes",
+                read_only: true,
+                flags: vault_and_today_flags(),
             },
             CommandSpec {
                 name: "schema",
                 summary: "Describe CLI commands, flags, exit codes and shared domain commands",
                 read_only: true,
                 flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "search",
+                summary: "Full-text search indexed vault nodes",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
+                name: "show",
+                summary: "Show a node by exact ID or EXP_KEY",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
+                name: "summary",
+                summary: "Summarize projects, epics and node counts across a vault or project",
+                read_only: true,
+                flags: vault_flags(),
             },
             CommandSpec {
                 name: "version",
@@ -176,6 +199,34 @@ pub fn write_human(writer: &mut impl Write, schema: &SchemaDocument) -> Result<(
     }
 
     Ok(())
+}
+
+fn vault_flags() -> Vec<FlagSpec> {
+    vec![
+        FlagSpec {
+            name: "--vault",
+            value: Some("PATH"),
+            repeatable: false,
+            description: "Vault root directory (default: .)",
+        },
+        FlagSpec {
+            name: "--exclude",
+            value: Some("PATH"),
+            repeatable: true,
+            description: "Exclude a vault-relative file or directory",
+        },
+    ]
+}
+
+fn vault_and_today_flags() -> Vec<FlagSpec> {
+    let mut flags = vault_flags();
+    flags.push(FlagSpec {
+        name: "--today",
+        value: Some("YYYY-MM-DD"),
+        repeatable: false,
+        description: "Calendar date for relative date evaluation (default: current UTC date)",
+    });
+    flags
 }
 
 fn write_flag(writer: &mut impl Write, flag: &FlagSpec, indent: &str) -> Result<(), CliError> {

@@ -282,7 +282,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
-** TODO Implement list, show, search, query, project summary and context retrieval
+** DONE Implement list, show, search, query, project summary and context retrieval
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa8f36b5966
 :EXP_KEY: CLI-2
