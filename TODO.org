@@ -405,7 +405,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 :EXP_REQUIRES: mac
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
-** TODO Establish typography, contrast, restrained accents, compact spacing and visible focus
+** DONE Establish typography, contrast, restrained accents, compact spacing and visible focus
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb75262f48a
 :EXP_KEY: GUI-2

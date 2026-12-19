@@ -1,3 +1,5 @@
+mod theme;
+
 use eframe::egui::{self, Color32, RichText, Stroke};
 use exponential_org::{Headline, parse};
 
@@ -121,6 +123,7 @@ impl BacklogApp {
     }
 
     fn show(&mut self, ctx: &egui::Context) {
+        theme::configure_visuals(ctx);
         if let Some(command) = ctx.input(|input| {
             if input.key_pressed(egui::Key::Num1) {
                 Some(UiCommand::SelectView(View::List))
@@ -139,11 +142,7 @@ impl BacklogApp {
             self.dispatch(command);
         }
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(19, 21, 26))
-                    .inner_margin(egui::Margin::symmetric(24, 18)),
-            )
+            .frame(theme::central_panel_frame())
             .show(ctx, |ui| {
                 self.header(ui);
                 match self.view {
@@ -158,20 +157,24 @@ impl BacklogApp {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("EXPONENTIAL")
+                    .text_style(theme::typography::brand())
                     .strong()
-                    .size(11.0)
-                    .color(Color32::from_rgb(146, 158, 177)),
+                    .color(theme::palette::TEXT_SECONDARY),
             );
-            ui.add_space(16.0);
-            ui.label(RichText::new("Backlog").strong().size(15.0));
+            ui.add_space(theme::spacing::SECTION_GAP);
+            ui.label(
+                RichText::new("Backlog")
+                    .text_style(theme::typography::section())
+                    .strong()
+                    .color(theme::palette::TEXT_PRIMARY),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new("LOCAL PREVIEW  ·  READ ONLY")
-                        .monospace()
-                        .size(10.0)
-                        .color(Color32::from_rgb(125, 137, 155)),
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::TEXT_MUTED),
                 );
-                ui.add_space(14.0);
+                ui.add_space(theme::spacing::SECTION_GAP);
                 for view in View::ALL.into_iter().rev() {
                     if ui
                         .selectable_label(self.view == view, view.label())
@@ -182,53 +185,68 @@ impl BacklogApp {
                 }
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(theme::spacing::HEADER_GAP);
         ui.separator();
-        ui.add_space(8.0);
+        ui.add_space(theme::spacing::HEADER_GAP);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(self.view.label()).strong().size(20.0));
-            ui.add_space(9.0);
+            ui.label(
+                RichText::new(self.view.label())
+                    .text_style(theme::typography::heading())
+                    .strong()
+                    .color(theme::palette::TEXT_PRIMARY),
+            );
+            ui.add_space(theme::spacing::SECTION_GAP);
             let count = self.visible_order().len();
             ui.label(
                 RichText::new(format!("{count} items"))
-                    .size(12.0)
-                    .color(Color32::from_rgb(136, 148, 166)),
+                    .text_style(theme::typography::caption())
+                    .color(theme::palette::TEXT_MUTED),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
-                        .monospace()
-                        .size(10.0)
-                        .color(Color32::from_rgb(136, 148, 166)),
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::TEXT_MUTED),
                 );
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(theme::spacing::SECTION_GAP);
     }
 
     fn row(&mut self, ui: &mut egui::Ui, index: usize, depth: usize, board_card: bool) {
         let node = self.nodes[index].clone();
         let selected = self.selected == node.id;
-        let fill = if selected {
-            Color32::from_rgb(42, 48, 61)
-        } else {
-            Color32::TRANSPARENT
-        };
-        let frame = egui::Frame::new()
-            .fill(fill)
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::symmetric(10, 7));
+        let mut prepared = theme::item_frame(board_card, selected).begin(ui);
         let mut action = None;
-        let response = frame.show(ui, |ui| {
+        let mut inner_hovered = false;
+        let mut inner_focused = false;
+
+        {
+            let ui = &mut prepared.content_ui;
             ui.set_width(ui.available_width());
+            let title_color = if selected {
+                theme::palette::TEXT_PRIMARY
+            } else {
+                theme::palette::TEXT_SECONDARY
+            };
             if board_card {
                 ui.vertical(|ui| {
                     let title = ui
                         .add_sized(
                             [ui.available_width(), 0.0],
-                            egui::Button::new(&node.title).selected(selected).wrap(),
+                            egui::Button::new(
+                                RichText::new(&node.title)
+                                    .text_style(theme::typography::body())
+                                    .color(title_color),
+                            )
+                            .selected(selected)
+                            .fill(Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE)
+                            .wrap(),
                         )
                         .on_hover_text(&node.title);
+                    inner_hovered = title.hovered();
+                    inner_focused = title.has_focus();
                     if title.clicked() {
                         action = Some(UiCommand::SelectTask(node.id.clone()));
                     }
@@ -236,9 +254,8 @@ impl BacklogApp {
                         if let Some(status) = &node.status {
                             ui.label(
                                 RichText::new(status)
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(status_color(status)),
+                                    .text_style(theme::typography::meta())
+                                    .color(theme::status_color(status)),
                             );
                         }
                         if !node.key.is_empty() {
@@ -247,9 +264,8 @@ impl BacklogApp {
                                 |ui| {
                                     ui.label(
                                         RichText::new(&node.key)
-                                            .monospace()
-                                            .size(10.5)
-                                            .color(Color32::from_rgb(151, 164, 185)),
+                                            .text_style(theme::typography::meta())
+                                            .color(theme::palette::TEXT_MUTED),
                                     );
                                 },
                             );
@@ -258,60 +274,72 @@ impl BacklogApp {
                 });
             } else {
                 ui.horizontal(|ui| {
-                    ui.add_space((depth * 18) as f32);
-                    let marker = node
-                        .status
-                        .as_deref()
-                        .map_or("·", |status| if status == "DONE" { "✓" } else { "○" });
+                    ui.add_space(depth as f32 * ui.spacing().indent);
+                    let marker = status_marker(node.status.as_deref());
                     ui.label(
                         RichText::new(marker)
-                            .color(status_color(node.status.as_deref().unwrap_or("")))
-                            .size(13.0),
+                            .text_style(theme::typography::body())
+                            .color(theme::status_color(node.status.as_deref().unwrap_or(""))),
                     );
-                    ui.add_space(5.0);
-                    if ui.selectable_label(selected, &node.title).clicked() {
+                    ui.add_space(theme::spacing::INLINE_GAP);
+                    let title_response = ui.scope(|ui| {
+                        // Row frame owns selection/focus chrome; keep SelectableLabel backgroundless
+                        // while preserving its accessibility selection state.
+                        ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
+                        ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
+                        ui.selectable_label(
+                            selected,
+                            RichText::new(&node.title)
+                                .text_style(theme::typography::body())
+                                .color(title_color),
+                        )
+                    });
+                    inner_hovered = title_response.inner.hovered();
+                    inner_focused = title_response.inner.has_focus();
+                    if title_response.inner.clicked() {
                         action = Some(UiCommand::SelectTask(node.id.clone()));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if !node.key.is_empty() {
                             ui.label(
                                 RichText::new(&node.key)
-                                    .monospace()
-                                    .size(10.5)
-                                    .color(Color32::from_rgb(141, 153, 173)),
+                                    .text_style(theme::typography::meta())
+                                    .color(theme::palette::TEXT_MUTED),
                             );
                         }
                         if let Some(status) = &node.status {
-                            ui.add_space(13.0);
+                            ui.add_space(theme::spacing::SECTION_GAP);
                             ui.label(
                                 RichText::new(status)
-                                    .monospace()
-                                    .size(10.0)
-                                    .color(status_color(status)),
+                                    .text_style(theme::typography::meta())
+                                    .color(theme::status_color(status)),
                             );
                         }
                     });
                 });
             }
-        });
-        let response = response.response.interact(egui::Sense::click());
+        }
+
+        let response = prepared.allocate_space(ui).interact(egui::Sense::CLICK);
+        let hovered = response.hovered() || inner_hovered;
+        let focused = response.has_focus() || inner_focused;
+        let (fill, stroke) = theme::item_frame_style(board_card, selected, hovered);
+        prepared.frame.fill = fill;
+        prepared.frame.stroke = stroke;
+        prepared.paint(ui);
+
         if response.clicked() {
             action = Some(UiCommand::SelectTask(node.id.clone()));
         }
         if let Some(action) = action {
             self.dispatch(action);
         }
-        if selected {
-            ui.painter().line_segment(
-                [response.rect.left_top(), response.rect.left_bottom()],
-                Stroke::new(2.0_f32, Color32::from_rgb(111, 151, 255)),
-            );
-            if self.reveal_selection {
-                response.scroll_to_me(None);
-                self.reveal_selection = false;
-            }
+        theme::paint_item_indicators(ui, response.rect, selected, focused);
+        if selected && self.reveal_selection {
+            response.scroll_to_me(None);
+            self.reveal_selection = false;
         }
-        ui.add_space(2.0);
+        ui.add_space(theme::spacing::ROW_GAP);
     }
 
     fn list(&mut self, ui: &mut egui::Ui) {
@@ -325,14 +353,14 @@ impl BacklogApp {
                     }
                     if self.nodes[index].epic != last_epic {
                         last_epic.clone_from(&self.nodes[index].epic);
-                        ui.add_space(9.0);
+                        ui.add_space(theme::spacing::SECTION_GAP);
                         ui.label(
                             RichText::new(&last_epic)
+                                .text_style(theme::typography::caption())
                                 .strong()
-                                .size(11.0)
-                                .color(Color32::from_rgb(151, 164, 185)),
+                                .color(theme::palette::TEXT_SECONDARY),
                         );
-                        ui.add_space(3.0);
+                        ui.add_space(theme::spacing::ROW_GAP);
                     }
                     self.row(ui, index, 0, false);
                 }
@@ -363,17 +391,16 @@ impl BacklogApp {
                     .count();
                 column.label(
                     RichText::new(category)
-                        .monospace()
+                        .text_style(theme::typography::meta())
                         .strong()
-                        .size(11.0)
-                        .color(status_color(category)),
+                        .color(theme::status_color(category)),
                 );
                 column.label(
                     RichText::new(format!("{count} items"))
-                        .size(10.0)
-                        .color(Color32::from_rgb(130, 143, 162)),
+                        .text_style(theme::typography::caption())
+                        .color(theme::palette::TEXT_MUTED),
                 );
-                column.add_space(7.0);
+                column.add_space(theme::spacing::HEADER_GAP);
                 column.separator();
                 egui::ScrollArea::vertical()
                     .id_salt(("board", category))
@@ -445,13 +472,12 @@ enum UiCommand {
     MoveSelection(isize),
 }
 
-fn status_color(status: &str) -> Color32 {
+fn status_marker(status: Option<&str>) -> &'static str {
     match status {
-        "DONE" | "CANCELLED" | "COMPLETE" => Color32::from_rgb(115, 177, 143),
-        "ACTIVE" | "NEXT" | "IN PROGRESS" => Color32::from_rgb(125, 160, 255),
-        "WAITING" => Color32::from_rgb(223, 177, 105),
-        "SOMEDAY" => Color32::from_rgb(157, 145, 190),
-        _ => Color32::from_rgb(132, 145, 166),
+        Some("DONE") => "✓",
+        Some("CANCELLED") => "×",
+        Some(_) => "○",
+        None => "·",
     }
 }
 
@@ -583,10 +609,15 @@ mod tests {
             "idle frames must retain the user's scroll position: after={after:?}, settled={settled:?}"
         );
 
+        let header_bottom = harness
+            .get_by_label("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
+            .bounding_box()
+            .unwrap()
+            .y1;
         let visible_task = harness.get_by_label("Twentieth task");
         let visible_before = visible_task.bounding_box().unwrap();
         assert!(
-            visible_before.y0 >= 100.0 && visible_before.y1 <= 420.0,
+            visible_before.y0 >= header_bottom && visible_before.y1 <= 420.0,
             "pointer target should be visible before selection: {visible_before:?}"
         );
         visible_task.click();
@@ -607,6 +638,11 @@ mod tests {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
             .build_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE));
+        let header_bottom = harness
+            .get_by_label("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
+            .bounding_box()
+            .unwrap()
+            .y1;
         push_wheel(&mut harness, -1200.0);
         harness.run();
         let before = harness
@@ -616,7 +652,7 @@ mod tests {
             .bounding_box()
             .unwrap();
         assert!(
-            before.y1 < 100.0 || before.y0 > 420.0,
+            before.y1 < header_bottom || before.y0 > 420.0,
             "keyboard target must be offscreen before navigation: {before:?}"
         );
         harness.press_key(egui::Key::J);
@@ -629,8 +665,38 @@ mod tests {
             .bounding_box()
             .unwrap();
         assert!(
-            revealed.y0 >= 100.0 && revealed.y1 <= 420.0,
+            revealed.y0 >= header_bottom && revealed.y1 <= 420.0,
             "keyboard navigation should reveal the new selection: {revealed:?}"
+        );
+    }
+
+    #[test]
+    fn tab_focus_and_theme_visuals_are_active_in_rendered_ui() {
+        let mut harness = harness();
+        let style = harness.ctx.style();
+        assert_eq!(style.visuals.panel_fill, theme::palette::BG_CANVAS);
+        assert_eq!(style.spacing.item_spacing, theme::spacing::ITEM_SPACING);
+        assert_eq!(
+            style.visuals.widgets.active.bg_stroke,
+            Stroke::new(
+                theme::spacing::FOCUS_RING_WIDTH,
+                theme::palette::ACCENT_FOCUS
+            )
+        );
+
+        assert_eq!(harness.ctx.memory(|memory| memory.focused()), None);
+        harness.press_key(egui::Key::Tab);
+        harness.run();
+        let first_focus = harness.ctx.memory(|memory| memory.focused());
+        assert!(first_focus.is_some(), "Tab should move keyboard focus");
+
+        harness.press_key(egui::Key::Tab);
+        harness.run();
+        let second_focus = harness.ctx.memory(|memory| memory.focused());
+        assert!(second_focus.is_some());
+        assert_ne!(
+            first_focus, second_focus,
+            "subsequent Tab should advance focus to the next interactive control"
         );
     }
 
