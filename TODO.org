@@ -137,7 +137,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
-** TODO Exercise invalid transitions, conflicting edits and undo after external changes
+** DONE Exercise invalid transitions, conflicting edits and undo after external changes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f946fe02f74
 :EXP_KEY: CORE-6

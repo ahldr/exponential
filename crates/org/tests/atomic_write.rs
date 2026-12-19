@@ -144,6 +144,27 @@ fn external_edit_and_deletion_return_stale_revision_without_overwriting() {
     assert!(dir_entries(&vault).is_empty());
 }
 
+#[test]
+fn undo_write_cannot_overwrite_an_external_edit_after_the_original_write() {
+    let (_root, vault, locks) = setup_dirs("undo-external");
+    let target = vault.join("tasks.org");
+    let original = b"* TODO Original\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let local = b"* DONE Original\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let external = b"* DONE External title\n:PROPERTIES:\n:ID: task\n:END:\n# external note\n";
+    fs::write(&target, original).unwrap();
+    let coordinator = WriteCoordinator::new(&locks);
+    let initial = read_revision(&target).unwrap().revision;
+    let local_revision = coordinator.write_checked(&target, initial, local).unwrap();
+    fs::write(&target, external).unwrap();
+
+    assert!(matches!(
+        coordinator.write_checked(&target, local_revision, original),
+        Err(WriteError::StaleRevision { expected, actual: Some(actual), .. })
+            if expected == local_revision && actual == FileRevision::from_bytes(external)
+    ));
+    assert_eq!(fs::read(&target).unwrap(), external);
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinks_and_directories_are_refused_without_modification() {
