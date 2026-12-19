@@ -4,14 +4,26 @@ A single-user, local-first project manager for personal projects and everyday li
 Keep your work in plain Org files. Plan it on a keyboard-driven board, edit it in
 Emacs, or give an agent the same files and commands.
 
-**Status:** Repository scaffold. The `exp` binary reports its version. The other
-crates define workspace boundaries. No vault operations or clients ship yet.
+**Status:** Early implementation. `exp` can discover Org files read-only; other
+vault operations and clients are not available yet.
 
 ## Start here
 
 ```sh
 nix develop -c cargo run --locked --bin exp -- --version
 ```
+
+List `.org` files in the current directory tree, or select a vault explicitly:
+
+```sh
+exp files --vault ~/Documents/projects
+exp files --vault ~/Documents/projects --exclude archive --exclude private.org
+```
+
+Paths are printed relative to the vault in deterministic order. Discovery does
+not follow symlinks, never traverses `.git`, and skips the specified relative
+file or directory paths. The command does not create an index or modify files.
+If `--vault` is omitted, the current directory is the vault.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.

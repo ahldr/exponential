@@ -275,7 +275,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
 :ID: 01a28f40-cd26-7769-b37d-4fa6704d9b83
 :EXP_TYPE: epic
 :END:
-** TODO Add vault selection, file discovery, exclusions and read-only operation
+** DONE Add vault selection, file discovery, exclusions and read-only operation
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa7e3497894
 :EXP_KEY: CLI-1
