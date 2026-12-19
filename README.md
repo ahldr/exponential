@@ -40,6 +40,13 @@ JSON envelope and exit codes.
 The embeddable local TCP service and its current methods are described in the
 [JSON-RPC reference](crates/daemon/README.md).
 
+The index library provides filesystem reconciliation and a watcher for external
+saves, renames, deletions and checkout changes. Watcher events trigger content
+verification; reported watcher errors and overflow also trigger a full scan.
+Callers must poll or wait on the watcher and request a full rescan after a
+disconnection or suspected silently missed events. The CLI currently rebuilds
+its read-only index rather than running a persistent watcher.
+
 ## macOS GUI preview
 
 `just run` builds the preview with a snapshot of `TODO.org`. Run it again

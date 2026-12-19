@@ -335,7 +335,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9dbe7daca5][ORG-8]]
 :ID: 01a28f40-cd26-7769-b37d-4fadc0ad2978
 :EXP_TYPE: epic
 :END:
-** TODO Detect saves, renames, deletes, checkout changes and missed watcher events
+** DONE Detect saves, renames, deletes, checkout changes and missed watcher events
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fae29908021
 :EXP_KEY: SYNC-1

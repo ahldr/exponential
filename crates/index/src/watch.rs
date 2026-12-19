@@ -233,7 +233,7 @@ impl VaultWatcher {
         let Ok(relative) = relative else {
             return WatchSignal {
                 needs_reconcile: true,
-                needs_full_verify: false,
+                needs_full_verify: true,
                 missed_events: false,
             };
         };
@@ -263,7 +263,7 @@ impl VaultWatcher {
 
         WatchSignal {
             needs_reconcile: true,
-            needs_full_verify: false,
+            needs_full_verify: true,
             missed_events: false,
         }
     }
@@ -347,7 +347,7 @@ mod tests {
             watcher.classify_event(&Ok(org_save)),
             WatchSignal {
                 needs_reconcile: true,
-                needs_full_verify: false,
+                needs_full_verify: true,
                 missed_events: false,
             }
         );
@@ -420,5 +420,35 @@ mod tests {
         assert_eq!(index.nodes_by_id("n1").unwrap()[0].title, "Third");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_event_detects_same_size_same_mtime_edit() {
+        let dir =
+            std::env::temp_dir().join(format!("exponential-watch-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.org");
+        std::fs::write(&path, "* TODO First\n:PROPERTIES:\n:ID: n1\n:END:\n").unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (mut watcher, tx) = test_watcher(dir.clone(), &[]);
+        let mut index = crate::Index::open_in_memory().unwrap();
+        index.reconcile_vault(watcher.config()).unwrap();
+
+        std::fs::write(&path, "* DONE Secnd\n:PROPERTIES:\n:ID: n1\n:END:\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        tx.send(Ok(
+            Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path)
+        ))
+        .unwrap();
+
+        let report = watcher.poll_reconcile(&mut index).unwrap().unwrap();
+        assert_eq!(report.modified, ["note.org"]);
+        assert_eq!(index.nodes_by_id("n1").unwrap()[0].title, "Secnd");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
