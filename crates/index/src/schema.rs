@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::IndexError;
 
-pub(crate) const SCHEMA_VERSION: u32 = 2;
+pub(crate) const SCHEMA_VERSION: u32 = 3;
 
 pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -17,12 +17,22 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
              DROP TABLE IF EXISTS node_tags;
              DROP TABLE IF EXISTS nodes;
              DROP TABLE IF EXISTS files;
+             DROP TABLE IF EXISTS sync_meta;
+
+             CREATE TABLE sync_meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
 
              CREATE TABLE files (
                  path TEXT PRIMARY KEY,
                  title TEXT,
                  file_id TEXT,
-                 exp_schema TEXT
+                 exp_schema TEXT,
+                 size INTEGER,
+                 mtime_secs INTEGER,
+                 mtime_nanos INTEGER,
+                 content_hash TEXT NOT NULL
              );
 
              CREATE TABLE nodes (

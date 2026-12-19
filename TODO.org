@@ -245,7 +245,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa16719ad7e][IDX-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
-** TODO Check incremental results against a fresh scan after edits, moves and deletions
+** DONE Check incremental results against a fresh scan after edits, moves and deletions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa371363b20
 :EXP_KEY: IDX-5
@@ -253,7 +253,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
-** TODO Benchmark cold indexing and common agenda queries on large and fragmented vaults
+** DONE Benchmark cold indexing and common agenda queries on large and fragmented vaults
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa40b6b1bde
 :EXP_KEY: IDX-6
@@ -335,7 +335,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9dbe7daca5][ORG-8]]
 :ID: 01a28f40-cd26-7769-b37d-4fadc0ad2978
 :EXP_TYPE: epic
 :END:
-** TODO Detect saves, renames, deletes, checkout changes and missed watcher events
+** DONE Detect saves, renames, deletes, checkout changes and missed watcher events
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fae29908021
 :EXP_KEY: SYNC-1
@@ -584,7 +584,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
-** TODO Publish protocol versions, command discovery, structured errors and sample requests
+** DONE Publish protocol versions, command discovery, structured errors and sample requests
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcd0b0cde40
 :EXP_KEY: RPC-2
