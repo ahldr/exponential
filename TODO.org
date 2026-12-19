@@ -366,7 +366,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f988ef27043][ORG-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
-** TODO Show conflicting sources and let the user resolve ambiguity without overwriting either
+** DONE Show conflicting sources and let the user resolve ambiguity without overwriting either
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb2803117fd
 :EXP_KEY: SYNC-5

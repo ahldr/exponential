@@ -78,6 +78,18 @@ pub fn build() -> SchemaDocument {
         ],
         commands: vec![
             CommandSpec {
+                name: "conflict-resolve",
+                summary: "Create a separate resolution without replacing conflicting sources",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "conflict-sources",
+                summary: "Display conflicting sources and their revisions",
+                read_only: true,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "context",
                 summary: "Retrieve bounded node, goal, blocker, link and activity context",
                 read_only: true,

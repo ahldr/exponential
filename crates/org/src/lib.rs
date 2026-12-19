@@ -13,7 +13,9 @@ mod section;
 mod text;
 mod workflow;
 
-pub use atomic::{FileRevision, FileSnapshot, WriteCoordinator, WriteError, read_revision};
+pub use atomic::{
+    FileRevision, FileSnapshot, WriteCoordinator, WriteError, create_resolution, read_revision,
+};
 pub use attach::{
     AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,
 };

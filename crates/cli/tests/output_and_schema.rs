@@ -146,7 +146,17 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
     assert_eq!(
         cli_commands,
         vec![
-            "context", "diagnose", "files", "list", "query", "schema", "search", "show", "summary",
+            "conflict-resolve",
+            "conflict-sources",
+            "context",
+            "diagnose",
+            "files",
+            "list",
+            "query",
+            "schema",
+            "search",
+            "show",
+            "summary",
             "version"
         ]
     );
