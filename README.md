@@ -40,8 +40,14 @@ JSON envelope and exit codes.
 ## macOS GUI preview
 
 `just run` builds the preview with a snapshot of `TODO.org`. Run it again
-after changing the backlog to refresh the snapshot. Click a tab or press
-`1` (List), `2` (Outline) or `3` (Board).
+after changing the backlog to refresh the snapshot. To inspect an Org vault
+instead, run `nix develop -c cargo run -p exponential-gui -- --vault PATH`.
+The preview reads the vault without modifying it.
+
+Click a tab or press `1` (Inbox), `2` (Backlog), `3` (Outline), `4` (List)
+or `5` (Board). Inbox shows `INBOX` tasks; the other views exclude archived
+headlines. Backlog groups tasks by top-level heading, Outline includes notes
+and other headlines, List shows tasks, and Board groups tasks by workflow state.
 
 Scroll with a mouse or trackpad to browse without changing selection.
 Click a row or card to select it in place. `j`/`k` and the up/down arrows
