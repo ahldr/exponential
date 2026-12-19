@@ -338,6 +338,14 @@ fn extracts_local_properties_clocks_checkboxes_and_explicit_relationships() {
 }
 
 #[test]
+fn reading_an_unmanaged_capture_keeps_it_anonymous() {
+    let doc = parse("* TODO Café\r\n");
+    assert_eq!(titles(&doc), ["Café"]);
+    assert!(doc.headlines[0].section.properties.is_none());
+    assert!(doc.preamble.properties.is_none());
+}
+
+#[test]
 fn reads_a_temporary_backlog_copy() {
     let original = include_str!("../../../TODO.org");
     let path = std::env::temp_dir().join(format!("exp-org-backlog-{}.org", std::process::id()));
