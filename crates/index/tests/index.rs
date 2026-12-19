@@ -251,3 +251,201 @@ fn indexes_backlog_snapshot_for_search_and_backlinks() {
             .all(|link| link.relationship == Some(RelationshipKind::DependsOn))
     );
 }
+
+#[test]
+fn in_memory_index_matches_file_backed_queries() {
+    let db = TempDb::new("in-memory-parity");
+    let files = [
+        ("project.org", PROJECT_ORG),
+        ("standalone.org", STANDALONE_ORG),
+    ];
+
+    let mut file_index = Index::open(&db.0).unwrap();
+    file_index.rebuild(files).unwrap();
+
+    let empty = Index::open_in_memory().unwrap();
+    assert!(empty.all_nodes().unwrap().is_empty());
+
+    let mem_index = Index::from_files(files).unwrap();
+
+    assert_eq!(
+        mem_index.all_nodes().unwrap(),
+        file_index.all_nodes().unwrap()
+    );
+    assert_eq!(
+        mem_index.nodes_in_file("project.org").unwrap(),
+        file_index.nodes_in_file("project.org").unwrap()
+    );
+    assert_eq!(
+        mem_index.nodes_in_file("standalone.org").unwrap(),
+        file_index.nodes_in_file("standalone.org").unwrap()
+    );
+    assert_eq!(
+        mem_index.nodes_by_id("task-early").unwrap(),
+        file_index.nodes_by_id("task-early").unwrap()
+    );
+    assert_eq!(
+        mem_index.children("epic-1").unwrap(),
+        file_index.children("epic-1").unwrap()
+    );
+    assert_eq!(
+        mem_index.ancestors("task-ext").unwrap(),
+        file_index.ancestors("task-ext").unwrap()
+    );
+    assert_eq!(
+        mem_index.backlinks("task-early").unwrap(),
+        file_index.backlinks("task-early").unwrap()
+    );
+    assert_eq!(
+        mem_index.backlinks("epic-1").unwrap(),
+        file_index.backlinks("epic-1").unwrap()
+    );
+    assert_eq!(
+        mem_index.outgoing_links("task-late").unwrap(),
+        file_index.outgoing_links("task-late").unwrap()
+    );
+    for query in ["quantum", "EXP-42", "local"] {
+        assert_eq!(
+            mem_index.search(query).unwrap(),
+            file_index.search(query).unwrap()
+        );
+    }
+}
+
+#[cfg(unix)]
+mod read_only_checkout {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+    use std::time::SystemTime;
+
+    use super::{Index, NEXT_ID, PROJECT_ORG, STANDALONE_ORG, TempDb};
+
+    type Snapshot = Vec<(PathBuf, Vec<u8>, u64, SystemTime)>;
+
+    struct ReadOnlyVault(PathBuf);
+
+    impl ReadOnlyVault {
+        fn new(label: &str) -> Self {
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "exponential-index-ro-{}-{}-{id}",
+                label,
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn snapshot(&self) -> Snapshot {
+            fn walk(root: &Path, dir: &Path, entries: &mut Snapshot) {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    let meta = fs::symlink_metadata(&path).unwrap();
+                    if meta.is_dir() {
+                        walk(root, &path, entries);
+                    } else if meta.is_file() {
+                        entries.push((
+                            path.strip_prefix(root).unwrap().to_owned(),
+                            fs::read(&path).unwrap(),
+                            meta.ino(),
+                            meta.modified().unwrap(),
+                        ));
+                    }
+                }
+            }
+
+            let mut entries = Vec::new();
+            walk(&self.0, &self.0, &mut entries);
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            entries
+        }
+
+        fn set_read_only(&self) {
+            fn lock(dir: &Path) {
+                for entry in fs::read_dir(dir).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_dir() {
+                        lock(&path);
+                    } else {
+                        fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
+                    }
+                }
+                fs::set_permissions(dir, Permissions::from_mode(0o555)).unwrap();
+            }
+
+            lock(&self.0);
+        }
+    }
+
+    impl Drop for ReadOnlyVault {
+        fn drop(&mut self) {
+            fn unlock(dir: &Path) {
+                let _ = fs::set_permissions(dir, Permissions::from_mode(0o755));
+                if let Ok(entries) = fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            unlock(&path);
+                        } else {
+                            let _ = fs::set_permissions(&path, Permissions::from_mode(0o644));
+                        }
+                    }
+                }
+            }
+
+            unlock(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn indexing_read_only_checkout_in_memory_writes_no_files_and_preserves_bytes() {
+        let vault = ReadOnlyVault::new("checkout");
+        let nested = vault.0.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(vault.0.join("project.org"), PROJECT_ORG).unwrap();
+        fs::write(nested.join("standalone.org"), STANDALONE_ORG).unwrap();
+        fs::write(nested.join("notes.txt"), b"keep untouched\r\n").unwrap();
+
+        let before = vault.snapshot();
+        vault.set_read_only();
+
+        let project_src = fs::read_to_string(vault.0.join("project.org")).unwrap();
+        let standalone_src = fs::read_to_string(nested.join("standalone.org")).unwrap();
+        let loaded = [
+            ("project.org", project_src.as_str()),
+            ("nested/standalone.org", standalone_src.as_str()),
+        ];
+
+        let mem_index = Index::from_files(loaded).unwrap();
+
+        let db = TempDb::new("ro-compare");
+        let mut file_index = Index::open(&db.0).unwrap();
+        file_index.rebuild(loaded).unwrap();
+
+        assert_eq!(
+            mem_index.all_nodes().unwrap(),
+            file_index.all_nodes().unwrap()
+        );
+        assert_eq!(
+            mem_index.children("epic-1").unwrap(),
+            file_index.children("epic-1").unwrap()
+        );
+        assert_eq!(
+            mem_index.ancestors("task-ext").unwrap(),
+            file_index.ancestors("task-ext").unwrap()
+        );
+        assert_eq!(
+            mem_index.backlinks("task-early").unwrap(),
+            file_index.backlinks("task-early").unwrap()
+        );
+        assert_eq!(
+            mem_index.search("quantum").unwrap(),
+            file_index.search("quantum").unwrap()
+        );
+        assert_eq!(vault.snapshot(), before);
+    }
+}

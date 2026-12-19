@@ -55,10 +55,26 @@ pub struct Index {
 impl Index {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, IndexError> {
         let path = path.as_ref();
-        let mut conn = Connection::open(path).map_err(|source| IndexError::Open {
+        let conn = Connection::open(path).map_err(|source| IndexError::Open {
             path: path.to_path_buf(),
             source,
         })?;
+        Self::from_connection(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, IndexError> {
+        Self::from_connection(Connection::open_in_memory()?)
+    }
+
+    pub fn from_files<'a>(
+        files: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, IndexError> {
+        let mut index = Self::open_in_memory()?;
+        index.rebuild(files)?;
+        Ok(index)
+    }
+
+    fn from_connection(mut conn: Connection) -> Result<Self, IndexError> {
         schema::initialize(&mut conn)?;
         Ok(Self { conn })
     }
