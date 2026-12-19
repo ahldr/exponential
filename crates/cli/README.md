@@ -75,6 +75,14 @@ coordination directory outside the synced vault. Use the same directory as the
 writer that created the journal. It contains private copies of entire Org files;
 protect it and retain it across process restarts. These commands do not configure
 a directory for other writers. The CLI does not yet initiate vault moves.
+Before publishing a new move, the current writer establishes a durable
+`move-coordinator` marker; these commands reject directories without a valid
+marker before creating locks or removing staging files. They also preserve the
+supplied path's symlink components for the required ancestor syncs. A pending
+journal made by an older writer may lack a marker; these CLI commands reject
+it in that case. Preserve it and use the existing library recovery workflow
+rather than creating or guessing a marker. A marker identifies an established
+directory, not an authorization boundary; keep the directory private.
 
 `exp move-inspect STATE_DIR` displays the journal revision, both paths, current
 file revisions, and the exact before and after images as hexadecimal bytes. It
@@ -82,6 +90,8 @@ acquires a coordination lock and may create lock files in the state directory.
 `exp move-recover STATE_DIR` rolls an interrupted move forward only if both files
 match recorded images; it retains the journal even after success. An unexpected
 image is a conflict: preserve the files and journal and reconcile manually.
+If only an unpublished staging file exists, recovery removes it and reports
+that no published journal was recovered.
 
 After inspecting and reconciling, stop external editors, sync tools and other
 writers; prevent changes to files, directories, symlinks and mounts throughout

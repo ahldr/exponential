@@ -17,6 +17,14 @@ use crate::{
 
 const MAGIC: &[u8] = b"EXPMOVE2";
 const LEGACY_MAGIC: &[u8] = b"EXPMOVE1";
+const COORDINATOR_MARKER: &[u8] = b"exponential move coordination v1\n";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MoveRecovery {
+    Nothing,
+    StagingRemoved,
+    JournalReplayed,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -137,6 +145,20 @@ pub struct MoveJournal {
 }
 
 impl WriteCoordinator {
+    pub fn validate_move_directory(&self) -> Result<(), MoveError> {
+        let marker = self.journal_path().with_file_name("move-coordinator");
+        match read_revision(&marker) {
+            Ok(snapshot) if snapshot.bytes == COORDINATOR_MARKER => Ok(()),
+            Ok(_) => Err(MoveError::InvalidInput(
+                "invalid move coordination directory marker",
+            )),
+            Err(WriteError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => Err(
+                MoveError::InvalidInput("unestablished move coordination directory"),
+            ),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub fn pending_move(&self) -> Result<Option<MoveJournal>, MoveError> {
         let _gate = self.lock_gate()?;
         let path = self.journal_path();
@@ -212,17 +234,38 @@ impl WriteCoordinator {
             destination_before: dst.bytes,
             destination_after: result.destination.into_bytes(),
         };
+        self.establish_move_directory()?;
         persist_journal(&self.journal_path(), &journal)?;
         self.finish_move(&journal)
     }
 
     pub fn recover_move(&self) -> Result<bool, MoveError> {
+        Ok(self.recover_move_status()? != MoveRecovery::Nothing)
+    }
+
+    pub fn recover_move_status(&self) -> Result<MoveRecovery, MoveError> {
+        self.recover_move_inner(false)
+    }
+
+    pub fn recover_established_move(&self) -> Result<MoveRecovery, MoveError> {
+        self.validate_move_directory()?;
+        self.recover_move_inner(true)
+    }
+
+    fn recover_move_inner(&self, require_marker: bool) -> Result<MoveRecovery, MoveError> {
         let _gate = self.lock_gate()?;
+        if require_marker {
+            self.validate_move_directory()?;
+        }
         let path = self.journal_path();
         let snapshot = match read_revision(&path) {
             Ok(snapshot) => snapshot,
             Err(WriteError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return remove_unpublished_staging(&path);
+                return Ok(if remove_unpublished_staging(&path)? {
+                    MoveRecovery::StagingRemoved
+                } else {
+                    MoveRecovery::Nothing
+                });
             }
             Err(error) => return Err(error.into()),
         };
@@ -233,7 +276,27 @@ impl WriteCoordinator {
             persist_journal(&path, &journal)?;
         }
         self.finish_move(&journal)?;
-        Ok(true)
+        Ok(MoveRecovery::JournalReplayed)
+    }
+
+    fn establish_move_directory(&self) -> Result<(), MoveError> {
+        let path = self.journal_path().with_file_name("move-coordinator");
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        match options.open(&path) {
+            Ok(mut file) => {
+                file.write_all(COORDINATOR_MARKER)
+                    .and_then(|()| file.sync_all())
+                    .map_err(|source| io_error(&path, "persist coordination marker", source))?;
+            }
+            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                self.validate_move_directory()?;
+            }
+            Err(source) => return Err(io_error(&path, "create coordination marker", source)),
+        }
+        sync_directory_ancestors(parent(&path)?)
     }
 
     pub fn acknowledge_move(
@@ -242,7 +305,30 @@ impl WriteCoordinator {
         source_expected: FileRevision,
         destination_expected: FileRevision,
     ) -> Result<bool, MoveError> {
+        self.acknowledge_move_inner(inspected, source_expected, destination_expected, false)
+    }
+
+    pub fn acknowledge_established_move(
+        &self,
+        inspected: &MoveJournal,
+        source_expected: FileRevision,
+        destination_expected: FileRevision,
+    ) -> Result<bool, MoveError> {
+        self.validate_move_directory()?;
+        self.acknowledge_move_inner(inspected, source_expected, destination_expected, true)
+    }
+
+    fn acknowledge_move_inner(
+        &self,
+        inspected: &MoveJournal,
+        source_expected: FileRevision,
+        destination_expected: FileRevision,
+        require_marker: bool,
+    ) -> Result<bool, MoveError> {
         let _gate = self.lock_gate()?;
+        if require_marker {
+            self.validate_move_directory()?;
+        }
         let path = self.journal_path();
         let snapshot = match read_revision(&path) {
             Ok(snapshot) => snapshot,

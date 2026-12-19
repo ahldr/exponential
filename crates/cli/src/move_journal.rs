@@ -1,6 +1,8 @@
 use std::{ffi::OsString, io::Write, path::Path};
 
-use exponential_org::{FileRevision, MoveError, WriteCoordinator, WriteError, read_revision};
+use exponential_org::{
+    FileRevision, MoveError, MoveRecovery, WriteCoordinator, WriteError, read_revision,
+};
 
 use crate::exit::CliError;
 
@@ -11,10 +13,9 @@ fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
             path.display()
         )));
     }
-    let path = path
-        .canonicalize()
-        .map_err(|error| CliError::io(format!("cannot resolve {}: {error}", path.display())))?;
-    Ok(WriteCoordinator::new(path))
+    let coordinator = WriteCoordinator::new(path);
+    coordinator.validate_move_directory().map_err(move_error)?;
+    Ok(coordinator)
 }
 
 fn move_error(error: MoveError) -> CliError {
@@ -80,14 +81,16 @@ pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliErro
 
 pub fn recover(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
     let coordinator = coordinator(Path::new(&args[0]))?;
-    let recovered = coordinator.recover_move().map_err(move_error)?;
+    let recovered = coordinator.recover_established_move().map_err(move_error)?;
     writeln!(
         writer,
         "{}",
-        if recovered {
-            "Recovery completed; any published journal remains for explicit acknowledgement"
-        } else {
-            "No published move to recover"
+        match recovered {
+            MoveRecovery::JournalReplayed =>
+                "Move recovered; journal retained for explicit acknowledgement",
+            MoveRecovery::StagingRemoved =>
+                "Removed unpublished staging file; no published journal",
+            MoveRecovery::Nothing => "No published move to recover",
         }
     )
     .map_err(output_error)
@@ -123,7 +126,7 @@ pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), Cli
     let source = checked_revision(&journal.source, token(2)?)?;
     let destination = checked_revision(&journal.destination, token(3)?)?;
     if !coordinator
-        .acknowledge_move(&journal, source, destination)
+        .acknowledge_established_move(&journal, source, destination)
         .map_err(move_error)?
     {
         return Err(CliError::conflict(
@@ -131,4 +134,28 @@ pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), Cli
         ));
     }
     writeln!(writer, "Move journal acknowledged").map_err(output_error)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn keeps_symlink_components_in_coordinator_path() {
+        let root =
+            std::env::temp_dir().join(format!("exp-coordinator-path-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let state = root.join("state");
+        fs::create_dir(&state).unwrap();
+        fs::write(
+            state.join("move-coordinator"),
+            b"exponential move coordination v1\n",
+        )
+        .unwrap();
+        let link = root.join("link");
+        symlink(&state, &link).unwrap();
+        assert_eq!(coordinator(&link).unwrap(), WriteCoordinator::new(&link));
+        fs::remove_dir_all(&root).unwrap();
+    }
 }

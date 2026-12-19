@@ -172,3 +172,68 @@ fn recovery_finishes_an_interrupted_move_without_removing_journal() {
     assert_eq!(snapshot(&f.destination), journal.destination_after);
     assert!(coordinator.pending_move().unwrap().is_some());
 }
+
+#[test]
+fn unestablished_directories_are_never_modified() {
+    let f = Fixture::new();
+    let vault = f.source.parent().unwrap();
+    let staging = vault.join("move.journal.staging");
+    fs::write(&staging, b"unrelated user data").unwrap();
+    let empty = f.root.join("wrong-state");
+    fs::create_dir(&empty).unwrap();
+    for path in [vault, empty.as_path()] {
+        for (command, tokens) in [
+            ("move-inspect", &[][..]),
+            ("move-recover", &[][..]),
+            ("move-ack", &["journal", "source", "destination"][..]),
+        ] {
+            let result = Command::new(env!("CARGO_BIN_EXE_exp"))
+                .arg(command)
+                .arg(path)
+                .args(tokens)
+                .output()
+                .unwrap();
+            assert!(!result.status.success());
+        }
+        assert!(!path.join("move-gate.lock").exists());
+    }
+    assert_eq!(snapshot(&staging), b"unrelated user data");
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    fs::write(empty.join("move-coordinator"), b"not a marker").unwrap();
+    fs::write(empty.join("move.journal.staging"), b"keep").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("move-recover")
+        .arg(&empty)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(snapshot(&empty.join("move.journal.staging")), b"keep");
+    assert!(!empty.join("move-gate.lock").exists());
+}
+
+#[test]
+fn staging_cleanup_is_not_reported_as_journal_recovery() {
+    let f = Fixture::new();
+    let text = String::from_utf8(f.run("move-inspect", &[]).stdout).unwrap();
+    let journal = token(&text, "journal revision: ");
+    let source = token(&text, "source revision: ");
+    let destination = token(&text, "destination revision: ");
+    assert!(
+        f.run("move-ack", &[journal, source, destination])
+            .status
+            .success()
+    );
+    let staging = f.state.join("move.journal.staging");
+    fs::write(&staging, b"unpublished").unwrap();
+    let output = f.run("move-recover", &[]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "Removed unpublished staging file; no published journal\n"
+    );
+    assert!(!staging.exists());
+    assert_eq!(
+        String::from_utf8(f.run("move-recover", &[]).stdout).unwrap(),
+        "No published move to recover\n"
+    );
+}

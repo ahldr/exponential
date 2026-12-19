@@ -156,10 +156,18 @@ directory must already exist, persist across restarts, be private and stay outsi
 the synced vault. Use the same directory for every cooperating local writer.
 Before publication or replay, the coordinator syncs the journal directory
 and its ancestors through the root, including intermediate symlink targets.
+Before staging a new journal it also creates and syncs a versioned
+`move-coordinator` marker and its directory ancestors. `validate_move_directory`
+checks that marker without creating files. The marker is not an authorization
+boundary. Existing unmarked journals remain compatible with the original library
+recovery API, but the CLI refuses them.
 
 Successful moves and recovery retain the journal and block coordinated writes.
 `recover_move` returns `true` while a published journal remains or after it
 discards an unpublished staging file; it returns `false` when nothing is pending.
+`recover_move_status` distinguishes these three outcomes. The
+`recover_established_move` and `acknowledge_established_move` variants require
+the marker both before acquiring the writer gate and under the gate.
 It only applies journaled changes when both files match expected states.
 Missing, changed or ambiguous files and corrupt journals are reported without
 discarding the journal.
@@ -181,8 +189,8 @@ the journal may already be absent; both files and their directories were synced
 first. This explicit action relinquishes
 that recovery copy. Revision checks do not lock out external editors, so
 quiescence through acknowledgement is essential.
-Recovery never runs as a side effect of reading. The CLI and GUI remain
-read-only and do not yet invoke this API.
+Recovery never runs as a side effect of reading. The CLI exposes explicit
+inspection, recovery and acknowledgement; the GUI does not yet invoke this API.
 
 New journals use format `EXPMOVE2`, which older implementations reject rather
 than automatically remove. Stop older implementations before recovering an
