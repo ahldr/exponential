@@ -1,5 +1,6 @@
 //! Source spans are valid only for the file revision from which they were parsed.
 
+mod atomic;
 mod attach;
 mod diagnostics;
 mod edit;
@@ -12,6 +13,7 @@ mod section;
 mod text;
 mod workflow;
 
+pub use atomic::{FileRevision, FileSnapshot, WriteCoordinator, WriteError, read_revision};
 pub use attach::{
     AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,
 };
