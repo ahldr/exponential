@@ -813,6 +813,17 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
+** TODO Verify org-roam.nvim compatibility across file moves and index rebuilds
+:PROPERTIES:
+:ID: 01a2907a-2a2b-7e90-a26e-1aeaa45b7618
+:EXP_KEY: ROAM-6
+:EXP_MODEL: openai/gpt-6-luna#high
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe97d02d026][ROAM-5]]
+Exercise chipsenkbeil/org-roam.nvim against a temporary vault and independent
+index. Check IDs, aliases and links before and after cross-file moves,
+extraction, inlining and index rebuilds. Document supported behavior and
+limitations without modifying a personal vault.
 
 * macOS integration
 :PROPERTIES:
