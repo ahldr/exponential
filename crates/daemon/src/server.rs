@@ -136,6 +136,17 @@ pub struct MethodRegistry {
 }
 
 impl MethodRegistry {
+    pub(crate) fn ensure_available(&self, methods: &[&str]) -> Result<(), RegistryError> {
+        for &method in methods {
+            if method == AUTH_METHOD {
+                return Err(RegistryError::ReservedMethod(method.into()));
+            }
+            if self.handlers.contains_key(method) {
+                return Err(RegistryError::DuplicateMethod(method.into()));
+            }
+        }
+        Ok(())
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -424,7 +435,7 @@ fn authenticate(
     Ok(json!({ "authenticated": true }))
 }
 
-fn expect_no_params(params: Option<Value>) -> Result<(), RpcError> {
+pub(crate) fn expect_no_params(params: Option<Value>) -> Result<(), RpcError> {
     match params {
         None => Ok(()),
         Some(Value::Object(map)) if map.is_empty() => Ok(()),

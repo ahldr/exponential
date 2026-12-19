@@ -61,6 +61,47 @@ may register additional methods; there is no RPC method enumeration yet. For
 domain command schemas, see `exp schema` and the
 [CLI reference](../cli/README.md).
 
+## Optional change feed and retry ledger
+
+An embedder can register a `ChangeFeed` and one or more mutation handlers
+through a shared `RetryLedger`. Neither is registered by default; neither
+connects to a vault automatically. The embedder must publish verified changes,
+including external changes, and use the handler's actor when recording them.
+Actors are client-supplied attribution labels, not authenticated identities.
+
+The embedder must give each feed lifetime a unique stream string that is never
+reused after a restart. `changes.subscribe` accepts no parameters and returns
+the current position, for example `{"stream":"...","cursor":3}`. Poll with
+`changes.poll` and that object as parameters. The response has the same
+fields plus `events`, each containing `sequence`, `actor` and `change`.
+Pass the returned stream and cursor, without `events`, to the next poll.
+The feed retains the latest 128 changes, each at most 4,096 encoded bytes.
+Error `-32005` means the cursor is too old, ahead, or from another stream:
+subscribe again, rescan authoritative state, then poll for changes during the
+scan; repeat if the cursor expires. Subscriptions are polling
+cursors, not server-pushed notifications or durable history. The embedder must
+coordinate its snapshot and subscription to avoid missing concurrent changes.
+
+A ledger-registered method takes `{"actor":"...","retry_key":"...",
+"command":...}`. Actor and key must be nonblank and at most 128 UTF-8 bytes;
+the encoded command is limited to 65,536 bytes.
+The handler receives the actor and command. Across connections, the same key,
+method, actor and command returns the retained result or error without another
+handler call. Reuse with different contents fails with `-32003`; no key is
+evicted, and the 257th distinct key fails with `-32004` before calling the
+handler. An outcome exceeding 65,536 encoded bytes is replaced with retained
+error `-32007`; the operation may have happened. `-32006` signals unavailable
+in-memory state. Do not retry with a new key after an uncertain outcome.
+
+The ledger serializes registered calls and exists only for its process lifetime.
+Handlers must not recursively invoke a method registered with the same ledger.
+It is not a durable exactly-once guarantee: after a crash or restart, a retry
+can execute again. Handlers must validate commands and persist edits safely;
+this contract does not implement a vault mutation backend, atomic batches,
+recovery or event persistence. Handler errors are retained even if the handler
+has made a partial change. A panic poisons the ledger and prevents further calls
+rather than risking a duplicate.
+
 ## Errors
 
 Errors have a JSON-RPC envelope containing `error.code`, `error.message`, an
