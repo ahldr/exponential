@@ -35,11 +35,13 @@ state. Consider Astra for failure recovery with credible data-loss risks.
 Reserve GPT-6.3 Astra xhigh for exceptional blockers. First isolate the failure
 and explain why a smaller model or narrower task cannot handle it.
 
-Run at most two task agents at a time, each in an isolated worktree. Commit
-each verified task with an imperative `type(scope): summary` subject and a
-`Task: EXP_KEY` trailer. Change only that task's status.
+Run at most three task agents at a time, each in an isolated worktree. At most
+two may use Terra or Astra, and at most one may use Astra. The remaining
+agents use Luna. Commit each verified task with an imperative
+`type(scope): summary` subject and a `Task: EXP_KEY` trailer. Change only that
+task's status.
 
-Keep both agent slots occupied when independent, eligible work is available.
+Keep agent slots occupied when independent, eligible work is available.
 Assign each agent one task, its worktree and verification scope. Match the model
 and effort to the task, not just its estimate. A diagnosis is not completion:
 continue implementation unless a required resource or decision is missing.
