@@ -151,7 +151,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :ID: 01a28f40-cd26-7769-b37d-4f956406c4bd
 :EXP_TYPE: epic
 :END:
-** TODO Evaluate orgize for exact source spans, malformed files and large outlines
+** DONE Evaluate orgize for exact source spans, malformed files and large outlines
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9697d9c74b
 :EXP_KEY: ORG-1
