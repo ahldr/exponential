@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 eframe = { version = "0.31", default-features = false, features = ["accesskit", "default_fonts", "wgpu", "x11", "wayland"] }
+exponential-core = { path = "../core" }
 exponential-org = { path = "../org" }
 
 [dev-dependencies]

@@ -1,159 +1,179 @@
+mod source;
 mod theme;
+mod views;
+
+use std::fmt;
+use std::path::Path;
 
 use eframe::egui::{self, Color32, RichText, Stroke};
-use exponential_org::{Headline, parse};
+use exponential_core::LocalDate;
+
+use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapshot, today_utc};
+use crate::views::{
+    BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views, evaluate_view,
+};
 
 const BACKLOG: &str = include_str!("../../../TODO.org");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum View {
-    List,
-    Outline,
-    Board,
+const VIEW_KEYS: [egui::Key; 9] = [
+    egui::Key::Num1,
+    egui::Key::Num2,
+    egui::Key::Num3,
+    egui::Key::Num4,
+    egui::Key::Num5,
+    egui::Key::Num6,
+    egui::Key::Num7,
+    egui::Key::Num8,
+    egui::Key::Num9,
+];
+
+#[derive(Debug)]
+pub enum LaunchError {
+    Vault(VaultLoadError),
+    App(eframe::Error),
 }
 
-impl View {
-    const ALL: [Self; 3] = [Self::List, Self::Outline, Self::Board];
-
-    fn label(self) -> &'static str {
+impl fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::List => "List",
-            Self::Outline => "Outline",
-            Self::Board => "Board",
+            Self::Vault(error) => write!(f, "{error}"),
+            Self::App(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for LaunchError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Vault(error) => Some(error),
+            Self::App(error) => Some(error),
         }
     }
 }
 
 struct BacklogApp {
+    source_title: String,
+    source_badge: &'static str,
+    file_count: usize,
     nodes: Vec<Node>,
-    view: View,
+    views: Vec<ViewDefinition>,
+    active_view: usize,
+    evaluated: EvaluatedView,
+    today: LocalDate,
     selected: String,
     reveal_selection: bool,
 }
 
-#[derive(Clone)]
-struct Node {
-    id: String,
-    title: String,
-    status: Option<String>,
-    key: String,
-    kind: Option<String>,
-    level: usize,
-    epic: String,
-}
-
 impl BacklogApp {
-    fn from_org(source: &str) -> Self {
-        let document = parse(source);
-        let mut current_epic = String::new();
-        let nodes: Vec<Node> = document
-            .headlines
-            .iter()
-            .map(|headline| {
-                let node = Node::from(headline);
-                if headline.level == 1 {
-                    current_epic.clone_from(&node.title);
-                }
-                node.with_epic(&current_epic)
-            })
-            .collect();
-        let selected = nodes
-            .iter()
-            .find(|node| node.is_task())
-            .or_else(|| nodes.first())
-            .map_or_else(String::new, |node| node.id.clone());
+    fn from_loaded(source: LoadedSource, today: LocalDate) -> Self {
+        Self::with_views(
+            source,
+            built_in_views(),
+            BuiltInView::Backlog.index(),
+            today,
+        )
+    }
+
+    fn with_views(
+        source: LoadedSource,
+        views: Vec<ViewDefinition>,
+        active_view: usize,
+        today: LocalDate,
+    ) -> Self {
+        assert!(!views.is_empty(), "BacklogApp requires at least one view");
+        let active_view = active_view.min(views.len() - 1);
+        let evaluated = evaluate_view(&source.nodes, &views[active_view], source.file_count, today);
+        let selected = evaluated
+            .visible_order()
+            .first()
+            .map(|&index| source.nodes[index].id.clone())
+            .or_else(|| source.nodes.first().map(|node| node.id.clone()))
+            .unwrap_or_default();
         Self {
-            nodes,
-            view: View::List,
+            source_title: source.title,
+            source_badge: source.badge,
+            file_count: source.file_count,
+            nodes: source.nodes,
+            views,
+            active_view,
+            evaluated,
+            today,
             selected,
             reveal_selection: false,
         }
     }
 
+    fn active_view(&self) -> &ViewDefinition {
+        &self.views[self.active_view]
+    }
+
     fn dispatch(&mut self, command: UiCommand) {
         match command {
-            UiCommand::SelectView(view) => {
-                self.reveal_selection = self.view != view;
-                self.view = view;
+            UiCommand::SelectView(index) => {
+                if index < self.views.len() && self.active_view != index {
+                    self.active_view = index;
+                    self.evaluated =
+                        evaluate_view(&self.nodes, &self.views[index], self.file_count, self.today);
+                    self.reveal_selection = self
+                        .evaluated
+                        .visible_order()
+                        .iter()
+                        .any(|&node_index| self.nodes[node_index].id == self.selected);
+                }
             }
             UiCommand::SelectTask(id) => {
                 self.selected = id;
                 self.reveal_selection = false;
             }
             UiCommand::MoveSelection(delta) => {
-                let visible = self.visible_order();
-                if let Some(position) = visible.iter().position(|id| id == &self.selected) {
+                let visible = self.evaluated.visible_order();
+                if let Some(position) = visible
+                    .iter()
+                    .position(|&node_index| self.nodes[node_index].id == self.selected)
+                {
                     let next = (position as isize + delta)
                         .clamp(0, visible.len().saturating_sub(1) as isize)
                         as usize;
-                    if let Some(id) = visible.get(next) {
-                        self.selected.clone_from(id);
+                    if let Some(&node_index) = visible.get(next) {
+                        self.selected.clone_from(&self.nodes[node_index].id);
                         self.reveal_selection = true;
                     }
-                } else if let Some(id) = visible.first() {
-                    self.selected.clone_from(id);
+                } else if let Some(&node_index) = visible.first() {
+                    self.selected.clone_from(&self.nodes[node_index].id);
                     self.reveal_selection = true;
                 }
             }
         }
     }
 
-    fn visible_order(&self) -> Vec<String> {
-        match self.view {
-            View::List => self
-                .nodes
-                .iter()
-                .filter(|node| node.is_task())
-                .map(|node| node.id.clone())
-                .collect(),
-            View::Outline => self.nodes.iter().map(|node| node.id.clone()).collect(),
-            View::Board => ["TO DO", "IN PROGRESS", "WAITING", "COMPLETE"]
-                .into_iter()
-                .flat_map(|category| {
-                    self.nodes
-                        .iter()
-                        .filter(move |node| {
-                            node.is_task()
-                                && board_category(node.status.as_deref().unwrap_or("")) == category
-                        })
-                        .map(|node| node.id.clone())
-                })
-                .collect(),
-        }
-    }
-
     fn show(&mut self, ctx: &egui::Context) {
         theme::configure_visuals(ctx);
-        if let Some(command) = ctx.input(|input| {
-            if input.key_pressed(egui::Key::Num1) {
-                Some(UiCommand::SelectView(View::List))
-            } else if input.key_pressed(egui::Key::Num2) {
-                Some(UiCommand::SelectView(View::Outline))
-            } else if input.key_pressed(egui::Key::Num3) {
-                Some(UiCommand::SelectView(View::Board))
-            } else if input.key_pressed(egui::Key::J) || input.key_pressed(egui::Key::ArrowDown) {
-                Some(UiCommand::MoveSelection(1))
-            } else if input.key_pressed(egui::Key::K) || input.key_pressed(egui::Key::ArrowUp) {
-                Some(UiCommand::MoveSelection(-1))
-            } else {
-                None
-            }
-        }) {
+        let view_count = self.views.len();
+        if let Some(command) = ctx.input(|input| keyboard_command(input, view_count)) {
             self.dispatch(command);
         }
         egui::CentralPanel::default()
             .frame(theme::central_panel_frame())
             .show(ctx, |ui| {
-                self.header(ui);
-                match self.view {
-                    View::List => self.list(ui),
-                    View::Outline => self.outline(ui),
-                    View::Board => self.board(ui),
+                let mut header_commands = Vec::new();
+                self.render_header(ui, &mut header_commands);
+                for command in header_commands {
+                    self.dispatch(command);
+                }
+
+                let mut body_commands = Vec::new();
+                let mut reveal_consumed = false;
+                self.render_body(ui, &mut body_commands, &mut reveal_consumed);
+                if reveal_consumed {
+                    self.reveal_selection = false;
+                }
+                for command in body_commands {
+                    self.dispatch(command);
                 }
             });
     }
 
-    fn header(&mut self, ui: &mut egui::Ui) {
+    fn render_header(&self, ui: &mut egui::Ui, commands: &mut Vec<UiCommand>) {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("EXPONENTIAL")
@@ -163,24 +183,24 @@ impl BacklogApp {
             );
             ui.add_space(theme::spacing::SECTION_GAP);
             ui.label(
-                RichText::new("Backlog")
+                RichText::new(&self.source_title)
                     .text_style(theme::typography::section())
                     .strong()
                     .color(theme::palette::TEXT_PRIMARY),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new("LOCAL PREVIEW  ·  READ ONLY")
+                    RichText::new(self.source_badge)
                         .text_style(theme::typography::meta())
                         .color(theme::palette::TEXT_MUTED),
                 );
                 ui.add_space(theme::spacing::SECTION_GAP);
-                for view in View::ALL.into_iter().rev() {
+                for (index, view) in self.views.iter().enumerate().rev() {
                     if ui
-                        .selectable_label(self.view == view, view.label())
+                        .selectable_label(self.active_view == index, &view.label)
                         .clicked()
                     {
-                        self.dispatch(UiCommand::SelectView(view));
+                        commands.push(UiCommand::SelectView(index));
                     }
                 }
             });
@@ -189,22 +209,31 @@ impl BacklogApp {
         ui.separator();
         ui.add_space(theme::spacing::HEADER_GAP);
         ui.horizontal(|ui| {
+            let view = self.active_view();
             ui.label(
-                RichText::new(self.view.label())
+                RichText::new(&view.label)
                     .text_style(theme::typography::heading())
                     .strong()
                     .color(theme::palette::TEXT_PRIMARY),
             );
             ui.add_space(theme::spacing::SECTION_GAP);
-            let count = self.visible_order().len();
+            let count = self.evaluated.item_count();
             ui.label(
                 RichText::new(format!("{count} items"))
                     .text_style(theme::typography::caption())
                     .color(theme::palette::TEXT_MUTED),
             );
+            if !view.query_source.is_empty() {
+                ui.add_space(theme::spacing::SECTION_GAP);
+                ui.label(
+                    RichText::new(&view.query_source)
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::TEXT_MUTED),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
+                    RichText::new(self.shortcut_legend())
                         .text_style(theme::typography::meta())
                         .color(theme::palette::TEXT_MUTED),
                 );
@@ -213,8 +242,113 @@ impl BacklogApp {
         ui.add_space(theme::spacing::SECTION_GAP);
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, index: usize, depth: usize, board_card: bool) {
-        let node = self.nodes[index].clone();
+    fn shortcut_legend(&self) -> String {
+        let mut parts: Vec<String> = self
+            .views
+            .iter()
+            .take(VIEW_KEYS.len())
+            .enumerate()
+            .map(|(index, view)| format!("{} {}", index + 1, view.label.to_uppercase()))
+            .collect();
+        parts.push(" J/K MOVE".to_owned());
+        parts.join("  ")
+    }
+
+    fn render_body(
+        &self,
+        ui: &mut egui::Ui,
+        commands: &mut Vec<UiCommand>,
+        reveal_consumed: &mut bool,
+    ) {
+        let view = self.active_view();
+        let indented = view.layout == ViewLayout::Outline;
+
+        match &self.evaluated {
+            EvaluatedView::Flat(items) => {
+                if items.is_empty() {
+                    render_empty_state(ui);
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("view", &view.id))
+                    .show(ui, |ui| {
+                        for &index in items {
+                            let depth = if indented {
+                                self.nodes[index].level.saturating_sub(1)
+                            } else {
+                                0
+                            };
+                            self.render_row(ui, index, depth, false, commands, reveal_consumed);
+                        }
+                    });
+            }
+            EvaluatedView::Grouped(sections) => {
+                if sections.is_empty() {
+                    render_empty_state(ui);
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("view", &view.id))
+                    .show(ui, |ui| {
+                        for section in sections {
+                            ui.add_space(theme::spacing::SECTION_GAP);
+                            ui.label(
+                                RichText::new(&section.label)
+                                    .text_style(theme::typography::caption())
+                                    .strong()
+                                    .color(theme::palette::TEXT_SECONDARY),
+                            );
+                            ui.add_space(theme::spacing::ROW_GAP);
+                            for &index in &section.items {
+                                let depth = if indented {
+                                    self.nodes[index].level.saturating_sub(1)
+                                } else {
+                                    0
+                                };
+                                self.render_row(ui, index, depth, false, commands, reveal_consumed);
+                            }
+                        }
+                    });
+            }
+            EvaluatedView::Board(columns) => {
+                ui.columns(columns.len(), |ui_columns| {
+                    for (column_ui, column) in ui_columns.iter_mut().zip(columns.iter()) {
+                        column_ui.label(
+                            RichText::new(column.category)
+                                .text_style(theme::typography::meta())
+                                .strong()
+                                .color(theme::status_color(column.category)),
+                        );
+                        column_ui.label(
+                            RichText::new(format!("{} items", column.items.len()))
+                                .text_style(theme::typography::caption())
+                                .color(theme::palette::TEXT_MUTED),
+                        );
+                        column_ui.add_space(theme::spacing::HEADER_GAP);
+                        column_ui.separator();
+                        egui::ScrollArea::vertical()
+                            .id_salt(("board", &view.id, column.category))
+                            .show(column_ui, |ui| {
+                                for &index in &column.items {
+                                    self.render_row(ui, index, 0, true, commands, reveal_consumed);
+                                }
+                            });
+                    }
+                });
+            }
+        }
+    }
+
+    fn render_row(
+        &self,
+        ui: &mut egui::Ui,
+        index: usize,
+        depth: usize,
+        board_card: bool,
+        commands: &mut Vec<UiCommand>,
+        reveal_consumed: &mut bool,
+    ) {
+        let node = &self.nodes[index];
         let selected = self.selected == node.id;
         let mut prepared = theme::item_frame(board_card, selected).begin(ui);
         let mut action = None;
@@ -256,6 +390,13 @@ impl BacklogApp {
                                 RichText::new(status)
                                     .text_style(theme::typography::meta())
                                     .color(theme::status_color(status)),
+                            );
+                        }
+                        if let Some(priority) = node.priority {
+                            ui.label(
+                                RichText::new(format!("[#{priority}]"))
+                                    .text_style(theme::typography::meta())
+                                    .color(theme::palette::TEXT_MUTED),
                             );
                         }
                         if !node.key.is_empty() {
@@ -315,6 +456,14 @@ impl BacklogApp {
                                     .color(theme::status_color(status)),
                             );
                         }
+                        if let Some(priority) = node.priority {
+                            ui.add_space(theme::spacing::SECTION_GAP);
+                            ui.label(
+                                RichText::new(format!("[#{priority}]"))
+                                    .text_style(theme::typography::meta())
+                                    .color(theme::palette::TEXT_MUTED),
+                            );
+                        }
                     });
                 });
             }
@@ -332,90 +481,14 @@ impl BacklogApp {
             action = Some(UiCommand::SelectTask(node.id.clone()));
         }
         if let Some(action) = action {
-            self.dispatch(action);
+            commands.push(action);
         }
         theme::paint_item_indicators(ui, response.rect, selected, focused);
         if selected && self.reveal_selection {
             response.scroll_to_me(None);
-            self.reveal_selection = false;
+            *reveal_consumed = true;
         }
         ui.add_space(theme::spacing::ROW_GAP);
-    }
-
-    fn list(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("backlog-list")
-            .show(ui, |ui| {
-                let mut last_epic = String::new();
-                for index in 0..self.nodes.len() {
-                    if !self.nodes[index].is_task() {
-                        continue;
-                    }
-                    if self.nodes[index].epic != last_epic {
-                        last_epic.clone_from(&self.nodes[index].epic);
-                        ui.add_space(theme::spacing::SECTION_GAP);
-                        ui.label(
-                            RichText::new(&last_epic)
-                                .text_style(theme::typography::caption())
-                                .strong()
-                                .color(theme::palette::TEXT_SECONDARY),
-                        );
-                        ui.add_space(theme::spacing::ROW_GAP);
-                    }
-                    self.row(ui, index, 0, false);
-                }
-            });
-    }
-
-    fn outline(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("backlog-outline")
-            .show(ui, |ui| {
-                for index in 0..self.nodes.len() {
-                    self.row(ui, index, self.nodes[index].level.saturating_sub(1), false);
-                }
-            });
-    }
-
-    fn board(&mut self, ui: &mut egui::Ui) {
-        const COLUMNS: [&str; 4] = ["TO DO", "IN PROGRESS", "WAITING", "COMPLETE"];
-        ui.columns(COLUMNS.len(), |columns| {
-            for (column, category) in columns.iter_mut().zip(COLUMNS) {
-                let count = self
-                    .nodes
-                    .iter()
-                    .filter(|node| {
-                        node.is_task()
-                            && board_category(node.status.as_deref().unwrap_or("")) == category
-                    })
-                    .count();
-                column.label(
-                    RichText::new(category)
-                        .text_style(theme::typography::meta())
-                        .strong()
-                        .color(theme::status_color(category)),
-                );
-                column.label(
-                    RichText::new(format!("{count} items"))
-                        .text_style(theme::typography::caption())
-                        .color(theme::palette::TEXT_MUTED),
-                );
-                column.add_space(theme::spacing::HEADER_GAP);
-                column.separator();
-                egui::ScrollArea::vertical()
-                    .id_salt(("board", category))
-                    .show(column, |ui| {
-                        for index in 0..self.nodes.len() {
-                            if self.nodes[index].is_task()
-                                && board_category(self.nodes[index].status.as_deref().unwrap_or(""))
-                                    == category
-                            {
-                                self.row(ui, index, 0, true);
-                            }
-                        }
-                    });
-            }
-        });
     }
 }
 
@@ -425,51 +498,35 @@ impl eframe::App for BacklogApp {
     }
 }
 
-impl Node {
-    fn with_epic(mut self, epic: &str) -> Self {
-        self.epic = epic.to_owned();
-        self
-    }
-
-    fn is_task(&self) -> bool {
-        self.status.is_some() && matches!(self.kind.as_deref(), None | Some("task"))
-    }
-}
-
-impl<'a> From<&Headline<'a>> for Node {
-    fn from(headline: &Headline<'a>) -> Self {
-        let property = |name| {
-            headline
-                .section
-                .properties
-                .as_ref()
-                .and_then(|properties| {
-                    properties
-                        .entries
-                        .iter()
-                        .find(|entry| entry.name.as_str() == name)
-                })
-                .map(|entry| entry.value.as_str())
-        };
-        Self {
-            id: property("ID")
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("source-{}", headline.source.span().start)),
-            title: headline.title.as_str().to_owned(),
-            status: headline.keyword.map(|keyword| keyword.as_str().to_owned()),
-            key: property("EXP_KEY").unwrap_or_default().to_owned(),
-            kind: property("EXP_TYPE").map(str::to_owned),
-            level: headline.level,
-            epic: String::new(),
-        }
-    }
-}
-
 #[derive(Clone)]
 enum UiCommand {
-    SelectView(View),
+    SelectView(usize),
     SelectTask(String),
     MoveSelection(isize),
+}
+
+fn keyboard_command(input: &egui::InputState, view_count: usize) -> Option<UiCommand> {
+    for (index, key) in VIEW_KEYS.iter().take(view_count).enumerate() {
+        if input.key_pressed(*key) {
+            return Some(UiCommand::SelectView(index));
+        }
+    }
+    if input.key_pressed(egui::Key::J) || input.key_pressed(egui::Key::ArrowDown) {
+        Some(UiCommand::MoveSelection(1))
+    } else if input.key_pressed(egui::Key::K) || input.key_pressed(egui::Key::ArrowUp) {
+        Some(UiCommand::MoveSelection(-1))
+    } else {
+        None
+    }
+}
+
+fn render_empty_state(ui: &mut egui::Ui) {
+    ui.add_space(theme::spacing::SECTION_GAP);
+    ui.label(
+        RichText::new("No items match this view.")
+            .text_style(theme::typography::body())
+            .color(theme::palette::TEXT_MUTED),
+    );
 }
 
 fn status_marker(status: Option<&str>) -> &'static str {
@@ -481,109 +538,259 @@ fn status_marker(status: Option<&str>) -> &'static str {
     }
 }
 
-fn board_category(status: &str) -> &'static str {
-    match status {
-        "INBOX" | "TODO" => "TO DO",
-        "NEXT" | "ACTIVE" => "IN PROGRESS",
-        "WAITING" | "SOMEDAY" => "WAITING",
-        "DONE" | "CANCELLED" => "COMPLETE",
-        _ => "TO DO",
-    }
-}
-
-pub fn run() -> eframe::Result<()> {
+fn run_loaded(source: LoadedSource) -> eframe::Result<()> {
+    let window_title = format!("Exponential — {}", source.title);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Exponential — Backlog Preview")
+            .with_title(window_title)
             .with_inner_size([1120.0, 760.0])
             .with_min_inner_size([700.0, 480.0]),
         ..Default::default()
     };
+    let today = today_utc();
     eframe::run_native(
         "Exponential",
         options,
-        Box::new(|_| Ok(Box::new(BacklogApp::from_org(BACKLOG)))),
+        Box::new(move |_| Ok(Box::new(BacklogApp::from_loaded(source, today)))),
     )
+}
+
+pub fn run() -> eframe::Result<()> {
+    run_loaded(parse_snapshot(BACKLOG))
+}
+
+pub fn run_vault(path: &Path) -> Result<(), LaunchError> {
+    let source = load_vault(path).map_err(LaunchError::Vault)?;
+    run_loaded(source).map_err(LaunchError::App)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::local_date_from_ymd;
     use egui::Vec2;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{Harness, kittest::By, kittest::Queryable};
+    use exponential_core::parse_query;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/backlog.org");
+    const SHORTCUT_LEGEND: &str = "1 INBOX  2 BACKLOG  3 OUTLINE  4 LIST  5 BOARD   J/K MOVE";
+
+    const MULTI_VIEW_FIXTURE: &str = "\
+#+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
+
+* Core epic
+:PROPERTIES:
+:ID: epic-core
+:EXP_TYPE: epic
+:END:
+** INBOX Triage incoming note
+:PROPERTIES:
+:ID: task-inbox-1
+:EXP_KEY: INB-1
+:END:
+** INBOX Sort capture queue
+:PROPERTIES:
+:ID: task-inbox-2
+:EXP_KEY: INB-2
+:END:
+** TODO Zebra unranked task
+:PROPERTIES:
+:ID: task-unranked
+:EXP_KEY: CORE-1
+:END:
+** TODO Alpha ranked task
+:PROPERTIES:
+:ID: task-rank-2
+:EXP_KEY: CORE-2
+:EXP_RANK: 0020
+:END:
+** TODO Beta top-ranked task
+:PROPERTIES:
+:ID: task-rank-1
+:EXP_KEY: CORE-3
+:EXP_RANK: 0010
+:END:
+** ACTIVE [#A] Shipping work :ops:
+DEADLINE: <2026-12-21 Mon>
+:PROPERTIES:
+:ID: task-active
+:EXP_KEY: CORE-4
+:END:
+** WAITING [#B] External review :ops:
+:PROPERTIES:
+:ID: task-waiting
+:EXP_KEY: CORE-5
+:END:
+** DONE Completed milestone
+:PROPERTIES:
+:ID: task-done
+:EXP_KEY: CORE-6
+:END:
+** TODO Hidden archived task :ARCHIVE:
+:PROPERTIES:
+:ID: task-archived
+:EXP_KEY: CORE-7
+:END:
+* Reference notes
+:PROPERTIES:
+:ID: note-ref
+:END:
+";
+
+    fn app_from_org(source: &str) -> BacklogApp {
+        BacklogApp::from_loaded(parse_snapshot(source), LocalDate::from_day_number(0))
+    }
 
     fn harness() -> Harness<'static, BacklogApp> {
-        Harness::new_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE))
+        Harness::new_state(|ctx, app| app.show(ctx), app_from_org(FIXTURE))
     }
 
     #[test]
     fn fixture_renders_tasks_statuses_and_epic_group_without_decoys() {
         let harness = harness();
+        assert_eq!(harness.state().active_view().id, "backlog");
+        assert!(harness.query(By::new().label("Alpha epic")).is_some());
+        assert!(harness.query(By::new().label("First task")).is_some());
+        assert!(harness.get_all(By::new().label("TODO")).count() >= 1);
         assert!(
             harness
-                .query(egui_kittest::kittest::By::new().label("Alpha epic"))
-                .is_some()
-        );
-        assert!(
-            harness
-                .query(egui_kittest::kittest::By::new().label("First task"))
-                .is_some()
-        );
-        assert!(
-            harness
-                .get_all(egui_kittest::kittest::By::new().label("TODO"))
-                .count()
-                >= 1
-        );
-        assert!(
-            harness
-                .query(egui_kittest::kittest::By::new().label("Plain heading decoy"))
+                .query(By::new().label("A plain heading decoy"))
                 .is_none()
         );
     }
 
     #[test]
-    fn keyboard_and_pointer_actions_keep_identity_and_follow_visible_order() {
-        let mut harness = harness();
-        assert_eq!(harness.state().selected, "task-first");
+    fn inbox_view_filters_strictly_to_inbox_tasks_via_saved_query() {
+        let mut populated =
+            Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
 
-        harness.press_key(egui::Key::J);
-        harness.run();
-        assert_eq!(harness.state().selected, "task-active");
-
-        harness.press_key(egui::Key::Num3);
-        harness.run();
-        assert_eq!(harness.state().view, View::Board);
-        assert_eq!(harness.state().selected, "task-active");
+        populated.press_key(egui::Key::Num1);
+        populated.run();
+        assert_eq!(populated.state().active_view().id, "inbox");
+        assert_eq!(
+            populated.state().active_view().query,
+            parse_query("kind:task state:INBOX").unwrap()
+        );
         assert!(
-            harness
-                .query(egui_kittest::kittest::By::new().label("First task"))
+            populated
+                .query(By::new().label("Triage incoming note"))
                 .is_some()
         );
         assert!(
-            harness
-                .query(egui_kittest::kittest::By::new().label("Alpha epic"))
+            populated
+                .query(By::new().label("Sort capture queue"))
+                .is_some()
+        );
+        assert!(
+            populated
+                .query(By::new().label("Alpha ranked task"))
+                .is_none()
+        );
+        assert!(populated.query(By::new().label("Shipping work")).is_none());
+        assert!(populated.query(By::new().label("Core epic")).is_none());
+        assert!(
+            populated
+                .query(By::new().label("Reference notes"))
                 .is_none()
         );
 
-        harness.get_by_label("Second task").click();
+        let mut empty_inbox = harness();
+        empty_inbox.press_key(egui::Key::Num1);
+        empty_inbox.run();
+        assert!(
+            empty_inbox
+                .query(By::new().label("No items match this view."))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn all_five_views_share_selection_identity_and_respect_board_rank_order() {
+        let mut harness =
+            Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
+        assert_eq!(harness.state().active_view().id, "backlog");
+        assert_eq!(harness.state().selected, "task-inbox-1");
+        assert!(
+            harness
+                .query(By::new().label("Hidden archived task"))
+                .is_none()
+        );
+
+        harness.get_by_label("Beta top-ranked task").click();
         harness.run();
-        assert_eq!(harness.state().selected, "task-second");
+        assert_eq!(harness.state().selected, "task-rank-1");
+
+        // Outline (3) preserves epics, notes, and tasks while keeping selection identity.
+        harness.press_key(egui::Key::Num3);
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "outline");
+        assert_eq!(harness.state().selected, "task-rank-1");
+        assert!(harness.query(By::new().label("Core epic")).is_some());
+        assert!(harness.query(By::new().label("Reference notes")).is_some());
+
+        // List (4) renders a flat query-sorted task list without epic section headers.
+        harness.get_by_label("List").click();
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "list");
+        assert_eq!(harness.state().selected, "task-rank-1");
+        assert!(harness.query(By::new().label("Core epic")).is_none());
+        let list_ids: Vec<&str> = harness
+            .state()
+            .evaluated
+            .visible_order()
+            .into_iter()
+            .map(|idx| harness.state().nodes[idx].id.as_str())
+            .collect();
+        assert_eq!(list_ids[0], "task-rank-2");
+        assert_eq!(list_ids[1], "task-rank-1");
+
+        // Board (5) preserves selection and orders EXP_RANK cards before unranked cards.
+        harness.press_key(egui::Key::Num5);
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "board");
+        assert_eq!(harness.state().selected, "task-rank-1");
+        assert!(harness.query(By::new().label("TO DO")).is_some());
+        assert!(harness.query(By::new().label("IN PROGRESS")).is_some());
+        assert!(harness.get_all(By::new().label("WAITING")).count() >= 2);
+        assert!(harness.query(By::new().label("COMPLETE")).is_some());
+
+        // Moving down in TO DO advances from rank 0010 -> rank 0020 -> unranked outline order.
+        harness.press_key(egui::Key::J);
+        harness.run();
+        assert_eq!(harness.state().selected, "task-rank-2");
 
         harness.press_key(egui::Key::J);
         harness.run();
-        assert_eq!(harness.state().selected, "task-third");
+        assert_eq!(harness.state().selected, "task-inbox-1");
 
-        harness.press_key(egui::Key::Num2);
+        // Switching to Inbox (1) keeps the INBOX item selected and visible.
+        harness.press_key(egui::Key::Num1);
         harness.run();
-        assert_eq!(harness.state().view, View::Outline);
-        assert_eq!(harness.state().selected, "task-third");
+        assert_eq!(harness.state().active_view().id, "inbox");
+        assert_eq!(harness.state().selected, "task-inbox-1");
+    }
+
+    #[test]
+    fn custom_saved_query_view_renders_identically_to_core_query() {
+        let query_source = "kind:task tag:ops archived:false group:priority sort:deadline";
+        let custom =
+            ViewDefinition::from_query("ops", "Ops Queue", query_source, ViewLayout::List).unwrap();
+        assert_eq!(custom.query, parse_query(query_source).unwrap());
+
+        let today = local_date_from_ymd(2026, 12, 20).unwrap();
+        let app =
+            BacklogApp::with_views(parse_snapshot(MULTI_VIEW_FIXTURE), vec![custom], 0, today);
+        let harness = Harness::new_state(|ctx, app| app.show(ctx), app);
+
+        assert!(harness.get_all(By::new().label("Ops Queue")).count() >= 1);
+        assert!(harness.query(By::new().label("PRIORITY A")).is_some());
+        assert!(harness.query(By::new().label("PRIORITY B")).is_some());
+        assert!(harness.query(By::new().label("Shipping work")).is_some());
+        assert!(harness.query(By::new().label("External review")).is_some());
         assert!(
             harness
-                .query(egui_kittest::kittest::By::new().label("Third task"))
-                .is_some()
+                .query(By::new().label("Alpha ranked task"))
+                .is_none()
         );
     }
 
@@ -591,7 +798,7 @@ mod tests {
     fn wheel_scroll_moves_rows_without_selection_forcing_the_list_back() {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
-            .build_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE));
+            .build_state(|ctx, app| app.show(ctx), app_from_org(FIXTURE));
         let selected = harness.state().selected.clone();
         let before = harness.get_by_label("Ninth task").bounding_box().unwrap();
         push_wheel(&mut harness, -1200.0);
@@ -610,7 +817,7 @@ mod tests {
         );
 
         let header_bottom = harness
-            .get_by_label("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
+            .get_by_label(SHORTCUT_LEGEND)
             .bounding_box()
             .unwrap()
             .y1;
@@ -637,9 +844,9 @@ mod tests {
     fn keyboard_navigation_reveals_selection_after_manual_scroll() {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
-            .build_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE));
+            .build_state(|ctx, app| app.show(ctx), app_from_org(FIXTURE));
         let header_bottom = harness
-            .get_by_label("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
+            .get_by_label(SHORTCUT_LEGEND)
             .bounding_box()
             .unwrap()
             .y1;
