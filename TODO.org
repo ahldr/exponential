@@ -805,7 +805,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
-** TODO Rebuild an independent Org-roam index and check links after cross-file moves
+** DONE Rebuild an independent Org-roam index and check links after cross-file moves
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe97d02d026
 :EXP_KEY: ROAM-5

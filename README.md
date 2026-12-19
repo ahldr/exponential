@@ -69,6 +69,18 @@ The preview supports navigation only.
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
 
+The Org-roam interoperability test requires Emacs with Org-roam. Build it from
+the pinned nixpkgs, then run the test offline:
+
+```sh
+roam_emacs=$(nix build --no-link --print-out-paths --impure --expr 'let f = builtins.getFlake (toString ./.); p = f.inputs.nixpkgs.legacyPackages.${builtins.currentSystem}; in p.emacsPackages.emacsWithPackages (e: [ e.org-roam ])')
+nix develop --offline -c env PATH="$roam_emacs/bin:$PATH" cargo test --offline -p exponential-org --test org_roam --locked -- --ignored
+```
+
+The test uses a temporary HOME, vault and a fresh Org-roam database for each
+stage. It is ignored in the normal workspace suite because Emacs and Org-roam
+are not part of the development shell.
+
 [TODO.org](TODO.org) is the entire project backlog and the first project using
 [Org schema v1](docs/org-schema.md). Open it in Org mode or read it as text.
 Use a temporary copy when testing the CLI.
