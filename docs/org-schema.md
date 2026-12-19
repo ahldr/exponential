@@ -123,6 +123,23 @@ then unranked items. Break ties by vault-relative path and source position.
 Without ranks, preserve outline order within each file. Reordering cards
 changes ranks; refiling changes hierarchy. Never use a rank as an identity.
 
+## Core query semantics
+
+Core queries are reusable typed values evaluated against caller-provided nodes
+and local `today`; they do not load or persist saved queries. Filters combine
+with AND. Missing state, tags, priority or planning dates do not match a
+positive filter. Relative date windows are inclusive, exclude today for
+before/after windows, and use widened day arithmetic at `LocalDate` limits.
+Date-time planning values are compared by their local calendar date.
+
+When configured, grouping uses entity kind, workflow keyword or priority;
+missing group values form their own group. Evaluation returns groups instead
+of a flat result, with each group retaining the query's sort order. Without a
+group, evaluation returns a flat list. Sort keys are title, state, priority or
+deadline. Missing sort values remain last in either direction, and equal keys
+break ties by stable node reference. Callers supply archived status because
+archive state belongs to their indexed records.
+
 ## Relationships
 
 Use one labelled line per relationship in the node's own body. Start at

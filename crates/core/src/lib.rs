@@ -5,6 +5,7 @@ mod graph;
 mod lifecycle;
 mod model;
 mod planning;
+mod query;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
 pub use graph::{DependencyBlocker, DependencyStatus};
@@ -17,4 +18,8 @@ pub use model::{
 pub use planning::{
     LocalDate, LocalDateTime, LocalNow, LocalTime, PlanningConstraints, PlanningStatus,
     PlanningTime, Urgency,
+};
+pub use query::{
+    QueryFilter, QueryGroup, QueryGroupKey, QueryItem, QueryResults, QuerySort, RelativeDate,
+    SavedQuery, SortDirection,
 };

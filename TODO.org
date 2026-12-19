@@ -230,7 +230,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
-** TODO Define filters, grouping, sorting, relative dates and reusable saved queries
+** DONE Define filters, grouping, sorting, relative dates and reusable saved queries
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa16719ad7e
 :EXP_KEY: IDX-3
