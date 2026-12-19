@@ -169,7 +169,7 @@ SCHEDULED: <2026-12-21 Mon .+2d>
 :EXP_SCHEMA: 1
 :EXP_TYPE: project
 :END:
-#+TITLE: Expontential
+#+TITLE: Exponential
 #+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
 
 * Org parsing and editing

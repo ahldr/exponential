@@ -1,5 +1,5 @@
 {
-  description = "Expontential Rust development environment";
+  description = "Exponential Rust development environment";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 

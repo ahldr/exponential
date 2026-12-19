@@ -3,7 +3,7 @@
 :EXP_TYPE: project
 :EXP_SCHEMA: 1
 :END:
-#+TITLE: Expontential backlog
+#+TITLE: Exponential backlog
 #+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
 
 * DONE Determine the canonical Org-mode schema

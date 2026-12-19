@@ -1,6 +1,6 @@
-# Working on Expontential
+# Working on Exponential
 
-Expontential is a personal project manager for one person across devices. The
+Exponential is a personal project manager for one person across devices. The
 user owns the Org files. Read [README.md](README.md) and the relevant decisions
 in `docs/adr/` before changing a boundary.
 

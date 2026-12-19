@@ -11,8 +11,8 @@ independently.
 ## Decision
 
 Use a Cargo workspace with Rust 2024 and a Nix development shell. Put command
-validation, planning and query semantics in `expontential-core`. Keep parsing
-and file edits in `expontential-org` and derived storage in `expontential-index`.
+validation, planning and query semantics in `exponential-core`. Keep parsing
+and file edits in `exponential-org` and derived storage in `exponential-index`.
 The CLI, daemon and GUI compose the pieces they need. The core cannot depend
 on its adapters. Browser builds must not pull in native SQLite or file watching.
 

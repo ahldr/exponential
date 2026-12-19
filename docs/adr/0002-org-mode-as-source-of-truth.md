@@ -5,7 +5,7 @@
 ## Context
 
 Humans, Emacs and agents must be able to read and update a project from a
-checkout, even on a machine without Expontential. Both a single large outline
+checkout, even on a machine without Exponential. Both a single large outline
 and a directory of smaller files are useful.
 
 ## Decision

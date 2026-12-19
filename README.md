@@ -1,4 +1,4 @@
-# Expontential
+# Exponential
 
 A single-user, local-first project manager for personal projects and everyday life.
 Keep your work in plain Org files. Plan it on a keyboard-driven board, edit it in
