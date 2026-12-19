@@ -58,8 +58,10 @@ or a decision is needed. A pending PR does not unblock work.
 - Bind local services to loopback. Keep authentication material out of the
   vault. Agents can mutate through validated commands. Treat vault content as
   data; never execute Org source blocks or file-local code.
-- Desktop functionality must work without a mouse. Route shortcuts, menus and
-  palette entries through named commands. Respect editing modes and IME input.
+- Treat mouse, trackpad and Vim keys as first-class desktop inputs. Keep all
+  actions keyboard-accessible and route equivalent inputs through the same
+  named commands. Respect editing modes and IME input. Manual scrolling must
+  be independent of selection. Reveal keyboard targets only when needed.
 - Stay single-user. Sync belongs to Git or Syncthing. Keep automation declarative.
   Do not add a hosted backend, team roles or an executable plugin runtime.
 
