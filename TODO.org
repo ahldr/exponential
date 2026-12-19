@@ -73,7 +73,7 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8aaf53889a
 :END:
-** TODO Use a temporary copy of this backlog as the first end-to-end CLI fixture
+** DONE Use a temporary copy of this backlog as the first end-to-end CLI fixture
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8b6913302a
 :EXP_KEY: FIX-1
