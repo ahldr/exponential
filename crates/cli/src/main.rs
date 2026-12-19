@@ -5,6 +5,7 @@ mod date;
 mod diagnose;
 mod exit;
 mod files;
+mod mutate;
 mod output;
 mod read;
 mod schema;
@@ -48,6 +49,7 @@ fn main() -> ExitCode {
 
 fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
     let mut stdout = io::stdout().lock();
+    let command_name = parsed.invocation.command_name();
     match parsed.invocation {
         Invocation::Help => writeln!(stdout, "{USAGE}")
             .map_err(|error| CliError::io(format!("cannot write usage: {error}"))),
@@ -86,6 +88,14 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
         }
         Invocation::ConflictSources(args) => conflict::show(&args, &mut stdout),
         Invocation::ConflictResolve(args) => conflict::resolve(&args, &mut stdout),
+        Invocation::EditTitle(args) | Invocation::SetRank(args) => {
+            let command = command_name.unwrap_or_default();
+            let report = mutate::run(command, &args)?;
+            match parsed.format {
+                OutputFormat::Human => mutate::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, command, &report),
+            }
+        }
         Invocation::List(request) => {
             let report = read::run_list(&request)?;
             match parsed.format {

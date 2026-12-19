@@ -17,6 +17,8 @@ Usage:
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+  exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json]
+  exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json]
   exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -36,6 +38,8 @@ pub enum Invocation {
     Diagnose(FilesRequest),
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
+    EditTitle(Vec<OsString>),
+    SetRank(Vec<OsString>),
     List(ListRequest),
     Show(ShowRequest),
     Search(SearchRequest),
@@ -54,6 +58,8 @@ impl Invocation {
             Self::Diagnose(_) => Some("diagnose"),
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
+            Self::EditTitle(_) => Some("edit-title"),
+            Self::SetRank(_) => Some("set-rank"),
             Self::List(_) => Some("list"),
             Self::Show(_) => Some("show"),
             Self::Search(_) => Some("search"),
@@ -138,6 +144,58 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
+        Some("edit-title" | "set-rank") => {
+            let name = if command_arg == "edit-title" {
+                "edit-title"
+            } else {
+                "set-rank"
+            };
+            let mut args: Vec<_> = iter.cloned().collect();
+            let mut format = format;
+            if args.len() > 5 && args.last().is_some_and(|arg| arg == "--json") {
+                args.pop();
+                if format.replace(OutputFormat::Json).is_some() {
+                    return Err(ParseFailure {
+                        format: OutputFormat::Json,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            } else if args.len() > 6 && args[args.len() - 2] == "--format" {
+                let value = args.pop().unwrap_or_default();
+                args.pop();
+                let parsed = value
+                    .to_str()
+                    .and_then(OutputFormat::parse)
+                    .ok_or_else(|| ParseFailure {
+                        format: format.unwrap_or_default(),
+                        command: Some(name),
+                        error: CliError::usage("expected human or json output format"),
+                    })?;
+                if format.replace(parsed).is_some() {
+                    return Err(ParseFailure {
+                        format: parsed,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            }
+            if args.len() != 5 {
+                return Err(ParseFailure {
+                    format: format.unwrap_or_default(),
+                    command: Some(name),
+                    error: CliError::usage(USAGE),
+                });
+            }
+            Ok(ParsedInvocation {
+                format: format.unwrap_or_default(),
+                invocation: if name == "edit-title" {
+                    Invocation::EditTitle(args)
+                } else {
+                    Invocation::SetRank(args)
+                },
+            })
+        }
         Some("conflict-sources" | "conflict-resolve") => {
             let name = command_arg.to_str().unwrap_or_default();
             let args: Vec<_> = iter.cloned().collect();

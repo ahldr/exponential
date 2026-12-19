@@ -1,7 +1,7 @@
 # `exp` CLI
 
-Standalone, offline CLI for inspecting Exponential Org vaults and preparing
-separate conflict resolutions.
+Standalone, offline CLI for inspecting Exponential Org vaults, editing titles
+and ranks, and preparing separate conflict resolutions.
 
 ## Commands
 
@@ -10,6 +10,8 @@ exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
+exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -25,6 +27,26 @@ exp --help
 Except for the human-only conflict commands, `--json` is shorthand for `--format
 json` and may appear before or after the subcommand. Index-backed read commands build an in-memory index over discovered
 `.org` files without modifying the vault or writing an index file.
+
+### Single-file mutations
+
+`edit-title` changes a headline title; `set-rank` sets its nonempty ASCII
+alphanumeric `EXP_RANK`. Both resolve an exact ID or EXP_KEY across the entire
+discovered vault, require a unique ID, validate the command, and preserve
+unrelated source bytes. They do not create or move nodes. Inspect the target
+file and obtain its complete revision token with `conflict-sources FILE FILE`,
+then pass that token as one quoted argument. The result includes the new token.
+Stale revisions and pending move journals exit with code 5; ambiguous targets
+and unsupported edits fail without writing.
+
+`LOCK_DIR` must already exist outside the vault. Every cooperating writer for
+the vault must use the same local, protected, durable directory, including
+writers performing or recovering cross-file moves; choosing another directory
+bypasses coordination and journal checks. Do not sync this directory. The
+vault scan is not an atomic snapshot: stop other writers when uniqueness or
+path stability might change. Advisory locks cannot stop editors or sync tools,
+and revision checks cannot eliminate the final check-to-rename race. Stop those
+writers during edits when losing their changes is unacceptable. Keep backups.
 
 ### Read commands
 

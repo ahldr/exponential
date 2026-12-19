@@ -102,6 +102,12 @@ pub fn build() -> SchemaDocument {
                 flags: vault_flags(),
             },
             CommandSpec {
+                name: "edit-title",
+                summary: "Edit a node title with an expected file revision",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "files",
                 summary: "List Org files in a vault without modifying files",
                 read_only: true,
@@ -130,6 +136,12 @@ pub fn build() -> SchemaDocument {
                 summary: "Full-text search indexed vault nodes",
                 read_only: true,
                 flags: vault_flags(),
+            },
+            CommandSpec {
+                name: "set-rank",
+                summary: "Set a node rank with an expected file revision",
+                read_only: false,
+                flags: Vec::new(),
             },
             CommandSpec {
                 name: "show",
