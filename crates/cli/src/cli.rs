@@ -17,8 +17,8 @@ Usage:
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
-  exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json]
-  exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json]
+  exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
+  exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -150,8 +150,42 @@ pub fn parse_args(
             } else {
                 "set-rank"
             };
-            let mut args: Vec<_> = iter.cloned().collect();
             let mut format = format;
+            while let Some(arg) = iter.clone().next() {
+                let option = arg.to_string_lossy();
+                if matches!(option.as_ref(), "--help" | "-h") {
+                    return Ok(ParsedInvocation {
+                        format: OutputFormat::Human,
+                        invocation: Invocation::Help,
+                    });
+                }
+                if option == "--" {
+                    iter.next();
+                    break;
+                }
+                if option != "--json" && option != "--format" {
+                    break;
+                }
+                iter.next();
+                try_parse_format_flag(&option, &mut iter, &mut format).map_err(|error| {
+                    ParseFailure {
+                        format: resolve_error_format(format, iter.as_slice()),
+                        command: Some(name),
+                        error,
+                    }
+                })?;
+            }
+            let mut args: Vec<_> = iter.cloned().collect();
+            if args.len() > 5
+                && args
+                    .last()
+                    .is_some_and(|arg| arg == "--help" || arg == "-h")
+            {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
+                });
+            }
             if args.len() > 5 && args.last().is_some_and(|arg| arg == "--json") {
                 args.pop();
                 if format.replace(OutputFormat::Json).is_some() {

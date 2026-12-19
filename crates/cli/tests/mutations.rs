@@ -134,3 +134,109 @@ fn rejects_internal_lock_directory_and_conflicted_source() {
     assert_eq!(result.status.code(), Some(3));
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
+
+#[test]
+fn mutation_format_flags_and_help_are_consistent() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    for (before_command, before_args, after_args) in [
+        (vec!["--json"], vec![], vec![]),
+        (vec![], vec!["--json"], vec![]),
+        (vec![], vec!["--format", "json"], vec![]),
+        (vec![], vec![], vec!["--json"]),
+        (vec![], vec![], vec!["--format", "json"]),
+    ] {
+        fs::write(&path, before).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .args(before_command)
+            .arg("edit-title")
+            .args(before_args)
+            .arg(fixture.root.join("vault"))
+            .arg(fixture.root.join("locks"))
+            .args(["task", &revision, "New"])
+            .args(after_args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "edit-title");
+        assert_eq!(report["data"]["id"], "task");
+    }
+
+    for command in ["edit-title", "set-rank"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("--format human|json"));
+    }
+
+    fs::write(&path, before).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("edit-title")
+        .arg(fixture.root.join("vault"))
+        .arg(fixture.root.join("locks"))
+        .args(["task", &revision, "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("* TODO --json\n")
+    );
+    fs::write(&path, before).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .args(["--json", "edit-title", "--json"])
+        .arg(fixture.root.join("vault"))
+        .arg(fixture.root.join("locks"))
+        .args(["task", &revision, "New"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn committed_mutation_is_reported_to_stderr_when_stdout_fails() {
+    use std::{
+        os::{fd::OwnedFd, unix::net::UnixStream},
+        process::Stdio,
+    };
+
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let after = "* TODO New\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let before_revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let after_revision = FileRevision::from_bytes(after.as_bytes()).to_string();
+    for flags in [&[][..], &["--json"][..]] {
+        fs::write(&path, before).unwrap();
+        let (writer, reader) = UnixStream::pair().unwrap();
+        drop(reader);
+        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .arg("edit-title")
+            .arg(fixture.root.join("vault"))
+            .arg(fixture.root.join("locks"))
+            .args(["task", &before_revision, "New"])
+            .args(flags)
+            .stdout(Stdio::from(OwnedFd::from(writer)))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(4));
+        assert_eq!(fs::read_to_string(&path).unwrap(), after);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("mutation committed"));
+        assert!(stderr.contains(path.to_str().unwrap()));
+        assert!(stderr.contains(&after_revision));
+        assert!(stderr.contains("inspect before retrying"));
+    }
+}

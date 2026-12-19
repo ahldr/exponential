@@ -6,7 +6,7 @@ Emacs, or give an agent the same files and commands.
 
 **Status:** The macOS preview shows the project backlog. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`,
-`context`), edit titles and set ranks with explicit revision checks. The CLI
+`context`) and edits titles and ranks with explicit revision checks. The CLI
 can also prepare a separate conflict resolution; the preview is read-only.
 
 ## Start here

@@ -25,12 +25,17 @@ exp --help
 ```
 
 Except for the human-only conflict commands, `--json` is shorthand for `--format
-json` and may appear before or after the subcommand. Index-backed read commands build an in-memory index over discovered
-`.org` files without modifying the vault or writing an index file.
+json` and may appear before or after the subcommand. For mutations, place it
+before the first positional argument or after the last; use `--` before the
+first positional argument if its value is `--json` or `--format`. Index-backed
+read commands build an in-memory index over discovered `.org` files without
+modifying the vault or writing an index file.
 
 ### Single-file mutations
 
-`edit-title` changes a headline title; `set-rank` sets its nonempty ASCII
+`edit-title` changes a headline title. The title must be a nonempty, trimmed
+single line without NUL and must not be interpreted as another headline field
+or a `COMMENT` subtree. `set-rank` sets its nonempty ASCII
 alphanumeric `EXP_RANK`. Both resolve an exact ID or EXP_KEY across the entire
 discovered vault, require a unique ID, validate the command, and preserve
 unrelated source bytes. They do not create or move nodes. Inspect the target
@@ -38,6 +43,10 @@ file and obtain its complete revision token with `conflict-sources FILE FILE`,
 then pass that token as one quoted argument. The result includes the new token.
 Stale revisions and pending move journals exit with code 5; ambiguous targets
 and unsupported edits fail without writing.
+If reporting the result fails after the write, the command exits with code 4
+and reports the committed path and revision on stderr. Inspect before retrying.
+Some invalid stdout descriptors may be silently ignored by Rust's standard
+output. If no result arrives, inspect the file even if the exit code is zero.
 
 `LOCK_DIR` must already exist outside the vault. Every cooperating writer for
 the vault must use the same local, protected, durable directory, including
