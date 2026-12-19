@@ -180,7 +180,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
-** TODO Support folding, promotion, demotion, refiling, subtree extraction and inlining
+** DONE Support folding, promotion, demotion, refiling, subtree extraction and inlining
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9a2248d432
 :EXP_KEY: ORG-5

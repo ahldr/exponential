@@ -1,12 +1,20 @@
 mod body;
+mod boundary;
 mod heading;
 mod metadata;
+mod structure;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 
 use crate::regions::{Region, regions};
 use crate::{CheckboxState, Document, Headline, PlanningKind, Priority, Section, Text, parse};
+
+pub use boundary::{ExtractKind, ExtractResult, extract_subtree, inline_subtree};
+pub use structure::{
+    RefileResult, demote_subtree, promote_subtree, refile_subtree, refile_subtree_to,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditTarget<'a> {
@@ -136,19 +144,14 @@ fn resolve<'d, 's>(
         }
         EditTarget::Id(_) => return Err(EditError::Invalid("empty target ID")),
     };
-    let mut local_ids = ids(node);
-    if let Some(id) = local_ids.next() {
-        if id.is_empty() || local_ids.next().is_some() {
-            return Err(EditError::Ambiguous("invalid local ID properties"));
-        }
-        if nodes(doc)
+    if let Some(id) = single_id(node)?
+        && nodes(doc)
             .flat_map(ids)
             .filter(|value| *value == id)
             .count()
             > 1
-        {
-            return Err(EditError::Ambiguous("duplicate ID"));
-        }
+    {
+        return Err(EditError::Ambiguous("duplicate ID"));
     }
     if let Node::Heading(mut heading) = node {
         loop {
@@ -160,6 +163,87 @@ fn resolve<'d, 's>(
         }
     }
     Ok(node)
+}
+
+fn resolve_headline(doc: &Document<'_>, target: EditTarget<'_>) -> Result<usize, EditError> {
+    let heading = resolve(doc, target)?.headline()?;
+    Ok(headline_index(doc, heading))
+}
+
+fn headline_index(doc: &Document<'_>, target: &Headline<'_>) -> usize {
+    doc.headlines
+        .iter()
+        .position(|heading| heading.source.start == target.source.start)
+        .expect("headline belongs to document")
+}
+
+fn single_id<'s>(node: Node<'_, 's>) -> Result<Option<&'s str>, EditError> {
+    let mut local_ids = ids(node);
+    let Some(id) = local_ids.next() else {
+        return Ok(None);
+    };
+    if id.is_empty() || local_ids.next().is_some() {
+        return Err(EditError::Ambiguous("invalid local ID properties"));
+    }
+    Ok(Some(id))
+}
+
+fn nearest_id<'s>(doc: &Document<'s>, start: Node<'_, 's>) -> Result<Option<&'s str>, EditError> {
+    let mut current = start;
+    loop {
+        if let Some(id) = single_id(current)? {
+            return Ok(Some(id));
+        }
+        match current {
+            Node::File(_) => return Ok(None),
+            Node::Heading(heading) => {
+                current = heading.parent.map_or(Node::File(&doc.preamble), |parent| {
+                    Node::Heading(&doc.headlines[parent])
+                });
+            }
+        }
+    }
+}
+
+fn check_subtree_ids<'s>(
+    doc: &Document<'s>,
+    range: Range<usize>,
+) -> Result<HashSet<&'s str>, EditError> {
+    let mut seen = HashSet::new();
+    for headline in &doc.headlines[range.clone()] {
+        if let Some(id) = single_id(Node::Heading(headline))?
+            && !seen.insert(id)
+        {
+            return Err(EditError::Ambiguous("duplicate ID"));
+        }
+    }
+    if !seen.is_empty() {
+        for (index, node) in nodes(doc).enumerate() {
+            if index > 0 && range.contains(&(index - 1)) {
+                continue;
+            }
+            for id in ids(node) {
+                if seen.contains(id) {
+                    return Err(EditError::Ambiguous("duplicate ID"));
+                }
+            }
+        }
+    }
+    Ok(seen)
+}
+
+fn check_no_id_overlap(doc: &Document<'_>, moving: &HashSet<&str>) -> Result<(), EditError> {
+    if moving.is_empty() {
+        return Ok(());
+    }
+    for node in nodes(doc) {
+        for id in ids(node) {
+            if moving.contains(id) {
+                return Err(EditError::Ambiguous("duplicate ID in destination document"));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn ids<'s>(node: Node<'_, 's>) -> impl Iterator<Item = &'s str> {
@@ -259,6 +343,35 @@ impl Patch {
         output.replace_range(self.span, &self.replacement);
         output
     }
+}
+
+fn apply_patches(source: &str, mut patches: Vec<Patch>) -> String {
+    patches.sort_unstable_by_key(|patch| std::cmp::Reverse(patch.span.start));
+    let mut output = source.to_owned();
+    for patch in patches {
+        output.replace_range(patch.span, &patch.replacement);
+    }
+    output
+}
+
+fn line_ending_at<'a>(text: &str, at: usize, fallback: &'a str) -> &'a str {
+    let before = &text[..at];
+    if let Some(pos) = before.rfind('\n') {
+        return if pos > 0 && before.as_bytes()[pos - 1] == b'\r' {
+            "\r\n"
+        } else {
+            "\n"
+        };
+    }
+    let after = &text[at..];
+    if let Some(pos) = after.find('\n') {
+        return if pos > 0 && after.as_bytes()[pos - 1] == b'\r' {
+            "\r\n"
+        } else {
+            "\n"
+        };
+    }
+    fallback
 }
 
 fn single_line(value: &str) -> Result<(), EditError> {

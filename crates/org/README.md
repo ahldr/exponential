@@ -75,10 +75,35 @@ One call makes one edit:
 
 The editor does not reserialize the document. Bytes outside the changed span
 are preserved, including mixed LF/CRLF, indentation, unknown drawers and
-opaque content. Inserted lines use the neighboring newline style. Changing
-hierarchy, deleting fields (other than clearing tags), assigning IDs, and
-interpreting Emacs-local syntax are out of scope. The editor refuses
-unsupported or ambiguous targets, malformed or misplaced property drawers,
-unclosed regions, merge markers, a leading BOM, lone CR line endings, and
-unsupported schema declarations. Headline field edits also require an
-unambiguous workflow, and edits to a recognized `COMMENT` subtree are refused.
+opaque content. Inserted lines use the neighboring newline style. Deleting
+fields (other than clearing tags), assigning IDs, and interpreting Emacs-local
+syntax are out of scope. The editor refuses unsupported or ambiguous targets,
+malformed or misplaced property drawers, unclosed regions, merge markers, a
+leading BOM, lone CR line endings, and unsupported schema declarations.
+Headline field edits also require an unambiguous workflow, and edits to a
+recognized `COMMENT` subtree are refused.
+
+## Folding and structural edits
+
+`fold_visibility(doc, state_for)` computes visible/hidden headline indices and
+disjoint hidden byte spans for `FoldState::{Folded, Children, Expanded}`
+without modifying source bytes. `FoldState::cycle` advances
+`Folded -> Children -> Expanded -> Folded`.
+
+Structural operations use the same revision check, opaque-region safety, and
+duplicate-ID checks as `edit`:
+
+- `promote_subtree` and `demote_subtree` shift `*` prefixes for a headline and
+  its descendants while leaving opaque `* ` lines and all other bytes intact.
+  Promotion fails at level 1.
+- `refile_subtree` moves a subtree under a destination headline or top-level
+  (`EditTarget::File`), adjusting depth and boundary newlines while rejecting
+  self/descendant targets. `refile_subtree_to` moves a subtree to another
+  document and rejects ID collisions.
+- `extract_subtree` moves a subtree into a new schema-v1 document using either
+  `ExtractKind::Headline` (keeps the node on a `*` headline with `EXP_PARENT`)
+  or `ExtractKind::ContainerFile` (moves ID/type/tags into file metadata and
+  promotes children; refuses headlines with a workflow keyword, priority, or
+  planning line).
+- `inline_subtree` reinserts a standalone or container file at the target depth
+  and drops `EXP_PARENT` only when it matches the inline parent's nearest ID.
