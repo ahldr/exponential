@@ -351,3 +351,56 @@ fn edit_file_checked_preserves_crlf_and_guards_against_conflicts_and_bad_utf8() 
     assert!(matches!(utf8_err, WriteError::InvalidUtf8 { .. }));
     assert_eq!(dir_entries(&vault), vec!["backlog.org"]);
 }
+
+#[test]
+fn external_edit_during_transform_is_not_overwritten() {
+    let (_root, vault, locks) = setup_dirs("external-during-edit");
+    let target = vault.join("note.org");
+    fs::write(&target, b"* TODO Original\n").unwrap();
+    let revision = read_revision(&target).unwrap().revision;
+    let coordinator = WriteCoordinator::new(&locks);
+
+    for changed in [true, false] {
+        let error = coordinator
+            .edit_file_checked(&target, revision, |current| {
+                fs::write(&target, b"* TODO External\n").unwrap();
+                Ok(if changed {
+                    "* DONE Original\n".to_owned()
+                } else {
+                    current.to_owned()
+                })
+            })
+            .unwrap_err();
+        assert!(matches!(error, WriteError::StaleRevision { .. }));
+        assert_eq!(fs::read(&target).unwrap(), b"* TODO External\n");
+        assert_eq!(dir_entries(&vault), vec!["note.org"]);
+        fs::write(&target, b"* TODO Original\n").unwrap();
+    }
+}
+
+#[test]
+fn checked_edit_preserves_all_other_bytes_in_backlog_copy() {
+    let (_root, vault, locks) = setup_dirs("backlog-copy");
+    let target = vault.join("TODO.org");
+    let original = include_str!("../../../TODO.org");
+    fs::write(&target, original).unwrap();
+    let revision = read_revision(&target).unwrap().revision;
+
+    WriteCoordinator::new(&locks)
+        .edit_file_checked(&target, revision, |current| {
+            edit(
+                current,
+                original,
+                EditTarget::Id("01a28f40-cd26-7769-b37d-4faf43b222d8"),
+                Edit::Keyword("TODO"),
+            )
+        })
+        .unwrap();
+    let expected = original.replacen(
+        "** DONE Coordinate local writers and check source revisions before atomic replacement",
+        "** TODO Coordinate local writers and check source revisions before atomic replacement",
+        1,
+    );
+    assert_ne!(expected, original);
+    assert_eq!(fs::read_to_string(&target).unwrap(), expected);
+}

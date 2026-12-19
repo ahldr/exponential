@@ -190,6 +190,7 @@ impl WriteCoordinator {
                 path,
                 contents,
                 metadata.permissions(),
+                expected,
             )
         })
     }
@@ -204,7 +205,7 @@ impl WriteCoordinator {
         F: FnOnce(&str) -> Result<String, EditError>,
     {
         self.with_target_lock(path, |canonical_parent, canonical_target| {
-            let (current, actual, metadata) =
+            let (current, _actual, metadata) =
                 read_locked_target(&canonical_target, path, expected)?;
             let current_text =
                 std::str::from_utf8(&current).map_err(|source| WriteError::InvalidUtf8 {
@@ -216,7 +217,8 @@ impl WriteCoordinator {
                 source,
             })?;
             if updated.as_bytes() == current.as_slice() {
-                return Ok(actual);
+                return read_locked_target(&canonical_target, path, expected)
+                    .map(|(_, rev, _)| rev);
             }
             replace_atomically(
                 canonical_parent,
@@ -224,6 +226,7 @@ impl WriteCoordinator {
                 path,
                 updated.as_bytes(),
                 metadata.permissions(),
+                expected,
             )
         })
     }
@@ -451,6 +454,7 @@ fn replace_atomically(
     display_path: &Path,
     contents: &[u8],
     permissions: fs::Permissions,
+    expected: FileRevision,
 ) -> Result<FileRevision, WriteError> {
     let (mut file, tmp_path) = create_temp_file(canonical_parent, display_path)?;
     let mut guard = TempFileGuard {
@@ -466,6 +470,7 @@ fn replace_atomically(
         .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
     drop(file);
 
+    read_locked_target(canonical_target, display_path, expected)?;
     fs::rename(&guard.path, canonical_target)
         .map_err(|source| io_error(display_path, "replace", source))?;
     guard.disarm();

@@ -142,3 +142,9 @@ and file name and is kept in place to avoid unlink races.
   `exponential_org::edit`) under the same lock after verifying the revision and
   UTF-8 validity, surfacing `WriteError::StaleRevision` before calling
   `transform` if the file changed externally.
+
+All cooperating writers must use the same persistent lock directory. The
+revision is checked again after the transform and temporary-file sync, just
+before replacement. External editors do not honor these locks: an external
+change between that final check and the rename can still be overwritten.
+Atomic replacement also cannot make cross-file edits atomic.
