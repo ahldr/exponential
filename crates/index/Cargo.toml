@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 exponential-core = { path = "../core" }
 exponential-org = { path = "../org" }
+notify = "9"
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 
 [lints]

@@ -7,6 +7,26 @@ use exponential_org::{
 use rusqlite::{Transaction, params};
 
 use crate::IndexError;
+use crate::hash::sha256_hex;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FileStamp {
+    pub(crate) size: i64,
+    pub(crate) mtime_secs: Option<i64>,
+    pub(crate) mtime_nanos: Option<i64>,
+    pub(crate) content_hash: String,
+}
+
+impl FileStamp {
+    pub(crate) fn from_source(source: &str) -> Self {
+        Self {
+            size: source.len() as i64,
+            mtime_secs: None,
+            mtime_nanos: None,
+            content_hash: sha256_hex(source.as_bytes()),
+        }
+    }
+}
 
 pub(crate) fn clear(tx: &Transaction<'_>) -> Result<(), IndexError> {
     tx.execute_batch(
@@ -16,7 +36,8 @@ pub(crate) fn clear(tx: &Transaction<'_>) -> Result<(), IndexError> {
          DELETE FROM node_aliases;
          DELETE FROM node_tags;
          DELETE FROM nodes;
-         DELETE FROM files;",
+         DELETE FROM files;
+         DELETE FROM sync_meta;",
     )?;
     Ok(())
 }
@@ -30,7 +51,31 @@ pub(crate) fn remove_file(tx: &Transaction<'_>, path: &str) -> Result<(), IndexE
     Ok(())
 }
 
+pub(crate) fn update_file_metadata(
+    tx: &Transaction<'_>,
+    path: &str,
+    size: i64,
+    mtime_secs: i64,
+    mtime_nanos: i64,
+) -> Result<(), IndexError> {
+    tx.execute(
+        "UPDATE files SET size = ?2, mtime_secs = ?3, mtime_nanos = ?4 WHERE path = ?1",
+        params![path, size, mtime_secs, mtime_nanos],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Result<(), IndexError> {
+    let stamp = FileStamp::from_source(source);
+    index_file_with_stamp(tx, path, source, &stamp)
+}
+
+pub(crate) fn index_file_with_stamp(
+    tx: &Transaction<'_>,
+    path: &str,
+    source: &str,
+    stamp: &FileStamp,
+) -> Result<(), IndexError> {
     remove_file(tx, path)?;
     let document = parse(source);
     let file_id = property(&document.preamble, "ID").map(str::to_owned);
@@ -41,8 +86,19 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
     let file_tags: Vec<String> = dedupe_tags(document.file_tags.iter().map(|tag| tag.as_str()));
 
     tx.execute(
-        "INSERT INTO files (path, title, file_id, exp_schema) VALUES (?1, ?2, ?3, ?4)",
-        params![path, file_title, file_id.as_deref(), exp_schema],
+        "INSERT INTO files (
+             path, title, file_id, exp_schema, size, mtime_secs, mtime_nanos, content_hash
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            path,
+            file_title,
+            file_id.as_deref(),
+            exp_schema,
+            stamp.size,
+            stamp.mtime_secs,
+            stamp.mtime_nanos,
+            stamp.content_hash.as_str(),
+        ],
     )?;
 
     if let Some(id) = file_id.as_deref() {
