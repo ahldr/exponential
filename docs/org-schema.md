@@ -175,6 +175,28 @@ preserved as local wall time, and nodes with the effective `ARCHIVE` tag are
 treated as archived. Nodes with unrecognized `EXP_TYPE` values do not match
 positive `kind:` filters.
 
+## Declarative automation rules
+
+Automation rules are portable, non-executable data values evaluated against
+explicit trigger inputs and caller-supplied local date and time (`LocalNow`,
+using proleptic Gregorian day numbers with `1970-01-01 = 0`). Each rule has a
+non-empty opaque `RuleId`, a single-line name, an `enabled` flag, one trigger,
+optional predicates and at least one declarative action:
+
+- **Triggers**: named domain events (`node.created`,
+  `node.workflow_state_changed`, `node.title_changed`, `node.parent_changed`,
+  `node.rank_changed`, `relationship.added`, `node.archived`, `node.deleted`,
+  `planning.deadline_passed`, `planning.scheduled_reached`) or calendar
+  schedules (`Daily`, `Weekly`, `Monthly` for day `1..=31`, or `IntervalDays`
+  with `every >= 1` from an anchor date).
+- **Predicates**: AND-combined conditions reusing `QueryFilter` alongside
+  transition checks (`PreviousState`, `NewState`), parent checks (`HasParent`)
+  and boolean combinators (`All`, `Any`, `Not`). Node-scoped predicates require
+  a target node context and do not match node-less schedule ticks.
+- **Actions**: data-driven command specs (`ExecuteCommand`, `SetWorkflowState`,
+  `SetParent`, `SetRank`, `ArchiveTarget`, `CreateChildTask`) that resolve to
+  validated core `Command`s, plus `Notify`. Rules never embed or execute code.
+
 ## Relationships
 
 Use one labelled line per relationship in the node's own body. Start at

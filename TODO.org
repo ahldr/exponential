@@ -735,7 +735,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :ID: 01a28f40-cd26-7769-b37d-4fdf67859837
 :EXP_TYPE: epic
 :END:
-** TODO Define portable rules with named events, schedules, predicates and command actions
+** DONE Define portable rules with named events, schedules, predicates and command actions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe01540d69e
 :EXP_KEY: RULE-1

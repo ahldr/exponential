@@ -42,6 +42,26 @@ pub enum QueryFilter {
     Archived(bool),
 }
 
+impl QueryFilter {
+    pub fn matches(&self, item: &QueryItem, archived: bool, today: LocalDate) -> bool {
+        match self {
+            Self::Kind(kind) => item.kind == *kind,
+            Self::State(state) => item.state.as_ref().is_some_and(|s| s.keyword() == state),
+            Self::HasTag(tag) => item.tags.iter().any(|value| value == tag),
+            Self::Priority(priority) => item.priority == Some(*priority),
+            Self::Scheduled(range) => item
+                .scheduled
+                .map(planning_date)
+                .is_some_and(|date| range.matches(date, today)),
+            Self::Deadline(range) => item
+                .deadline
+                .map(planning_date)
+                .is_some_and(|date| range.matches(date, today)),
+            Self::Archived(value) => archived == *value,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueryGroup {
     Kind,
@@ -122,23 +142,10 @@ impl SavedQuery {
         let mut results: Vec<_> = items
             .iter()
             .filter(|item| {
-                self.filters.iter().all(|filter| match filter {
-                    QueryFilter::Kind(kind) => item.kind == *kind,
-                    QueryFilter::State(state) => {
-                        item.state.as_ref().is_some_and(|s| s.keyword() == state)
-                    }
-                    QueryFilter::HasTag(tag) => item.tags.iter().any(|value| value == tag),
-                    QueryFilter::Priority(priority) => item.priority == Some(*priority),
-                    QueryFilter::Scheduled(range) => item
-                        .scheduled
-                        .map(planning_date)
-                        .is_some_and(|date| range.matches(date, today)),
-                    QueryFilter::Deadline(range) => item
-                        .deadline
-                        .map(planning_date)
-                        .is_some_and(|date| range.matches(date, today)),
-                    QueryFilter::Archived(value) => archived(&item.id) == *value,
-                })
+                let is_archived = archived(&item.id);
+                self.filters
+                    .iter()
+                    .all(|filter| filter.matches(item, is_archived, today))
             })
             .collect();
         results.sort_by(|left, right| {

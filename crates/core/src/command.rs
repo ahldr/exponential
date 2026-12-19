@@ -120,7 +120,7 @@ pub(crate) fn valid_rank(rank: &str) -> bool {
     !rank.is_empty() && rank.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-fn validate_title(title: &str) -> Result<(), CommandValidationError> {
+pub(crate) fn validate_title(title: &str) -> Result<(), CommandValidationError> {
     if title.trim().is_empty() {
         return Err(CommandValidationError::EmptyTitle);
     }

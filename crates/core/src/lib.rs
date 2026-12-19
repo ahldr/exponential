@@ -7,6 +7,7 @@ mod model;
 mod planning;
 mod query;
 mod query_lang;
+mod rules;
 mod transaction;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
@@ -26,6 +27,11 @@ pub use query::{
     SavedQuery, SortDirection,
 };
 pub use query_lang::{Query, QueryParseError, QueryParseErrorKind, QuerySpan, parse_query};
+pub use rules::{
+    ResolvedRuleAction, Rule, RuleAction, RuleActionError, RuleContext, RuleEvent, RuleId,
+    RuleMatch, RulePredicate, RuleSchedule, RuleTarget, RuleTrigger, RuleTriggerInput,
+    RuleValidationError, Weekday, evaluate_rules,
+};
 pub use transaction::{
     BatchPreview, CommittedBatch, Revision, TransactionError, UndoEntry, UndoPreview, UndoResult,
     apply_batch, apply_checked, preview, preview_batch, preview_undo, undo,
