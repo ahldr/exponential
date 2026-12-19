@@ -83,6 +83,9 @@ The test uses a temporary HOME, vault and a fresh Org-roam database for each
 stage. It is ignored in the normal workspace suite because Emacs and Org-roam
 are not part of the development shell.
 
+The separate [org-roam.nvim compatibility test](docs/org-roam-nvim.md) uses
+the pinned Neovim, plugins and Org parser against an isolated temporary vault.
+
 [TODO.org](TODO.org) is the entire project backlog and the first project using
 [Org schema v1](docs/org-schema.md). Open it in Org mode or read it as text.
 Use a temporary copy when testing the CLI.
