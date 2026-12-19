@@ -853,7 +853,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
 :ID: 01a28f40-cd26-7769-b37d-4fee1cb50af6
 :EXP_TYPE: epic
 :END:
-** TODO Serve bundled assets and a same-origin API from the local service
+** DONE Serve bundled assets and a same-origin API from the local service
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fefcc2e000e
 :EXP_KEY: WEB-1
