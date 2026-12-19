@@ -722,7 +722,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
-** TODO Test month boundaries, leap years, daylight saving changes and missed occurrences
+** DONE Test month boundaries, leap years, daylight saving changes and missed occurrences
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fde59c7a3b7
 :EXP_KEY: PLAN-7
