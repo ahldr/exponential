@@ -215,6 +215,58 @@ fn origin_and_token_are_required_before_any_dispatch() {
 }
 
 #[test]
+fn authorization_is_per_request_and_tokens_are_isolated_between_servers() {
+    let (first, first_token, first_calls) = server();
+    let (second, second_token, second_calls) = server();
+    let first_addr = first.local_addr();
+    let second_addr = second.local_addr();
+
+    assert_eq!(
+        status(&request(
+            first_addr,
+            "POST",
+            "/api",
+            &headers(first_addr, &first_token),
+            MUTATION
+        )),
+        200
+    );
+    assert_eq!(
+        status(&request(
+            first_addr,
+            "POST",
+            "/api",
+            &headers(first_addr, &second_token),
+            MUTATION
+        )),
+        401
+    );
+    assert_eq!(
+        status(&request(
+            second_addr,
+            "POST",
+            "/api",
+            &headers(second_addr, &first_token),
+            MUTATION
+        )),
+        401
+    );
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        status(&request(
+            second_addr,
+            "POST",
+            "/api",
+            &headers(second_addr, &second_token),
+            MUTATION
+        )),
+        200
+    );
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn api_bounds_bodies_and_preserves_rpc_semantics() {
     let (server, token, calls) = server();
     let addr = server.local_addr();

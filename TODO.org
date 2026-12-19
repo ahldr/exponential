@@ -861,7 +861,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
-** TODO Enforce loopback binding, session authorization and origin validation
+** DONE Enforce loopback binding, session authorization and origin validation
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff0ac299da3
 :EXP_KEY: WEB-2
