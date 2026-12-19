@@ -35,9 +35,15 @@ state. Consider Astra for failure recovery with credible data-loss risks.
 Reserve GPT-6.3 Astra xhigh for exceptional blockers. First isolate the failure
 and explain why a smaller model or narrower task cannot handle it.
 
-Keep one task per isolated worktree and PR. Include its key, checks and
-remaining limitations in the PR.
-Change only that task's status when verified. A pending PR does not unblock work.
+Run at most two task agents at a time, each in an isolated worktree. Commit
+each verified task with an imperative `type(scope): summary` subject and a
+`Task: EXP_KEY` trailer. Change only that task's status.
+
+The coordinator reviews and integrates verified, low-risk work directly on
+`master`. Open a PR against `master` when user review is needed, especially for
+vault writes, security boundaries or changes to accepted contracts. Include
+the task key, checks and remaining limitations. Notify the user when review
+or a decision is needed. A pending PR does not unblock work.
 
 ## Boundaries
 
