@@ -7,6 +7,7 @@ use std::path::Path;
 
 use eframe::egui::{self, Color32, RichText, Stroke};
 use exponential_core::LocalDate;
+use exponential_index::{Index, IndexError};
 
 use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapshot, today_utc};
 use crate::views::{
@@ -30,6 +31,7 @@ const VIEW_KEYS: [egui::Key; 9] = [
 #[derive(Debug)]
 pub enum LaunchError {
     Vault(VaultLoadError),
+    Index(IndexError),
     App(eframe::Error),
 }
 
@@ -37,6 +39,7 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Vault(error) => write!(f, "{error}"),
+            Self::Index(error) => write!(f, "{error}"),
             Self::App(error) => write!(f, "{error}"),
         }
     }
@@ -46,6 +49,7 @@ impl std::error::Error for LaunchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Vault(error) => Some(error),
+            Self::Index(error) => Some(error),
             Self::App(error) => Some(error),
         }
     }
@@ -54,18 +58,17 @@ impl std::error::Error for LaunchError {
 struct BacklogApp {
     source_title: String,
     source_badge: &'static str,
-    file_count: usize,
     nodes: Vec<Node>,
     views: Vec<ViewDefinition>,
     active_view: usize,
     evaluated: EvaluatedView,
-    today: LocalDate,
+    evaluated_views: Vec<EvaluatedView>,
     selected: String,
     reveal_selection: bool,
 }
 
 impl BacklogApp {
-    fn from_loaded(source: LoadedSource, today: LocalDate) -> Self {
+    fn from_loaded(source: LoadedSource, today: LocalDate) -> Result<Self, IndexError> {
         Self::with_views(
             source,
             built_in_views(),
@@ -79,28 +82,45 @@ impl BacklogApp {
         views: Vec<ViewDefinition>,
         active_view: usize,
         today: LocalDate,
-    ) -> Self {
+    ) -> Result<Self, IndexError> {
         assert!(!views.is_empty(), "BacklogApp requires at least one view");
         let active_view = active_view.min(views.len() - 1);
-        let evaluated = evaluate_view(&source.nodes, &views[active_view], source.file_count, today);
+        let index = Index::from_files(
+            source
+                .files
+                .iter()
+                .map(|(path, content)| (path.as_str(), content.as_str())),
+        )?;
+        let evaluated_views: Vec<EvaluatedView> = views
+            .iter()
+            .map(|view| {
+                let results = index.query(&view.query, today)?;
+                Ok(evaluate_view(
+                    &source.nodes,
+                    view,
+                    source.file_count,
+                    &results,
+                ))
+            })
+            .collect::<Result<_, IndexError>>()?;
+        let evaluated = evaluated_views[active_view].clone();
         let selected = evaluated
             .visible_order()
             .first()
             .map(|&index| source.nodes[index].id.clone())
             .or_else(|| source.nodes.first().map(|node| node.id.clone()))
             .unwrap_or_default();
-        Self {
+        Ok(Self {
             source_title: source.title,
             source_badge: source.badge,
-            file_count: source.file_count,
             nodes: source.nodes,
             views,
             active_view,
             evaluated,
-            today,
+            evaluated_views,
             selected,
             reveal_selection: false,
-        }
+        })
     }
 
     fn active_view(&self) -> &ViewDefinition {
@@ -112,8 +132,7 @@ impl BacklogApp {
             UiCommand::SelectView(index) => {
                 if index < self.views.len() && self.active_view != index {
                     self.active_view = index;
-                    self.evaluated =
-                        evaluate_view(&self.nodes, &self.views[index], self.file_count, self.today);
+                    self.evaluated = self.evaluated_views[index].clone();
                     self.reveal_selection = self
                         .evaluated
                         .visible_order()
@@ -538,7 +557,7 @@ fn status_marker(status: Option<&str>) -> &'static str {
     }
 }
 
-fn run_loaded(source: LoadedSource) -> eframe::Result<()> {
+fn run_loaded(source: LoadedSource) -> Result<(), LaunchError> {
     let window_title = format!("Exponential — {}", source.title);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -548,29 +567,28 @@ fn run_loaded(source: LoadedSource) -> eframe::Result<()> {
         ..Default::default()
     };
     let today = today_utc();
-    eframe::run_native(
-        "Exponential",
-        options,
-        Box::new(move |_| Ok(Box::new(BacklogApp::from_loaded(source, today)))),
-    )
+    let app = BacklogApp::from_loaded(source, today).map_err(LaunchError::Index)?;
+    eframe::run_native("Exponential", options, Box::new(move |_| Ok(Box::new(app))))
+        .map_err(LaunchError::App)
 }
 
-pub fn run() -> eframe::Result<()> {
+pub fn run() -> Result<(), LaunchError> {
     run_loaded(parse_snapshot(BACKLOG))
 }
 
 pub fn run_vault(path: &Path) -> Result<(), LaunchError> {
     let source = load_vault(path).map_err(LaunchError::Vault)?;
-    run_loaded(source).map_err(LaunchError::App)
+    run_loaded(source)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::local_date_from_ymd;
+    use crate::source::{local_date_from_ymd, parse_org_files};
     use egui::Vec2;
     use egui_kittest::{Harness, kittest::By, kittest::Queryable};
     use exponential_core::parse_query;
+    use exponential_index::Index;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/backlog.org");
     const SHORTCUT_LEGEND: &str = "1 INBOX  2 BACKLOG  3 OUTLINE  4 LIST  5 BOARD   J/K MOVE";
@@ -638,7 +656,7 @@ DEADLINE: <2026-12-21 Mon>
 ";
 
     fn app_from_org(source: &str) -> BacklogApp {
-        BacklogApp::from_loaded(parse_snapshot(source), LocalDate::from_day_number(0))
+        BacklogApp::from_loaded(parse_snapshot(source), LocalDate::from_day_number(0)).unwrap()
     }
 
     fn harness() -> Harness<'static, BacklogApp> {
@@ -779,7 +797,8 @@ DEADLINE: <2026-12-21 Mon>
 
         let today = local_date_from_ymd(2026, 12, 20).unwrap();
         let app =
-            BacklogApp::with_views(parse_snapshot(MULTI_VIEW_FIXTURE), vec![custom], 0, today);
+            BacklogApp::with_views(parse_snapshot(MULTI_VIEW_FIXTURE), vec![custom], 0, today)
+                .unwrap();
         let harness = Harness::new_state(|ctx, app| app.show(ctx), app);
 
         assert!(harness.get_all(By::new().label("Ops Queue")).count() >= 1);
@@ -791,6 +810,109 @@ DEADLINE: <2026-12-21 Mon>
             harness
                 .query(By::new().label("Alpha ranked task"))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn saved_query_text_uses_index_fts_token_matching() {
+        let files = [(
+            "tasks.org",
+            "#+TODO: TODO | DONE\n* TODO Beta release\n:PROPERTIES:\n:ID: beta\n:END:\n",
+        )];
+        let source = LoadedSource {
+            title: "Test".to_owned(),
+            badge: "TEST",
+            file_count: 1,
+            files: files
+                .iter()
+                .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+                .collect(),
+            nodes: parse_org_files(files),
+        };
+        let query =
+            ViewDefinition::from_query("partial", "Partial", "bet", ViewLayout::List).unwrap();
+        let app = BacklogApp::with_views(
+            source.clone(),
+            vec![query],
+            0,
+            local_date_from_ymd(2026, 12, 20).unwrap(),
+        )
+        .unwrap();
+        let index = Index::from_files(files).unwrap();
+        let expected = index
+            .query(
+                &app.active_view().query,
+                local_date_from_ymd(2026, 12, 20).unwrap(),
+            )
+            .unwrap();
+        assert!(expected.flat().unwrap().is_empty());
+        assert!(app.evaluated.visible_order().is_empty());
+
+        let exact = ViewDefinition::from_query("exact", "Exact", "beta", ViewLayout::List).unwrap();
+        let app = BacklogApp::with_views(
+            source,
+            vec![exact],
+            0,
+            local_date_from_ymd(2026, 12, 20).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            app.evaluated
+                .visible_order()
+                .iter()
+                .map(|&idx| app.nodes[idx].id.as_str())
+                .collect::<Vec<_>>(),
+            ["beta"]
+        );
+    }
+
+    #[test]
+    fn equal_sort_keys_follow_index_id_order_across_files() {
+        let files = [
+            (
+                "a.org",
+                "#+TODO: TODO | DONE\n* TODO Same title\n:PROPERTIES:\n:ID: z-id\n:END:\n",
+            ),
+            (
+                "b.org",
+                "#+TODO: TODO | DONE\n* TODO Same title\n:PROPERTIES:\n:ID: a-id\n:END:\n",
+            ),
+        ];
+        let source = LoadedSource {
+            title: "Test".to_owned(),
+            badge: "TEST",
+            file_count: 2,
+            files: files
+                .iter()
+                .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+                .collect(),
+            nodes: parse_org_files(files),
+        };
+        let view =
+            ViewDefinition::from_query("same-title", "Same title", "kind:task", ViewLayout::List)
+                .unwrap();
+        let index = Index::from_files(files).unwrap();
+        let results = index
+            .query(&view.query, LocalDate::from_day_number(0))
+            .unwrap();
+        assert_eq!(
+            results
+                .flat()
+                .unwrap()
+                .iter()
+                .map(|node| node.id.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            ["a-id", "z-id"]
+        );
+        let app =
+            BacklogApp::with_views(source, vec![view], 0, LocalDate::from_day_number(0)).unwrap();
+        assert_eq!(
+            app.evaluated
+                .visible_order()
+                .iter()
+                .map(|&idx| app.nodes[idx].id.as_str())
+                .collect::<Vec<_>>(),
+            ["a-id", "z-id"]
         );
     }
 

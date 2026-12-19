@@ -33,6 +33,7 @@ pub struct LoadedSource {
     pub title: String,
     pub badge: &'static str,
     pub file_count: usize,
+    pub files: Vec<(String, String)>,
     pub nodes: Vec<Node>,
 }
 
@@ -74,6 +75,7 @@ pub fn parse_snapshot(source: &str) -> LoadedSource {
         title: "Backlog".to_owned(),
         badge: "LOCAL PREVIEW  ·  READ ONLY",
         file_count: 1,
+        files: vec![("TODO.org".to_owned(), source.to_owned())],
         nodes: parse_document("TODO.org", source, false),
     }
 }
@@ -133,6 +135,7 @@ pub fn load_vault(root: &Path) -> Result<LoadedSource, VaultLoadError> {
         title,
         badge: "VAULT  ·  READ ONLY",
         file_count,
+        files: contents,
         nodes,
     })
 }

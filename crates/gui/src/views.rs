@@ -2,10 +2,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use exponential_core::{
-    EntityKind, LocalDate, NodeRef, ProvisionalId, Query, QueryFilter, QueryGroupKey, QueryItem,
-    QueryParseError, QueryResults, QuerySort, SortDirection, Workflow, WorkflowDeclaration,
-    WorkflowState, parse_query,
+    Query, QueryGroupKey, QueryParseError, QuerySort, SortDirection, parse_query,
 };
+use exponential_index::IndexedQueryResults;
 
 use crate::source::Node;
 
@@ -152,9 +151,9 @@ pub fn evaluate_view(
     nodes: &[Node],
     view: &ViewDefinition,
     file_count: usize,
-    today: LocalDate,
+    results: &IndexedQueryResults,
 ) -> EvaluatedView {
-    let evaluated = evaluate_query(nodes, &view.query, today);
+    let evaluated = map_query_results(nodes, results);
     match view.layout {
         ViewLayout::List => match evaluated {
             QueryEvaluation::Flat(items) => EvaluatedView::Flat(items),
@@ -220,6 +219,27 @@ pub fn evaluate_view(
     }
 }
 
+fn map_query_results(nodes: &[Node], results: &IndexedQueryResults) -> QueryEvaluation {
+    let indices: HashMap<(&str, usize), usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| ((node.path.as_str(), node.byte_start), index))
+        .collect();
+    let index_of =
+        |node: &exponential_index::IndexedNode| indices[&(node.path.as_str(), node.byte_start)];
+    match results {
+        IndexedQueryResults::Flat(items) => {
+            QueryEvaluation::Flat(items.iter().map(index_of).collect())
+        }
+        IndexedQueryResults::Grouped(groups) => QueryEvaluation::Grouped(
+            groups
+                .iter()
+                .map(|(key, items)| (key.clone(), items.iter().map(index_of).collect()))
+                .collect(),
+        ),
+    }
+}
+
 pub fn board_category(status: Option<&str>, is_terminal: Option<bool>) -> &'static str {
     match status {
         Some("INBOX" | "TODO") => "TO DO",
@@ -246,92 +266,6 @@ impl QueryEvaluation {
                 .collect(),
         }
     }
-}
-
-fn evaluate_query(nodes: &[Node], query: &Query, today: LocalDate) -> QueryEvaluation {
-    let has_kind_filter = query
-        .saved
-        .filters
-        .iter()
-        .any(|filter| matches!(filter, QueryFilter::Kind(_)));
-    let lowered_terms: Vec<String> = query.text.iter().map(|term| term.to_lowercase()).collect();
-
-    let mut state_cache = HashMap::new();
-    let mut items = Vec::with_capacity(nodes.len());
-    let mut index_by_ref = HashMap::with_capacity(nodes.len());
-
-    for (node_index, node) in nodes.iter().enumerate() {
-        if !matches_text_terms(node, &lowered_terms) {
-            continue;
-        }
-        if has_kind_filter && node.kind.is_none() {
-            continue;
-        }
-        let kind = node.kind.unwrap_or(if node.status.is_some() {
-            EntityKind::Task
-        } else {
-            EntityKind::Note
-        });
-        let state = node.status.as_deref().and_then(|keyword| {
-            workflow_state(keyword, node.is_terminal.unwrap_or(false), &mut state_cache)
-        });
-        let id = NodeRef::Provisional(ProvisionalId::new(node_index as u64));
-        index_by_ref.insert(id.clone(), node_index);
-        items.push(QueryItem {
-            id,
-            title: node.title.clone(),
-            kind,
-            state,
-            priority: node.priority,
-            tags: node.tags.clone(),
-            scheduled: node.scheduled,
-            deadline: node.deadline,
-        });
-    }
-
-    let evaluated = query
-        .saved
-        .evaluate(&items, |id| nodes[index_by_ref[id]].archived, today);
-
-    match evaluated {
-        QueryResults::Flat(matched) => QueryEvaluation::Flat(
-            matched
-                .into_iter()
-                .map(|item| index_by_ref[&item.id])
-                .collect(),
-        ),
-        QueryResults::Grouped(groups) => QueryEvaluation::Grouped(
-            groups
-                .into_iter()
-                .map(|(key, matched)| {
-                    (
-                        key,
-                        matched
-                            .into_iter()
-                            .map(|item| index_by_ref[&item.id])
-                            .collect(),
-                    )
-                })
-                .collect(),
-        ),
-    }
-}
-
-fn matches_text_terms(node: &Node, lowered_terms: &[String]) -> bool {
-    if lowered_terms.is_empty() {
-        return true;
-    }
-    let title = node.title.to_lowercase();
-    let body = node.body.to_lowercase();
-    let key = node.key.to_lowercase();
-    let tags: Vec<String> = node.tags.iter().map(|tag| tag.to_lowercase()).collect();
-
-    lowered_terms.iter().all(|term| {
-        title.contains(term)
-            || body.contains(term)
-            || key.contains(term)
-            || tags.iter().any(|tag| tag.contains(term))
-    })
 }
 
 fn uses_default_sort(query: &Query) -> bool {
@@ -380,38 +314,12 @@ fn format_group_key(key: &QueryGroupKey) -> String {
     }
 }
 
-fn workflow_state(
-    keyword: &str,
-    is_terminal: bool,
-    cache: &mut HashMap<(String, bool), WorkflowState>,
-) -> Option<WorkflowState> {
-    if keyword.is_empty() {
-        return None;
-    }
-    let key = (keyword.to_owned(), is_terminal);
-    if let Some(state) = cache.get(&key) {
-        return Some(state.clone());
-    }
-    let declaration = if is_terminal {
-        WorkflowDeclaration {
-            active: Vec::new(),
-            terminal: vec![keyword.to_owned()],
-        }
-    } else {
-        WorkflowDeclaration {
-            active: vec![keyword.to_owned()],
-            terminal: Vec::new(),
-        }
-    };
-    let state = Workflow::new(declaration).ok()?.recognize(keyword)?;
-    cache.insert(key, state.clone());
-    Some(state)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::source::{local_date_from_ymd, parse_org_files, parse_snapshot};
+    use exponential_core::LocalDate;
+    use exponential_index::Index;
 
     #[test]
     fn custom_saved_query_matches_core_parse_query_evaluation() {
@@ -449,7 +357,6 @@ DEADLINE: <2026-12-30 Wed>
 :ID: task-late
 :END:
 ";
-        let today = local_date_from_ymd(2026, 12, 20).unwrap();
         let loaded = parse_snapshot(org);
         let query_str = "kind:task state:ACTIVE tag:backend deadline:+3d archived:false group:priority sort:deadline";
 
@@ -458,52 +365,21 @@ DEADLINE: <2026-12-30 Wed>
                 .unwrap();
         assert_eq!(view.query, parse_query(query_str).unwrap());
 
-        let evaluated = evaluate_view(&loaded.nodes, &view, loaded.file_count, today);
+        let index = Index::from_files(
+            loaded
+                .files
+                .iter()
+                .map(|(path, content)| (path.as_str(), content.as_str())),
+        )
+        .unwrap();
+        let results = index
+            .query(&view.query, local_date_from_ymd(2026, 12, 20).unwrap())
+            .unwrap();
+        let evaluated = evaluate_view(&loaded.nodes, &view, loaded.file_count, &results);
         let EvaluatedView::Grouped(sections) = evaluated else {
             panic!("expected grouped results for group:priority");
         };
 
-        let mut cache = HashMap::new();
-        let query_items: Vec<QueryItem> = loaded
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| QueryItem {
-                id: NodeRef::Provisional(ProvisionalId::new(index as u64)),
-                title: node.title.clone(),
-                kind: node.kind.unwrap_or(EntityKind::Note),
-                state: node.status.as_deref().and_then(|kw| {
-                    workflow_state(kw, node.is_terminal.unwrap_or(false), &mut cache)
-                }),
-                priority: node.priority,
-                tags: node.tags.clone(),
-                scheduled: node.scheduled,
-                deadline: node.deadline,
-            })
-            .collect();
-        let direct = parse_query(query_str)
-            .unwrap()
-            .saved
-            .evaluate(
-                &query_items,
-                |id| {
-                    let pos = query_items.iter().position(|item| &item.id == id).unwrap();
-                    loaded.nodes[pos].archived
-                },
-                today,
-            )
-            .groups()
-            .unwrap();
-
-        let direct_groups: Vec<(String, Vec<&str>)> = direct
-            .into_iter()
-            .map(|(key, items)| {
-                (
-                    format_group_key(&key),
-                    items.into_iter().map(|item| item.title.as_str()).collect(),
-                )
-            })
-            .collect();
         let view_groups: Vec<(String, Vec<&str>)> = sections
             .iter()
             .map(|section| {
@@ -518,7 +394,6 @@ DEADLINE: <2026-12-30 Wed>
             })
             .collect();
 
-        assert_eq!(view_groups, direct_groups);
         assert_eq!(
             view_groups,
             vec![
@@ -530,7 +405,7 @@ DEADLINE: <2026-12-30 Wed>
 
     #[test]
     fn board_orders_ranked_cards_before_unranked_and_breaks_ties_by_path_and_position() {
-        let nodes = parse_org_files([
+        let files = [
             (
                 "b.org",
                 "\
@@ -566,12 +441,15 @@ DEADLINE: <2026-12-30 Wed>
 :END:
 ",
             ),
-        ]);
+        ];
+        let nodes = parse_org_files(files);
+        let index = Index::from_files(files).unwrap();
 
         let view = BuiltInView::Board.definition();
-        let EvaluatedView::Board(columns) =
-            evaluate_view(&nodes, &view, 2, LocalDate::from_day_number(0))
-        else {
+        let results = index
+            .query(&view.query, LocalDate::from_day_number(0))
+            .unwrap();
+        let EvaluatedView::Board(columns) = evaluate_view(&nodes, &view, 2, &results) else {
             panic!("expected board evaluation");
         };
 
