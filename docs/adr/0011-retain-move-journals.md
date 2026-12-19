@@ -17,7 +17,9 @@ the recorded paths and exact before and after bytes so a caller can inspect and
 reconcile the files without guessing. An explicit acknowledgement takes the
 current revisions of both files, syncs both files and their directory ancestors
 through the filesystem root, checks the revisions again and removes the journal
-only if they match. Resolved symlink targets and their ancestors are also synced.
+only if they match. Sync the coordination directory and its ancestors before
+publication or replay, and the directory again after publication. Both ancestor
+checks include intermediate symlink targets, even in chained links.
 A failed required file or directory sync leaves the journal in place. A failed
 journal directory sync after removal is reported, but the journal may already
 be absent; the file and ancestor-directory syncs have completed first. The

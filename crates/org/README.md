@@ -154,6 +154,8 @@ persists a journal and installs the destination before removing the source.
 The journal contains exact before and after bytes for both files. The coordination
 directory must already exist, persist across restarts, be private and stay outside
 the synced vault. Use the same directory for every cooperating local writer.
+Before publication or replay, the coordinator syncs the journal directory
+and its ancestors through the root, including intermediate symlink targets.
 
 Successful moves and recovery retain the journal and block coordinated writes.
 `recover_move` returns `true` while a published journal remains or after it
