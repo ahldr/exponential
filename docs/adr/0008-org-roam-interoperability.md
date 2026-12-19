@@ -16,7 +16,8 @@ every note. Expose missing and ambiguous references without mutating files.
 The schema decision will specify which managed items need IDs.
 
 Use native planning lines, TODO keywords and timestamps where applicable.
-Verify representative files with Emacs Org Agenda and a fresh Org-roam index.
+Verify representative files with Emacs Org Agenda and a fresh Org-roam index;
+see [the Org Agenda scheduling and recurrence comparison](../org-agenda-comparison.md).
 Test file-to-headline conversions as well as single-file outlines.
 
 ## Alternatives and consequences

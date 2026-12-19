@@ -577,7 +577,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 :ID: 01a28f40-cd26-7769-b37d-4fcbb59f312c
 :EXP_TYPE: epic
 :END:
-** TODO Implement authenticated loopback TCP with bounded newline-delimited JSON-RPC 2.0
+** DONE Implement authenticated loopback TCP with bounded newline-delimited JSON-RPC 2.0
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcce2e6c6e5
 :EXP_KEY: RPC-1
@@ -689,7 +689,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
-** TODO Support calendar-based and completion-relative repeats, habits and completion logs
+** DONE Support calendar-based and completion-relative repeats, habits and completion logs
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fda2486c2a7
 :EXP_KEY: PLAN-3
@@ -722,7 +722,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
-** TODO Test month boundaries, leap years, daylight saving changes and missed occurrences
+** DONE Test month boundaries, leap years, daylight saving changes and missed occurrences
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fde59c7a3b7
 :EXP_KEY: PLAN-7
@@ -798,7 +798,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
-** TODO Compare scheduling and recurrence examples with Emacs Org Agenda
+** DONE Compare scheduling and recurrence examples with Emacs Org Agenda
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe8b2b79b8e
 :EXP_KEY: ROAM-4
