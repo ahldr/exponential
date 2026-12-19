@@ -502,7 +502,10 @@ pub fn run() -> eframe::Result<()> {
     eframe::run_native(
         "Exponential",
         options,
-        Box::new(|_| Ok(Box::new(BacklogApp::from_org(BACKLOG)))),
+        Box::new(|ctx| {
+            theme::configure_fonts(&ctx.egui_ctx);
+            Ok(Box::new(BacklogApp::from_org(BACKLOG)))
+        }),
     )
 }
 
@@ -515,7 +518,13 @@ mod tests {
     const FIXTURE: &str = include_str!("../tests/fixtures/backlog.org");
 
     fn harness() -> Harness<'static, BacklogApp> {
-        Harness::new_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE))
+        Harness::new_state(
+            |ctx, app| {
+                theme::configure_fonts(ctx);
+                app.show(ctx);
+            },
+            BacklogApp::from_org(FIXTURE),
+        )
     }
 
     #[test]
@@ -591,7 +600,13 @@ mod tests {
     fn wheel_scroll_moves_rows_without_selection_forcing_the_list_back() {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
-            .build_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE));
+            .build_state(
+                |ctx, app| {
+                    theme::configure_fonts(ctx);
+                    app.show(ctx);
+                },
+                BacklogApp::from_org(FIXTURE),
+            );
         let selected = harness.state().selected.clone();
         let before = harness.get_by_label("Ninth task").bounding_box().unwrap();
         push_wheel(&mut harness, -1200.0);
@@ -637,7 +652,13 @@ mod tests {
     fn keyboard_navigation_reveals_selection_after_manual_scroll() {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
-            .build_state(|ctx, app| app.show(ctx), BacklogApp::from_org(FIXTURE));
+            .build_state(
+                |ctx, app| {
+                    theme::configure_fonts(ctx);
+                    app.show(ctx);
+                },
+                BacklogApp::from_org(FIXTURE),
+            );
         let header_bottom = harness
             .get_by_label("1 LIST   2 OUTLINE   3 BOARD     J / K MOVE")
             .bounding_box()

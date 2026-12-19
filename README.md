@@ -65,6 +65,8 @@ Scroll with a mouse or trackpad to browse without changing selection.
 Click a row or card to select it in place. `j`/`k` and the up/down arrows
 move the selection, scrolling only when needed to reveal the new target.
 The preview supports navigation only.
+It bundles IBM Plex Sans for proportional text and IBM Plex Mono for metadata;
+the font assets are licensed under the SIL Open Font License.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
