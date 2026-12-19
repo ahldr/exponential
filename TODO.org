@@ -1,0 +1,159 @@
+#+TITLE: Expontential backlog
+#+TODO: TODO | DONE
+
+* TODO Determine the canonical Org-mode schema
+Decide how to represent the same project in one outline, one file per epic,
+or separate task files. A clean checkout must recover current project state
+without a database. This starter outline is not the schema.
+
+** TODO Compare a real personal project and a software epic in all three layouts
+** TODO Define areas, goals, projects, epics, milestones, tasks, subtasks and ordinary notes
+** TODO Distinguish actionable headlines from checkboxes and define progress cookies
+** TODO Specify workflows, custom TODO keywords, priorities, tags and completion semantics
+** TODO Decide which nodes require IDs and how to handle missing or duplicate IDs
+** TODO Specify links, dependencies, board order and the effect of moving a subtree
+** TODO Define file defaults, property inheritance, overrides and custom property names
+** TODO Define planning dates, time zones, repeaters, habits, effort and clock records
+** TODO Decide how to store shared views and templates separately from device preferences
+** TODO Document supported syntax, unsupported constructs, versioning and migration rules
+** TODO Review examples in Emacs Org Agenda and Org-roam before accepting the schema
+
+* Dogfood the backlog
+** TODO Convert this file in place to the agreed schema, preserving every open task
+** TODO Check the converted outline against the examples and link the schema from the README
+** TODO Use a temporary copy of this backlog as the first end-to-end CLI fixture
+** TODO Query open work, complete an item, reopen it and inspect the resulting Git diff
+** TODO Verify that deleting the index and reopening the copy restores the same project
+
+* Domain model and commands
+** TODO Model identities, valid states and relationships in Rust types
+** TODO Implement capture, edit, complete, reopen, archive and delete operations
+** TODO Implement parent changes, ordering and dependency checks with cycle diagnostics
+** TODO Define named commands with explicit inputs, validation errors and change results
+** TODO Support previews, batch edits and undo with stale-revision checks
+** TODO Exercise invalid transitions, conflicting edits and undo after external changes
+
+* Org parsing and editing
+** TODO Evaluate orgize for exact source spans, malformed files and large outlines
+** TODO Parse agreed constructs without interpreting source blocks or file-local code
+** TODO Report diagnostics with paths and locations for ambiguous or malformed data
+** TODO Patch headlines, planning lines, properties, checklists and log entries in place
+** TODO Support folding, promotion, demotion, refiling, subtree extraction and inlining
+** TODO Preserve IDs, links and inherited meaning when moving between files
+** TODO Check byte-level diffs for Unicode, CRLF, comments, drawers, tables, LaTeX and blocks
+** TODO Verify read-only scans never rewrite files or allocate persistent IDs
+
+* Local index and search
+** TODO Build a disposable SQLite index with full-text search, hierarchy and backlinks
+** TODO Support in-memory indexing for a read-only checkout
+** TODO Define filters, grouping, sorting, relative dates and reusable saved queries
+** TODO Expose one query language to the CLI, views and agent interfaces
+** TODO Check incremental results against a fresh scan after edits, moves and deletions
+** TODO Benchmark cold indexing and common agenda queries on large and fragmented vaults
+** TODO Evaluate optional local semantic search against full-text search on real queries
+
+* Standalone CLI
+** TODO Add vault selection, file discovery, exclusions and read-only operation
+** TODO Implement list, show, search, query, project summary and context retrieval
+** TODO Implement inbox capture, create, edit, move, complete and refile commands
+** TODO Provide human output, stable JSON, documented exit codes and schema discovery
+** TODO Add validation, index rebuild, preview, batch and undo commands
+** TODO Verify a clean checkout works without Emacs, a daemon, an account or network access
+
+* External changes and recovery
+** TODO Detect saves, renames, deletes, checkout changes and missed watcher events
+** TODO Coordinate local writers and check source revisions before atomic replacement
+** TODO Recover interrupted cross-file moves without losing or duplicating a subtree
+** TODO Detect Git conflict markers, Syncthing conflict copies and duplicate identities
+** TODO Show conflicting sources and let the user resolve ambiguity without overwriting either
+** TODO Document Git and Syncthing setup, exclusions, device-local state and file recovery
+** TODO Exercise concurrent offline edits in two replicas and compare the reconciled indexes
+
+* Desktop prototype
+** TODO Render a dense list, outline and board with egui, eframe and wgpu on macOS
+** TODO Establish typography, contrast, restrained accents, compact spacing and visible focus
+** TODO Test multiline editing, IME composition, clipboard, accessibility and focus restoration
+** TODO Measure scroll frame time, input latency, startup and idle CPU on a large outline
+** TODO Record whether the prototype meets desktop and browser needs in ADR 0004
+
+* Vim navigation and command palette
+** TODO Implement Normal, Insert, Visual, Search and Command modes with visible mode state
+** TODO Support j/k, h/l, gg/G, counts, leader sequences and contextual key help
+** TODO Add i, a, o/O, dd, yy, p, u, Ctrl-r, selection ranges and cancellation
+** TODO Bind folding, promotion, demotion, reordering and refiling across views
+** TODO Add remapping, binding conflict detection, command search and keyboard-only dialogs
+** TODO Capture, find, edit, move and undo a task without touching the mouse
+** TODO Verify editing and IME input never trigger Normal mode commands
+
+* Project management views
+** TODO Build inbox, backlog, outline, list and Kanban views on saved queries
+** TODO Support custom workflow columns, keyboard moves, drag and drop and persistent ordering
+** TODO Add task details with checklists, notes, labels, priority, relations and activity
+** TODO Add bulk operations, templates and quick filters across projects and areas
+** TODO Track milestones, goals, planning cycles and project health
+** TODO Add calendar, timeline and dependency views with navigation to source headlines
+** TODO Verify moving a card updates the outline and survives a clean reindex
+
+* Local scripting service
+** TODO Implement authenticated loopback TCP with bounded newline-delimited JSON-RPC 2.0
+** TODO Publish protocol versions, command discovery, structured errors and sample requests
+** TODO Support change subscriptions, retry keys, batch results and actor attribution
+** TODO Coordinate writes from the daemon, direct CLI and desktop client
+** TODO Test bad credentials, oversized frames, disconnects, retries and stale writes
+
+* Agent access
+** TODO Expose queries and validated mutations through MCP using the shared commands
+** TODO Build bounded context from project goals, parents, blockers, links and recent activity
+** TODO Support claiming work and linking branches, commits and review results
+** TODO Document cloud checkout workflows with plain Org files and with the standalone CLI
+** TODO Verify an agent can triage, split, complete and undo work with an attributable diff
+
+* Personal planning
+** TODO Add Today, Upcoming, Waiting, Someday and weekly review views
+** TODO Distinguish scheduled work from deadlines, deferral, snoozing and external blockers
+** TODO Support calendar-based and completion-relative repeats, habits and completion logs
+** TODO Implement daily capacity planning with effort, actual time, energy and contexts
+** TODO Surface neglected goals, overdue commitments and projects without a next action
+** TODO Add quick date entry, reminders, daily note links and weekly summaries
+** TODO Test month boundaries, leap years, daylight saving changes and missed occurrences
+
+* Declarative automation
+** TODO Define portable rules with named events, schedules, predicates and command actions
+** TODO Support task creation, updates, journal entries and notifications without embedded code
+** TODO Add rule validation, previews, execution history, cycle limits and duplicate suppression
+** TODO Test a recurring review workflow across retries and externally synced changes
+
+* Org Agenda and Org-roam
+** TODO Resolve file and headline IDs, aliases, descriptions, backlinks and attachment links
+** TODO Navigate related notes and graph connections without promoting notes to tasks
+** TODO Open the source in Emacs and support deep links back to a task, project or view
+** TODO Compare scheduling and recurrence examples with Emacs Org Agenda
+** TODO Rebuild an independent Org-roam index and check links after cross-file moves
+
+* macOS integration
+** TODO Add global quick capture, menu bar access and native notifications
+** TODO Integrate deep links, Finder, Shortcuts and Raycast through shared commands
+** TODO Verify capture and reminders while the main window is closed
+
+* Local web frontend
+** TODO Serve bundled assets and a same-origin API from the local service
+** TODO Enforce loopback binding, session authorization and origin validation
+** TODO Connect browser views to the host vault and show disconnects and stale edits
+** TODO Verify keyboard parity, clipboard, screen reader support and browser shortcut conflicts
+** TODO Run with internet access disabled and confirm no remote assets or second replica are needed
+
+* Android client
+** TODO Prototype touch navigation, text selection, soft keyboard, TalkBack and activity resume
+** TODO Choose egui or a native Compose shell based on device results
+** TODO Validate access to a shared Org directory with Android storage permissions and Syncthing
+** TODO Implement offline capture, editing, search, board, agenda and review
+** TODO Add share-sheet and voice capture, widgets, Quick Settings and notification actions
+** TODO Integrate deep links and Tasker with explicit local commands
+** TODO Test process death, background limits, revoked permissions and resume after sync
+
+* Distribution and recovery
+** DONE Configure GitHub Actions for formatting, lint and workspace tests
+** TODO Verify the first hosted CI run and add target build checks for each client
+** TODO Package the CLI, local service, browser assets, macOS app and Android app
+** TODO Document installation, upgrades, supported Org features and diagnostic collection
+** TODO Restore a fresh device from Org files alone and verify current project state
