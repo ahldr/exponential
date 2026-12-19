@@ -78,6 +78,13 @@ impl CliError {
         }
     }
 
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: ExitStatus::Conflict,
+            message: message.into(),
+        }
+    }
+
     pub const fn status(&self) -> ExitStatus {
         self.status
     }

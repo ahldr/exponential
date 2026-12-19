@@ -1,10 +1,13 @@
 //! Deleting the index must never lose project state, including board order and relationships.
 
 mod eval;
+mod hash;
 mod ingest;
 mod query;
 mod schema;
+mod sync;
 mod timestamp;
+mod watch;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,7 +21,12 @@ pub use query::{
     Backlink, IndexedAttachment, IndexedNode, ReferenceMatch, ReferenceMatchKind,
     ReferenceResolution, resolve_attachment_path,
 };
+pub use sync::{
+    ReconcileMode, ReconcileReport, Renamed, SyncError, VaultConfig, discover_org_files,
+    reconcile_vault, reconcile_vault_with_mode,
+};
 pub use timestamp::local_date_from_ymd;
+pub use watch::VaultWatcher;
 
 #[derive(Debug)]
 pub enum IndexError {
@@ -124,6 +132,18 @@ impl Index {
         Ok(())
     }
 
+    pub fn reconcile_vault(&mut self, config: &VaultConfig) -> Result<ReconcileReport, SyncError> {
+        sync::reconcile_vault(self, config)
+    }
+
+    pub fn reconcile_vault_with_mode(
+        &mut self,
+        config: &VaultConfig,
+        mode: ReconcileMode,
+    ) -> Result<ReconcileReport, SyncError> {
+        sync::reconcile_vault_with_mode(self, config, mode)
+    }
+
     pub fn all_nodes(&self) -> Result<Vec<IndexedNode>, IndexError> {
         query::all_nodes(&self.conn)
     }
@@ -162,6 +182,14 @@ impl Index {
 
     pub fn outgoing_links(&self, source_id: &str) -> Result<Vec<Backlink>, IndexError> {
         query::outgoing_links(&self.conn, source_id)
+    }
+
+    pub fn outgoing_links_at(
+        &self,
+        path: &str,
+        byte_start: usize,
+    ) -> Result<Vec<Backlink>, IndexError> {
+        query::outgoing_links_at(&self.conn, path, byte_start)
     }
 
     pub fn attachments_of(&self, source_id: &str) -> Result<Vec<IndexedAttachment>, IndexError> {

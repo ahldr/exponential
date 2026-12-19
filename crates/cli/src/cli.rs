@@ -14,6 +14,9 @@ use crate::{
 pub const USAGE: &str = "\
 Usage:
   exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp conflict-sources LEFT RIGHT
+  exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
   exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -30,6 +33,9 @@ pub enum Invocation {
     Version,
     Schema,
     Files(FilesRequest),
+    Diagnose(FilesRequest),
+    ConflictSources(Vec<OsString>),
+    ConflictResolve(Vec<OsString>),
     List(ListRequest),
     Show(ShowRequest),
     Search(SearchRequest),
@@ -45,6 +51,9 @@ impl Invocation {
             Self::Version => Some("version"),
             Self::Schema => Some("schema"),
             Self::Files(_) => Some("files"),
+            Self::Diagnose(_) => Some("diagnose"),
+            Self::ConflictSources(_) => Some("conflict-sources"),
+            Self::ConflictResolve(_) => Some("conflict-resolve"),
             Self::List(_) => Some("list"),
             Self::Show(_) => Some("show"),
             Self::Search(_) => Some("search"),
@@ -129,6 +138,30 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
+        Some("conflict-sources" | "conflict-resolve") => {
+            let name = command_arg.to_str().unwrap_or_default();
+            let args: Vec<_> = iter.cloned().collect();
+            let count = if name == "conflict-sources" { 2 } else { 6 };
+            if args.len() != count || format.is_some() {
+                return Err(ParseFailure {
+                    format: format.unwrap_or_default(),
+                    command: if count == 2 {
+                        Some("conflict-sources")
+                    } else {
+                        Some("conflict-resolve")
+                    },
+                    error: CliError::usage(USAGE),
+                });
+            }
+            Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: if count == 2 {
+                    Invocation::ConflictSources(args)
+                } else {
+                    Invocation::ConflictResolve(args)
+                },
+            })
+        }
         Some("files") => parse_vault_invocation(
             VaultCommandSpec {
                 name: "files",
@@ -138,6 +171,16 @@ pub fn parse_args(
             &mut iter,
             format,
             |parsed| Invocation::Files(parsed.files),
+        ),
+        Some("diagnose") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "diagnose",
+                allow_today: false,
+                positional: PositionalArg::None,
+            },
+            &mut iter,
+            format,
+            |parsed| Invocation::Diagnose(parsed.files),
         ),
         Some("list") => parse_vault_invocation(
             VaultCommandSpec {

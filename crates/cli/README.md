@@ -1,11 +1,15 @@
 # `exp` CLI
 
-Standalone, offline CLI for inspecting Exponential Org vaults.
+Standalone, offline CLI for inspecting Exponential Org vaults and preparing
+separate conflict resolutions.
 
 ## Commands
 
 ```sh
 exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp conflict-sources LEFT RIGHT
+exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -18,13 +22,50 @@ exp --version [--json | --format human|json]
 exp --help
 ```
 
-`--json` is shorthand for `--format json` and may appear before or after the
-subcommand. All read commands build an in-memory index over discovered `.org`
-files without modifying the vault or writing an index file.
+Except for the human-only conflict commands, `--json` is shorthand for `--format
+json` and may appear before or after the subcommand. Index-backed read commands build an in-memory index over discovered
+`.org` files without modifying the vault or writing an index file.
 
 ### Read commands
 
 - `files`: list discovered vault-relative `.org` files in deterministic order.
+- `diagnose`: report malformed Org metadata, Git conflict-marker lines,
+  Syncthing conflict-copy filenames, and duplicate IDs and `EXP_KEY`s across
+  discovered Org files. All matching conflict-copy filenames are reported,
+  including non-Org files, whose contents are not read. The scan skips `.git`,
+  excluded paths and symlinks. Findings are printed in deterministic order;
+  JSON includes vault-relative paths, one-based lines and byte spans. A
+  filename-only finding has `line: null` and an empty span at byte zero. An
+  unreadable or non-UTF-8 Org file stops the command with an I/O error. Exit
+  code `0` means the scan completed, even when findings are present; inspect
+  `count` or `diagnostics` in JSON to distinguish a clean scan. This command
+  does not resolve or modify conflicts.
+
+### Conflict resolution
+
+Run `exp conflict-sources LEFT RIGHT` with two UTF-8 files to display their
+contents and revision tokens. This also works when both sides are in one file:
+pass the same path twice and resolve its markers manually. Prepare the desired
+bytes in a separate file, then run:
+
+```sh
+exp conflict-resolve LEFT 'LEFT_REV' RIGHT 'RIGHT_REV' RESOLUTION DEST
+```
+
+Replace each quoted revision with the complete corresponding token from the
+display. `DEST` must not exist; place it outside the vault so it does not
+introduce duplicate identities. The command creates it from `RESOLUTION` without
+changing either source. It checks both source revisions again before publishing;
+a stale revision exits with code 5 and requires a fresh inspection. Publication
+requires hard-link support in the destination directory. The check cannot prevent
+an unrelated editor or sync tool changing a source immediately afterward.
+
+Review the result, stop synchronization or other writers, and manually retain
+the original files outside the active vault before placing the chosen resolution
+in the vault. Then run `exp diagnose` again. The command does not move, delete,
+merge, or automatically resolve the original sources.
+
+### Other read commands
 - `list`: list indexed nodes with key/ID, workflow state, kind, title and location.
 - `show <ID_OR_KEY>`: inspect a single node by exact `ID` or `EXP_KEY`. Missing
   and duplicate/ambiguous matches fail with exit code `3` (`validation_error`),
@@ -36,8 +77,26 @@ files without modifying the vault or writing an index file.
   deterministic relative date evaluation (defaults to the current UTC date).
 - `summary [<PROJECT_ID_OR_KEY>]`: summarize node counts by kind and workflow
   state (open, terminal, total) plus project and epic breakdowns.
-- `context <ID_OR_KEY>`: retrieve a node together with its ancestor chain,
-  direct children, outgoing links/relationships and incoming backlinks.
+- `context <ID_OR_KEY>`: retrieve a node with its nearest-first ancestor chain,
+  direct children, outgoing links and backlinks. Goals include goal nodes in
+  that chain and uniquely resolved goal targets of `Contributes to` on the node
+  or its ancestors, deduplicated in encounter order. Blockers are the node's
+  direct `Depends on` links except those uniquely resolved to delivered work;
+  statuses are `open`, `cancelled`, `unknown` (no workflow state), `missing` or
+  `ambiguous`. A terminal `CANCELLED` prerequisite remains a blocker.
+  Unresolved goal links remain in the corresponding outgoing links when they
+  belong to the selected node; no goal is guessed for an ambiguous ID.
+  Recent activity includes timestamped `- State` lines in the selected node's
+  `LOGBOOK` and its parsed clocks, newest local date and time first. Date-only
+  entries sort before timed entries on the same day. Unsupported or undated
+  log entries and descendants' activity are not included.
+
+  Context output is bounded: each collection contains at most 20 entries and
+  each text field at most 512 Unicode scalar values, including paths and IDs.
+  The JSON `truncated` flag and a human-readable notice indicate any limit was
+  applied. Truncated identifiers and paths are display-only; use `show` or
+  inspect the source for their complete values. Lists retain their ordinary
+  deterministic order, except recent activity is sorted newest first.
 
 ## Output formats
 

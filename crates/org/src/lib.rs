@@ -1,5 +1,6 @@
 //! Source spans are valid only for the file revision from which they were parsed.
 
+mod atomic;
 mod attach;
 mod diagnostics;
 mod edit;
@@ -12,10 +13,13 @@ mod section;
 mod text;
 mod workflow;
 
+pub use atomic::{
+    FileRevision, FileSnapshot, WriteCoordinator, WriteError, create_resolution, read_revision,
+};
 pub use attach::{
     AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,
 };
-pub use diagnostics::{Diagnostic, diagnose};
+pub use diagnostics::{Diagnostic, diagnose, is_syncthing_conflict_copy};
 pub use edit::{
     Edit, EditError, EditTarget, ExtractKind, ExtractResult, LogEntry, RefileResult,
     demote_subtree, edit, extract_subtree, inline_subtree, promote_subtree, refile_subtree,

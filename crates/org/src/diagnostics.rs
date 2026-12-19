@@ -19,11 +19,20 @@ struct Identity<'a> {
     span: std::ops::Range<usize>,
 }
 
+/// Reports source conflicts and malformed data across the supplied documents.
+/// A filename-level conflict uses an empty span at byte zero.
 pub fn diagnose(documents: &[(&str, &str)]) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut identities = Vec::new();
     let mut counts = HashMap::new();
     for (path, source) in documents {
+        if is_syncthing_conflict_copy(path) {
+            diagnostics.push(Diagnostic {
+                path: (*path).to_owned(),
+                source: 0..0,
+                message: "Syncthing conflict copy".to_owned(),
+            });
+        }
         let doc = parse(source);
         diagnose_document(path, &doc, &mut diagnostics, &mut identities, &mut counts);
     }
@@ -50,6 +59,11 @@ fn diagnose_document<'a>(
     identities: &mut Vec<Identity<'a>>,
     counts: &mut HashMap<(&'static str, &'a str), usize>,
 ) {
+    for (_, line) in doc.source.lines() {
+        if conflict_marker(line.as_str()) {
+            push(diagnostics, path, line, "Git conflict marker");
+        }
+    }
     let mut drawers = doc
         .preamble
         .properties
@@ -103,6 +117,33 @@ fn diagnose_document<'a>(
             }
         }
     }
+}
+
+pub(crate) fn conflict_marker(line: &str) -> bool {
+    let Some(marker @ (b'<' | b'|' | b'=' | b'>')) = line.bytes().next() else {
+        return false;
+    };
+    let count = line.bytes().take_while(|byte| *byte == marker).count();
+    count >= 7 && (line.len() == count || line.as_bytes()[count] == b' ')
+}
+
+pub fn is_syncthing_conflict_copy(path: &str) -> bool {
+    let Some(name) = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+    else {
+        return false;
+    };
+    let Some((_, suffix)) = name.rsplit_once(".sync-conflict-") else {
+        return false;
+    };
+    let bytes = suffix.as_bytes();
+    bytes.len() > 16
+        && bytes[..8].iter().all(u8::is_ascii_digit)
+        && bytes[8] == b'-'
+        && bytes[9..15].iter().all(u8::is_ascii_digit)
+        && bytes[15] == b'-'
+        && bytes[16] != b'.'
 }
 
 fn diagnose_invalid_drawer(
