@@ -85,9 +85,10 @@ fn checked_write_replaces_atomically_preserves_permissions_and_keeps_vault_clean
 
     assert_eq!(dir_entries(&vault), vec!["note.org"]);
     let lock_files = dir_entries(&locks);
-    assert_eq!(lock_files.len(), 1);
+    assert_eq!(lock_files.len(), 2);
     assert!(lock_files[0].ends_with(".lock"));
     assert!(!lock_files[0].contains("note"));
+    assert_eq!(lock_files[1], "move-gate.lock");
 
     let nested_alias = vault.join("sub").join("..").join("note.org");
     fs::create_dir_all(vault.join("sub")).unwrap();
@@ -95,7 +96,7 @@ fn checked_write_replaces_atomically_preserves_permissions_and_keeps_vault_clean
         .write_checked(&nested_alias, written, updated)
         .unwrap();
     assert_eq!(noop, written);
-    assert_eq!(dir_entries(&locks).len(), 1);
+    assert_eq!(dir_entries(&locks).len(), 2);
 }
 
 #[test]

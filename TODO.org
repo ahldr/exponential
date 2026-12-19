@@ -350,7 +350,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
-** TODO Recover interrupted cross-file moves without losing or duplicating a subtree
+** DONE Recover interrupted cross-file moves without losing or duplicating a subtree
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb04fd21c92
 :EXP_KEY: SYNC-3

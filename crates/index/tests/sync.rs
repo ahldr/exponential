@@ -511,3 +511,47 @@ fn watcher_recovers_missed_events_and_tracks_live_filesystem_changes() {
     assert_eq!(index.nodes_by_id("id-a").unwrap()[0].title, "Omega");
     assert_matches_fresh_rebuild(&index, &config, &["Delta", "Omega"]);
 }
+
+#[test]
+fn cross_file_move_reconciles_like_a_fresh_file_rebuild() {
+    use exponential_org::{EditTarget, MoveEndpoint, WriteCoordinator, read_revision};
+
+    let vault = TempDir::new("move-vault");
+    let state = TempDir::new("move-state");
+    let source = vault.path().join("source.org");
+    let destination = vault.path().join("destination.org");
+    fs::write(&source, "* TODO Move\n:PROPERTIES:\n:ID: move-id\n:END:\n").unwrap();
+    fs::write(
+        &destination,
+        "* Destination\n:PROPERTIES:\n:ID: destination-id\n:END:\n",
+    )
+    .unwrap();
+    let config = VaultConfig::new(vault.path());
+    let mut index = Index::open_in_memory().unwrap();
+    index.reconcile_vault(&config).unwrap();
+    let coordinator = WriteCoordinator::new(state.path());
+    coordinator
+        .move_subtree_checked(
+            MoveEndpoint {
+                path: &source,
+                revision: read_revision(&source).unwrap().revision,
+                target: EditTarget::Id("move-id"),
+            },
+            MoveEndpoint {
+                path: &destination,
+                revision: read_revision(&destination).unwrap().revision,
+                target: EditTarget::Id("destination-id"),
+            },
+        )
+        .unwrap();
+    index.reconcile_vault(&config).unwrap();
+    assert_matches_fresh_rebuild(&index, &config, &["Move"]);
+    let nodes = index.all_nodes().unwrap();
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|node| node.id.as_deref() == Some("move-id"))
+            .count(),
+        1
+    );
+}
