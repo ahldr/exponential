@@ -15,11 +15,15 @@ Retain the durable journal after every published move, including a successful
 move or recovery. Block coordinated writes until explicit acknowledgement. Expose
 the recorded paths and exact before and after bytes so a caller can inspect and
 reconcile the files without guessing. An explicit acknowledgement takes the
-current revisions of both files, checks them again and removes the journal only
-if they match. The caller must stop external writers and reconcile stale replicas
-before acknowledging, and retain a separate backup when later stale saves are
-possible. Acknowledgement explicitly relinquishes the journal's recovery copy.
-The application never acknowledges automatically.
+current revisions of both files, syncs both files and their parent directories,
+checks the revisions again and removes the journal only if they match. A failed
+file or parent-directory sync leaves the journal in place. A failed journal
+directory sync after removal is reported, but the journal may already be absent;
+the file and parent-directory syncs have completed first. The caller must stop
+external writers and reconcile stale replicas before acknowledging, and retain
+a separate backup when later stale saves are possible. Acknowledgement explicitly
+relinquishes the journal's recovery copy. The application never acknowledges
+automatically.
 
 Use a new journal format marker so older implementations reject new journals
 instead of automatically deleting them. Recovery upgrades existing version 1

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::atomic::sync_checked_revision;
 use crate::{
     EditError, EditTarget, FileRevision, WriteCoordinator, WriteError, read_revision,
     refile_subtree_to,
@@ -17,7 +18,7 @@ use crate::{
 const MAGIC: &[u8] = b"EXPMOVE2";
 const LEGACY_MAGIC: &[u8] = b"EXPMOVE1";
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Staged,
     Published,
@@ -26,16 +27,37 @@ enum Stage {
     DestinationSynced,
     SourceWritten,
     SourceSynced,
+    AckSourceFileSynced,
+    AckSourceDirectorySynced,
+    AckDestinationFileSynced,
+    AckDestinationDirectorySynced,
     JournalRemoved,
 }
 
 #[cfg(test)]
 thread_local! {
     static INTERRUPT_AT: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
+    static FAIL_ACK_SYNC: std::cell::Cell<Option<Stage>> = const { std::cell::Cell::new(None) };
+    static OBSERVED_STAGES: std::cell::RefCell<Vec<Stage>> = const { std::cell::RefCell::new(Vec::new()) };
     static AFTER_FINAL_CHECK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
 }
 
+fn check_ack_sync_failure(stage: Stage, path: &Path) -> Result<(), MoveError> {
+    #[cfg(test)]
+    if FAIL_ACK_SYNC.get() == Some(stage) {
+        return Err(io_error(
+            path,
+            "sync reconciled state",
+            io::Error::other("simulated sync failure"),
+        ));
+    }
+    let _ = (stage, path);
+    Ok(())
+}
+
 fn checkpoint(stage: Stage) -> Result<(), MoveError> {
+    #[cfg(test)]
+    OBSERVED_STAGES.with(|stages| stages.borrow_mut().push(stage));
     #[cfg(test)]
     if INTERRUPT_AT.get() == Some(stage) {
         return Err(MoveError::InvalidInput("simulated interruption"));
@@ -227,6 +249,28 @@ impl WriteCoordinator {
             Err(error) => return Err(error.into()),
         };
         let journal = MoveJournal::decode(&snapshot.bytes)?;
+        for (target, expected, file_stage, directory_stage) in [
+            (
+                &journal.source,
+                source_expected,
+                Stage::AckSourceFileSynced,
+                Stage::AckSourceDirectorySynced,
+            ),
+            (
+                &journal.destination,
+                destination_expected,
+                Stage::AckDestinationFileSynced,
+                Stage::AckDestinationDirectorySynced,
+            ),
+        ] {
+            check_ack_sync_failure(file_stage, target)?;
+            sync_checked_revision(target, expected)?;
+            checkpoint(file_stage)?;
+            let directory = parent(target)?;
+            check_ack_sync_failure(directory_stage, directory)?;
+            sync_directory(directory)?;
+            checkpoint(directory_stage)?;
+        }
         for (target, expected) in [
             (&journal.source, source_expected),
             (&journal.destination, destination_expected),
@@ -803,6 +847,92 @@ mod tests {
                 SOURCE_NEW,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn acknowledgement_syncs_reconciled_files_and_directories_before_removal() {
+        let fixture = Fixture::new();
+        persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+        let source = [SOURCE_NEW, b"# reconciled source\r\n"].concat();
+        let destination = [DEST_NEW, b"# reconciled destination\r\n"].concat();
+        fs::write(&fixture.journal.source, &source).unwrap();
+        fs::write(&fixture.journal.destination, &destination).unwrap();
+        OBSERVED_STAGES.with(|stages| stages.borrow_mut().clear());
+        assert!(
+            fixture
+                .coordinator
+                .acknowledge_move(
+                    FileRevision::from_bytes(&source),
+                    FileRevision::from_bytes(&destination),
+                )
+                .unwrap()
+        );
+        OBSERVED_STAGES.with(|stages| {
+            assert_eq!(
+                *stages.borrow(),
+                [
+                    Stage::AckSourceFileSynced,
+                    Stage::AckSourceDirectorySynced,
+                    Stage::AckDestinationFileSynced,
+                    Stage::AckDestinationDirectorySynced,
+                    Stage::JournalRemoved,
+                ]
+            );
+        });
+        assert_eq!(fs::read(&fixture.journal.source).unwrap(), source);
+        assert_eq!(fs::read(&fixture.journal.destination).unwrap(), destination);
+    }
+
+    #[test]
+    fn sync_failures_and_interruptions_keep_reconciled_files_and_journal() {
+        for stage in [
+            Stage::AckSourceFileSynced,
+            Stage::AckSourceDirectorySynced,
+            Stage::AckDestinationFileSynced,
+            Stage::AckDestinationDirectorySynced,
+        ] {
+            for fail_sync in [false, true] {
+                let fixture = Fixture::new();
+                persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+                let journal = fs::read(fixture.coordinator.journal_path()).unwrap();
+                let source = [SOURCE_NEW, b"# external source\r\n"].concat();
+                let destination = [DEST_NEW, b"# external destination\r\n"].concat();
+                fs::write(&fixture.journal.source, &source).unwrap();
+                fs::write(&fixture.journal.destination, &destination).unwrap();
+                if fail_sync {
+                    FAIL_ACK_SYNC.set(Some(stage));
+                } else {
+                    INTERRUPT_AT.set(Some(stage));
+                }
+                let result = fixture.coordinator.acknowledge_move(
+                    FileRevision::from_bytes(&source),
+                    FileRevision::from_bytes(&destination),
+                );
+                FAIL_ACK_SYNC.set(None);
+                INTERRUPT_AT.set(None);
+                if fail_sync {
+                    assert!(matches!(result, Err(MoveError::Io { .. })));
+                } else {
+                    assert!(result.is_err());
+                }
+                assert_eq!(fs::read(&fixture.journal.source).unwrap(), source);
+                assert_eq!(fs::read(&fixture.journal.destination).unwrap(), destination);
+                assert_eq!(
+                    fs::read(fixture.coordinator.journal_path()).unwrap(),
+                    journal
+                );
+                let restarted = WriteCoordinator::new(fixture.root.join("state"));
+                assert!(restarted.pending_move().unwrap().is_some());
+                assert!(
+                    restarted
+                        .acknowledge_move(
+                            FileRevision::from_bytes(&source),
+                            FileRevision::from_bytes(&destination),
+                        )
+                        .unwrap()
+                );
+            }
+        }
     }
 
     #[test]

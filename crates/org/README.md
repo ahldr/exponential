@@ -166,9 +166,13 @@ Use `pending_move` to inspect the recorded paths and exact before/after bytes.
 Before calling `acknowledge_move`, stop external editors, reconcile both files
 and any stale replicas, and retain a separate backup if later stale saves are
 possible. Pass the inspected current file revisions to `acknowledge_move`; it
-refuses changed files, otherwise removes the journal and unblocks writes. This
-explicit action relinquishes that recovery copy. Its revision checks do not
-lock out external editors, so quiescence through acknowledgement is essential.
+syncs both files and their parent directories, rechecks the revisions, then
+removes the journal and unblocks writes. A failed file or parent-directory sync
+leaves the journal in place. If syncing the journal directory fails after
+removal, the call reports an error but the journal may already be absent; both
+files and their directories were synced first. This explicit action relinquishes
+that recovery copy. Revision checks do not lock out external editors, so
+quiescence through acknowledgement is essential.
 Recovery never runs as a side effect of reading. The CLI and GUI remain
 read-only and do not yet invoke this API.
 

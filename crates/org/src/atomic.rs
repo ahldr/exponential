@@ -316,20 +316,46 @@ fn read_regular_file(
     fs_path: &Path,
     display_path: &Path,
 ) -> Result<(Vec<u8>, fs::Metadata), WriteError> {
+    let (mut file, metadata) = open_regular_file(fs_path, display_path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io_error(display_path, "read", source))?;
+    Ok((bytes, metadata))
+}
+
+fn open_regular_file(
+    fs_path: &Path,
+    display_path: &Path,
+) -> Result<(File, fs::Metadata), WriteError> {
     let pre = fs::symlink_metadata(fs_path)
         .map_err(|source| io_error(display_path, "inspect", source))?;
     ensure_regular(display_path, &pre)?;
 
-    let mut file = File::open(fs_path).map_err(|source| io_error(display_path, "open", source))?;
+    let file = File::open(fs_path).map_err(|source| io_error(display_path, "open", source))?;
     let post = file
         .metadata()
         .map_err(|source| io_error(display_path, "inspect", source))?;
     verify_same_regular_file(fs_path, display_path, &pre, &post)?;
 
+    Ok((file, post))
+}
+
+pub(crate) fn sync_checked_revision(path: &Path, expected: FileRevision) -> Result<(), WriteError> {
+    let (mut file, _) = open_regular_file(path, path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
-        .map_err(|source| io_error(display_path, "read", source))?;
-    Ok((bytes, post))
+        .map_err(|source| io_error(path, "read before sync", source))?;
+    let actual = FileRevision::from_bytes(&bytes);
+    if actual != expected {
+        return Err(WriteError::StaleRevision {
+            path: path.to_path_buf(),
+            expected,
+            actual: Some(actual),
+        });
+    }
+    file.sync_all()
+        .map_err(|source| io_error(path, "sync reconciled file", source))?;
+    Ok(())
 }
 
 fn read_locked_target(
