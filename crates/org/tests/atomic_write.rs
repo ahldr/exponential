@@ -307,15 +307,15 @@ fn checked_edit_preserves_all_other_bytes_in_backlog_copy() {
         original,
         original,
         EditTarget::Id("01a28f40-cd26-7769-b37d-4faf43b222d8"),
-        Edit::Keyword("DONE"),
+        Edit::Keyword("TODO"),
     )
     .unwrap();
     WriteCoordinator::new(&locks)
         .write_checked(&target, revision, updated.as_bytes())
         .unwrap();
     let expected = original.replacen(
-        "** TODO Coordinate local writers and check source revisions before atomic replacement",
         "** DONE Coordinate local writers and check source revisions before atomic replacement",
+        "** TODO Coordinate local writers and check source revisions before atomic replacement",
         1,
     );
     assert_ne!(expected, original);
