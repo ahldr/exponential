@@ -103,9 +103,7 @@ impl RpcError {
     }
 }
 
-pub(crate) fn parse_request(line: &str) -> Result<RpcRequest, (RequestId, RpcError)> {
-    let value: Value = serde_json::from_str(line)
-        .map_err(|_| (RequestId::Null, RpcError::parse_error("invalid JSON")))?;
+pub(crate) fn parse_request(value: Value) -> Result<RpcRequest, (RequestId, RpcError)> {
     let Value::Object(mut fields) = value else {
         return Err((
             RequestId::Null,

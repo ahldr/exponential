@@ -1,6 +1,6 @@
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 
-use crate::protocol::RpcResponse;
+use serde::Serialize;
 
 pub const DEFAULT_MAX_FRAME_BYTES: usize = 64 * 1024;
 
@@ -104,7 +104,7 @@ impl<R: Read> FrameReader<R> {
     }
 }
 
-pub(crate) fn write_response(writer: &mut impl Write, response: &RpcResponse) -> io::Result<()> {
+pub(crate) fn write_response(writer: &mut impl Write, response: &impl Serialize) -> io::Result<()> {
     let mut encoded = serde_json::to_vec(response)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
     encoded.push(b'\n');

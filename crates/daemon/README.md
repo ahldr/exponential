@@ -12,7 +12,7 @@ Requests and responses use JSON-RPC **2.0**: every request must include
 separate application protocol version or version-negotiation method yet.
 
 Connect to the configured IPv4 or IPv6 loopback address. Send one UTF-8 JSON
-object per line, terminated by LF or CRLF; responses are UTF-8 JSON objects
+object or batch array per line, terminated by LF or CRLF; responses are UTF-8 JSON values
 terminated by LF. The default request limit is 65,536 bytes, excluding the
 line ending; the embedding application can configure it. An oversized frame
 receives an error with a null ID and the connection closes. HTTP requests are
@@ -21,11 +21,18 @@ default connection limit is 64; these are also configurable.
 
 An object may contain only `jsonrpc`, `method`, `params` and `id`. The method
 must be a nonempty string, `params` must be an object or array when present,
-and `id` must be a string, number or null. Batch arrays are not supported.
+and `id` must be a string, number or null.
 A valid request without an `id` is a notification: it is executed but receives
 no response, including on method or authentication errors. Malformed requests
 receive an error even if they omit an ID. Use an ID for authentication so the
 client can confirm success.
+
+A batch contains 1–64 requests, subject to the same frame limit. Empty or
+larger batches are rejected before any item executes. Items execute in order,
+including authentication, and responses are returned in order as one array;
+notifications have no response. A batch of only notifications has no response.
+Each item succeeds or fails independently: batches are not transactions, do not
+roll back earlier results, and provide no retry or deduplication guarantee.
 
 ## Authentication and built-in methods
 
@@ -68,7 +75,7 @@ For example:
 | Code | Meaning |
 | --- | --- |
 | `-32700` | Invalid JSON or UTF-8 |
-| `-32600` | Invalid request, including an unsupported version or batch |
+| `-32600` | Invalid request, including an unsupported version or invalid batch size |
 | `-32601` | Method not found after authentication |
 | `-32602` | Invalid parameters for the selected method |
 | `-32001` | Authentication required or invalid token |

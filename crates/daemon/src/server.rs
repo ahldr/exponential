@@ -21,6 +21,7 @@ const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_CONNECTIONS: usize = 64;
 const READ_POLL_SLICE: Duration = Duration::from_millis(50);
 const WAKEUP_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+const MAX_BATCH_REQUESTS: usize = 64;
 
 type HandlerFn = Box<dyn Fn(Option<Value>) -> Result<Value, RpcError> + Send + Sync>;
 
@@ -343,8 +344,44 @@ fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
     Ok(())
 }
 
-fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Option<RpcResponse> {
-    let request = match parse_request(line) {
+fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Option<Value> {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(_) => {
+            return Some(json!(RpcResponse::error(
+                RequestId::Null,
+                RpcError::parse_error("invalid JSON")
+            )));
+        }
+    };
+    match value {
+        Value::Array(requests) if requests.is_empty() || requests.len() > MAX_BATCH_REQUESTS => {
+            Some(json!(RpcResponse::error(
+                RequestId::Null,
+                RpcError::invalid_request("batch must contain between 1 and 64 requests"),
+            )))
+        }
+        Value::Array(requests) => {
+            let responses: Vec<_> = requests
+                .into_iter()
+                .filter_map(|request| handle_request(request, state, authenticated))
+                .collect();
+            if responses.is_empty() {
+                None
+            } else {
+                Some(json!(responses))
+            }
+        }
+        request => handle_request(request, state, authenticated).map(|response| json!(response)),
+    }
+}
+
+fn handle_request(
+    value: Value,
+    state: &SharedState,
+    authenticated: &mut bool,
+) -> Option<RpcResponse> {
+    let request = match parse_request(value) {
         Ok(request) => request,
         Err((id, error)) => return Some(RpcResponse::error(id, error)),
     };

@@ -295,3 +295,54 @@ fn handles_jsonrpc_protocol_errors_and_notifications() {
     drop(reader);
     server.shutdown();
 }
+
+#[test]
+fn batches_return_individual_results_and_execute_in_order() {
+    let server = start_server(None);
+    let (mut reader, mut stream) = connect(server.local_addr());
+    send_line(
+        &mut stream,
+        &json!([
+            {"jsonrpc":"2.0","method":"system.ping","id":1},
+            {"jsonrpc":"2.0","method":"auth.authenticate","params":{"token":TEST_TOKEN},"id":2},
+            {"jsonrpc":"2.0","method":"system.ping"},
+            {"jsonrpc":"2.0","method":"system.ping","id":3},
+            {"jsonrpc":"2.0","method":"missing","id":4},
+            42
+        ])
+        .to_string(),
+    );
+    let replies = read_json(&mut reader);
+    assert_eq!(replies.as_array().unwrap().len(), 5);
+    assert_eq!(replies[0]["error"]["code"], UNAUTHORIZED);
+    assert_eq!(replies[1]["result"]["authenticated"], true);
+    assert_eq!(replies[2]["id"], 3);
+    assert_eq!(replies[2]["result"]["status"], "ok");
+    assert_eq!(replies[3]["error"]["code"], METHOD_NOT_FOUND);
+    assert_eq!(replies[4]["error"]["code"], INVALID_REQUEST);
+    assert!(replies[4]["id"].is_null());
+
+    send_line(&mut stream, r#"[{"jsonrpc":"2.0","method":"system.ping"}]"#);
+    send_line(
+        &mut stream,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":5}"#,
+    );
+    assert_eq!(read_json(&mut reader)["id"], 5);
+}
+
+#[test]
+fn rejects_oversized_batch_before_executing_any_request() {
+    let server = start_server(None);
+    let (mut reader, mut stream) = connect(server.local_addr());
+    let mut batch = vec![
+        json!({"jsonrpc":"2.0","method":"auth.authenticate","params":{"token":TEST_TOKEN},"id":1}),
+    ];
+    batch.extend((0..64).map(|_| json!({"jsonrpc":"2.0","method":"system.ping"})));
+    send_line(&mut stream, &json!(batch).to_string());
+    assert_eq!(read_json(&mut reader)["error"]["code"], INVALID_REQUEST);
+    send_line(
+        &mut stream,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":2}"#,
+    );
+    assert_eq!(read_json(&mut reader)["error"]["code"], UNAUTHORIZED);
+}
