@@ -1,0 +1,247 @@
+# Org schema v1
+
+The smallest valid capture is one headline:
+
+```org
+* TODO Buy milk
+```
+
+An unversioned Org file is valid input. Reading it never adds metadata.
+Assign an ID when explicitly promoting an item to managed work or creating a
+persistent reference to it. The rules below describe the file format, not
+features already implemented in `exp`.
+
+## Nodes and identity
+
+A file with an ID or a headline with an ID is an addressable node. Use
+`#+TITLE` for a file node and the headline text for a headline node. A file's
+property drawer comes before `#+TITLE`. A headline's drawer comes directly
+after its planning line, or directly after the headline if it has no planning.
+
+| `EXP_TYPE` | Meaning |
+| --- | --- |
+| `area` | Ongoing responsibility, such as health |
+| `goal` | Desired outcome, such as running a half marathon |
+| `project` | Finite body of work |
+| `epic` | Group of related deliverables |
+| `milestone` | Checkpoint within a plan |
+| `task` | Actionable headline, including a subtask |
+| `note` | Knowledge or context |
+
+An explicit type wins. Otherwise a headline with a recognized workflow
+keyword is a task. Other headlines and file nodes are notes. A typed epic
+can itself have a workflow state. A task must have a workflow keyword, so a
+standalone task lives on a headline, not in file metadata. An ordinary
+heading can group tasks without becoming a project.
+
+- Use native `ID`, never `CUSTOM_ID`, title, position, path or display key, as
+  persistent identity. Generate UUIDv7 for new IDs. Treat existing IDs as
+  opaque, case-sensitive strings. Preserve them on moves; allocate new IDs
+  for independent copies.
+- Unmanaged captures can be located within a specific document revision.
+  Never persist their line numbers as references. Reject stale edit targets.
+- Duplicate IDs make all matches ambiguous. Report each location. Never
+  silently pick a winner, renumber nodes or redirect dangling links.
+
+## Workflow and planning
+
+New managed files declare the following sequence:
+
+```org
+#+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
+```
+
+Use the file's `#+TODO` sequence instead when supplied. Without a declaration,
+recognize Org's `TODO` and `DONE`. Interpret the keywords after `|` as terminal;
+without `|`, only the last keyword is terminal. Preserve custom keywords,
+fast-selection keys and logging suffixes. Do not treat an arbitrary uppercase
+word as a state. Preserve unsupported workflow declarations and decline
+state edits when their interpretation is ambiguous.
+
+`INBOX` is unprocessed, `TODO` accepted, `NEXT` ready, `ACTIVE` in progress,
+`WAITING` externally pending and `SOMEDAY` uncommitted. `DONE` means completed;
+`CANCELLED` closes work without counting it as delivered. Status changes do
+not move subtrees. Completing a child does not complete its parent.
+
+| Org construct | Meaning |
+| --- | --- |
+| `[#A]`, `[#B]`, `[#C]` | High, normal, low. Absence means no explicit priority. |
+| `:tags:` and `#+FILETAGS` | Labels. Effective tags combine file, outline ancestors and local tags. |
+| `SCHEDULED` | Planned start, distinct from a due date. |
+| `DEADLINE` | Due date or time. Date-only deadlines run through that day. |
+| `CLOSED` | Inactive timestamp recording closure; workflow determines whether work is open. |
+| `EFFORT` | Estimate as a duration, e.g. `0:45`. |
+| `CLOCK` and `LOGBOOK` | Actual intervals and history. An open clock has no end yet. |
+| `STYLE: habit` | Recurring task with habit tracking, using a scheduled repeater. |
+| `- [ ]`, `- [-]`, `- [X]` | Local checklist entries, never separate board cards. |
+| `[2/5]`, `[40%]` | Org progress displays, never authoritative task state. |
+
+Treat dates as calendar dates and times as local wall time, not UTC instants.
+Use the selected agenda time zone, defaulting to the device zone. Preserve
+unsupported timestamp forms. Follow Org repeaters: `+1w` advances one interval
+from the previous date, `++1w` catches up to the next future occurrence,
+`.+1w` restarts from completion. A repeating task retains its ID when renewed.
+Derive overdue, upcoming and recurring flags from planning data. Only infer
+inactivity when there is recorded activity to measure.
+
+## Hierarchy, properties and order
+
+Use the nearest containing managed headline or file node as parent. Untyped
+headings without IDs still provide outline structure. A top-level node with
+no containing node may use `EXP_PARENT` to name an external parent. Reject
+conflicting parents and cycles. Keep unresolved references visible.
+
+| Property | Scope and value |
+| --- | --- |
+| `EXP_SCHEMA` | File drawer only. `1` opts the file into v1. The marker alone does not create a node. |
+| `EXP_TYPE` | Local node kind from the table above. |
+| `EXP_KEY` | Optional human-facing key, e.g. `EXP-42`. Diagnose ambiguous lookups. |
+| `EXP_PARENT` | Raw external parent ID. No filename or second copy of the parent. |
+| `EXP_RANK` | Optional case-sensitive ASCII alphanumeric sort key for manual board order. |
+| `EXP_ENERGY` | `low`, `medium` or `high`. The nearest explicit value wins. |
+
+Only energy inherits among `EXP_` properties: local value, physical ancestors,
+then file drawer. Tags and energy do not cross external parent links. Other
+fields, including workflow, identity, priority and dates, do not propagate to
+children. Preserve unrelated Org property defaults and drawers.
+
+Within a board column, sort ranked items first by ascending bytewise rank,
+then unranked items. Break ties by vault-relative path and source position.
+Without ranks, preserve outline order within each file. Reordering cards
+changes ranks; refiling changes hierarchy. Never use a rank as an identity.
+
+## Relationships
+
+Use one labelled line per relationship in the node's own body. Start at
+column one, outside blocks, lists and drawers. Use a single native `id:` link
+with an optional description. Other links remain ordinary Org links.
+
+```org
+Depends on: [[id:prerequisite][Acquire equipment]]
+Related to: [[id:research]]
+Duplicate of: [[id:original]]
+Contributes to: [[id:goal]]
+Part of: [[id:release]]
+```
+
+Store one direction. Derive inverse edges, treating `Related to` as symmetric.
+`Part of` expresses additional membership, not outline parentage. A dependency
+on unfinished work blocks the dependent regardless of its workflow state.
+Cancelled, missing or ambiguous prerequisites require resolution; they do not
+silently satisfy a dependency. Diagnose dependency cycles. `EXP_PARENT` is
+structural metadata, not an Org-roam backlink.
+
+## Worked examples
+
+### Personal project
+
+```org
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-78212d35e00b
+:EXP_SCHEMA: 1
+:EXP_TYPE: project
+:END:
+#+TITLE: Run a half marathon
+#+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
+#+FILETAGS: :health:
+
+* Training plan
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-78226f263d11
+:EXP_TYPE: epic
+:END:
+
+** NEXT [#A] Morning run :outdoors:
+SCHEDULED: <2026-12-21 Mon .+2d>
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-782342943517
+:STYLE: habit
+:EFFORT: 0:45
+:EXP_ENERGY: high
+:END:
+```
+
+### Software project
+
+```org
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-7824ed323b7c
+:EXP_SCHEMA: 1
+:EXP_TYPE: project
+:END:
+#+TITLE: Expontential
+#+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
+
+* Org parsing and editing
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-7825610691e5
+:EXP_TYPE: epic
+:END:
+
+** ACTIVE Evaluate orgize [1/2] :rust:
+DEADLINE: <2026-12-24 Thu>
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-782620487077
+:EXP_KEY: EXP-42
+:END:
+- [X] Check source spans
+- [ ] Check malformed input
+
+** TODO Implement targeted edits
+Depends on: [[id:01a28f3f-29fa-7638-b952-782620487077][Evaluate orgize]]
+```
+
+### Changing file boundaries
+
+| Layout | Training plan | Org parsing and editing |
+| --- | --- | --- |
+| Single outline | `Morning run` under `Training plan` | Both tasks under `Org parsing and editing` |
+| One file per epic | `training.org` owns the training epic ID | `parser.org` owns the parser epic ID |
+| Standalone task | `run.org` contains `* NEXT [#A] Morning run :outdoors:` | `evaluate.org` contains `* ACTIVE Evaluate orgize [1/2] :rust:` |
+
+For an epic file, transfer the epic's ID and type to the new file drawer.
+Set `EXP_PARENT` there to the original project ID. Promote its tasks to
+top-level headlines. For a standalone task, keep its ID on the headline,
+add `EXP_PARENT` there with the epic ID and leave the file itself untyped
+and without an ID. For example, extracting the software task produces:
+
+```org
+:PROPERTIES:
+:EXP_SCHEMA: 1
+:END:
+#+TITLE: Evaluate orgize
+#+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
+
+* ACTIVE Evaluate orgize [1/2] :rust:
+DEADLINE: <2026-12-24 Thu>
+:PROPERTIES:
+:ID: 01a28f3f-29fa-7638-b952-782620487077
+:EXP_KEY: EXP-42
+:EXP_PARENT: 01a28f3f-29fa-7638-b952-7825610691e5
+:END:
+- [X] Check source spans
+- [ ] Check malformed input
+```
+
+Move rather than duplicate the source subtree. Keep linked IDs stable. Carry
+over the workflow and materialize inherited tags and energy where necessary
+to preserve meaning. For example, keep `:health:` when extracting the run.
+On inlining, restore heading depth and remove the now-redundant external parent.
+Keep an epic with a workflow keyword as a headline so it stays on the agenda.
+
+## Compatibility and migration
+
+Keep shared views and templates in version-controlled Org notes. V1 reserves
+no executable view or template syntax. Keep credentials, paths, key bindings,
+window state and index files device-local.
+
+Preserve unrecognized text, properties, blocks and formatting byte for byte
+outside edited spans. Never execute embedded code. For unsupported schema
+versions allow inspection only. Do not guess missing semantics on write.
+
+To adopt v1, snapshot the files, preview the selected nodes, add missing IDs
+and types, and mark the file version. Keep existing workflow meanings. A
+second pass must leave already migrated nodes unchanged. Compare titles,
+states, hierarchy and links before accepting the diff. Restore the snapshot
+to roll back before further edits; otherwise revert only the migration hunks
+and check incoming links. Never require an index to recover current state.

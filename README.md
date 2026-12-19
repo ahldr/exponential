@@ -16,9 +16,9 @@ nix develop -c cargo run --locked --bin exp -- --version
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
 
-[TODO.org](TODO.org) is the entire project backlog. Open it in Org mode or read
-it as text. First, decide the Org schema. Then migrate this backlog and use a
-copy as the first real project for the CLI.
+[TODO.org](TODO.org) is the entire project backlog and the first project using
+[Org schema v1](docs/org-schema.md). Open it in Org mode or read it as text.
+Use a temporary copy when testing the CLI.
 
 ## Design decisions
 
@@ -32,3 +32,4 @@ copy as the first real project for the CLI.
 | [0006](docs/adr/0006-external-synchronisation.md) | Git or Syncthing replicates files |
 | [0007](docs/adr/0007-agent-interfaces.md) | Standalone CLI, local TCP, MCP and declarative rules |
 | [0008](docs/adr/0008-org-roam-interoperability.md) | Interoperate with Org Agenda and Org-roam through files |
+| [0009](docs/adr/0009-progressive-org-schema.md) | Keep capture lightweight and give managed nodes stable identities |

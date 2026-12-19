@@ -9,9 +9,9 @@ in `docs/adr/` before changing a boundary.
 - `TODO.org` is the only backlog. Keep actionable work there as Org headlines.
   Update the relevant item when its acceptance conditions pass. Keep open work
   under its epic; do not scatter task lists across docs or source comments.
-- The first task is to decide the schema. The starter backlog uses ordinary
-  Org syntax, not a normative schema. Document the decision and examples before
-  encoding task semantics. Then migrate `TODO.org` in place and use it daily.
+- Follow [Org schema v1](docs/org-schema.md) for all managed work. Preserve
+  IDs when editing or moving tasks. Give new managed tasks UUIDv7 IDs; use
+  ordinary TODO headlines for quick captures. Keep the backlog usable in Emacs.
 - Exercise the real backlog on a temporary copy. Never point a write test at
   the working backlog or a personal vault.
 - For a durable architecture change, add the next numbered ADR under `docs/adr/`
