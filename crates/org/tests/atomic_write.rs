@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use exponential_org::{
-    Edit, EditError, EditTarget, FileRevision, WriteCoordinator, WriteError, edit, read_revision,
+    Edit, EditTarget, FileRevision, WriteCoordinator, WriteError, edit, read_revision,
 };
 
 static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(0);
@@ -68,7 +68,6 @@ fn checked_write_replaces_atomically_preserves_permissions_and_keeps_vault_clean
 
     let snapshot = read_revision(&target).unwrap();
     assert_eq!(snapshot.bytes, b"* TODO Initial\n");
-    assert_eq!(snapshot.revision.len(), 15);
 
     let coordinator = WriteCoordinator::new(&locks);
     let updated = b"* DONE Initial\n";
@@ -167,10 +166,6 @@ fn symlinks_and_directories_are_refused_without_modification() {
     ));
     assert!(matches!(
         coordinator.write_checked(&link, outside_rev, b"hijacked"),
-        Err(WriteError::SymlinkRefused { .. })
-    ));
-    assert!(matches!(
-        coordinator.edit_file_checked(&link, outside_rev, |text| Ok(text.to_owned())),
         Err(WriteError::SymlinkRefused { .. })
     ));
     assert!(matches!(
@@ -275,107 +270,29 @@ fn concurrent_writers_allow_one_winner_per_revision_and_converge_on_retry() {
 }
 
 #[test]
-fn edit_file_checked_preserves_crlf_and_guards_against_conflicts_and_bad_utf8() {
-    let (_root, vault, locks) = setup_dirs("atomic-edit");
-    let target = vault.join("backlog.org");
-    let initial = concat!(
-        "#+TITLE: Café\r\n",
-        "* TODO Ship sync  :core:\r\n",
-        ":PROPERTIES:\r\n",
-        ":ID: t1\r\n",
-        ":END:\r\n",
-        ":CUSTOM:\r\n",
-        "keep verbatim  \r\n",
-        ":END:\r\n",
-    );
-    fs::write(&target, initial).unwrap();
-
+fn prepared_edit_preserves_crlf_and_unrelated_bytes() {
+    let (_root, vault, locks) = setup_dirs("crlf");
+    let target = vault.join("note.org");
+    let original =
+        "* TODO Café\r\n:PROPERTIES:\r\n:ID: t1\r\n:END:\r\n:OTHER:\r\nkeep  \r\n:END:\r\n";
+    fs::write(&target, original).unwrap();
     let snapshot = read_revision(&target).unwrap();
-    let base_text = std::str::from_utf8(&snapshot.bytes).unwrap();
-    let coordinator = WriteCoordinator::new(&locks);
+    let updated = edit(
+        original,
+        original,
+        EditTarget::Id("t1"),
+        Edit::Keyword("DONE"),
+    )
+    .unwrap();
 
-    let updated_rev = coordinator
-        .edit_file_checked(&target, snapshot.revision, |current| {
-            edit(
-                current,
-                base_text,
-                EditTarget::Id("t1"),
-                Edit::Keyword("DONE"),
-            )
-        })
+    WriteCoordinator::new(&locks)
+        .write_checked(&target, snapshot.revision, updated.as_bytes())
         .unwrap();
     assert_eq!(
-        fs::read_to_string(&target).unwrap(),
-        initial.replace("* TODO Ship sync", "* DONE Ship sync")
+        fs::read(&target).unwrap(),
+        "* DONE Café\r\n:PROPERTIES:\r\n:ID: t1\r\n:END:\r\n:OTHER:\r\nkeep  \r\n:END:\r\n"
+            .as_bytes()
     );
-
-    let mut called = false;
-    let stale = coordinator
-        .edit_file_checked(&target, snapshot.revision, |current| {
-            called = true;
-            Ok(current.to_owned())
-        })
-        .unwrap_err();
-    assert!(matches!(stale, WriteError::StaleRevision { .. }));
-    assert!(!called);
-
-    let edit_err = coordinator
-        .edit_file_checked(&target, updated_rev, |current| {
-            edit(
-                current,
-                current,
-                EditTarget::Id("missing"),
-                Edit::Keyword("TODO"),
-            )
-        })
-        .unwrap_err();
-    assert!(matches!(
-        edit_err,
-        WriteError::Edit {
-            source: EditError::TargetNotFound,
-            ..
-        }
-    ));
-    assert_eq!(
-        fs::read_to_string(&target).unwrap(),
-        initial.replace("* TODO Ship sync", "* DONE Ship sync")
-    );
-
-    let raw = [0xff, 0xfe, b'\n'];
-    fs::write(&target, raw).unwrap();
-    let raw_snapshot = read_revision(&target).unwrap();
-    assert_eq!(raw_snapshot.bytes, raw);
-    let utf8_err = coordinator
-        .edit_file_checked(&target, raw_snapshot.revision, |text| Ok(text.to_owned()))
-        .unwrap_err();
-    assert!(matches!(utf8_err, WriteError::InvalidUtf8 { .. }));
-    assert_eq!(dir_entries(&vault), vec!["backlog.org"]);
-}
-
-#[test]
-fn external_edit_during_transform_is_not_overwritten() {
-    let (_root, vault, locks) = setup_dirs("external-during-edit");
-    let target = vault.join("note.org");
-    fs::write(&target, b"* TODO Original\n").unwrap();
-    let revision = read_revision(&target).unwrap().revision;
-    let coordinator = WriteCoordinator::new(&locks);
-
-    for changed in [true, false] {
-        let error = coordinator
-            .edit_file_checked(&target, revision, |current| {
-                fs::write(&target, b"* TODO External\n").unwrap();
-                Ok(if changed {
-                    "* DONE Original\n".to_owned()
-                } else {
-                    current.to_owned()
-                })
-            })
-            .unwrap_err();
-        assert!(matches!(error, WriteError::StaleRevision { .. }));
-        assert_eq!(fs::read(&target).unwrap(), b"* TODO External\n");
-        assert_eq!(dir_entries(&vault), vec!["note.org"]);
-        fs::write(&target, b"* TODO Original\n").unwrap();
-    }
 }
 
 #[test]
@@ -386,19 +303,19 @@ fn checked_edit_preserves_all_other_bytes_in_backlog_copy() {
     fs::write(&target, original).unwrap();
     let revision = read_revision(&target).unwrap().revision;
 
+    let updated = edit(
+        original,
+        original,
+        EditTarget::Id("01a28f40-cd26-7769-b37d-4faf43b222d8"),
+        Edit::Keyword("DONE"),
+    )
+    .unwrap();
     WriteCoordinator::new(&locks)
-        .edit_file_checked(&target, revision, |current| {
-            edit(
-                current,
-                original,
-                EditTarget::Id("01a28f40-cd26-7769-b37d-4faf43b222d8"),
-                Edit::Keyword("TODO"),
-            )
-        })
+        .write_checked(&target, revision, updated.as_bytes())
         .unwrap();
     let expected = original.replacen(
-        "** DONE Coordinate local writers and check source revisions before atomic replacement",
         "** TODO Coordinate local writers and check source revisions before atomic replacement",
+        "** DONE Coordinate local writers and check source revisions before atomic replacement",
         1,
     );
     assert_ne!(expected, original);

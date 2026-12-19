@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::EditError;
 use sha2::{Digest, Sha256};
 
 const MAX_TEMP_ATTEMPTS: usize = 64;
@@ -30,19 +29,7 @@ impl FileRevision {
         }
     }
 
-    pub const fn sha256(&self) -> [u8; 32] {
-        self.sha256
-    }
-
-    pub const fn len(&self) -> u64 {
-        self.len
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-
-    pub fn sha256_hex(&self) -> String {
+    fn sha256_hex(&self) -> String {
         to_hex(&self.sha256)
     }
 }
@@ -74,14 +61,6 @@ pub enum WriteError {
     },
     InvalidPath {
         path: PathBuf,
-    },
-    InvalidUtf8 {
-        path: PathBuf,
-        source: std::str::Utf8Error,
-    },
-    Edit {
-        path: PathBuf,
-        source: EditError,
     },
     Io {
         path: PathBuf,
@@ -120,12 +99,6 @@ impl fmt::Display for WriteError {
             Self::InvalidPath { path } => {
                 write!(f, "invalid target file path {}", path.display())
             }
-            Self::InvalidUtf8 { path, source } => {
-                write!(f, "{} is not valid UTF-8: {source}", path.display())
-            }
-            Self::Edit { path, source } => {
-                write!(f, "cannot edit {}: {source}", path.display())
-            }
             Self::Io {
                 path,
                 operation,
@@ -138,8 +111,6 @@ impl fmt::Display for WriteError {
 impl std::error::Error for WriteError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::InvalidUtf8 { source, .. } => Some(source),
-            Self::Edit { source, .. } => Some(source),
             Self::Io { source, .. } => Some(source),
             Self::StaleRevision { .. }
             | Self::SymlinkRefused { .. }
@@ -168,10 +139,6 @@ impl WriteCoordinator {
         }
     }
 
-    pub fn lock_dir(&self) -> &Path {
-        &self.lock_dir
-    }
-
     pub fn write_checked(
         &self,
         path: &Path,
@@ -189,42 +156,6 @@ impl WriteCoordinator {
                 &canonical_target,
                 path,
                 contents,
-                metadata.permissions(),
-                expected,
-            )
-        })
-    }
-
-    pub fn edit_file_checked<F>(
-        &self,
-        path: &Path,
-        expected: FileRevision,
-        transform: F,
-    ) -> Result<FileRevision, WriteError>
-    where
-        F: FnOnce(&str) -> Result<String, EditError>,
-    {
-        self.with_target_lock(path, |canonical_parent, canonical_target| {
-            let (current, _actual, metadata) =
-                read_locked_target(&canonical_target, path, expected)?;
-            let current_text =
-                std::str::from_utf8(&current).map_err(|source| WriteError::InvalidUtf8 {
-                    path: path.to_path_buf(),
-                    source,
-                })?;
-            let updated = transform(current_text).map_err(|source| WriteError::Edit {
-                path: path.to_path_buf(),
-                source,
-            })?;
-            if updated.as_bytes() == current.as_slice() {
-                return read_locked_target(&canonical_target, path, expected)
-                    .map(|(_, rev, _)| rev);
-            }
-            replace_atomically(
-                canonical_parent,
-                &canonical_target,
-                path,
-                updated.as_bytes(),
                 metadata.permissions(),
                 expected,
             )
@@ -465,8 +396,25 @@ fn replace_atomically(
     permissions: fs::Permissions,
     expected: FileRevision,
 ) -> Result<FileRevision, WriteError> {
+    let guard = stage_replacement(canonical_parent, display_path, contents, permissions)?;
+    commit_replacement(
+        guard,
+        canonical_parent,
+        canonical_target,
+        display_path,
+        expected,
+    )?;
+    Ok(FileRevision::from_bytes(contents))
+}
+
+fn stage_replacement(
+    canonical_parent: &Path,
+    display_path: &Path,
+    contents: &[u8],
+    permissions: fs::Permissions,
+) -> Result<TempFileGuard, WriteError> {
     let (mut file, tmp_path) = create_temp_file(canonical_parent, display_path)?;
-    let mut guard = TempFileGuard {
+    let guard = TempFileGuard {
         path: tmp_path,
         armed: true,
     };
@@ -478,13 +426,22 @@ fn replace_atomically(
     file.sync_all()
         .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
     drop(file);
+    Ok(guard)
+}
 
+fn commit_replacement(
+    mut guard: TempFileGuard,
+    canonical_parent: &Path,
+    canonical_target: &Path,
+    display_path: &Path,
+    expected: FileRevision,
+) -> Result<(), WriteError> {
     read_locked_target(canonical_target, display_path, expected)?;
     fs::rename(&guard.path, canonical_target)
         .map_err(|source| io_error(display_path, "replace", source))?;
     guard.disarm();
     sync_parent_dir(canonical_parent);
-    Ok(FileRevision::from_bytes(contents))
+    Ok(())
 }
 
 fn create_temp_file(parent: &Path, display_path: &Path) -> Result<(File, PathBuf), WriteError> {
@@ -537,8 +494,13 @@ fn io_error(path: &Path, operation: &'static str, source: io::Error) -> WriteErr
 
 #[cfg(test)]
 mod tests {
-    use super::{FileRevision, lock_key_hex};
+    use super::{
+        FileRevision, TempFileGuard, WriteError, commit_replacement, create_temp_file,
+        lock_key_hex, stage_replacement,
+    };
     use std::ffi::OsStr;
+    use std::fs;
+    use std::io::Write;
     use std::path::Path;
 
     #[test]
@@ -551,5 +513,34 @@ mod tests {
             lock_key_hex(Path::new("/vault"), OsStr::new("note.org")),
             "9c3f0061c4a17aef70ecad7f98be2c0a9fb01906569649dae4801db90fa8c92a"
         );
+    }
+
+    #[test]
+    fn rechecks_after_staging_and_keeps_external_bytes() {
+        let parent = std::env::temp_dir();
+        let (mut file, target) = create_temp_file(&parent, &parent).unwrap();
+        let _target_guard = TempFileGuard {
+            path: target.clone(),
+            armed: true,
+        };
+        file.write_all(b"original").unwrap();
+        let permissions = file.metadata().unwrap().permissions();
+        drop(file);
+        let staged = stage_replacement(&parent, &target, b"updated", permissions).unwrap();
+        let staged_path = staged.path.clone();
+        fs::write(&target, b"external").unwrap();
+
+        assert!(matches!(
+            commit_replacement(
+                staged,
+                &parent,
+                &target,
+                &target,
+                FileRevision::from_bytes(b"original")
+            ),
+            Err(WriteError::StaleRevision { .. })
+        ));
+        assert_eq!(fs::read(&target).unwrap(), b"external");
+        assert!(!staged_path.exists());
     }
 }

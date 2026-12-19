@@ -343,7 +343,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9dbe7daca5][ORG-8]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
-** DONE Coordinate local writers and check source revisions before atomic replacement
+** TODO Coordinate local writers and check source revisions before atomic replacement
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4faf43b222d8
 :EXP_KEY: SYNC-2

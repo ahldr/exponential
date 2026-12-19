@@ -132,19 +132,16 @@ file is keyed by the SHA-256 hash of the target's canonical parent directory
 and file name and is kept in place to avoid unlink races.
 
 - `write_checked(path, expected, contents)` acquires the lock, re-reads the
-  target, rejects external edits or deletions with `WriteError::StaleRevision`
+  target, rejects detected edits or deletions with `WriteError::StaleRevision`
   and symlinks with `WriteError::SymlinkRefused`, and otherwise writes to a
   unique `.exp-tmp-*` file in the same directory, preserves file permissions,
   calls `sync_all()`, atomically renames over the target, and best-effort syncs
   the parent directory on Unix. Failed writes remove their temporary file.
   Identical contents return the current revision without rewriting the file.
-- `edit_file_checked(path, expected, transform)` runs a caller closure (such as
-  `exponential_org::edit`) under the same lock after verifying the revision and
-  UTF-8 validity, surfacing `WriteError::StaleRevision` before calling
-  `transform` if the file changed externally.
 
 All cooperating writers must use the same persistent lock directory. The
-revision is checked again after the transform and temporary-file sync, just
+caller prepares edits from the snapshot before submitting them. The
+revision is checked again after temporary-file sync, just
 before replacement. External editors do not honor these locks: an external
 change between that final check and the rename can still be overwritten.
 Atomic replacement also cannot make cross-file edits atomic.
