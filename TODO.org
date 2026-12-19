@@ -798,7 +798,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
-** TODO Compare scheduling and recurrence examples with Emacs Org Agenda
+** DONE Compare scheduling and recurrence examples with Emacs Org Agenda
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe8b2b79b8e
 :EXP_KEY: ROAM-4
