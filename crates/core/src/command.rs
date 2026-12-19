@@ -5,6 +5,7 @@ pub enum CommandName {
     CreateNode,
     SetWorkflowState,
     SetParent,
+    SetRank,
     AddRelationship,
     EditTitle,
     ArchiveNode,
@@ -17,6 +18,7 @@ impl CommandName {
             Self::CreateNode => "node.create",
             Self::SetWorkflowState => "node.set_workflow_state",
             Self::SetParent => "node.set_parent",
+            Self::SetRank => "node.set_rank",
             Self::AddRelationship => "relationship.add",
             Self::EditTitle => "node.edit_title",
             Self::ArchiveNode => "node.archive",
@@ -41,6 +43,10 @@ pub enum Command {
         target: NodeRef,
         parent: Option<NodeRef>,
     },
+    SetRank {
+        target: NodeRef,
+        rank: Option<String>,
+    },
     AddRelationship(NodeRelationship),
     EditTitle {
         target: NodeRef,
@@ -60,6 +66,7 @@ impl Command {
             Self::CreateNode { .. } => CommandName::CreateNode,
             Self::SetWorkflowState { .. } => CommandName::SetWorkflowState,
             Self::SetParent { .. } => CommandName::SetParent,
+            Self::SetRank { .. } => CommandName::SetRank,
             Self::AddRelationship(_) => CommandName::AddRelationship,
             Self::EditTitle { .. } => CommandName::EditTitle,
             Self::ArchiveNode { .. } => CommandName::ArchiveNode,
@@ -83,6 +90,11 @@ impl Command {
             } if target == parent => {
                 return Err(CommandValidationError::SelfParent);
             }
+            Self::SetRank {
+                rank: Some(rank), ..
+            } if !valid_rank(rank) => {
+                return Err(CommandValidationError::InvalidRank);
+            }
             Self::AddRelationship(edge) if edge.source == edge.target => {
                 return Err(CommandValidationError::SelfRelationship);
             }
@@ -91,6 +103,10 @@ impl Command {
         }
         Ok(())
     }
+}
+
+pub(crate) fn valid_rank(rank: &str) -> bool {
+    !rank.is_empty() && rank.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn validate_title(title: &str) -> Result<(), CommandValidationError> {
@@ -116,6 +132,10 @@ pub enum Change {
         target: NodeRef,
         parent: Option<NodeRef>,
     },
+    RankChanged {
+        target: NodeRef,
+        rank: Option<String>,
+    },
     RelationshipAdded(NodeRelationship),
     TitleChanged {
         target: NodeRef,
@@ -140,6 +160,7 @@ pub enum CommandValidationError {
     MultilineTitle,
     SelfParent,
     SelfRelationship,
+    InvalidRank,
 }
 
 #[cfg(test)]

@@ -115,7 +115,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
-** TODO Implement parent changes, ordering and dependency checks with cycle diagnostics
+** DONE Implement parent changes, ordering and dependency checks with cycle diagnostics
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f91d9656e22
 :EXP_KEY: CORE-3

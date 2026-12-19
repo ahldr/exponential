@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 
+use crate::command::valid_rank;
+use crate::graph::{self, DependencyStatus};
 use crate::{
-    Change, ChangeResult, Command, CommandValidationError, EntityType, NodeRef, Workflow,
-    WorkflowState,
+    Change, ChangeResult, Command, CommandValidationError, EntityType, NodeRef, NodeRelationship,
+    Relationship, Workflow, WorkflowState,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -12,11 +14,13 @@ pub struct DomainNode {
     pub entity_type: EntityType,
     pub parent: Option<NodeRef>,
     pub archived: bool,
+    pub rank: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DomainState {
     nodes: HashMap<NodeRef, DomainNode>,
+    relationships: Vec<NodeRelationship>,
 }
 
 impl DomainState {
@@ -29,6 +33,11 @@ impl DomainState {
             state.nodes.insert(node.id.clone(), node);
         }
         for node in state.nodes.values() {
+            if node.rank.as_deref().is_some_and(|rank| !valid_rank(rank)) {
+                return Err(LifecycleError::InvalidCommand(
+                    CommandValidationError::InvalidRank,
+                ));
+            }
             if node
                 .parent
                 .as_ref()
@@ -37,11 +46,31 @@ impl DomainState {
                 return Err(LifecycleError::UnknownParent);
             }
         }
+        if let Some(path) = graph::parent_cycle(&state.nodes) {
+            return Err(LifecycleError::ParentCycle(path));
+        }
         Ok(state)
     }
 
     pub fn get(&self, id: &NodeRef) -> Option<&DomainNode> {
         self.nodes.get(id)
+    }
+
+    pub fn relationships(&self) -> &[NodeRelationship] {
+        &self.relationships
+    }
+
+    /// Sort ranked nodes by rank, then ties by vault-relative path and source position.
+    pub fn ordered<'a>(
+        &'a self,
+        path_and_position: &HashMap<NodeRef, (String, usize)>,
+    ) -> Vec<&'a DomainNode> {
+        graph::ordered(self.nodes.values(), path_and_position)
+    }
+
+    /// Report prerequisites that block this node, regardless of its own workflow state.
+    pub fn dependency_status(&self, target: &NodeRef) -> DependencyStatus {
+        graph::blocked_status(target, &self.nodes, &self.relationships)
     }
 
     fn reject_children(&self, target: &NodeRef) -> Result<(), LifecycleError> {
@@ -56,18 +85,20 @@ impl DomainState {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LifecycleError {
     DuplicateNode,
     UnknownTarget,
     UnknownParent,
+    ParentCycle(Vec<NodeRef>),
+    DependencyCycle(Vec<NodeRef>),
     ForeignWorkflowState,
     MissingWorkflowState,
     InvalidWorkflowTransition,
     HasChildren,
     AlreadyArchived,
-    UnsupportedCommand,
     InvalidCommand(CommandValidationError),
+    UnknownRelationshipSource,
 }
 
 /// Validate before mutation: an error must leave the entire state intact.
@@ -105,6 +136,7 @@ pub fn apply(
                     entity_type,
                     parent,
                     archived: false,
+                    rank: None,
                 },
             );
             Change::NodeCreated { id }
@@ -141,6 +173,50 @@ pub fn apply(
                 state: new_state,
             }
         }
+        Command::SetParent { target, parent } => {
+            if parent
+                .as_ref()
+                .is_some_and(|parent| !state.nodes.contains_key(parent))
+            {
+                return Err(LifecycleError::UnknownParent);
+            }
+            if let Some(path) =
+                graph::parent_cycle_if_changed(&target, parent.as_ref(), &state.nodes)
+            {
+                return Err(LifecycleError::ParentCycle(path));
+            }
+            state
+                .nodes
+                .get_mut(&target)
+                .ok_or(LifecycleError::UnknownTarget)?
+                .parent = parent.clone();
+            Change::ParentChanged { target, parent }
+        }
+        Command::SetRank { target, rank } => {
+            let node = state
+                .nodes
+                .get_mut(&target)
+                .ok_or(LifecycleError::UnknownTarget)?;
+            node.rank = rank.clone();
+            Change::RankChanged { target, rank }
+        }
+        Command::AddRelationship(edge) => {
+            if !state.nodes.contains_key(&edge.source) {
+                return Err(LifecycleError::UnknownRelationshipSource);
+            }
+            if edge.kind == Relationship::DependsOn
+                && let Some(path) = graph::dependency_cycle_if_added(
+                    &edge.source,
+                    &edge.target,
+                    &state.nodes,
+                    &state.relationships,
+                )
+            {
+                return Err(LifecycleError::DependencyCycle(path));
+            }
+            state.relationships.push(edge.clone());
+            Change::RelationshipAdded(edge)
+        }
         Command::ArchiveNode { target } => {
             state.reject_children(&target)?;
             let node = state
@@ -159,10 +235,8 @@ pub fn apply(
                 .nodes
                 .remove(&target)
                 .ok_or(LifecycleError::UnknownTarget)?;
+            state.relationships.retain(|edge| edge.source != target);
             Change::NodeDeleted { target }
-        }
-        Command::SetParent { .. } | Command::AddRelationship(_) => {
-            return Err(LifecycleError::UnsupportedCommand);
         }
     };
     Ok(ChangeResult {
@@ -204,6 +278,7 @@ mod tests {
             entity_type: EntityType::new(EntityKind::Task, state).unwrap(),
             parent,
             archived: false,
+            rank: None,
         }
     }
 
@@ -354,8 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_foreign_states_duplicate_ids_missing_references_and_unsupported_commands_atomically()
-    {
+    fn rejects_foreign_states_duplicate_ids_and_missing_references_atomically() {
         let workflow = workflow();
         let todo = workflow.recognize("TODO").unwrap();
         assert_eq!(
@@ -382,21 +456,6 @@ mod tests {
             (
                 set_state("x", foreign),
                 LifecycleError::ForeignWorkflowState,
-            ),
-            (
-                Command::SetParent {
-                    target: node_ref("x"),
-                    parent: None,
-                },
-                LifecycleError::UnsupportedCommand,
-            ),
-            (
-                Command::AddRelationship(NodeRelationship {
-                    source: node_ref("x"),
-                    kind: Relationship::RelatedTo,
-                    target: node_ref("other"),
-                }),
-                LifecycleError::UnsupportedCommand,
             ),
             (
                 Command::EditTitle {
@@ -429,5 +488,131 @@ mod tests {
             state.get(&node_ref("x")).unwrap().entity_type.state(),
             Some(&cancelled)
         );
+    }
+
+    #[test]
+    fn deleting_a_node_removes_outgoing_edges_but_preserves_incoming_edges() {
+        let workflow = workflow();
+        let todo = workflow.recognize("TODO").unwrap();
+        let mut state = DomainState::new([
+            node("source", Some(todo.clone()), None),
+            node("dependent", Some(todo.clone()), None),
+            node("other", Some(todo), None),
+        ])
+        .unwrap();
+        for (source, target) in [("source", "other"), ("dependent", "source")] {
+            apply(
+                &mut state,
+                &workflow,
+                Command::AddRelationship(NodeRelationship {
+                    source: node_ref(source),
+                    kind: Relationship::DependsOn,
+                    target: node_ref(target),
+                }),
+            )
+            .unwrap();
+        }
+        apply(
+            &mut state,
+            &workflow,
+            Command::DeleteNode {
+                target: node_ref("source"),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state.relationships(),
+            [NodeRelationship {
+                source: node_ref("dependent"),
+                kind: Relationship::DependsOn,
+                target: node_ref("source"),
+            }]
+        );
+        assert_eq!(
+            state.dependency_status(&node_ref("dependent")),
+            DependencyStatus::Blocked(vec![crate::DependencyBlocker::Missing(node_ref("source"))])
+        );
+    }
+
+    #[test]
+    fn manual_ranks_precede_unranked_nodes_and_ties_preserve_source_order() {
+        let workflow = workflow();
+        let mut state = DomainState::new(
+            ["a", "b", "c", "d", "e"].map(|id| node(id, workflow.recognize("TODO"), None)),
+        )
+        .unwrap();
+        for (id, rank) in [("a", "b"), ("b", "B"), ("c", "B"), ("d", "B")] {
+            apply(
+                &mut state,
+                &workflow,
+                Command::SetRank {
+                    target: node_ref(id),
+                    rank: Some(rank.into()),
+                },
+            )
+            .unwrap();
+        }
+        let locations = HashMap::from([
+            (node_ref("b"), ("z.org".into(), 1)),
+            (node_ref("c"), ("a.org".into(), 20)),
+            (node_ref("d"), ("a.org".into(), 10)),
+        ]);
+        let names: Vec<_> = state
+            .ordered(&locations)
+            .iter()
+            .map(|n| n.title.as_str())
+            .collect();
+        assert_eq!(names, ["d", "c", "b", "a", "e"]);
+    }
+
+    #[test]
+    fn cycle_rejections_leave_named_command_state_unchanged() {
+        let workflow = workflow();
+        let todo = workflow.recognize("TODO").unwrap();
+        let mut state = DomainState::new([
+            node("parent", Some(todo.clone()), None),
+            node("child", Some(todo.clone()), Some(node_ref("parent"))),
+            node("other", Some(todo), None),
+        ])
+        .unwrap();
+        let before = state.clone();
+        assert!(matches!(
+            apply(
+                &mut state,
+                &workflow,
+                Command::SetParent {
+                    target: node_ref("parent"),
+                    parent: Some(node_ref("child")),
+                }
+            ),
+            Err(LifecycleError::ParentCycle(_))
+        ));
+        assert_eq!(state, before);
+        for (source, target) in [("parent", "child"), ("child", "other")] {
+            apply(
+                &mut state,
+                &workflow,
+                Command::AddRelationship(NodeRelationship {
+                    source: node_ref(source),
+                    kind: Relationship::DependsOn,
+                    target: node_ref(target),
+                }),
+            )
+            .unwrap();
+        }
+        let before = state.clone();
+        assert!(matches!(
+            apply(
+                &mut state,
+                &workflow,
+                Command::AddRelationship(NodeRelationship {
+                    source: node_ref("other"),
+                    kind: Relationship::DependsOn,
+                    target: node_ref("parent"),
+                })
+            ),
+            Err(LifecycleError::DependencyCycle(_))
+        ));
+        assert_eq!(state, before);
     }
 }
