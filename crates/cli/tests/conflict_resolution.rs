@@ -2,8 +2,11 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 struct Fixture(PathBuf);
 
@@ -13,7 +16,9 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("exp-conflict-{}-{nonce}", std::process::id()));
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("exp-conflict-{}-{nonce}-{seq}", std::process::id()));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
