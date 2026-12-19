@@ -105,10 +105,14 @@ impl<R: Read> FrameReader<R> {
 }
 
 pub(crate) fn write_response(writer: &mut impl Write, response: &impl Serialize) -> io::Result<()> {
-    let mut encoded = serde_json::to_vec(response)
+    let encoded = serde_json::to_vec(response)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
-    encoded.push(b'\n');
-    writer.write_all(&encoded)?;
+    write_encoded(writer, &encoded)
+}
+
+pub(crate) fn write_encoded(writer: &mut impl Write, encoded: &[u8]) -> io::Result<()> {
+    writer.write_all(encoded)?;
+    writer.write_all(b"\n")?;
     writer.flush()
 }
 

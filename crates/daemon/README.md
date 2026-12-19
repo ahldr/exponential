@@ -33,6 +33,13 @@ including authentication, and responses are returned in order as one array;
 notifications have no response. A batch of only notifications has no response.
 Each item succeeds or fails independently: batches are not transactions, do not
 roll back earlier results, and provide no retry or deduplication guarantee.
+Each response line is limited to 1,048,576 bytes, excluding LF. If a result
+does not fit, its response is replaced by error `-32008` with the same ID;
+the request may already have executed. Do not retry mutations blindly. If even
+the minimum error responses cannot fit, the whole batch is rejected before
+execution with `-32008` and a null ID. Handlers can themselves allocate memory
+before returning; the response limit bounds serialization and accumulation,
+not the memory used inside an embedding application's handler.
 
 ## Authentication and built-in methods
 
@@ -61,13 +68,11 @@ may register additional methods; there is no RPC method enumeration yet. For
 domain command schemas, see `exp schema` and the
 [CLI reference](../cli/README.md).
 
-## Optional change feed and retry ledger
+## Optional change feed
 
-An embedder can register a `ChangeFeed` and one or more mutation handlers
-through a shared `RetryLedger`. Neither is registered by default; neither
-connects to a vault automatically. The embedder must publish verified changes,
-including external changes, and use the handler's actor when recording them.
-Actors are client-supplied attribution labels, not authenticated identities.
+An embedder can register a `ChangeFeed`; it is not registered by default and
+does not connect to a vault automatically. Actors are supplied by the embedder
+as attribution labels, not authenticated identities.
 
 The embedder must give each feed lifetime a unique stream string that is never
 reused after a restart. `changes.subscribe` accepts no parameters and returns
@@ -93,25 +98,8 @@ Notification failures are returned separately; the owner must stop relying on
 the feed and arrange client resynchronization. This adapter does not run a
 background watcher or publish changes made outside its reconciliation calls.
 
-A ledger-registered method takes `{"actor":"...","retry_key":"...",
-"command":...}`. Actor and key must be nonblank and at most 128 UTF-8 bytes;
-the encoded command is limited to 65,536 bytes.
-The handler receives the actor and command. Across connections, the same key,
-method, actor and command returns the retained result or error without another
-handler call. Reuse with different contents fails with `-32003`; no key is
-evicted, and the 257th distinct key fails with `-32004` before calling the
-handler. An outcome exceeding 65,536 encoded bytes is replaced with retained
-error `-32007`; the operation may have happened. `-32006` signals unavailable
-in-memory state. Do not retry with a new key after an uncertain outcome.
-
-The ledger serializes registered calls and exists only for its process lifetime.
-Handlers must not recursively invoke a method registered with the same ledger.
-It is not a durable exactly-once guarantee: after a crash or restart, a retry
-can execute again. Handlers must validate commands and persist edits safely;
-this contract does not implement a vault mutation backend, atomic batches,
-recovery or event persistence. Handler errors are retained even if the handler
-has made a partial change. A panic poisons the ledger and prevents further calls
-rather than risking a duplicate.
+Retry keys and mutation actor attribution are not supported. No durable mutation
+backend is registered.
 
 ## Errors
 
@@ -132,6 +120,7 @@ For example:
 | `-32602` | Invalid parameters for the selected method |
 | `-32001` | Authentication required or invalid token |
 | `-32002` | Request frame exceeds the configured limit; connection closes |
+| `-32008` | Response limit exceeded; a request may already have executed |
 
 Registered handlers may return additional structured errors. Clients should
 branch on codes rather than message text.

@@ -1,14 +1,10 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use exponential_daemon::{
-    AuthToken, ChangeFeed, MethodRegistry, RetryLedger, RpcError, RpcServer, ServerConfig,
-    VaultChanges,
+    AuthToken, ChangeFeed, MethodRegistry, RpcServer, ServerConfig, VaultChanges,
 };
 use exponential_index::{Index, VaultConfig, VaultWatcher};
 use serde_json::{Value, json};
@@ -89,119 +85,45 @@ fn subscribed_clients_observe_attributed_changes_and_detect_gaps() {
 }
 
 #[test]
-fn retries_are_deduplicated_across_connections_and_attribution_reaches_handler() {
-    let feed = ChangeFeed::new("run-unique-2").unwrap();
-    let ledger = RetryLedger::default();
-    let calls = Arc::new(AtomicUsize::new(0));
+fn repeated_history_polls_have_a_bounded_batch_response() {
+    let feed = ChangeFeed::new("batch-history").unwrap();
     let mut registry = MethodRegistry::new();
     feed.register(&mut registry).unwrap();
-    let calls_in_handler = calls.clone();
-    let handler_feed = feed.clone();
-    ledger
-        .register(&mut registry, "task.update", move |actor, command| {
-            calls_in_handler.fetch_add(1, Ordering::SeqCst);
-            handler_feed.publish(actor, command.clone())?;
-            Ok(json!({"updated":command}))
-        })
-        .unwrap();
-    let server = server(registry);
-    let mut observer = Client::connect(&server);
-    let cursor = observer.call("changes.subscribe", json!({}))["result"].clone();
-    let barrier = Arc::new(Barrier::new(3));
-    thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let barrier = barrier.clone();
-            let server = &server;
-            handles.push(scope.spawn(move || {
-                let mut client = Client::connect(server);
-                barrier.wait();
-                client.call(
-                    "task.update",
-                    json!({"actor":"agent","retry_key":"key-1","command":{"id":"a"}}),
-                )
-            }));
-        }
-        barrier.wait();
-        for handle in handles {
-            assert_eq!(handle.join().unwrap()["result"]["updated"]["id"], "a");
-        }
-    });
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let changes = observer.call("changes.poll", cursor);
-    assert_eq!(
-        changes["result"]["events"],
-        json!([{"sequence":1,"actor":"agent","change":{"id":"a"}}])
-    );
-    assert_eq!(
-        observer.call(
-            "task.update",
-            json!({"actor":"other","retry_key":"key-1","command":{"id":"a"}})
-        )["error"]["code"],
-        -32003
-    );
-}
-
-#[test]
-fn ledger_retains_failures_and_rejects_new_keys_at_capacity() {
-    let mut registry = MethodRegistry::new();
-    let ledger = RetryLedger::default();
-    let count = Arc::new(AtomicUsize::new(0));
-    let calls = count.clone();
-    ledger
-        .register(&mut registry, "mutate", move |_, _| {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err(RpcError::new(-32050, "failed"))
-        })
-        .unwrap();
     let server = server(registry);
     let mut client = Client::connect(&server);
-    for key in 0..256 {
-        assert_eq!(
-            client.call(
-                "mutate",
-                json!({"actor":"a","retry_key":key.to_string(),"command":{}})
-            )["error"]["code"],
-            -32050
-        );
+    let cursor = client.call("changes.subscribe", json!({}))["result"].clone();
+    for _ in 0..128 {
+        feed.publish("editor", json!("x".repeat(4000))).unwrap();
     }
+    let requests: Vec<_> = (0..64)
+        .map(|id| json!({"jsonrpc":"2.0","method":"changes.poll","params":cursor,"id":id}))
+        .collect();
+    writeln!(client.writer, "{}", json!(requests)).unwrap();
+    let mut line = String::new();
+    client.reader.read_line(&mut line).unwrap();
+    assert!(line.len() <= 1024 * 1024 + 1);
+    let responses: Value = serde_json::from_str(&line).unwrap();
+    let responses = responses.as_array().unwrap();
+    assert_eq!(responses.len(), 64);
     assert_eq!(
-        client.call("mutate", json!({"actor":"a","retry_key":"0","command":{}}))["error"]["code"],
-        -32050
+        responses[0]["result"]["events"].as_array().unwrap().len(),
+        128
     );
+    assert!(
+        responses
+            .iter()
+            .any(|response| response["error"]["code"] == -32008)
+    );
+    for (id, response) in responses.iter().enumerate() {
+        assert_eq!(response["id"], id);
+    }
     assert_eq!(
         client.call(
-            "mutate",
-            json!({"actor":"a","retry_key":"extra","command":{}})
-        )["error"]["code"],
-        -32004
+            "changes.poll",
+            json!({"stream":"batch-history","cursor":128})
+        )["result"]["events"],
+        json!([])
     );
-    assert_eq!(count.load(Ordering::SeqCst), 256);
-}
-
-#[test]
-fn oversized_outcome_is_retained_without_reexecution() {
-    let mut registry = MethodRegistry::new();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let count = calls.clone();
-    RetryLedger::default()
-        .register(&mut registry, "mutate", move |_, _| {
-            count.fetch_add(1, Ordering::SeqCst);
-            Ok(json!("x".repeat(65537)))
-        })
-        .unwrap();
-    let server = server(registry);
-    let mut client = Client::connect(&server);
-    for _ in 0..2 {
-        assert_eq!(
-            client.call(
-                "mutate",
-                json!({"actor":"a","retry_key":"key","command":{}})
-            )["error"]["code"],
-            -32007
-        );
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
