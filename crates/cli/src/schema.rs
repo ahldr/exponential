@@ -84,6 +84,12 @@ pub fn build() -> SchemaDocument {
                 flags: vault_flags(),
             },
             CommandSpec {
+                name: "diagnose",
+                summary: "Report Org diagnostics and source conflicts without changing files",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
                 name: "files",
                 summary: "List Org files in a vault without modifying files",
                 read_only: true,

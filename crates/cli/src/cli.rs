@@ -14,6 +14,7 @@ use crate::{
 pub const USAGE: &str = "\
 Usage:
   exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -30,6 +31,7 @@ pub enum Invocation {
     Version,
     Schema,
     Files(FilesRequest),
+    Diagnose(FilesRequest),
     List(ListRequest),
     Show(ShowRequest),
     Search(SearchRequest),
@@ -45,6 +47,7 @@ impl Invocation {
             Self::Version => Some("version"),
             Self::Schema => Some("schema"),
             Self::Files(_) => Some("files"),
+            Self::Diagnose(_) => Some("diagnose"),
             Self::List(_) => Some("list"),
             Self::Show(_) => Some("show"),
             Self::Search(_) => Some("search"),
@@ -138,6 +141,16 @@ pub fn parse_args(
             &mut iter,
             format,
             |parsed| Invocation::Files(parsed.files),
+        ),
+        Some("diagnose") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "diagnose",
+                allow_today: false,
+                positional: PositionalArg::None,
+            },
+            &mut iter,
+            format,
+            |parsed| Invocation::Diagnose(parsed.files),
         ),
         Some("list") => parse_vault_invocation(
             VaultCommandSpec {

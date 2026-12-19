@@ -18,6 +18,28 @@ fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
 }
 
 #[test]
+fn diagnoses_conflicts_even_in_opaque_blocks_and_names_conflict_copies() {
+    let source = "#+begin_src text\r\n<<<<<<< HEAD\r\nbefore\r\n||||||| base\r\n=======\r\nafter\r\n>>>>>>> branch\r\n#+end_src\r\n";
+    let copy = "notes.sync-conflict-20261219-120001-ABC123.org";
+    let diagnostics = diagnose(&[(copy, source), ("normal.sync-conflict-notes.org", "")]);
+    assert_eq!(diagnostics.len(), 5);
+    assert_eq!(diagnostics[0].path, copy);
+    assert_eq!(diagnostics[0].source, 0..0);
+    assert_eq!(diagnostics[0].message, "Syncthing conflict copy");
+    let markers: Vec<_> = diagnostics[1..]
+        .iter()
+        .map(|diagnostic| {
+            assert_eq!(diagnostic.message, "Git conflict marker");
+            &source[diagnostic.source.clone()]
+        })
+        .collect();
+    assert_eq!(
+        markers,
+        ["<<<<<<< HEAD", "||||||| base", "=======", ">>>>>>> branch"]
+    );
+}
+
+#[test]
 fn diagnostics_locate_cross_document_duplicates_and_opaque_structures() {
     let first = ":PROPERTIES:\r\n:ID: café\r\n:EXP_KEY: K-1\r\n:END:\r\n";
     let second = "* TODO Other\r\n:PROPERTIES:\r\n:ID: café\r\n:EXP_KEY: K-1\r\n:EXP_ENERGY: urgent\r\n:END:\r\n#+BEGIN_SRC\r\n:PROPERTIES:\r\n:ID: ignored\r\n";

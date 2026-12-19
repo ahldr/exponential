@@ -358,7 +358,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
-** TODO Detect Git conflict markers, Syncthing conflict copies and duplicate identities
+** DONE Detect Git conflict markers, Syncthing conflict copies and duplicate identities
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb14f77b944
 :EXP_KEY: SYNC-4

@@ -6,6 +6,7 @@ Standalone, offline CLI for inspecting Exponential Org vaults.
 
 ```sh
 exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -19,12 +20,23 @@ exp --help
 ```
 
 `--json` is shorthand for `--format json` and may appear before or after the
-subcommand. All read commands build an in-memory index over discovered `.org`
-files without modifying the vault or writing an index file.
+subcommand. Index-backed read commands build an in-memory index over discovered
+`.org` files without modifying the vault or writing an index file.
 
 ### Read commands
 
 - `files`: list discovered vault-relative `.org` files in deterministic order.
+- `diagnose`: report malformed Org metadata, Git conflict-marker lines,
+  Syncthing conflict-copy filenames, and duplicate IDs and `EXP_KEY`s across
+  discovered Org files. All matching conflict-copy filenames are reported,
+  including non-Org files, whose contents are not read. The scan skips `.git`,
+  excluded paths and symlinks. Findings are printed in deterministic order;
+  JSON includes vault-relative paths, one-based lines and byte spans. A
+  filename-only finding has `line: null` and an empty span at byte zero. An
+  unreadable or non-UTF-8 Org file stops the command with an I/O error. Exit
+  code `0` means the scan completed, even when findings are present; inspect
+  `count` or `diagnostics` in JSON to distinguish a clean scan. This command
+  does not resolve or modify conflicts.
 - `list`: list indexed nodes with key/ID, workflow state, kind, title and location.
 - `show <ID_OR_KEY>`: inspect a single node by exact `ID` or `EXP_KEY`. Missing
   and duplicate/ambiguous matches fail with exit code `3` (`validation_error`),

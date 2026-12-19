@@ -267,10 +267,9 @@ fn ids<'s>(node: Node<'_, 's>) -> impl Iterator<Item = &'s str> {
 
 fn check_structure(doc: &Document<'_>) -> Result<(), EditError> {
     if doc.source.value.starts_with('\u{feff}')
-        || doc
-            .source
-            .lines()
-            .any(|(_, line)| line.value.contains('\r') || conflict_marker(line.value))
+        || doc.source.lines().any(|(_, line)| {
+            line.value.contains('\r') || crate::diagnostics::conflict_marker(line.value)
+        })
     {
         return Err(EditError::Unsupported(
             "BOM, lone CR, or merge conflict marker",
@@ -309,14 +308,6 @@ fn check_structure(doc: &Document<'_>) -> Result<(), EditError> {
         }
     }
     Ok(())
-}
-
-fn conflict_marker(line: &str) -> bool {
-    let Some(marker @ (b'<' | b'|' | b'=' | b'>')) = line.bytes().next() else {
-        return false;
-    };
-    let count = line.bytes().take_while(|byte| *byte == marker).count();
-    count >= 7 && (line.len() == count || line.as_bytes()[count] == b' ')
 }
 
 struct Patch {
