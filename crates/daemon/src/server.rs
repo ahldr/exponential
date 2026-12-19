@@ -1,0 +1,421 @@
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::io::{self, ErrorKind};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use exponential_core::CommandName;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::auth::{AUTH_METHOD, AuthToken};
+use crate::frame::{DEFAULT_MAX_FRAME_BYTES, FrameReader, ReadFrame, write_response};
+use crate::protocol::{RequestId, RpcError, RpcResponse, parse_request};
+
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_MAX_CONNECTIONS: usize = 64;
+const READ_POLL_SLICE: Duration = Duration::from_millis(50);
+const WAKEUP_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+
+type HandlerFn = Box<dyn Fn(Option<Value>) -> Result<Value, RpcError> + Send + Sync>;
+
+#[derive(Clone, Debug)]
+pub struct ServerConfig {
+    pub bind_addr: SocketAddr,
+    pub auth_token: AuthToken,
+    pub max_frame_bytes: usize,
+    pub read_timeout: Duration,
+    pub write_timeout: Duration,
+    pub max_connections: usize,
+}
+
+impl ServerConfig {
+    pub fn new(bind_addr: SocketAddr, auth_token: AuthToken) -> Self {
+        Self {
+            bind_addr,
+            auth_token,
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+            read_timeout: DEFAULT_READ_TIMEOUT,
+            write_timeout: DEFAULT_WRITE_TIMEOUT,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+        }
+    }
+
+    fn validate(&self) -> Result<(), ServerError> {
+        if !self.bind_addr.ip().is_loopback() {
+            return Err(ServerError::NonLoopbackAddress(self.bind_addr));
+        }
+        if self.max_frame_bytes == 0 {
+            return Err(ServerError::InvalidConfig(
+                "max_frame_bytes must be greater than zero",
+            ));
+        }
+        if self.read_timeout.is_zero() {
+            return Err(ServerError::InvalidConfig(
+                "read_timeout must be greater than zero",
+            ));
+        }
+        if self.write_timeout.is_zero() {
+            return Err(ServerError::InvalidConfig(
+                "write_timeout must be greater than zero",
+            ));
+        }
+        if self.max_connections == 0 {
+            return Err(ServerError::InvalidConfig(
+                "max_connections must be greater than zero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub enum ServerError {
+    NonLoopbackAddress(SocketAddr),
+    InvalidConfig(&'static str),
+    Io(io::Error),
+}
+
+impl fmt::Display for ServerError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NonLoopbackAddress(addr) => {
+                write!(formatter, "daemon refuses non-loopback bind address {addr}")
+            }
+            Self::InvalidConfig(reason) => write!(formatter, "invalid server config: {reason}"),
+            Self::Io(error) => write!(formatter, "daemon socket error: {error}"),
+        }
+    }
+}
+
+impl Error for ServerError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for ServerError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum RegistryError {
+    ReservedMethod(String),
+    DuplicateMethod(String),
+}
+
+impl fmt::Display for RegistryError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReservedMethod(method) => {
+                write!(formatter, "method {method} is reserved for authentication")
+            }
+            Self::DuplicateMethod(method) => {
+                write!(formatter, "method {method} is already registered")
+            }
+        }
+    }
+}
+
+impl Error for RegistryError {}
+
+#[derive(Default)]
+pub struct MethodRegistry {
+    handlers: BTreeMap<String, HandlerFn>,
+}
+
+impl MethodRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_builtins() -> Self {
+        let mut registry = Self::new();
+        registry
+            .register("system.ping", |params| {
+                expect_no_params(params)?;
+                Ok(json!({ "status": "ok" }))
+            })
+            .expect("built-in system.ping must register cleanly");
+        registry
+            .register("system.commands", |params| {
+                expect_no_params(params)?;
+                let commands: Vec<&'static str> = CommandName::ALL
+                    .iter()
+                    .map(|command| command.as_str())
+                    .collect();
+                Ok(json!({ "commands": commands }))
+            })
+            .expect("built-in system.commands must register cleanly");
+        registry
+    }
+
+    pub fn register<F>(
+        &mut self,
+        method: impl Into<String>,
+        handler: F,
+    ) -> Result<(), RegistryError>
+    where
+        F: Fn(Option<Value>) -> Result<Value, RpcError> + Send + Sync + 'static,
+    {
+        let method = method.into();
+        if method == AUTH_METHOD {
+            return Err(RegistryError::ReservedMethod(method));
+        }
+        if self.handlers.contains_key(&method) {
+            return Err(RegistryError::DuplicateMethod(method));
+        }
+        self.handlers.insert(method, Box::new(handler));
+        Ok(())
+    }
+
+    fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
+        let Some(handler) = self.handlers.get(method) else {
+            return Err(RpcError::method_not_found(method));
+        };
+        handler(params)
+    }
+}
+
+pub struct RpcServer {
+    local_addr: SocketAddr,
+    shutdown: Arc<AtomicBool>,
+    accept_thread: Option<JoinHandle<()>>,
+}
+
+struct SharedState {
+    auth_token: AuthToken,
+    registry: MethodRegistry,
+    max_frame_bytes: usize,
+    read_timeout: Duration,
+    write_timeout: Duration,
+    max_connections: usize,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl RpcServer {
+    pub fn bind(config: ServerConfig, registry: MethodRegistry) -> Result<Self, ServerError> {
+        config.validate()?;
+        let listener = TcpListener::bind(config.bind_addr)?;
+        let local_addr = listener.local_addr()?;
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let state = Arc::new(SharedState {
+            auth_token: config.auth_token,
+            registry,
+            max_frame_bytes: config.max_frame_bytes,
+            read_timeout: config.read_timeout,
+            write_timeout: config.write_timeout,
+            max_connections: config.max_connections,
+            shutdown: Arc::clone(&shutdown),
+        });
+
+        let accept_thread = thread::Builder::new()
+            .name("exp-rpc-accept".into())
+            .spawn(move || accept_loop(listener, state))?;
+
+        Ok(Self {
+            local_addr,
+            shutdown,
+            accept_thread: Some(accept_thread),
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        self.shutdown.store(true, Ordering::Release);
+        let Some(accept_thread) = self.accept_thread.take() else {
+            return;
+        };
+        // Wake a blocking accept() call so shutdown finishes without polling.
+        let _ = TcpStream::connect_timeout(&self.local_addr, WAKEUP_CONNECT_TIMEOUT);
+        let _ = accept_thread.join();
+    }
+}
+
+impl Drop for RpcServer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn accept_loop(listener: TcpListener, state: Arc<SharedState>) {
+    let mut workers: Vec<JoinHandle<()>> = Vec::new();
+    while !state.shutdown.load(Ordering::Acquire) {
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => {
+                if state.shutdown.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        };
+        if state.shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        workers.retain(|worker| !worker.is_finished());
+        if workers.len() >= state.max_connections {
+            continue;
+        }
+        let conn_state = Arc::clone(&state);
+        if let Ok(handle) = thread::Builder::new()
+            .name("exp-rpc-conn".into())
+            .spawn(move || {
+                let _ = serve_connection(stream, &conn_state);
+            })
+        {
+            workers.push(handle);
+        }
+    }
+    for worker in workers {
+        let _ = worker.join();
+    }
+}
+
+fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
+    let read_slice = state.read_timeout.min(READ_POLL_SLICE);
+    stream.set_read_timeout(Some(read_slice))?;
+    stream.set_write_timeout(Some(state.write_timeout))?;
+    stream.set_nodelay(true)?;
+    let mut writer = stream.try_clone()?;
+    let mut frame_reader = FrameReader::new(stream, state.max_frame_bytes);
+    let mut authenticated = false;
+    let mut deadline = Instant::now() + state.read_timeout;
+
+    while !state.shutdown.load(Ordering::Acquire) {
+        let frame = match frame_reader.read_frame() {
+            Ok(frame) => frame,
+            Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                if state.shutdown.load(Ordering::Acquire) || Instant::now() >= deadline {
+                    break;
+                }
+                continue;
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+
+        deadline = Instant::now() + state.read_timeout;
+        match frame {
+            ReadFrame::Eof | ReadFrame::HttpProbe => break,
+            ReadFrame::TooLarge => {
+                let response = RpcResponse::error(
+                    RequestId::Null,
+                    RpcError::frame_too_large(state.max_frame_bytes),
+                );
+                let _ = write_response(&mut writer, &response);
+                let _ = writer.shutdown(Shutdown::Write);
+                break;
+            }
+            ReadFrame::InvalidUtf8 => {
+                let response = RpcResponse::error(
+                    RequestId::Null,
+                    RpcError::parse_error("frame must be valid UTF-8"),
+                );
+                write_response(&mut writer, &response)?;
+            }
+            ReadFrame::Line(line) => {
+                if let Some(response) = handle_line(&line, state, &mut authenticated) {
+                    write_response(&mut writer, &response)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Option<RpcResponse> {
+    let request = match parse_request(line) {
+        Ok(request) => request,
+        Err((id, error)) => return Some(RpcResponse::error(id, error)),
+    };
+
+    let outcome = if request.method == AUTH_METHOD {
+        authenticate(request.params, &state.auth_token, authenticated)
+    } else if !*authenticated {
+        Err(RpcError::unauthorized("authentication required"))
+    } else {
+        state.registry.dispatch(&request.method, request.params)
+    };
+
+    let id = request.id?;
+    Some(match outcome {
+        Ok(result) => RpcResponse::result(id, result),
+        Err(error) => RpcResponse::error(id, error),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthParams {
+    token: String,
+}
+
+fn authenticate(
+    params: Option<Value>,
+    expected: &AuthToken,
+    authenticated: &mut bool,
+) -> Result<Value, RpcError> {
+    let Some(params) = params else {
+        return Err(RpcError::invalid_params("missing params object with token"));
+    };
+    let parsed: AuthParams = serde_json::from_value(params)
+        .map_err(|_| RpcError::invalid_params("expected params object {\"token\": \"...\"}"))?;
+    if !expected.verify(&parsed.token) {
+        return Err(RpcError::unauthorized("invalid authentication token"));
+    }
+    *authenticated = true;
+    Ok(json!({ "authenticated": true }))
+}
+
+fn expect_no_params(params: Option<Value>) -> Result<(), RpcError> {
+    match params {
+        None => Ok(()),
+        Some(Value::Object(map)) if map.is_empty() => Ok(()),
+        Some(Value::Array(items)) if items.is_empty() => Ok(()),
+        Some(_) => Err(RpcError::invalid_params(
+            "method does not accept parameters",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_rejects_reserved_auth_method_and_duplicates() {
+        let mut registry = MethodRegistry::with_builtins();
+        let err = registry
+            .register("auth.authenticate", |_| Ok(json!({})))
+            .unwrap_err();
+        assert_eq!(
+            err,
+            RegistryError::ReservedMethod("auth.authenticate".into())
+        );
+
+        let err = registry
+            .register("system.ping", |_| Ok(json!({})))
+            .unwrap_err();
+        assert_eq!(err, RegistryError::DuplicateMethod("system.ping".into()));
+    }
+}
