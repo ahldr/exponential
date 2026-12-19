@@ -119,6 +119,20 @@ Pure functions need no mocks.
 
 Keep tests independent of external network services and personal vaults.
 
+### Tier 3: Headless UI tests
+
+Exercise the real view with a small, fixed Org fixture. For egui, use
+`egui_kittest` to send keys and clicks and query the accessibility tree.
+Assert visible content, focus, selection or emitted commands. Prefer labels
+and roles over coordinates. Keep these tests in the normal workspace suite
+without a display, GPU renderer or sleeps.
+
+For mutations, record commands at the UI boundary. For example, select one
+of two same-title tasks and verify that confirming deletion emits exactly
+one `DeleteNode` for its ID. Cancelling must emit none. Test persistence
+separately. Reserve image comparisons for visual regressions and native
+checks for platform behavior such as IME composition and screen readers.
+
 ## Development
 
 Use the pinned Nix shell. Keep `Cargo.lock` and `flake.lock` under version
