@@ -281,6 +281,56 @@ fn reconcile_detects_saves_renames_deletes_and_exclusions_matching_fresh_rebuild
 }
 
 #[test]
+fn incremental_subtree_edits_moves_and_deletions_match_fresh_scans() {
+    let vault = TempDir::new("subtree-changes");
+    let source = vault.path().join("source.org");
+    let destination = vault.path().join("destination.org");
+    let source_parent = "* TODO Source\n:PROPERTIES:\n:ID: source\n:END:\n";
+    let destination_parent = "* TODO Destination\n:PROPERTIES:\n:ID: destination\n:END:\n";
+    let subtree = "** TODO Original\n:PROPERTIES:\n:ID: moving\n:END:\n[[id:destination]]\n*** TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n";
+    fs::write(&source, format!("{source_parent}{subtree}")).unwrap();
+    fs::write(&destination, destination_parent).unwrap();
+    let config = VaultConfig::new(vault.path());
+    let mut index = Index::open_in_memory().unwrap();
+    index.reconcile_vault(&config).unwrap();
+    assert_matches_fresh_rebuild(&index, &config, &["Original", "Revised"]);
+
+    let edited = subtree.replace("Original", "Revised");
+    fs::write(&source, format!("{source_parent}{edited}")).unwrap();
+    index.reconcile_vault(&config).unwrap();
+    assert!(index.search("Original").unwrap().is_empty());
+    assert_eq!(index.search("Revised").unwrap().len(), 1);
+    assert_matches_fresh_rebuild(&index, &config, &["Original", "Revised"]);
+
+    fs::write(&source, source_parent).unwrap();
+    fs::write(&destination, format!("{destination_parent}{edited}")).unwrap();
+    index.reconcile_vault(&config).unwrap();
+    assert!(index.children("source").unwrap().is_empty());
+    assert_eq!(
+        index.children("destination").unwrap()[0].id.as_deref(),
+        Some("moving")
+    );
+    assert_eq!(
+        index.children("moving").unwrap()[0].id.as_deref(),
+        Some("child")
+    );
+    assert_eq!(
+        index.nodes_by_id("moving").unwrap()[0].path,
+        "destination.org"
+    );
+    assert_eq!(index.backlinks("destination").unwrap().len(), 1);
+    assert_matches_fresh_rebuild(&index, &config, &["Original", "Revised"]);
+
+    fs::write(&destination, destination_parent).unwrap();
+    index.reconcile_vault(&config).unwrap();
+    assert!(index.nodes_by_id("moving").unwrap().is_empty());
+    assert!(index.nodes_by_id("child").unwrap().is_empty());
+    assert!(index.backlinks("destination").unwrap().is_empty());
+    assert!(index.search("Revised").unwrap().is_empty());
+    assert_matches_fresh_rebuild(&index, &config, &["Original", "Revised"]);
+}
+
+#[test]
 fn reconcile_detects_checkout_changes_even_when_size_and_mtime_stay_identical() {
     let vault = TempDir::new("checkout-vault");
     let db_dir = TempDir::new("checkout-db");

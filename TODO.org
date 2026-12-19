@@ -245,7 +245,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa16719ad7e][IDX-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
-** TODO Check incremental results against a fresh scan after edits, moves and deletions
+** DONE Check incremental results against a fresh scan after edits, moves and deletions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa371363b20
 :EXP_KEY: IDX-5
