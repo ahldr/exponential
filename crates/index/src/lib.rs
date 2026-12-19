@@ -13,7 +13,11 @@ use exponential_core::{LocalDate, Query, QueryParseError, parse_query};
 use rusqlite::Connection;
 
 pub use eval::IndexedQueryResults;
-pub use query::{Backlink, IndexedNode};
+pub use exponential_org::AttachmentPathError;
+pub use query::{
+    Backlink, IndexedAttachment, IndexedNode, ReferenceMatch, ReferenceMatchKind,
+    ReferenceResolution, resolve_attachment_path,
+};
 pub use timestamp::local_date_from_ymd;
 
 #[derive(Debug)]
@@ -132,6 +136,18 @@ impl Index {
         query::nodes_by_id(&self.conn, id)
     }
 
+    pub fn nodes_by_alias(&self, alias: &str) -> Result<Vec<IndexedNode>, IndexError> {
+        query::nodes_by_alias(&self.conn, alias)
+    }
+
+    pub fn resolve_id(&self, id: &str) -> Result<ReferenceResolution, IndexError> {
+        query::resolve_id(&self.conn, id)
+    }
+
+    pub fn resolve_reference(&self, query: &str) -> Result<ReferenceResolution, IndexError> {
+        query::resolve_reference(&self.conn, query)
+    }
+
     pub fn children(&self, parent_id: &str) -> Result<Vec<IndexedNode>, IndexError> {
         query::children(&self.conn, parent_id)
     }
@@ -146,6 +162,14 @@ impl Index {
 
     pub fn outgoing_links(&self, source_id: &str) -> Result<Vec<Backlink>, IndexError> {
         query::outgoing_links(&self.conn, source_id)
+    }
+
+    pub fn attachments_of(&self, source_id: &str) -> Result<Vec<IndexedAttachment>, IndexError> {
+        query::attachments_of(&self.conn, source_id)
+    }
+
+    pub fn attachments_in_file(&self, path: &str) -> Result<Vec<IndexedAttachment>, IndexError> {
+        query::attachments_in_file(&self.conn, path)
     }
 
     pub fn search(&self, query: &str) -> Result<Vec<IndexedNode>, IndexError> {

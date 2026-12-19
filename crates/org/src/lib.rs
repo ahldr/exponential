@@ -1,15 +1,20 @@
 //! Source spans are valid only for the file revision from which they were parsed.
 
+mod attach;
 mod diagnostics;
 mod edit;
 mod fold;
 mod links;
 mod outline;
 mod regions;
+mod roam;
 mod section;
 mod text;
 mod workflow;
 
+pub use attach::{
+    AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,
+};
 pub use diagnostics::{Diagnostic, diagnose};
 pub use edit::{
     Edit, EditError, EditTarget, ExtractKind, ExtractResult, LogEntry, RefileResult,
@@ -17,8 +22,9 @@ pub use edit::{
     refile_subtree_to,
 };
 pub use fold::{FoldState, Visibility, fold_visibility};
-pub use links::{IdLink, Relationship, RelationshipKind};
+pub use links::{AttachmentLink, IdLink, Relationship, RelationshipKind};
 pub use outline::{Document, Headline, Priority, parse};
+pub use roam::{RoamAliasError, parse_roam_aliases, section_roam_aliases};
 pub use section::{
     Checkbox, CheckboxState, Clock, Planning, PlanningKind, Progress, Properties, Property, Section,
 };

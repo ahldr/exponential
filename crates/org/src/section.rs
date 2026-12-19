@@ -1,6 +1,6 @@
-use crate::links::{id_links, relationship};
+use crate::links::{attachment_links, id_links, relationship};
 use crate::regions::{Region, regions};
-use crate::{IdLink, Relationship, Text};
+use crate::{AttachmentLink, IdLink, Relationship, Text};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Section<'a> {
@@ -13,6 +13,7 @@ pub struct Section<'a> {
     pub checkboxes: Vec<Checkbox<'a>>,
     pub progress: Vec<Progress<'a>>,
     pub links: Vec<IdLink<'a>>,
+    pub attachments: Vec<AttachmentLink<'a>>,
     pub relationships: Vec<Relationship>,
 }
 
@@ -96,6 +97,7 @@ pub(crate) fn parse_section<'a>(
         checkboxes: Vec::new(),
         progress: title.into_iter().flat_map(progress).collect(),
         links: title.into_iter().flat_map(id_links).collect(),
+        attachments: title.into_iter().flat_map(attachment_links).collect(),
         relationships: Vec::new(),
     };
     for region in body {
@@ -144,6 +146,7 @@ impl<'a> Section<'a> {
             }
             self.links.push(link);
         }
+        self.attachments.extend(attachment_links(line));
         self.progress.extend(progress(line));
         if let Some(checkbox) = checkbox(line) {
             self.checkboxes.push(checkbox);

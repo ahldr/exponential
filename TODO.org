@@ -775,7 +775,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fb42ef0f02c][SYNC-7]]
 :ID: 01a28f40-cd26-7769-b37d-4fe415e17095
 :EXP_TYPE: epic
 :END:
-** TODO Resolve file and headline IDs, aliases, descriptions, backlinks and attachment links
+** DONE Resolve file and headline IDs, aliases, descriptions, backlinks and attachment links
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe573a6429f
 :EXP_KEY: ROAM-1

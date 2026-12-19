@@ -7,6 +7,13 @@ pub struct IdLink<'a> {
     pub description: Option<Text<'a>>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct AttachmentLink<'a> {
+    pub source: Text<'a>,
+    pub target: Text<'a>,
+    pub description: Option<Text<'a>>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelationshipKind {
     DependsOn,
@@ -36,7 +43,13 @@ pub(crate) fn relationship(line: Text<'_>) -> Option<(RelationshipKind, Text<'_>
     Some((kind, line.tail(label.len() + 1).trim()))
 }
 
-pub(crate) fn id_links(mut text: Text<'_>) -> impl Iterator<Item = IdLink<'_>> {
+struct BracketLink<'a> {
+    source: Text<'a>,
+    target: Text<'a>,
+    description: Option<Text<'a>>,
+}
+
+fn bracket_links(mut text: Text<'_>) -> impl Iterator<Item = BracketLink<'_>> {
     std::iter::from_fn(move || {
         while let Some(open) = text.value.find("[[") {
             let escaped = text.value.as_bytes()[..open]
@@ -61,17 +74,49 @@ pub(crate) fn id_links(mut text: Text<'_>) -> impl Iterator<Item = IdLink<'_>> {
                 continue;
             };
             text = candidate.tail(len);
-            if !escaped && target.value[..target_end].starts_with("id:") && target_end > 3 {
-                let target = target.slice(3..target_end);
-                if !target.value.chars().any(char::is_whitespace) {
-                    return Some(IdLink {
-                        source: candidate.slice(0..len),
-                        target,
-                        description,
-                    });
-                }
+            if !escaped {
+                return Some(BracketLink {
+                    source: candidate.slice(0..len),
+                    target: target.slice(0..target_end),
+                    description,
+                });
             }
         }
         None
+    })
+}
+
+pub(crate) fn id_links(text: Text<'_>) -> impl Iterator<Item = IdLink<'_>> {
+    bracket_links(text).filter_map(|link| {
+        if !link.target.value.starts_with("id:") || link.target.value.len() <= 3 {
+            return None;
+        }
+        let target = link.target.tail(3);
+        if target.value.chars().any(char::is_whitespace) {
+            return None;
+        }
+        Some(IdLink {
+            source: link.source,
+            target,
+            description: link.description,
+        })
+    })
+}
+
+pub(crate) fn attachment_links(text: Text<'_>) -> impl Iterator<Item = AttachmentLink<'_>> {
+    const PREFIX: &str = "attachment:";
+    bracket_links(text).filter_map(|link| {
+        if !link.target.value.starts_with(PREFIX) {
+            return None;
+        }
+        let target = link.target.tail(PREFIX.len());
+        if target.value.trim().is_empty() {
+            return None;
+        }
+        Some(AttachmentLink {
+            source: link.source,
+            target,
+            description: link.description,
+        })
     })
 }

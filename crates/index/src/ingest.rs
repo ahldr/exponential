@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use exponential_org::{
     Document, Headline, PlanningKind, Priority, RelationshipKind, Section, parse,
+    section_attach_dir, section_roam_aliases,
 };
 use rusqlite::{Transaction, params};
 
@@ -10,7 +11,9 @@ use crate::IndexError;
 pub(crate) fn clear(tx: &Transaction<'_>) -> Result<(), IndexError> {
     tx.execute_batch(
         "DELETE FROM nodes_fts;
+         DELETE FROM attachments;
          DELETE FROM links;
+         DELETE FROM node_aliases;
          DELETE FROM node_tags;
          DELETE FROM nodes;
          DELETE FROM files;",
@@ -34,6 +37,7 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
     let file_title = document.titles.first().map(|title| title.as_str());
     let exp_schema = property(&document.preamble, "EXP_SCHEMA");
     let file_energy = property(&document.preamble, "EXP_ENERGY");
+    let file_attach_dir = section_attach_dir(&document.preamble);
     let file_tags: Vec<String> = dedupe_tags(document.file_tags.iter().map(|tag| tag.as_str()));
 
     tx.execute(
@@ -47,6 +51,7 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
         let kind = property(&document.preamble, "EXP_TYPE").unwrap_or("note");
         let exp_key = property(&document.preamble, "EXP_KEY");
         let exp_rank = property(&document.preamble, "EXP_RANK");
+        let aliases = section_roam_aliases(&document.preamble);
         let span = document.preamble.source.span();
         let rowid = insert_node(
             tx,
@@ -71,17 +76,18 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
                 closed: None,
                 body: document.preamble.source.as_str(),
                 tags: &file_tags,
+                aliases: &aliases,
             },
         )?;
-        insert_links(
-            tx,
+        let source_meta = LinkSource {
             rowid,
             path,
-            Some(id),
-            span.start,
+            node_id: Some(id),
+            byte_start: span.start,
             title,
-            &document.preamble,
-        )?;
+        };
+        insert_links(tx, source_meta, &document.preamble)?;
+        insert_attachments(tx, source_meta, file_attach_dir, &document.preamble)?;
     }
 
     let mut headline_ids: Vec<Option<&str>> = Vec::with_capacity(document.headlines.len());
@@ -98,6 +104,8 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
         );
         let tags = effective_tags(&document, index, &file_tags);
         let energy = effective_energy(&document, index, file_energy);
+        let attach_dir = effective_attach_dir(&document, index, file_attach_dir);
+        let aliases = section_roam_aliases(&headline.section);
         let keyword = headline.keyword.map(|kw| kw.as_str());
         let is_terminal = keyword.and_then(|kw| document.workflow.terminal(kw));
         let kind = property(&headline.section, "EXP_TYPE").unwrap_or(if keyword.is_some() {
@@ -137,20 +145,30 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
                 closed,
                 body: headline.section.source.as_str(),
                 tags: &tags,
+                aliases: &aliases,
             },
         )?;
-        insert_links(
-            tx,
+        let source_meta = LinkSource {
             rowid,
             path,
             node_id,
-            span.start,
+            byte_start: span.start,
             title,
-            &headline.section,
-        )?;
+        };
+        insert_links(tx, source_meta, &headline.section)?;
+        insert_attachments(tx, source_meta, attach_dir, &headline.section)?;
     }
 
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct LinkSource<'a> {
+    rowid: i64,
+    path: &'a str,
+    node_id: Option<&'a str>,
+    byte_start: usize,
+    title: &'a str,
 }
 
 struct NodeInsert<'a> {
@@ -174,10 +192,12 @@ struct NodeInsert<'a> {
     closed: Option<&'a str>,
     body: &'a str,
     tags: &'a [String],
+    aliases: &'a [String],
 }
 
 fn insert_node(tx: &Transaction<'_>, node: NodeInsert<'_>) -> Result<i64, IndexError> {
     let tags_text = node.tags.join(" ");
+    let aliases_text = node.aliases.join(" ");
     tx.execute(
         "INSERT INTO nodes (
              path, byte_start, byte_end, level, node_id, parent_id, parent_is_external,
@@ -217,12 +237,19 @@ fn insert_node(tx: &Transaction<'_>, node: NodeInsert<'_>) -> Result<i64, IndexE
             params![rowid, position as i64, tag],
         )?;
     }
+    for (position, alias) in node.aliases.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO node_aliases (node_rowid, position, alias) VALUES (?1, ?2, ?3)",
+            params![rowid, position as i64, alias],
+        )?;
+    }
     tx.execute(
-        "INSERT INTO nodes_fts (node_rowid, title, body, tags, exp_key)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO nodes_fts (node_rowid, title, aliases, body, tags, exp_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             rowid,
             node.title,
+            aliases_text,
             node.body,
             tags_text,
             node.exp_key.unwrap_or(""),
@@ -233,11 +260,7 @@ fn insert_node(tx: &Transaction<'_>, node: NodeInsert<'_>) -> Result<i64, IndexE
 
 fn insert_links(
     tx: &Transaction<'_>,
-    source_rowid: i64,
-    source_path: &str,
-    source_node_id: Option<&str>,
-    source_byte_start: usize,
-    source_title: &str,
+    source: LinkSource<'_>,
     section: &Section<'_>,
 ) -> Result<(), IndexError> {
     let relationship_by_link: HashMap<usize, RelationshipKind> = section
@@ -257,16 +280,46 @@ fn insert_links(
                  target_id, link_byte_start, link_byte_end, description, relationship
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                source_rowid,
-                source_path,
-                source_node_id,
-                source_byte_start as i64,
-                source_title,
+                source.rowid,
+                source.path,
+                source.node_id,
+                source.byte_start as i64,
+                source.title,
                 link.target.as_str(),
                 span.start as i64,
                 span.end as i64,
                 link.description.map(|desc| desc.as_str()),
                 relationship,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_attachments(
+    tx: &Transaction<'_>,
+    source: LinkSource<'_>,
+    attach_dir: Option<&str>,
+    section: &Section<'_>,
+) -> Result<(), IndexError> {
+    for link in &section.attachments {
+        let span = link.source.span();
+        tx.execute(
+            "INSERT INTO attachments (
+                 source_rowid, source_path, source_node_id, source_byte_start, source_title,
+                 target, link_byte_start, link_byte_end, description, attach_dir
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                source.rowid,
+                source.path,
+                source.node_id,
+                source.byte_start as i64,
+                source.title,
+                link.target.as_str(),
+                span.start as i64,
+                span.end as i64,
+                link.description.map(|desc| desc.as_str()),
+                attach_dir,
             ],
         )?;
     }
@@ -327,6 +380,21 @@ fn effective_energy<'a>(
     file_energy
 }
 
+fn effective_attach_dir<'a>(
+    document: &Document<'a>,
+    index: usize,
+    file_attach_dir: Option<&'a str>,
+) -> Option<&'a str> {
+    let mut cursor = Some(index);
+    while let Some(current) = cursor {
+        if let Some(value) = section_attach_dir(&document.headlines[current].section) {
+            return Some(value);
+        }
+        cursor = document.headlines[current].parent;
+    }
+    file_attach_dir
+}
+
 fn dedupe_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -344,8 +412,9 @@ fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
         .as_ref()?
         .entries
         .iter()
-        .find(|entry| entry.name.as_str() == name)
+        .find(|entry| entry.name.as_str().eq_ignore_ascii_case(name))
         .map(|entry| entry.value.as_str())
+        .filter(|value| !value.is_empty())
 }
 
 fn planning_value<'a>(section: &Section<'a>, kind: PlanningKind) -> Option<&'a str> {

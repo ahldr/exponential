@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::IndexError;
 
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
@@ -11,7 +11,9 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
         let tx = conn.transaction()?;
         tx.execute_batch(
             "DROP TABLE IF EXISTS nodes_fts;
+             DROP TABLE IF EXISTS attachments;
              DROP TABLE IF EXISTS links;
+             DROP TABLE IF EXISTS node_aliases;
              DROP TABLE IF EXISTS node_tags;
              DROP TABLE IF EXISTS nodes;
              DROP TABLE IF EXISTS files;
@@ -49,6 +51,7 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
              CREATE INDEX idx_nodes_path ON nodes(path, byte_start);
              CREATE INDEX idx_nodes_node_id ON nodes(node_id);
              CREATE INDEX idx_nodes_parent_id ON nodes(parent_id);
+             CREATE INDEX idx_nodes_title ON nodes(title);
 
              CREATE TABLE node_tags (
                  node_rowid INTEGER NOT NULL REFERENCES nodes(rowid) ON DELETE CASCADE,
@@ -58,6 +61,15 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
              );
 
              CREATE INDEX idx_node_tags_tag ON node_tags(tag);
+
+             CREATE TABLE node_aliases (
+                 node_rowid INTEGER NOT NULL REFERENCES nodes(rowid) ON DELETE CASCADE,
+                 position INTEGER NOT NULL,
+                 alias TEXT NOT NULL,
+                 PRIMARY KEY (node_rowid, position)
+             );
+
+             CREATE INDEX idx_node_aliases_alias ON node_aliases(alias);
 
              CREATE TABLE links (
                  id INTEGER PRIMARY KEY,
@@ -76,9 +88,27 @@ pub(crate) fn initialize(conn: &mut Connection) -> Result<(), IndexError> {
              CREATE INDEX idx_links_target_id ON links(target_id);
              CREATE INDEX idx_links_source_node_id ON links(source_node_id);
 
+             CREATE TABLE attachments (
+                 id INTEGER PRIMARY KEY,
+                 source_rowid INTEGER NOT NULL REFERENCES nodes(rowid) ON DELETE CASCADE,
+                 source_path TEXT NOT NULL,
+                 source_node_id TEXT,
+                 source_byte_start INTEGER NOT NULL,
+                 source_title TEXT NOT NULL,
+                 target TEXT NOT NULL,
+                 link_byte_start INTEGER NOT NULL,
+                 link_byte_end INTEGER NOT NULL,
+                 description TEXT,
+                 attach_dir TEXT
+             );
+
+             CREATE INDEX idx_attachments_source_node_id ON attachments(source_node_id);
+             CREATE INDEX idx_attachments_source_path ON attachments(source_path, link_byte_start);
+
              CREATE VIRTUAL TABLE nodes_fts USING fts5(
                  node_rowid UNINDEXED,
                  title,
+                 aliases,
                  body,
                  tags,
                  exp_key

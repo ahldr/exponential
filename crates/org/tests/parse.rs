@@ -1,8 +1,10 @@
 use std::io::Write;
+use std::path::Path;
 
 use exponential_org::{
-    CheckboxState, Document, PlanningKind, Priority, RelationshipKind, Section, Text, Workflow,
-    diagnose, parse,
+    AttachmentPathError, CheckboxState, Document, PlanningKind, Priority, RelationshipKind,
+    RoamAliasError, Section, Text, Workflow, attachment_base_dir, diagnose, parse,
+    parse_roam_aliases, resolve_attachment_path, section_attach_dir, section_roam_aliases,
 };
 
 fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
@@ -397,5 +399,208 @@ fn reads_a_temporary_backlog_copy() {
             "** TODO Parse agreed constructs",
             1,
         )
+    );
+}
+
+#[test]
+fn extracts_attachment_links_with_spans_and_ignores_opaque_regions() {
+    let input = concat!(
+        ":PROPERTIES:\n:ID: file-1\n:END:\n",
+        "#+TITLE: Spec\n",
+        "Preamble [[attachment:overview.pdf][Overview PDF]] and [[attachment:raw.txt]].\n",
+        "* Review [[attachment:slides/deck v2.pdf][Deck]]\n",
+        ":PROPERTIES:\n:ID: head-1\n:NOTE: [[attachment:in-props.pdf]]\n:END:\n",
+        "See [[id:file-1][Spec]] and \\\\[[attachment:nested/report final.pdf][Final]] plus [[attachment:img.png]].\n",
+        "Skip \\[[attachment:escaped.pdf]], [[attachment:]], and [[attachment:   ]].\n",
+        "#+BEGIN_SRC text\n[[attachment:in-src.pdf]]\n#+END_SRC\n",
+        ":CUSTOM:\n[[attachment:in-drawer.pdf]]\n:END:\n",
+        "# [[attachment:in-comment.pdf]]\n",
+        "#+CAPTION: [[attachment:in-directive.pdf]]\n",
+        ": [[attachment:in-fixed.pdf]]\n",
+    );
+    let doc = parse(input);
+
+    assert_eq!(doc.preamble.attachments.len(), 2);
+    assert_eq!(doc.preamble.attachments[0].target.as_str(), "overview.pdf");
+    assert_eq!(
+        doc.preamble.attachments[0].description.unwrap().as_str(),
+        "Overview PDF"
+    );
+    assert_eq!(
+        &input[doc.preamble.attachments[0].source.span()],
+        "[[attachment:overview.pdf][Overview PDF]]"
+    );
+    assert_eq!(doc.preamble.attachments[1].target.as_str(), "raw.txt");
+    assert_eq!(doc.preamble.attachments[1].description, None);
+
+    let attachments = &doc.headlines[0].section.attachments;
+    assert_eq!(attachments.len(), 3);
+    assert_eq!(attachments[0].target.as_str(), "slides/deck v2.pdf");
+    assert_eq!(attachments[0].description.unwrap().as_str(), "Deck");
+    assert_eq!(attachments[1].target.as_str(), "nested/report final.pdf");
+    assert_eq!(attachments[1].description.unwrap().as_str(), "Final");
+    assert_eq!(
+        &input[attachments[1].source.span()],
+        "[[attachment:nested/report final.pdf][Final]]"
+    );
+    assert_eq!(attachments[2].target.as_str(), "img.png");
+    assert_eq!(attachments[2].description, None);
+}
+
+#[test]
+fn parses_roam_aliases_and_diagnoses_malformed_values() {
+    assert_eq!(parse_roam_aliases("").unwrap(), Vec::<String>::new());
+    assert_eq!(parse_roam_aliases("  \t ").unwrap(), Vec::<String>::new());
+    assert_eq!(
+        parse_roam_aliases(r#""Project Alpha" alpha-1 "Say \"hi\"" "a\\b" "Café résumé""#).unwrap(),
+        [
+            "Project Alpha",
+            "alpha-1",
+            "Say \"hi\"",
+            "a\\b",
+            "Café résumé"
+        ]
+    );
+
+    assert_eq!(
+        parse_roam_aliases(r#"ok "unterminated"#),
+        Err(RoamAliasError::UnterminatedQuote { offset: 3 })
+    );
+    assert_eq!(
+        parse_roam_aliases(r#""bad\"#),
+        Err(RoamAliasError::UnterminatedEscape { offset: 4 })
+    );
+    assert_eq!(
+        parse_roam_aliases(r#""bad\n""#),
+        Err(RoamAliasError::InvalidEscape {
+            offset: 4,
+            escape: 'n',
+        })
+    );
+    assert_eq!(
+        parse_roam_aliases(r#"foo"bar""#),
+        Err(RoamAliasError::UnexpectedQuote { offset: 3 })
+    );
+    assert_eq!(
+        parse_roam_aliases(r#""foo"bar"#),
+        Err(RoamAliasError::UnexpectedTrailingChars { offset: 5 })
+    );
+    assert_eq!(
+        parse_roam_aliases(r#""""#),
+        Err(RoamAliasError::EmptyAlias { offset: 0 })
+    );
+    assert_eq!(
+        parse_roam_aliases(r#""   ""#),
+        Err(RoamAliasError::EmptyAlias { offset: 0 })
+    );
+
+    let source = concat!(
+        ":PROPERTIES:\n:ID: node-1\n",
+        ":roam_aliases: \"Project Alpha\" alpha-1\n",
+        ":ROAM_ALIASES+: alpha-1 \"Alpha One\"\n",
+        ":END:\n",
+        "* Bad\n:PROPERTIES:\n:ID: node-2\n:ROAM_ALIASES: \"unclosed\n:END:\n",
+    );
+    let doc = parse(source);
+    assert_eq!(
+        section_roam_aliases(&doc.preamble),
+        ["Project Alpha", "alpha-1", "Alpha One"]
+    );
+    assert!(section_roam_aliases(&doc.headlines[0].section).is_empty());
+
+    let diagnostics = diagnose(&[("notes.org", source)]);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].message, "malformed managed property value");
+    assert_eq!(&source[diagnostics[0].source.clone()], "\"unclosed");
+}
+
+#[test]
+fn resolves_attachment_paths_deterministically_and_rejects_traversal() {
+    let doc = parse(concat!(
+        "* Both\n:PROPERTIES:\n:ATTACH_DIR: legacy\n:dir: modern/sub\n:END:\n",
+        "* Legacy\n:PROPERTIES:\n:attach_dir: old/dir\n:END:\n",
+        "* Empty\n:PROPERTIES:\n:DIR:\n:END:\n",
+    ));
+    assert_eq!(
+        section_attach_dir(&doc.headlines[0].section),
+        Some("modern/sub")
+    );
+    assert_eq!(
+        section_attach_dir(&doc.headlines[1].section),
+        Some("old/dir")
+    );
+    assert_eq!(section_attach_dir(&doc.headlines[2].section), None);
+
+    let vault = Path::new("/vault");
+    let attach_root = Path::new("/vault/data");
+    let base = attachment_base_dir(vault, "notes/spec.org").unwrap();
+    assert_eq!(base, Path::new("/vault/notes"));
+
+    assert_eq!(
+        resolve_attachment_path(
+            &base,
+            attach_root,
+            Some("assets/spec"),
+            Some("01a28f40-cd26"),
+            "./diagrams/flow.png",
+        )
+        .unwrap(),
+        Path::new("/vault/notes/assets/spec/diagrams/flow.png")
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, Some("."), None, "local.pdf").unwrap(),
+        Path::new("/vault/notes/local.pdf")
+    );
+    assert_eq!(
+        resolve_attachment_path(
+            &base,
+            attach_root,
+            None,
+            Some("01a28f40-cd26"),
+            "report.pdf",
+        )
+        .unwrap(),
+        Path::new("/vault/data/01/a28f40-cd26/report.pdf")
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, None, Some("日本語ID"), "note.txt").unwrap(),
+        Path::new("/vault/data/日本/語ID/note.txt")
+    );
+
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, Some("assets"), None, "../secret.txt"),
+        Err(AttachmentPathError::PathTraversal)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, Some("assets"), None, r"..\secret.txt"),
+        Err(AttachmentPathError::PathTraversal)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, Some("../outside"), None, "file.pdf"),
+        Err(AttachmentPathError::PathTraversal)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, Some("/etc"), None, "passwd"),
+        Err(AttachmentPathError::AbsolutePath)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, Some("assets"), None, "C:/secret.txt"),
+        Err(AttachmentPathError::AbsolutePath)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, None, Some("...."), "file.pdf"),
+        Err(AttachmentPathError::PathTraversal)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, None, Some("ab"), "file.pdf"),
+        Err(AttachmentPathError::InvalidNodeId)
+    );
+    assert_eq!(
+        resolve_attachment_path(&base, attach_root, None, None, "file.pdf"),
+        Err(AttachmentPathError::MissingDirectory)
+    );
+    assert_eq!(
+        attachment_base_dir(vault, "../escape.org"),
+        Err(AttachmentPathError::PathTraversal)
     );
 }

@@ -186,6 +186,7 @@ pub(crate) fn valid_property_value(name: &str, value: &str) -> bool {
         .contains(&value),
         "EXP_RANK" => !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric()),
         "EXP_ENERGY" => ["low", "medium", "high"].contains(&value),
+        "ROAM_ALIASES" | "ROAM_ALIASES+" => crate::parse_roam_aliases(value).is_ok(),
         _ => true,
     }
 }
