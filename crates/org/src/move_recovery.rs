@@ -250,6 +250,14 @@ impl WriteCoordinator {
         }
         sync_directory(parent(&journal.source)?)?;
         checkpoint(Stage::SourceSynced)?;
+        for (path, expected) in [
+            (&journal.source, &journal.source_after),
+            (&journal.destination, &journal.destination_after),
+        ] {
+            if read_revision(path)?.bytes != *expected {
+                return Err(MoveError::Conflict { path: path.clone() });
+            }
+        }
         let path = self.journal_path();
         fs::remove_file(&path)
             .map_err(|source| io_error(&path, "remove completed move journal", source))?;
@@ -562,6 +570,100 @@ mod tests {
             fixture.assert_moved();
             assert!(!fixture.coordinator.recover_move().unwrap());
         }
+    }
+
+    #[test]
+    fn destination_edit_during_source_staging_retains_recovery_data() {
+        for recovering in [false, true] {
+            let fixture = Fixture::new();
+            if recovering {
+                persist_journal(&fixture.coordinator.journal_path(), &fixture.journal).unwrap();
+                fs::write(&fixture.journal.destination, DEST_NEW).unwrap();
+            }
+            let source = fs::canonicalize(&fixture.journal.source).unwrap();
+            let destination = fixture.journal.destination.clone();
+            let edited_destination = b"# external edit\r\n* Target\r\n";
+            let called = std::rc::Rc::new(std::cell::Cell::new(false));
+            let observed = called.clone();
+            crate::atomic::AFTER_STAGING.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |path| {
+                    if fs::canonicalize(path).unwrap() == source {
+                        fs::write(&destination, edited_destination).unwrap();
+                        observed.set(true);
+                    }
+                }));
+            });
+            let result = if recovering {
+                fixture.coordinator.recover_move().map(|_| ())
+            } else {
+                fixture.coordinator.move_subtree_checked(
+                    MoveEndpoint {
+                        path: &fixture.journal.source,
+                        revision: FileRevision::from_bytes(SOURCE_OLD),
+                        target: EditTarget::Id("move-id"),
+                    },
+                    MoveEndpoint {
+                        path: &fixture.journal.destination,
+                        revision: FileRevision::from_bytes(DEST_OLD),
+                        target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+                    },
+                )
+            };
+            crate::atomic::AFTER_STAGING.with(|hook| *hook.borrow_mut() = None);
+            assert!(called.get());
+            assert!(matches!(result, Err(MoveError::Conflict { .. })));
+            assert_eq!(fs::read(&fixture.journal.source).unwrap(), SOURCE_NEW);
+            assert_eq!(
+                fs::read(&fixture.journal.destination).unwrap(),
+                edited_destination
+            );
+            let saved = fs::read(fixture.coordinator.journal_path()).unwrap();
+            let journal = Journal::decode(&saved).unwrap();
+            assert_eq!(journal.source_before, SOURCE_OLD);
+            assert_eq!(journal.destination_after, DEST_NEW);
+            assert!(fixture.coordinator.recover_move().is_err());
+            assert_eq!(fs::read(fixture.coordinator.journal_path()).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn source_edit_during_destination_staging_is_not_overwritten() {
+        let fixture = Fixture::new();
+        let source = fixture.journal.source.clone();
+        let destination = fs::canonicalize(&fixture.journal.destination).unwrap();
+        let edited_source = [SOURCE_OLD, b"# external\r\n"].concat();
+        let external_bytes = edited_source.clone();
+        crate::atomic::AFTER_STAGING.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |path| {
+                if fs::canonicalize(path).unwrap() == destination {
+                    fs::write(&source, &external_bytes).unwrap();
+                }
+            }));
+        });
+        let result = fixture.coordinator.move_subtree_checked(
+            MoveEndpoint {
+                path: &fixture.journal.source,
+                revision: FileRevision::from_bytes(SOURCE_OLD),
+                target: EditTarget::Id("move-id"),
+            },
+            MoveEndpoint {
+                path: &fixture.journal.destination,
+                revision: FileRevision::from_bytes(DEST_OLD),
+                target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+            },
+        );
+        crate::atomic::AFTER_STAGING.with(|hook| *hook.borrow_mut() = None);
+        assert!(matches!(
+            result,
+            Err(MoveError::Write(WriteError::StaleRevision { .. }))
+        ));
+        assert_eq!(fs::read(&fixture.journal.source).unwrap(), edited_source);
+        assert_eq!(fs::read(&fixture.journal.destination).unwrap(), DEST_NEW);
+        assert!(matches!(
+            fixture.coordinator.recover_move(),
+            Err(MoveError::Conflict { .. })
+        ));
+        assert!(fixture.coordinator.journal_path().exists());
     }
 
     #[test]

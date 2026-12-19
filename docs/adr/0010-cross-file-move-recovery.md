@@ -17,6 +17,8 @@ and the exact before and after bytes. Publish and sync the journal before
 replacing either file. Replace and sync the destination before replacing and
 syncing the source. Remove and sync the journal only after both replacements.
 The staging file and journal have owner-only permissions on Unix.
+Check both resulting files again before removing the journal; retain it if
+either file has changed or cannot be read.
 
 Serialize cooperating writes through a shared gate. A pending journal or staging
 file blocks new writes until explicit recovery. Recovery discards an unpublished
@@ -49,7 +51,9 @@ storage honoring file and directory sync and atomic same-directory rename.
 Unexpected changes are conflicts, not automatically merged. Other devices can
 observe a partial move before synchronization settles. Non-cooperating editors
 can still race between the final revision check and rename, as described in ADR
-0006. Loss of the journal, external edits, or device loss can require manual
+0006. An external editor can also change either file after its last check and
+before journal removal; local locks cannot close this cross-file race. Loss of
+the journal, external edits, or device loss can require manual
 reconciliation; this is not a distributed transaction or a backup. Interrupted
 atomic file staging can leave `.exp-tmp-*` files for manual cleanup after their
 contents have been inspected.

@@ -165,7 +165,9 @@ reading. The CLI and GUI remain read-only and do not yet invoke this API.
 
 On Unix, journal and directory sync failures are errors; on other platforms,
 cross-file moves are refused. Durability requires a filesystem that honors
-sync and atomic same-directory rename. A non-cooperating editor can still race
-the final revision check. Other devices may see an intermediate duplicate, and
+sync and atomic same-directory rename. Both files are checked again after the
+source replacement; a mismatch retains the journal. A non-cooperating editor
+can still change either file after its final check and before journal removal,
+or race a file replacement. Other devices may see an intermediate duplicate, and
 loss of the device-local journal can require manual recovery. See
 [ADR 0010](../../docs/adr/0010-cross-file-move-recovery.md).

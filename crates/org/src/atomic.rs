@@ -15,6 +15,15 @@ use sha2::{Digest, Sha256};
 const MAX_TEMP_ATTEMPTS: usize = 64;
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+type StagingHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_STAGING: std::cell::RefCell<Option<StagingHook>> =
+        std::cell::RefCell::new(None);
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FileRevision {
     sha256: [u8; 32],
@@ -446,6 +455,12 @@ fn replace_atomically(
     expected: FileRevision,
 ) -> Result<FileRevision, WriteError> {
     let guard = stage_replacement(canonical_parent, display_path, contents, permissions)?;
+    #[cfg(test)]
+    AFTER_STAGING.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(display_path);
+        }
+    });
     commit_replacement(
         guard,
         canonical_parent,
