@@ -102,7 +102,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 :ID: 01a28f40-cd26-7769-b37d-4f8eac75b7df
 :EXP_TYPE: epic
 :END:
-** TODO Model identities, valid states and relationships in Rust types
+** DONE Model identities, valid states and relationships in Rust types
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8fe6964db1
 :EXP_KEY: CORE-1
