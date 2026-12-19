@@ -253,7 +253,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
-** TODO Benchmark cold indexing and common agenda queries on large and fragmented vaults
+** DONE Benchmark cold indexing and common agenda queries on large and fragmented vaults
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa40b6b1bde
 :EXP_KEY: IDX-6
