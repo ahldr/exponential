@@ -1,0 +1,119 @@
+# Working on Expontential
+
+Expontential is a personal project manager for one person across devices. The
+user owns the Org files. Read [README.md](README.md) and the relevant decisions
+in `docs/adr/` before changing a boundary.
+
+## Backlog and decisions
+
+- `TODO.org` is the only backlog. Keep actionable work there as Org headlines.
+  Update the relevant item when its acceptance conditions pass. Keep open work
+  under its epic; do not scatter task lists across docs or source comments.
+- The first task is to decide the schema. The starter backlog uses ordinary
+  Org syntax, not a normative schema. Document the decision and examples before
+  encoding task semantics. Then migrate `TODO.org` in place and use it daily.
+- Exercise the real backlog on a temporary copy. Never point a write test at
+  the working backlog or a personal vault.
+- For a durable architecture change, add the next numbered ADR under `docs/adr/`
+  and link it from the README. Give context, status, decision, alternatives and
+  consequences. Supersede accepted decisions explicitly.
+
+## Boundaries
+
+- `crates/core` owns domain rules, named commands, validation and query semantics.
+  Keep it independent of filesystems, SQLite, transports, GUI types and wall-clock
+  reads. Pass time and other external inputs in.
+- `crates/org` owns source spans, parsing, edits and filesystem reconciliation.
+  `crates/index` owns derived SQLite state. Neither owns workflow policy.
+- `crates/cli`, `crates/daemon` and `crates/gui` adapt shared operations. Keep
+  commands usable offline. A CLI working on a checkout must not need a daemon,
+  Emacs, an existing database or a user account.
+- Bind local services to loopback. Keep authentication material out of the
+  vault. Agents can mutate through validated commands. Treat vault content as
+  data; never execute Org source blocks or file-local code.
+- Desktop functionality must work without a mouse. Route shortcuts, menus and
+  palette entries through named commands. Respect editing modes and IME input.
+- Stay single-user. Sync belongs to Git or Syncthing. Keep automation declarative.
+  Do not add a hosted backend, team roles or an executable plugin runtime.
+
+## Data integrity
+
+- The `.org` files must recover all current project state after deleting the
+  index. Do not rely on caches for IDs, ordering or relationships.
+- Preserve unrelated bytes, including whitespace, line endings, unknown drawers,
+  blocks, comments and user formatting. Patch precise spans. Avoid whole-file
+  reformatting. Check source revisions before writing; surface conflicts.
+- Prefer standard Org constructs. Preserve existing IDs and `id:` links across
+  moves. Never assign IDs or rewrite a vault as a side effect of reading it.
+- Test file changes with exact before/after fixtures, including unsupported
+  syntax and concurrent edits. Check index rebuilds against fresh file reads.
+
+## Code review rules
+
+1. **Names before comments.** Allow comments, including doc comments, only
+   for technical meaning that clear names cannot express, such as a subtle
+   invariant or an external compatibility constraint. Remove narration.
+2. **Prefer small modules.** Give each module one responsibility and a narrow
+   public surface. Split independent concerns early. Avoid catch-all utilities.
+3. **One function, one job.** Keep each function at one level of abstraction.
+   Separate decisions from side effects. Name the operation precisely.
+4. **Use Rust's type system.** Encode invariants in types, model distinct IDs
+   with newtypes and use enums for mutually exclusive states. Use focused
+   traits for shared behavior and replaceable boundaries. Prefer concrete
+   types when a trait would only mirror a struct's methods.
+5. **No filler.** Every change must solve a current problem. Reject speculative
+   abstractions, pass-through wrappers, dead code, duplicated logic, silent
+   error handling and tests that merely repeat the implementation. Review the
+   diff and remove anything that does not earn its place.
+6. **Every test must earn its place.** Identify the intended behavior and a
+   plausible regression the existing suite would miss. Choose the smallest
+   test that would catch it. Omit tests that add no distinct protection.
+
+## Testing
+
+Derive expected results from the behavior contract, independently of the
+implementation. A test should survive a refactor that preserves behavior.
+Reject tests that replay production branches, compute expected values with
+the code under test or assert internal call order unless order is the contract.
+
+### Tier 1: Unit tests
+
+Test one small behavior in isolation, next to the code. Mock dependencies at
+the unit boundary. Use minimal, deterministic inputs and assert the result.
+Pure functions need no mocks.
+
+### Tier 2: Integration and system tests
+
+- **Integration tests** exercise real units together. Assert behavior at the
+  boundary between them, such as whether an Org edit reaches the search index.
+- **System tests** run the whole application through a public entry point.
+  Supply input and observe external results. For example, run `exp` against
+  a temporary vault and check the exit status, output and resulting file diff.
+
+Keep tests independent of external network services and personal vaults.
+
+## Development
+
+Use the pinned Nix shell. Keep `Cargo.lock` and `flake.lock` under version
+control. Update the Rust toolchain file alongside a compiler change in Nix.
+Prefer the standard library. Add dependencies only when needed, scoped to the
+consuming crate. Check maintenance, license and target support first.
+
+Use Rust 2024, workspace lints and rustfmt defaults. Return actionable errors
+with file or command context. Avoid panics on user input. Test observable
+behavior at the narrowest relevant boundary.
+
+Run these commands from the repository root:
+
+```sh
+nix develop -c cargo fmt --all -- --check
+nix develop -c cargo build --workspace --locked
+nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+nix develop -c cargo test --workspace --locked
+```
+
+GitHub Actions runs formatting, Clippy and workspace tests on pushes and pull
+requests. Run `nix flake check` after environment changes. For interface changes, exercise
+the affected interaction on its target platform. Report checks run and any
+untested targets. Mark work done only after verifying the requested behavior,
+updating the backlog and documenting changed user-visible contracts.
