@@ -18,6 +18,25 @@ in `docs/adr/` before changing a boundary.
   and link it from the README. Give context, status, decision, alternatives and
   consequences. Supersede accepted decisions explicitly.
 
+## Scheduling work
+
+Use `master` as the base. Each planned task in `TODO.org` has a short `EXP_KEY`.
+Its `Depends on:` links are direct prerequisites. Start work only after those
+tasks are `DONE` on `master` and any `EXP_REQUIRES` resources are available.
+`mac` means an interactive Mac, `android` an Android device with shared storage,
+`browser` an interactive browser, `device` a clean restore target, `github`
+hosted CI and `corpus` representative search data.
+
+`EXP_MODEL` estimates the smallest suitable model and reasoning effort:
+
+- `openai/gpt-6-luna#low`: bounded documentation, checks or local changes.
+- `openai/gpt-6-luna#medium`: implementation or investigation within a known contract.
+- `openai/gpt-6.2-sol#medium`: complex state, data integrity, security or multi-platform work.
+
+These are estimates, not permission to spend quota. Keep one task per isolated
+worktree and PR. Include its key, checks and remaining limitations in the PR.
+Change only that task's status when verified. A pending PR does not unblock work.
+
 ## Boundaries
 
 - `crates/core` owns domain rules, named commands, validation and query semantics.

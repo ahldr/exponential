@@ -76,15 +76,26 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Use a temporary copy of this backlog as the first end-to-end CLI fixture
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8b6913302a
+:EXP_KEY: FIX-1
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa8f36b5966][CLI-2]]
 ** TODO Query open work, complete an item, reopen it and inspect the resulting Git diff
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8cdc76359c
+:EXP_KEY: FIX-2
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8b6913302a][FIX-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 ** TODO Verify that deleting the index and reopening the copy restores the same project
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8d93f5eeea
+:EXP_KEY: FIX-3
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8b6913302a][FIX-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 
 * Domain model and commands
 :PROPERTIES:
@@ -94,27 +105,46 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Model identities, valid states and relationships in Rust types
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8fe6964db1
+:EXP_KEY: CORE-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 ** TODO Implement capture, edit, complete, reopen, archive and delete operations
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f905f180041
+:EXP_KEY: CORE-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 ** TODO Implement parent changes, ordering and dependency checks with cycle diagnostics
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f91d9656e22
+:EXP_KEY: CORE-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 ** TODO Define named commands with explicit inputs, validation errors and change results
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f92dbef21dd
+:EXP_KEY: CORE-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 ** TODO Support previews, batch edits and undo with stale-revision checks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f93f7a04269
+:EXP_KEY: CORE-5
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 ** TODO Exercise invalid transitions, conflicting edits and undo after external changes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f946fe02f74
+:EXP_KEY: CORE-6
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 
 * Org parsing and editing
 :PROPERTIES:
@@ -124,35 +154,62 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Evaluate orgize for exact source spans, malformed files and large outlines
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9697d9c74b
+:EXP_KEY: ORG-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 ** TODO Parse agreed constructs without interpreting source blocks or file-local code
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f974ab59c2c
+:EXP_KEY: ORG-2
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9697d9c74b][ORG-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 ** TODO Report diagnostics with paths and locations for ambiguous or malformed data
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f988ef27043
+:EXP_KEY: ORG-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 ** TODO Patch headlines, planning lines, properties, checklists and log entries in place
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f99acb7a9d1
+:EXP_KEY: ORG-4
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 ** TODO Support folding, promotion, demotion, refiling, subtree extraction and inlining
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9a2248d432
+:EXP_KEY: ORG-5
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 ** TODO Preserve IDs, links and inherited meaning when moving between files
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9b03d867f6
+:EXP_KEY: ORG-6
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9a2248d432][ORG-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
 ** TODO Check byte-level diffs for Unicode, CRLF, comments, drawers, tables, LaTeX and blocks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9c8713ba26
+:EXP_KEY: ORG-7
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 ** TODO Verify read-only scans never rewrite files or allocate persistent IDs
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9dbe7daca5
+:EXP_KEY: ORG-8
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 
 * Local index and search
 :PROPERTIES:
@@ -162,31 +219,56 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Build a disposable SQLite index with full-text search, hierarchy and backlinks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9fabad5cc3
+:EXP_KEY: IDX-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 ** TODO Support in-memory indexing for a read-only checkout
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa01e16b1ce
+:EXP_KEY: IDX-2
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 ** TODO Define filters, grouping, sorting, relative dates and reusable saved queries
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa16719ad7e
+:EXP_KEY: IDX-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 ** TODO Expose one query language to the CLI, views and agent interfaces
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa29e3efe64
+:EXP_KEY: IDX-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa16719ad7e][IDX-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
 ** TODO Check incremental results against a fresh scan after edits, moves and deletions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa371363b20
+:EXP_KEY: IDX-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
 ** TODO Benchmark cold indexing and common agenda queries on large and fragmented vaults
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa40b6b1bde
+:EXP_KEY: IDX-6
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 ** TODO Evaluate optional local semantic search against full-text search on real queries
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa56c35d933
+:EXP_KEY: IDX-7
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: corpus
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
 
 * Standalone CLI
 :PROPERTIES:
@@ -196,27 +278,57 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Add vault selection, file discovery, exclusions and read-only operation
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa7e3497894
+:EXP_KEY: CLI-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 ** TODO Implement list, show, search, query, project summary and context retrieval
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa8f36b5966
+:EXP_KEY: CLI-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faa75847437][CLI-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa01e16b1ce][IDX-2]]
 ** TODO Implement inbox capture, create, edit, move, complete and refile commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa9ebe8fcd1
+:EXP_KEY: CLI-3
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faa75847437][CLI-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
 ** TODO Provide human output, stable JSON, documented exit codes and schema discovery
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4faa75847437
+:EXP_KEY: CLI-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 ** TODO Add validation, index rebuild, preview, batch and undo commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4faba8a92543
+:EXP_KEY: CLI-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f988ef27043][ORG-3]]
 ** TODO Verify a clean checkout works without Emacs, a daemon, an account or network access
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4facea07ac26
+:EXP_KEY: CLI-6
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa8f36b5966][CLI-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9dbe7daca5][ORG-8]]
 
 * External changes and recovery
 :PROPERTIES:
@@ -226,31 +338,59 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Detect saves, renames, deletes, checkout changes and missed watcher events
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fae29908021
+:EXP_KEY: SYNC-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9fabad5cc3][IDX-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 ** TODO Coordinate local writers and check source revisions before atomic replacement
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4faf43b222d8
+:EXP_KEY: SYNC-2
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 ** TODO Recover interrupted cross-file moves without losing or duplicating a subtree
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb04fd21c92
+:EXP_KEY: SYNC-3
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
 ** TODO Detect Git conflict markers, Syncthing conflict copies and duplicate identities
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb14f77b944
+:EXP_KEY: SYNC-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f988ef27043][ORG-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 ** TODO Show conflicting sources and let the user resolve ambiguity without overwriting either
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb2803117fd
+:EXP_KEY: SYNC-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb14f77b944][SYNC-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 ** TODO Document Git and Syncthing setup, exclusions, device-local state and file recovery
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb3b3592497
+:EXP_KEY: SYNC-6
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb2803117fd][SYNC-5]]
 ** TODO Exercise concurrent offline edits in two replicas and compare the reconciled indexes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb42ef0f02c
+:EXP_KEY: SYNC-7
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb2803117fd][SYNC-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 
 * Desktop prototype
 :PROPERTIES:
@@ -260,23 +400,43 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Render a dense list, outline and board with egui, eframe and wgpu on macOS
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb609c8e877
+:EXP_KEY: GUI-1
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 ** TODO Establish typography, contrast, restrained accents, compact spacing and visible focus
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb75262f48a
+:EXP_KEY: GUI-2
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 ** TODO Test multiline editing, IME composition, clipboard, accessibility and focus restoration
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb809deded4
+:EXP_KEY: GUI-3
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb75262f48a][GUI-2]]
 ** TODO Measure scroll frame time, input latency, startup and idle CPU on a large outline
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb934c08685
+:EXP_KEY: GUI-4
+:EXP_MODEL: openai/gpt-6-luna#low
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 ** TODO Record whether the prototype meets desktop and browser needs in ADR 0004
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbaade3172f
+:EXP_KEY: GUI-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb934c08685][GUI-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff22be7cd54][WEB-4]]
 
 * Vim navigation and command palette
 :PROPERTIES:
@@ -286,31 +446,62 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Implement Normal, Insert, Visual, Search and Command modes with visible mode state
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbcc5bde410
+:EXP_KEY: VIM-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 ** TODO Support j/k, h/l, gg/G, counts, leader sequences and contextual key help
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbd13aa8d42
+:EXP_KEY: VIM-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 ** TODO Add i, a, o/O, dd, yy, p, u, Ctrl-r, selection ranges and cancellation
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbed74bb4e2
+:EXP_KEY: VIM-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
 ** TODO Bind folding, promotion, demotion, reordering and refiling across views
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbfc6bd22a6
+:EXP_KEY: VIM-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc543fec0ba][VIEW-2]]
 ** TODO Add remapping, binding conflict detection, command search and keyboard-only dialogs
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc04aa4ced8
+:EXP_KEY: VIM-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 ** TODO Capture, find, edit, move and undo a task without touching the mouse
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc14a18788b
+:EXP_KEY: VIM-6
+:EXP_MODEL: openai/gpt-6-luna#low
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbfc6bd22a6][VIM-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc04aa4ced8][VIM-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 ** TODO Verify editing and IME input never trigger Normal mode commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc29721adab
+:EXP_KEY: VIM-7
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
 
 * Project management views
 :PROPERTIES:
@@ -320,31 +511,66 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Build inbox, backlog, outline, list and Kanban views on saved queries
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc46148edf2
+:EXP_KEY: VIEW-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb75262f48a][GUI-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 ** TODO Support custom workflow columns, keyboard moves, drag and drop and persistent ordering
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc543fec0ba
+:EXP_KEY: VIEW-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
 ** TODO Add task details with checklists, notes, labels, priority, relations and activity
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc6abf0be3f
+:EXP_KEY: VIEW-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
 ** TODO Add bulk operations, templates and quick filters across projects and areas
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc7cdb55a80
+:EXP_KEY: VIEW-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc543fec0ba][VIEW-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
 ** TODO Track milestones, goals, planning cycles and project health
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc82b9e9d21
+:EXP_KEY: VIEW-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 ** TODO Add calendar, timeline and dependency views with navigation to source headlines
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc934d5fd74
+:EXP_KEY: VIEW-6
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
 ** TODO Verify moving a card updates the outline and survives a clean reindex
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcaf1a7f34b
+:EXP_KEY: VIEW-7
+:EXP_MODEL: openai/gpt-6-luna#low
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc543fec0ba][VIEW-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 
 * Local scripting service
 :PROPERTIES:
@@ -354,23 +580,43 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Implement authenticated loopback TCP with bounded newline-delimited JSON-RPC 2.0
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcce2e6c6e5
+:EXP_KEY: RPC-1
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 ** TODO Publish protocol versions, command discovery, structured errors and sample requests
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcd0b0cde40
+:EXP_KEY: RPC-2
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 ** TODO Support change subscriptions, retry keys, batch results and actor attribution
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fce7714cad9
+:EXP_KEY: RPC-3
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
 ** TODO Coordinate writes from the daemon, direct CLI and desktop client
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcf467d1005
+:EXP_KEY: RPC-4
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 ** TODO Test bad credentials, oversized frames, disconnects, retries and stale writes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd0f0b6b891
+:EXP_KEY: RPC-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 
 * Agent access
 :PROPERTIES:
@@ -380,23 +626,48 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Expose queries and validated mutations through MCP using the shared commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd25392c46b
+:EXP_KEY: AI-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcd0b0cde40][RPC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 ** TODO Build bounded context from project goals, parents, blockers, links and recent activity
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd3f680c35d
+:EXP_KEY: AI-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 ** TODO Support claiming work and linking branches, commits and review results
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd4c81ad0b0
+:EXP_KEY: AI-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 ** TODO Document cloud checkout workflows with plain Org files and with the standalone CLI
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd5591696f7
+:EXP_KEY: AI-4
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4facea07ac26][CLI-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 ** TODO Verify an agent can triage, split, complete and undo work with an attributable diff
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd610954e65
+:EXP_KEY: AI-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd25392c46b][AI-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd4c81ad0b0][AI-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 
 * Personal planning
 :PROPERTIES:
@@ -406,31 +677,58 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Add Today, Upcoming, Waiting, Someday and weekly review views
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd8a6a06340
+:EXP_KEY: PLAN-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 ** TODO Distinguish scheduled work from deadlines, deferral, snoozing and external blockers
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd93e1401c2
+:EXP_KEY: PLAN-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8fe6964db1][CORE-1]]
 ** TODO Support calendar-based and completion-relative repeats, habits and completion logs
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fda2486c2a7
+:EXP_KEY: PLAN-3
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 ** TODO Implement daily capacity planning with effort, actual time, energy and contexts
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fdb14b2b58c
+:EXP_KEY: PLAN-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 ** TODO Surface neglected goals, overdue commitments and projects without a next action
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fdcd1b12b5b
+:EXP_KEY: PLAN-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
 ** TODO Add quick date entry, reminders, daily note links and weekly summaries
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fdde5c7fb40
+:EXP_KEY: PLAN-6
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 ** TODO Test month boundaries, leap years, daylight saving changes and missed occurrences
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fde59c7a3b7
+:EXP_KEY: PLAN-7
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 
 * Declarative automation
 :PROPERTIES:
@@ -440,19 +738,37 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Define portable rules with named events, schedules, predicates and command actions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe01540d69e
+:EXP_KEY: RULE-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 ** TODO Support task creation, updates, journal entries and notifications without embedded code
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe129a5e28e
+:EXP_KEY: RULE-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe01540d69e][RULE-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
 ** TODO Add rule validation, previews, execution history, cycle limits and duplicate suppression
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe2a3a5a33e
+:EXP_KEY: RULE-3
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe129a5e28e][RULE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 ** TODO Test a recurring review workflow across retries and externally synced changes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe3366c0df7
+:EXP_KEY: RULE-4
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe2a3a5a33e][RULE-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb42ef0f02c][SYNC-7]]
 
 * Org Agenda and Org-roam
 :PROPERTIES:
@@ -462,23 +778,41 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Resolve file and headline IDs, aliases, descriptions, backlinks and attachment links
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe573a6429f
+:EXP_KEY: ROAM-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 ** TODO Navigate related notes and graph connections without promoting notes to tasks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe61d9f85de
+:EXP_KEY: ROAM-2
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 ** TODO Open the source in Emacs and support deep links back to a task, project or view
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe7b6ed3592
+:EXP_KEY: ROAM-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 ** TODO Compare scheduling and recurrence examples with Emacs Org Agenda
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe8b2b79b8e
+:EXP_KEY: ROAM-4
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 ** TODO Rebuild an independent Org-roam index and check links after cross-file moves
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe97d02d026
+:EXP_KEY: ROAM-5
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
 
 * macOS integration
 :PROPERTIES:
@@ -488,15 +822,31 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Add global quick capture, menu bar access and native notifications
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4feba41c2f16
+:EXP_KEY: MAC-1
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 ** TODO Integrate deep links, Finder, Shortcuts and Raycast through shared commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fecfc8039e6
+:EXP_KEY: MAC-2
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4feba41c2f16][MAC-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe7b6ed3592][ROAM-3]]
 ** TODO Verify capture and reminders while the main window is closed
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fedc40ca07f
+:EXP_KEY: MAC-3
+:EXP_MODEL: openai/gpt-6-luna#low
+:EXP_REQUIRES: mac
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4feba41c2f16][MAC-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
 
 * Local web frontend
 :PROPERTIES:
@@ -506,23 +856,44 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Serve bundled assets and a same-origin API from the local service
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fefcc2e000e
+:EXP_KEY: WEB-1
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 ** TODO Enforce loopback binding, session authorization and origin validation
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff0ac299da3
+:EXP_KEY: WEB-2
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fefcc2e000e][WEB-1]]
 ** TODO Connect browser views to the host vault and show disconnects and stale edits
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff1d971e23b
+:EXP_KEY: WEB-3
+:EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff0ac299da3][WEB-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 ** TODO Verify keyboard parity, clipboard, screen reader support and browser shortcut conflicts
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff22be7cd54
+:EXP_KEY: WEB-4
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: browser
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
 ** TODO Run with internet access disabled and confirm no remote assets or second replica are needed
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff308ccbec9
+:EXP_KEY: WEB-5
+:EXP_MODEL: openai/gpt-6-luna#low
+:EXP_REQUIRES: browser
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 
 * Android client
 :PROPERTIES:
@@ -532,31 +903,63 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Prototype touch navigation, text selection, soft keyboard, TalkBack and activity resume
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff53fb156eb
+:EXP_KEY: AND-1
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: android
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 ** TODO Choose egui or a native Compose shell based on device results
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff6ebb64962
+:EXP_KEY: AND-2
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff53fb156eb][AND-1]]
 ** TODO Validate access to a shared Org directory with Android storage permissions and Syncthing
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff7eceb3908
+:EXP_KEY: AND-3
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: android
 :END:
 ** TODO Implement offline capture, editing, search, board, agenda and review
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff87787f20c
+:EXP_KEY: AND-4
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff6ebb64962][AND-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff7eceb3908][AND-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
 ** TODO Add share-sheet and voice capture, widgets, Quick Settings and notification actions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff93dc8f39b
+:EXP_KEY: AND-5
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: android
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff87787f20c][AND-4]]
 ** TODO Integrate deep links and Tasker with explicit local commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ffa23c243d7
+:EXP_KEY: AND-6
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: android
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff87787f20c][AND-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe7b6ed3592][ROAM-3]]
 ** TODO Test process death, background limits, revoked permissions and resume after sync
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ffb84b85ec3
+:EXP_KEY: AND-7
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: android
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff93dc8f39b][AND-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
 
 * Distribution and recovery
 :PROPERTIES:
@@ -570,16 +973,40 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 ** TODO Verify the first hosted CI run and add target build checks for each client
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ffe5a30977a
+:EXP_KEY: REL-1
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: github
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff6ebb64962][AND-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fefcc2e000e][WEB-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 ** TODO Package the CLI, local service, browser assets, macOS app and Android app
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fff9fd6e5f8
+:EXP_KEY: REL-2
+:EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ffe5a30977a][REL-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff87787f20c][AND-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff308ccbec9][WEB-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4feba41c2f16][MAC-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4facea07ac26][CLI-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 ** TODO Document installation, upgrades, supported Org features and diagnostic collection
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-5000672684d9
+:EXP_KEY: REL-3
+:EXP_MODEL: openai/gpt-6-luna#low
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fff9fd6e5f8][REL-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb3b3592497][SYNC-6]]
 ** TODO Restore a fresh device from Org files alone and verify current project state
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-5001016e65af
+:EXP_KEY: REL-4
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: device
 :END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fff9fd6e5f8][REL-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f8d93f5eeea][FIX-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb42ef0f02c][SYNC-7]]

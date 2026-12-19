@@ -105,6 +105,11 @@ then file drawer. Tags and energy do not cross external parent links. Other
 fields, including workflow, identity, priority and dates, do not propagate to
 children. Preserve unrelated Org property defaults and drawers.
 
+The [development backlog](../TODO.org) also uses two optional, non-inheriting
+properties. `EXP_MODEL` records a suggested `provider/model#effort` and
+`EXP_REQUIRES` lists space-separated resources needed for verification.
+These are planning hints, not executable instructions or credentials.
+
 Within a board column, sort ranked items first by ascending bytewise rank,
 then unranked items. Break ties by vault-relative path and source position.
 Without ranks, preserve outline order within each file. Reordering cards
