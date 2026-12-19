@@ -216,7 +216,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :ID: 01a28f40-cd26-7769-b37d-4f9e51507fac
 :EXP_TYPE: epic
 :END:
-** TODO Build a disposable SQLite index with full-text search, hierarchy and backlinks
+** DONE Build a disposable SQLite index with full-text search, hierarchy and backlinks
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f9fabad5cc3
 :EXP_KEY: IDX-1

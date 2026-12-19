@@ -1,0 +1,253 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use exponential_index::{Index, IndexError};
+use exponential_org::RelationshipKind;
+
+static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDb(PathBuf);
+
+impl TempDb {
+    fn new(label: &str) -> Self {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "exponential-index-{}-{}-{id}",
+            label,
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir.join("index.sqlite"))
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        if let Some(parent) = self.0.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+    }
+}
+
+const PROJECT_ORG: &str = "\
+:PROPERTIES:
+:ID: proj-1
+:EXP_SCHEMA: 1
+:EXP_TYPE: project
+:EXP_ENERGY: medium
+:END:
+#+TITLE: Launch
+#+TODO: TODO ACTIVE | DONE
+#+FILETAGS: :work:
+
+* Grouping heading :group:
+** Epic Alpha
+:PROPERTIES:
+:ID: epic-1
+:EXP_TYPE: epic
+:END:
+*** TODO [#A] Ranked late :local:
+:PROPERTIES:
+:ID: task-late
+:EXP_KEY: EXP-42
+:EXP_RANK: b
+:END:
+Depends on: [[id:task-early][Early step]]
+See also [[id:epic-1][Epic note]].
+
+*** ACTIVE Ranked early
+:PROPERTIES:
+:ID: task-early
+:EXP_RANK: B
+:EXP_ENERGY: high
+:END:
+Body mentioning quantum widgets.
+";
+
+const STANDALONE_ORG: &str = "\
+:PROPERTIES:
+:EXP_SCHEMA: 1
+:END:
+#+TITLE: Extracted task
+#+TODO: TODO ACTIVE | DONE
+
+* TODO External child
+:PROPERTIES:
+:ID: task-ext
+:EXP_PARENT: epic-1
+:END:
+Links back to [[id:task-early]].
+";
+
+#[test]
+fn rebuild_after_deleting_database_recovers_identical_hierarchy_order_and_backlinks() {
+    let db = TempDb::new("rebuild");
+    let files = [
+        ("project.org", PROJECT_ORG),
+        ("standalone.org", STANDALONE_ORG),
+    ];
+
+    let mut index = Index::open(&db.0).unwrap();
+    index.rebuild(files).unwrap();
+
+    let children = index.children("epic-1").unwrap();
+    let child_ids: Vec<_> = children.iter().filter_map(|n| n.id.as_deref()).collect();
+    assert_eq!(child_ids, ["task-early", "task-late", "task-ext"]);
+
+    let late = &children[1];
+    assert_eq!(late.parent_id.as_deref(), Some("epic-1"));
+    assert!(!late.parent_is_external);
+    assert_eq!(late.tags, ["work", "group", "local"]);
+    assert_eq!(late.energy.as_deref(), Some("medium"));
+    assert_eq!(late.priority, Some('A'));
+
+    let ext = &children[2];
+    assert_eq!(ext.parent_id.as_deref(), Some("epic-1"));
+    assert!(ext.parent_is_external);
+    assert!(ext.tags.is_empty());
+    assert_eq!(ext.energy, None);
+
+    let ancestors: Vec<_> = index
+        .ancestors("task-ext")
+        .unwrap()
+        .into_iter()
+        .filter_map(|n| n.id)
+        .collect();
+    assert_eq!(ancestors, ["epic-1", "proj-1"]);
+
+    let epic_backlinks = index.backlinks("epic-1").unwrap();
+    assert_eq!(epic_backlinks.len(), 1);
+    assert_eq!(
+        epic_backlinks[0].source_node_id.as_deref(),
+        Some("task-late")
+    );
+    assert_eq!(epic_backlinks[0].relationship, None);
+
+    let early_backlinks = index.backlinks("task-early").unwrap();
+    assert_eq!(early_backlinks.len(), 2);
+    assert_eq!(
+        early_backlinks[0].source_node_id.as_deref(),
+        Some("task-late")
+    );
+    assert_eq!(
+        early_backlinks[0].relationship,
+        Some(RelationshipKind::DependsOn)
+    );
+    assert_eq!(index.outgoing_links("task-late").unwrap().len(), 2);
+    assert_eq!(index.nodes_in_file("standalone.org").unwrap().len(), 1);
+    assert_eq!(
+        early_backlinks[1].source_node_id.as_deref(),
+        Some("task-ext")
+    );
+    assert_eq!(early_backlinks[1].relationship, None);
+
+    let snapshot_nodes = index.all_nodes().unwrap();
+    let snapshot_search = index.search("quantum").unwrap();
+    drop(index);
+
+    std::fs::remove_file(&db.0).unwrap();
+
+    let mut rebuilt = Index::open(&db.0).unwrap();
+    rebuilt.rebuild(files).unwrap();
+    assert_eq!(rebuilt.all_nodes().unwrap(), snapshot_nodes);
+    assert_eq!(rebuilt.children("epic-1").unwrap(), children);
+    assert_eq!(rebuilt.backlinks("task-early").unwrap(), early_backlinks);
+    assert_eq!(rebuilt.search("quantum").unwrap(), snapshot_search);
+}
+
+#[test]
+fn fts_search_matches_fields_handles_punctuation_and_syncs_file_updates() {
+    let db = TempDb::new("fts");
+    let mut index = Index::open(&db.0).unwrap();
+    index.index_file("project.org", PROJECT_ORG).unwrap();
+
+    assert_eq!(
+        index.search("EXP-42").unwrap()[0].id.as_deref(),
+        Some("task-late")
+    );
+    assert_eq!(
+        index.search("quantum widgets").unwrap()[0].id.as_deref(),
+        Some("task-early")
+    );
+    assert_eq!(
+        index.search("local").unwrap()[0].id.as_deref(),
+        Some("task-late")
+    );
+    assert!(index.search("   ").unwrap().is_empty());
+    assert!(
+        index
+            .search("\"unclosed (foo:bar) -baz")
+            .unwrap()
+            .is_empty()
+    );
+
+    let updated = PROJECT_ORG.replace("quantum widgets", "solar panels");
+    index.index_file("project.org", &updated).unwrap();
+    assert!(index.search("quantum").unwrap().is_empty());
+    assert_eq!(
+        index.search("solar").unwrap()[0].id.as_deref(),
+        Some("task-early")
+    );
+
+    index.remove_file("project.org").unwrap();
+    assert!(index.all_nodes().unwrap().is_empty());
+    assert!(index.search("solar").unwrap().is_empty());
+    assert!(index.backlinks("task-early").unwrap().is_empty());
+}
+
+#[test]
+fn duplicate_ids_remain_observable_and_external_parent_cycles_terminate() {
+    let db = TempDb::new("edge");
+    let mut index = Index::open(&db.0).unwrap();
+    let a = "* TODO One\n:PROPERTIES:\n:ID: dup\n:END:\n";
+    let b = "* TODO Two\n:PROPERTIES:\n:ID: dup\n:END:\n";
+    let cyc_a = "* TODO CycA\n:PROPERTIES:\n:ID: cyc-a\n:EXP_PARENT: cyc-b\n:END:\n";
+    let cyc_b = "* TODO CycB\n:PROPERTIES:\n:ID: cyc-b\n:EXP_PARENT: cyc-a\n:END:\n";
+    index
+        .rebuild([
+            ("a.org", a),
+            ("b.org", b),
+            ("cyc_a.org", cyc_a),
+            ("cyc_b.org", cyc_b),
+        ])
+        .unwrap();
+
+    assert_eq!(index.nodes_by_id("dup").unwrap().len(), 2);
+    assert!(matches!(
+        index.ancestors("dup"),
+        Err(IndexError::AmbiguousId(id)) if id == "dup"
+    ));
+
+    let chain: Vec<_> = index
+        .ancestors("cyc-a")
+        .unwrap()
+        .into_iter()
+        .filter_map(|n| n.id)
+        .collect();
+    assert_eq!(chain, ["cyc-b"]);
+}
+
+#[test]
+fn indexes_backlog_snapshot_for_search_and_backlinks() {
+    let db = TempDb::new("backlog");
+    let mut index = Index::open(&db.0).unwrap();
+    index
+        .index_file("TODO.org", include_str!("../../../TODO.org"))
+        .unwrap();
+
+    let hits = index.search("SQLite").unwrap();
+    assert!(
+        hits.iter()
+            .any(|node| node.exp_key.as_deref() == Some("IDX-1"))
+    );
+
+    let core_1_backlinks = index
+        .backlinks("01a28f40-cd26-7769-b37d-4f8fe6964db1")
+        .unwrap();
+    assert!(core_1_backlinks.len() >= 5);
+    assert!(
+        core_1_backlinks
+            .iter()
+            .all(|link| link.relationship == Some(RelationshipKind::DependsOn))
+    );
+}
