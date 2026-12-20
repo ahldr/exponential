@@ -1102,6 +1102,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "exponential-core",
+ "exponential-index",
  "getrandom 0.4.4",
  "serde",
  "serde_json",

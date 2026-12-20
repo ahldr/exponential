@@ -9,6 +9,7 @@ pub const METHOD_NOT_FOUND: i32 = -32601;
 pub const INVALID_PARAMS: i32 = -32602;
 pub const UNAUTHORIZED: i32 = -32001;
 pub const FRAME_TOO_LARGE: i32 = -32002;
+pub const RESPONSE_TOO_LARGE: i32 = -32008;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -103,9 +104,7 @@ impl RpcError {
     }
 }
 
-pub(crate) fn parse_request(line: &str) -> Result<RpcRequest, (RequestId, RpcError)> {
-    let value: Value = serde_json::from_str(line)
-        .map_err(|_| (RequestId::Null, RpcError::parse_error("invalid JSON")))?;
+pub(crate) fn parse_request(value: Value) -> Result<RpcRequest, (RequestId, RpcError)> {
     let Value::Object(mut fields) = value else {
         return Err((
             RequestId::Null,

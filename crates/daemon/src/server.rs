@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,14 +13,18 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{AUTH_METHOD, AuthToken};
-use crate::frame::{DEFAULT_MAX_FRAME_BYTES, FrameReader, ReadFrame, write_response};
-use crate::protocol::{RequestId, RpcError, RpcResponse, parse_request};
+use crate::frame::{
+    DEFAULT_MAX_FRAME_BYTES, FrameReader, ReadFrame, write_encoded, write_response,
+};
+use crate::protocol::{RESPONSE_TOO_LARGE, RequestId, RpcError, RpcResponse, parse_request};
 
 const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_CONNECTIONS: usize = 64;
 const READ_POLL_SLICE: Duration = Duration::from_millis(50);
 const WAKEUP_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
+const MAX_BATCH_REQUESTS: usize = 64;
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 type HandlerFn = Box<dyn Fn(Option<Value>) -> Result<Value, RpcError> + Send + Sync>;
 
@@ -135,6 +139,17 @@ pub struct MethodRegistry {
 }
 
 impl MethodRegistry {
+    pub(crate) fn ensure_available(&self, methods: &[&str]) -> Result<(), RegistryError> {
+        for &method in methods {
+            if method == AUTH_METHOD {
+                return Err(RegistryError::ReservedMethod(method.into()));
+            }
+            if self.handlers.contains_key(method) {
+                return Err(RegistryError::DuplicateMethod(method.into()));
+            }
+        }
+        Ok(())
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -335,7 +350,7 @@ fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
             }
             ReadFrame::Line(line) => {
                 if let Some(response) = handle_line(&line, state, &mut authenticated) {
-                    write_response(&mut writer, &response)?;
+                    write_encoded(&mut writer, &response)?;
                 }
             }
         }
@@ -343,8 +358,157 @@ fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
     Ok(())
 }
 
-fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Option<RpcResponse> {
-    let request = match parse_request(line) {
+fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Option<Vec<u8>> {
+    let value: Value = match serde_json::from_str(line) {
+        Ok(value) => value,
+        Err(_) => {
+            return Some(encode_small(&RpcResponse::error(
+                RequestId::Null,
+                RpcError::parse_error("invalid JSON"),
+            )));
+        }
+    };
+    handle_value(value, |request| {
+        handle_request(request, state, authenticated)
+    })
+}
+
+pub(crate) fn handle_web_value(value: Value, registry: &MethodRegistry) -> Option<Vec<u8>> {
+    handle_value(value, |request| handle_web_request(request, registry))
+}
+
+fn handle_value(
+    value: Value,
+    mut dispatch: impl FnMut(Value) -> Option<RpcResponse>,
+) -> Option<Vec<u8>> {
+    match value {
+        Value::Array(requests) if requests.is_empty() || requests.len() > MAX_BATCH_REQUESTS => {
+            Some(encode_small(&RpcResponse::error(
+                RequestId::Null,
+                RpcError::invalid_request("batch must contain between 1 and 64 requests"),
+            )))
+        }
+        Value::Array(requests) => handle_batch(requests, &mut dispatch),
+        request => handle_single(request, &mut dispatch),
+    }
+}
+
+fn response_limit_error(id: RequestId) -> RpcResponse {
+    RpcResponse::error(
+        id,
+        RpcError::new(
+            RESPONSE_TOO_LARGE,
+            "response too large; request may have executed",
+        ),
+    )
+}
+
+fn fallback(request: &Value) -> Result<Option<Vec<u8>>, ()> {
+    let response = match parse_request(request.clone()) {
+        Ok(request) => request.id.map(response_limit_error),
+        Err((id, error)) => Some(RpcResponse::error(id, error)),
+    };
+    response
+        .map(|response| encode_bounded(&response, MAX_RESPONSE_BYTES).ok_or(()))
+        .transpose()
+}
+
+fn handle_single(
+    request: Value,
+    dispatch: &mut impl FnMut(Value) -> Option<RpcResponse>,
+) -> Option<Vec<u8>> {
+    let fallback = match fallback(&request) {
+        Ok(fallback) => fallback,
+        Err(()) => return Some(encode_small(&response_limit_error(RequestId::Null))),
+    };
+    dispatch(request).map(|response| {
+        encode_bounded(&response, MAX_RESPONSE_BYTES)
+            .unwrap_or_else(|| fallback.expect("response has fallback"))
+    })
+}
+
+fn handle_batch(
+    requests: Vec<Value>,
+    dispatch: &mut impl FnMut(Value) -> Option<RpcResponse>,
+) -> Option<Vec<u8>> {
+    let fallbacks: Vec<_> = match requests.iter().map(fallback).collect::<Result<_, _>>() {
+        Ok(fallbacks) => fallbacks,
+        Err(()) => return Some(encode_small(&response_limit_error(RequestId::Null))),
+    };
+    let count = fallbacks.iter().flatten().count();
+    let reserved = fallbacks
+        .iter()
+        .flatten()
+        .try_fold(2usize + count.saturating_sub(1), |size, item| {
+            size.checked_add(item.len())
+        });
+    let Some(mut reserved) = reserved.filter(|&size| size <= MAX_RESPONSE_BYTES) else {
+        return Some(encode_small(&response_limit_error(RequestId::Null)));
+    };
+    let mut output = Vec::new();
+    if count > 0 {
+        output.push(b'[');
+    }
+    let mut first = true;
+    for (request, fallback) in requests.into_iter().zip(fallbacks) {
+        let response = dispatch(request);
+        if let (Some(response), Some(fallback)) = (response, fallback) {
+            let fallback_len = fallback.len();
+            let budget = MAX_RESPONSE_BYTES - reserved + fallback_len;
+            let encoded = encode_bounded(&response, budget).unwrap_or(fallback);
+            reserved = reserved - fallback_len + encoded.len();
+            if !first {
+                output.push(b',');
+            }
+            first = false;
+            output.extend_from_slice(&encoded);
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        output.push(b']');
+        Some(output)
+    }
+}
+
+struct BoundedBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for BoundedBuffer {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if data.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other("response exceeds limit"));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode_bounded(response: &RpcResponse, limit: usize) -> Option<Vec<u8>> {
+    let mut output = BoundedBuffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut output, response).ok()?;
+    Some(output.bytes)
+}
+
+fn encode_small(response: &RpcResponse) -> Vec<u8> {
+    encode_bounded(response, MAX_RESPONSE_BYTES).expect("fixed error fits response limit")
+}
+
+fn handle_request(
+    value: Value,
+    state: &SharedState,
+    authenticated: &mut bool,
+) -> Option<RpcResponse> {
+    let request = match parse_request(value) {
         Ok(request) => request,
         Err((id, error)) => return Some(RpcResponse::error(id, error)),
     };
@@ -357,6 +521,23 @@ fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Opt
         state.registry.dispatch(&request.method, request.params)
     };
 
+    let id = request.id?;
+    Some(match outcome {
+        Ok(result) => RpcResponse::result(id, result),
+        Err(error) => RpcResponse::error(id, error),
+    })
+}
+
+fn handle_web_request(value: Value, registry: &MethodRegistry) -> Option<RpcResponse> {
+    let request = match parse_request(value) {
+        Ok(request) => request,
+        Err((id, error)) => return Some(RpcResponse::error(id, error)),
+    };
+    let outcome = if request.method == AUTH_METHOD {
+        Err(RpcError::method_not_found(&request.method))
+    } else {
+        registry.dispatch(&request.method, request.params)
+    };
     let id = request.id?;
     Some(match outcome {
         Ok(result) => RpcResponse::result(id, result),
@@ -387,7 +568,7 @@ fn authenticate(
     Ok(json!({ "authenticated": true }))
 }
 
-fn expect_no_params(params: Option<Value>) -> Result<(), RpcError> {
+pub(crate) fn expect_no_params(params: Option<Value>) -> Result<(), RpcError> {
     match params {
         None => Ok(()),
         Some(Value::Object(map)) if map.is_empty() => Ok(()),

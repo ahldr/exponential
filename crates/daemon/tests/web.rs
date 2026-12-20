@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use exponential_daemon::{MethodRegistry, ServerError, WebServer, WebToken};
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn server() -> (WebServer, String, Arc<AtomicUsize>) {
     let token = WebToken::generate().unwrap();
@@ -18,6 +18,9 @@ fn server() -> (WebServer, String, Arc<AtomicUsize>) {
             handler_calls.fetch_add(1, Ordering::SeqCst);
             Ok(json!({"ok": true}))
         })
+        .unwrap();
+    registry
+        .register("test.large", |_| Ok(json!("x".repeat(1_048_576))))
         .unwrap();
     let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
     (server, secret, calls)
@@ -41,6 +44,10 @@ fn request(addr: SocketAddr, method: &str, path: &str, headers: &str, body: &str
 
 fn status(response: &str) -> u16 {
     response.split_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+fn json_body(response: &str) -> Value {
+    serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap()
 }
 
 fn headers(addr: SocketAddr, token: &str) -> String {
@@ -295,6 +302,39 @@ fn api_bounds_bodies_and_preserves_rpc_semantics() {
         r#"{"jsonrpc":"2.0","method":"auth.authenticate","id":2}"#,
     );
     assert!(auth.contains(r#""code":-32601"#));
+}
+
+#[test]
+fn api_batches_match_rpc_order_and_bound_oversized_results() {
+    let (server, token, _) = server();
+    let addr = server.local_addr();
+    let headers = headers(addr, &token);
+    let batch = request(
+        addr,
+        "POST",
+        "/api",
+        &headers,
+        r#"[{"jsonrpc":"2.0","method":"system.ping","id":1},{"jsonrpc":"2.0","method":"missing.method","id":"missing"}]"#,
+    );
+    assert_eq!(status(&batch), 200);
+    let body = json_body(&batch);
+    assert_eq!(body[0]["id"], 1);
+    assert_eq!(body[0]["result"]["status"], "ok");
+    assert_eq!(body[1]["id"], "missing");
+    assert_eq!(body[1]["error"]["code"], -32601);
+
+    let large = request(
+        addr,
+        "POST",
+        "/api",
+        &headers,
+        r#"{"jsonrpc":"2.0","method":"test.large","id":"large"}"#,
+    );
+    assert_eq!(status(&large), 200);
+    let body = json_body(&large);
+    assert_eq!(body["id"], "large");
+    assert_eq!(body["error"]["code"], -32008);
+    assert!(large.len() < 1024 * 1024 + 512);
 }
 
 #[test]
