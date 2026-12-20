@@ -104,6 +104,7 @@ impl BuiltinEngine {
         }
     }
 
+    #[cfg(test)]
     pub fn submit_search(
         &mut self,
         pattern: &str,
@@ -123,6 +124,18 @@ impl BuiltinEngine {
         if !self.search_step(pattern, direction, projection, state) {
             state.message = Some("No matching title".to_owned());
         }
+    }
+
+    pub fn set_search_pattern(
+        &mut self,
+        pattern: &str,
+        direction: SearchDirection,
+        state: &mut MotionState,
+    ) {
+        state.search = Some(SearchState {
+            pattern: pattern.to_owned(),
+            direction,
+        });
     }
 
     pub fn enter_insert(&mut self, state: &mut MotionState) {

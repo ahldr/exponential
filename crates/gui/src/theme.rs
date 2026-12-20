@@ -33,6 +33,9 @@ pub mod palette {
 
     pub const WARN_FG: Color32 = Color32::from_rgb(220, 174, 102);
     pub const ERROR_FG: Color32 = Color32::from_rgb(232, 112, 112);
+
+    pub const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(86, 67, 26);
+    pub const SEARCH_MATCH_FG: Color32 = Color32::from_rgb(255, 228, 158);
 }
 
 pub mod typography {
@@ -350,6 +353,12 @@ mod tests {
                 );
             }
         }
+
+        let search_ratio = contrast_ratio(palette::SEARCH_MATCH_FG, palette::SEARCH_MATCH_BG);
+        assert!(
+            search_ratio >= 4.5,
+            "search match contrast ratio {search_ratio:.2} is below WCAG AA 4.5:1"
+        );
     }
 
     #[test]

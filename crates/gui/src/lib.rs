@@ -1,3 +1,4 @@
+mod search;
 mod source;
 mod theme;
 mod views;
@@ -11,6 +12,7 @@ use eframe::egui::{self, Color32, RichText, Stroke};
 use exponential_core::LocalDate;
 use exponential_index::{Index, IndexError};
 
+use crate::search::{escape_vim_smartcase_literal, filter_evaluated_view, highlighted_title_job};
 use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapshot, today_utc};
 use crate::views::{
     BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views, evaluate_view,
@@ -61,16 +63,21 @@ struct BacklogApp {
     views: Vec<ViewDefinition>,
     active_view: usize,
     evaluated: EvaluatedView,
+    displayed: EvaluatedView,
     evaluated_views: Vec<EvaluatedView>,
     motion: MotionController,
     ime: ImeGate,
     focus_input: bool,
     sync_draft_cursor: bool,
     top_visible_row: usize,
+    active_search: Option<(String, SearchDirection)>,
+    live_search_query: String,
+    pre_search_selected: Option<String>,
 }
 
 struct RenderState<'a> {
     visual_selection: &'a HashSet<String>,
+    highlight_query: Option<&'a str>,
     commands: &'a mut Vec<UiCommand>,
     reveal_consumed: &'a mut bool,
     first_visible_row: &'a mut Option<usize>,
@@ -153,6 +160,7 @@ impl BacklogApp {
             nodes: source.nodes,
             views,
             active_view,
+            displayed: evaluated.clone(),
             evaluated,
             evaluated_views,
             motion,
@@ -160,6 +168,9 @@ impl BacklogApp {
             focus_input: false,
             sync_draft_cursor: false,
             top_visible_row: 0,
+            active_search: None,
+            live_search_query: String::new(),
+            pre_search_selected: None,
         })
     }
 
@@ -171,15 +182,59 @@ impl BacklogApp {
         self.motion.selected_id()
     }
 
+    fn active_highlight_query(&self) -> Option<&str> {
+        if matches!(self.motion.state().mode, Mode::Search(_)) {
+            let query = self.motion.state().input.as_str();
+            (!query.is_empty()).then_some(query)
+        } else {
+            self.active_search.as_ref().map(|(query, _)| query.as_str())
+        }
+    }
+
+    fn sync_live_search(&mut self) {
+        let Mode::Search(direction) = self.motion.state().mode else {
+            return;
+        };
+        if self.motion.state().input == self.live_search_query {
+            return;
+        }
+        let query = self.motion.state().input.clone();
+        self.live_search_query.clone_from(&query);
+        self.displayed = filter_evaluated_view(&self.evaluated, &self.nodes, &query);
+        let projection =
+            ViewProjection::from_evaluated(&self.nodes, &self.displayed, self.active_view().layout);
+        self.top_visible_row = 0;
+        self.motion
+            .sync_filtered_projection(projection, direction == SearchDirection::Backward);
+    }
+
+    fn clear_search_filter(&mut self, restore_selection: Option<String>) {
+        self.active_search = None;
+        self.live_search_query.clear();
+        self.pre_search_selected = None;
+        self.displayed = self.evaluated.clone();
+        if let Some(id) = restore_selection {
+            self.motion.state_mut().selected_id = Some(id);
+        }
+        let projection =
+            ViewProjection::from_evaluated(&self.nodes, &self.displayed, self.active_view().layout);
+        self.top_visible_row = 0;
+        self.motion.sync_view(projection);
+    }
+
     fn dispatch(&mut self, command: UiCommand) {
         match command {
             UiCommand::SelectView(index) => {
                 if index < self.views.len() && self.active_view != index {
                     self.active_view = index;
                     self.evaluated = self.evaluated_views[index].clone();
+                    self.displayed = self.evaluated.clone();
+                    self.active_search = None;
+                    self.live_search_query.clear();
+                    self.pre_search_selected = None;
                     let projection = ViewProjection::from_evaluated(
                         &self.nodes,
-                        &self.evaluated,
+                        &self.displayed,
                         self.views[index].layout,
                     );
                     self.top_visible_row = 0;
@@ -222,7 +277,9 @@ impl BacklogApp {
                 }
 
                 self.render_mode_bar(ui);
+                self.sync_live_search();
                 let visual_selection = self.motion.visual_selection();
+                let highlight_query = self.active_highlight_query().map(str::to_owned);
                 let mut body_commands = Vec::new();
                 let mut reveal_consumed = false;
                 let mut first_visible_row = None;
@@ -230,6 +287,7 @@ impl BacklogApp {
                     ui,
                     &mut RenderState {
                         visual_selection: &visual_selection,
+                        highlight_query: highlight_query.as_deref(),
                         commands: &mut body_commands,
                         reveal_consumed: &mut reveal_consumed,
                         first_visible_row: &mut first_visible_row,
@@ -261,13 +319,39 @@ impl BacklogApp {
                             self.motion.exit_insert_to_draft_normal();
                         }
                     }
-                    Mode::Search(_) | Mode::Command => {
+                    Mode::Search(_) => {
+                        let restore = self.pre_search_selected.take();
+                        self.motion.cancel_to_normal();
+                        self.clear_search_filter(restore);
+                    }
+                    Mode::Command => {
                         self.motion.cancel_to_normal();
                     }
                     _ => {}
                 }
                 surrender_focus(ctx);
                 return;
+            }
+            if matches!(mode, Mode::Search(_)) {
+                let search_delta = ctx.input(|input| {
+                    if input.key_pressed(egui::Key::ArrowDown)
+                        || (input.modifiers.ctrl
+                            && (input.key_pressed(egui::Key::J) || input.key_pressed(egui::Key::N)))
+                    {
+                        Some(1)
+                    } else if input.key_pressed(egui::Key::ArrowUp)
+                        || (input.modifiers.ctrl
+                            && (input.key_pressed(egui::Key::K) || input.key_pressed(egui::Key::P)))
+                    {
+                        Some(-1)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(delta) = search_delta {
+                    self.motion.move_selection_in_projection(delta);
+                    return;
+                }
             }
             if matches!(mode, Mode::Search(_) | Mode::Command)
                 && ctx.input(|input| input.key_pressed(egui::Key::Enter))
@@ -289,7 +373,31 @@ impl BacklogApp {
 
         let keys = ctx.input(|input| translate_events(&input.events));
         for key in keys {
+            if key.as_str() == "<Esc>"
+                && self.motion.state().mode == Mode::Normal
+                && self.motion.state().pending_keys.is_empty()
+                && self.active_search.is_some()
+            {
+                self.clear_search_filter(None);
+                self.motion.state_mut().message = None;
+                continue;
+            }
+            let was_search = matches!(self.motion.state().mode, Mode::Search(_));
             let outcome = self.motion.handle_key(&key, self.views.len());
+            if !was_search && matches!(self.motion.state().mode, Mode::Search(_)) {
+                self.pre_search_selected = self.motion.state().selected_id.clone();
+                if self.active_search.is_some() {
+                    self.active_search = None;
+                    self.displayed = self.evaluated.clone();
+                    let projection = ViewProjection::from_evaluated(
+                        &self.nodes,
+                        &self.displayed,
+                        self.active_view().layout,
+                    );
+                    self.motion.sync_filtered_projection(projection, false);
+                }
+                self.live_search_query.clear();
+            }
             if outcome.focus_input {
                 self.focus_input = true;
                 self.sync_draft_cursor = true;
@@ -367,7 +475,27 @@ impl BacklogApp {
                 }
                 if mode == Mode::Insert {
                     ui.label("Draft only — not saved");
-                } else if response.lost_focus()
+                } else if matches!(mode, Mode::Search(_)) {
+                    let matched = self.displayed.item_count();
+                    let total = self.evaluated.item_count();
+                    let count_color = if matched == 0 && !self.motion.state().input.is_empty() {
+                        theme::palette::WARN_FG
+                    } else {
+                        theme::palette::TEXT_MUTED
+                    };
+                    ui.label(
+                        RichText::new(format!("{matched}/{total} matches"))
+                            .text_style(theme::typography::meta())
+                            .color(count_color),
+                    );
+                    ui.label(
+                        RichText::new("↑/↓ select · Enter keep · Esc cancel")
+                            .text_style(theme::typography::caption())
+                            .color(theme::palette::TEXT_MUTED),
+                    );
+                }
+                if !matches!(mode, Mode::Insert)
+                    && response.lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && !self.ime.is_active()
                 {
@@ -388,6 +516,23 @@ impl BacklogApp {
                         .text_style(theme::typography::caption())
                         .color(theme::palette::TEXT_MUTED),
                 );
+            } else if let Some((query, direction)) = &self.active_search {
+                let prefix = match direction {
+                    SearchDirection::Forward => '/',
+                    SearchDirection::Backward => '?',
+                };
+                let matched = self.displayed.item_count();
+                let total = self.evaluated.item_count();
+                ui.label(
+                    RichText::new(format!("{prefix}{query} ({matched}/{total})"))
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::SEARCH_MATCH_FG),
+                );
+                ui.label(
+                    RichText::new("n/N step · Esc clear")
+                        .text_style(theme::typography::caption())
+                        .color(theme::palette::TEXT_MUTED),
+                );
             }
 
             if let Some(message) = message.as_deref().filter(|text| !text.is_empty()) {
@@ -400,7 +545,23 @@ impl BacklogApp {
     fn submit_input(&mut self) {
         match self.motion.state().mode {
             Mode::Search(direction) => {
-                self.motion.submit_search(direction);
+                self.sync_live_search();
+                let query = self.motion.state().input.clone();
+                if query.is_empty() {
+                    self.motion.cancel_to_normal();
+                    self.clear_search_filter(None);
+                } else if self.displayed.item_count() == 0 {
+                    let restore = self.pre_search_selected.take();
+                    self.motion.cancel_to_normal();
+                    self.clear_search_filter(restore);
+                    self.motion.state_mut().message = Some("No matching title".to_owned());
+                } else {
+                    self.pre_search_selected = None;
+                    self.active_search = Some((query.clone(), direction));
+                    let vim_pattern = escape_vim_smartcase_literal(&query);
+                    self.motion
+                        .commit_filtered_search(&vim_pattern, &query, direction);
+                }
             }
             Mode::Command => {
                 let raw = self.motion.state().input.trim().to_owned();
@@ -467,9 +628,14 @@ impl BacklogApp {
                     .color(theme::palette::TEXT_PRIMARY),
             );
             ui.add_space(theme::spacing::SECTION_GAP);
-            let count = self.evaluated.item_count();
+            let total = self.evaluated.item_count();
+            let count_label = if self.active_highlight_query().is_some() {
+                format!("{} / {total} items", self.displayed.item_count())
+            } else {
+                format!("{total} items")
+            };
             ui.label(
-                RichText::new(format!("{count} items"))
+                RichText::new(count_label)
                     .text_style(theme::typography::caption())
                     .color(theme::palette::TEXT_MUTED),
             );
@@ -501,7 +667,7 @@ impl BacklogApp {
         let view = self.active_view();
         let indented = view.layout == ViewLayout::Outline;
 
-        match &self.evaluated {
+        match &self.displayed {
             EvaluatedView::Flat(items) => {
                 if items.is_empty() {
                     render_empty_state(ui);
@@ -604,20 +770,19 @@ impl BacklogApp {
             } else {
                 theme::palette::TEXT_SECONDARY
             };
+            let title_font = theme::typography::body().resolve(ui.style());
+            let title_job =
+                highlighted_title_job(&node.title, state.highlight_query, title_color, title_font);
             if board_card {
                 ui.vertical(|ui| {
                     let title = ui
                         .add_sized(
                             [ui.available_width(), 0.0],
-                            egui::Button::new(
-                                RichText::new(&node.title)
-                                    .text_style(theme::typography::body())
-                                    .color(title_color),
-                            )
-                            .selected(selected)
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .wrap(),
+                            egui::Button::new(title_job)
+                                .selected(selected)
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .wrap(),
                         )
                         .on_hover_text(&node.title);
                     inner_hovered = title.hovered();
@@ -669,12 +834,7 @@ impl BacklogApp {
                         // while preserving its accessibility selection state.
                         ui.visuals_mut().selection.bg_fill = Color32::TRANSPARENT;
                         ui.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
-                        ui.selectable_label(
-                            selected,
-                            RichText::new(&node.title)
-                                .text_style(theme::typography::body())
-                                .color(title_color),
-                        )
+                        ui.selectable_label(selected, title_job)
                     });
                     inner_hovered = title_response.inner.hovered();
                     inner_focused = title_response.inner.has_focus();
@@ -1025,13 +1185,22 @@ DEADLINE: <2026-12-21 Mon>
             .events
             .push(egui::Event::Text("task".into()));
         harness.run();
+        // Live narrowing hides non-matching titles and selects first match before Enter.
+        assert!(harness.query(By::new().label("Shipping work")).is_none());
+        assert!(
+            harness
+                .query(By::new().label("Alpha ranked task"))
+                .is_some()
+        );
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+        assert_eq!(harness.state().active_highlight_query(), Some("task"));
+
         harness.press_key(egui::Key::Enter);
         harness.run();
-        assert_eq!(harness.state().selected_id(), "task-unranked");
-
-        harness.press_key(egui::Key::N);
-        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
         assert_eq!(harness.state().selected_id(), "task-rank-2");
+        assert!(harness.query(By::new().label("Shipping work")).is_none());
+        assert_eq!(harness.state().active_highlight_query(), Some("task"));
 
         harness.press_key(egui::Key::N);
         harness.run();
@@ -1048,7 +1217,7 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         assert_eq!(harness.state().selected_id(), "task-rank-2");
 
-        // Visual range + anchor flip with o.
+        // Visual range + anchor flip with o works inside narrowed results.
         harness.press_key(egui::Key::V);
         harness.run();
         harness.press_key(egui::Key::J);
@@ -1061,6 +1230,13 @@ DEADLINE: <2026-12-21 Mon>
         harness.press_key(egui::Key::Escape);
         harness.run();
         assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+
+        // Esc in Normal clears the search filter while keeping the selected task.
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().active_highlight_query(), None);
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+        assert!(harness.query(By::new().label("Shipping work")).is_some());
 
         // Outline h/l hierarchy navigation (<Space>3).
         press_leader_view(&mut harness, egui::Key::Num3);
@@ -1224,10 +1400,37 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
-    fn search_advances_and_wraps_in_saved_view_order() {
+    fn search_narrows_live_steps_with_arrows_and_restores_on_escape() {
         let mut harness =
             Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
         press_leader_view(&mut harness, egui::Key::Num4);
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
+
+        // Typing narrows live and Escape cancels back to original selection + full list.
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("task".into()));
+        harness.run();
+        assert_eq!(harness.state().displayed.item_count(), 3);
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+        assert!(harness.query(By::new().label("Shipping work")).is_none());
+
+        // ArrowDown navigates live-narrowed matches while still typing in SEARCH.
+        harness.press_key(egui::Key::ArrowDown);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
+        assert_eq!(harness.state().displayed.item_count(), 8);
+        assert!(harness.query(By::new().label("Shipping work")).is_some());
+
+        // Submitting keeps narrowed results and highlight; n cycles; Esc clears while keeping selection.
         harness.press_key(egui::Key::Slash);
         harness.run();
         harness
@@ -1237,11 +1440,19 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         harness.press_key(egui::Key::Enter);
         harness.run();
-        assert_eq!(harness.state().selected_id(), "task-unranked");
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+        assert_eq!(harness.state().displayed.item_count(), 3);
+        assert_eq!(harness.state().active_highlight_query(), Some("task"));
 
         harness.press_key(egui::Key::N);
         harness.run();
-        assert_eq!(harness.state().selected_id(), "task-rank-2");
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
+        assert_eq!(harness.state().displayed.item_count(), 8);
+        assert_eq!(harness.state().active_highlight_query(), None);
     }
 
     #[test]

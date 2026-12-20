@@ -193,6 +193,7 @@ impl NeovimEngine {
         Ok(self.apply_nav_snapshot(snapshot, projection, state, view_count))
     }
 
+    #[cfg(test)]
     pub fn submit_search(
         &mut self,
         pattern: &str,
@@ -256,6 +257,27 @@ impl NeovimEngine {
             state.message = Some(format!("Pattern not found: {pattern}"));
         }
 
+        Ok(())
+    }
+
+    pub fn set_search_pattern(
+        &mut self,
+        vim_pattern: &str,
+        raw_pattern: &str,
+        direction: SearchDirection,
+        state: &mut MotionState,
+    ) -> Result<(), EngineError> {
+        self.ensure_normal_mode()?;
+        let backward = direction == SearchDirection::Backward;
+        self.exec_lua(
+            "return _G._exp.set_search_pattern(...)",
+            vec![Value::from(vim_pattern), Value::from(backward)],
+        )?;
+        state.search = Some(SearchState {
+            pattern: raw_pattern.to_owned(),
+            direction,
+        });
+        let _ = self.rpc.take_notifications();
         Ok(())
     }
 

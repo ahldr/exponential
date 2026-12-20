@@ -301,6 +301,16 @@ function exp.search(pattern, backward)
   return { found = (res > 0), row = vim.fn.line("."), err = "" }
 end
 
+function exp.set_search_pattern(pattern, backward)
+  if type(pattern) ~= "string" or pattern == "" then
+    return
+  end
+  pcall(function()
+    vim.fn.setreg("/", pattern)
+    vim.v.searchforward = backward and 0 or 1
+  end)
+end
+
 function exp.enter_draft(text, byte_col)
   exit_to_normal()
   if vim.api.nvim_get_current_buf() ~= text_buf then

@@ -111,16 +111,19 @@ the font assets are licensed under the SIL Open Font License.
 
 The mode indicator starts at Normal alongside the active motion engine badge
 (`NVIM` or `BUILTIN`) and any pending key sequence. `v` enters Visual
-navigation (`o` flips the anchor), `/` and `?` open title search (`n`/`N` repeat
-matches), `:` opens commands (`inbox`, `backlog`, `outline`, `list`, `board`),
-and `i` opens an unsaved scratch draft. Pressing Escape from Insert enters
-Draft Normal mode for Vim text motions on the draft; a second Escape returns to
-Normal and discards the draft. Enter submits search or commands; Escape returns
-to Normal and discards search/command input. Visual mode selects an inclusive
-range in the current view; move with Vim motions or click an endpoint. Press `v`
-or Escape to cancel it. Changing views also cancels the range. Persistent
-editing is not implemented. Shortcuts are suppressed while typing or composing
-text.
+navigation (`o` flips the anchor), `/` and `?` open live incremental title
+search (narrowing visible items and highlighting matches as you type, with
+`Up`/`Down` or `Ctrl-j`/`Ctrl-k` to step through matches before pressing Enter,
+`n`/`N` to cycle matches, and Escape to clear the filter), `:` opens commands
+(`inbox`, `backlog`, `outline`, `list`, `board`), and `i` opens an unsaved
+scratch draft. Pressing Escape from Insert enters Draft Normal mode for Vim text
+motions on the draft; a second Escape returns to Normal and discards the draft.
+Enter submits search or commands; Escape while typing search cancels and
+restores the prior selection. Visual mode selects an inclusive range in the
+current view; move with Vim motions or click an endpoint. Press `v` or Escape to
+cancel it. Changing views also cancels the range and active search filter.
+Persistent editing is not implemented. Shortcuts are suppressed while typing or
+composing text.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.

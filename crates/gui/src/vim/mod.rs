@@ -173,6 +173,118 @@ impl MotionController {
         self.state.reveal_selection = visible_has_selected;
     }
 
+    pub fn sync_filtered_projection(
+        &mut self,
+        projection: ViewProjection,
+        select_last_if_missing: bool,
+    ) {
+        self.projection = projection;
+        let selected_visible = self
+            .state
+            .selected_id
+            .as_deref()
+            .and_then(|id| self.projection.line_of(id))
+            .is_some();
+
+        let mut selection_changed = false;
+        if !selected_visible && !self.projection.is_empty() {
+            let target = if select_last_if_missing {
+                self.projection.len() - 1
+            } else {
+                0
+            };
+            self.state.selected_id = self.projection.id_at(target).map(str::to_owned);
+            selection_changed = true;
+        }
+
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                if let Err(error) =
+                    engine.sync_view(&self.projection, &mut self.state, self.viewport)
+                {
+                    self.fallback_from_nvim(&error);
+                    if let Backend::Builtin(builtin) = &mut self.backend {
+                        builtin.sync_view(&self.projection, &mut self.state, self.viewport);
+                    }
+                }
+            }
+            Backend::Builtin(engine) => {
+                engine.sync_view(&self.projection, &mut self.state, self.viewport);
+            }
+        }
+
+        if selection_changed {
+            self.state.reveal_selection = true;
+        }
+    }
+
+    pub fn move_selection_in_projection(&mut self, delta: isize) {
+        if self.projection.is_empty() {
+            return;
+        }
+        let current = self
+            .state
+            .selected_id
+            .as_deref()
+            .and_then(|id| self.projection.line_of(id))
+            .unwrap_or(0);
+        let next = (current as isize + delta)
+            .clamp(0, self.projection.len().saturating_sub(1) as isize) as usize;
+        let Some(next_id) = self.projection.id_at(next).map(str::to_owned) else {
+            return;
+        };
+        if self.state.selected_id.as_deref() == Some(next_id.as_str()) {
+            return;
+        }
+        self.state.selected_id = Some(next_id);
+        self.state.reveal_selection = true;
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                if let Err(error) = engine.sync_pointer_selection(&self.projection, &mut self.state)
+                {
+                    self.fallback_from_nvim(&error);
+                    if let Backend::Builtin(builtin) = &mut self.backend {
+                        builtin.sync_pointer_selection(&self.projection, &mut self.state);
+                    }
+                }
+            }
+            Backend::Builtin(engine) => {
+                engine.sync_pointer_selection(&self.projection, &mut self.state);
+            }
+        }
+    }
+
+    pub fn commit_filtered_search(
+        &mut self,
+        vim_pattern: &str,
+        raw_pattern: &str,
+        direction: SearchDirection,
+    ) {
+        self.state.mode = Mode::Normal;
+        self.state.input.clear();
+        self.state.pending_keys.clear();
+        self.state.message = None;
+
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                if let Err(error) =
+                    engine.set_search_pattern(vim_pattern, raw_pattern, direction, &mut self.state)
+                {
+                    self.fallback_from_nvim(&error);
+                    if let Backend::Builtin(builtin) = &mut self.backend {
+                        builtin.set_search_pattern(raw_pattern, direction, &mut self.state);
+                    }
+                }
+            }
+            Backend::Builtin(engine) => {
+                engine.set_search_pattern(raw_pattern, direction, &mut self.state);
+            }
+        }
+    }
+
     pub fn select_task_pointer(&mut self, id: String) {
         self.state.selected_id = Some(id);
         self.state.reveal_selection = false;
@@ -228,36 +340,6 @@ impl MotionController {
                 self.viewport,
                 view_count,
             ),
-        }
-    }
-
-    pub fn submit_search(&mut self, direction: SearchDirection) {
-        let pattern = self.state.input.clone();
-        self.state.mode = Mode::Normal;
-        self.state.input.clear();
-        self.state.pending_keys.clear();
-        self.state.message = None;
-
-        match &mut self.backend {
-            #[cfg(not(target_arch = "wasm32"))]
-            Backend::Neovim(engine) => {
-                if let Err(error) =
-                    engine.submit_search(&pattern, direction, &self.projection, &mut self.state)
-                {
-                    self.fallback_from_nvim(&error);
-                    if let Backend::Builtin(builtin) = &mut self.backend {
-                        builtin.submit_search(
-                            &pattern,
-                            direction,
-                            &self.projection,
-                            &mut self.state,
-                        );
-                    }
-                }
-            }
-            Backend::Builtin(engine) => {
-                engine.submit_search(&pattern, direction, &self.projection, &mut self.state);
-            }
         }
     }
 
