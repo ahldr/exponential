@@ -1,7 +1,7 @@
 # `exp` CLI
 
-Standalone, offline CLI for inspecting Exponential Org vaults and preparing
-separate conflict resolutions.
+Standalone, offline CLI for inspecting Exponential Org vaults, editing titles
+and ranks, and preparing separate conflict resolutions.
 
 ## Commands
 
@@ -10,6 +10,8 @@ exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
+exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
 exp move-inspect STATE_DIR
 exp move-legacy-inspect STATE_DIR
 exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
@@ -28,8 +30,44 @@ exp --help
 ```
 
 Except for the human-only conflict and move-journal commands, `--json` is shorthand for `--format
-json` and may appear before or after the subcommand. Index-backed read commands build an in-memory index over discovered
-`.org` files without modifying the vault or writing an index file.
+json` and may appear before or after the subcommand. For mutations, place it
+before the first positional argument or after the last; use `--` before the
+first positional argument if its value is `--json` or `--format`. Index-backed
+read commands build an in-memory index over discovered `.org` files without
+modifying the vault or writing an index file.
+
+### Single-file mutations
+
+`edit-title` changes a headline title. The title must be a nonempty, trimmed
+single line without NUL and must not be interpreted as another headline field
+or a `COMMENT` subtree. `set-rank` sets its nonempty ASCII
+alphanumeric `EXP_RANK`. Both resolve an exact ID or EXP_KEY across the entire
+discovered vault, require a unique ID, validate the command, and preserve
+unrelated source bytes. They do not create or move nodes. Inspect the target
+file and obtain its complete revision token with `conflict-sources FILE FILE`,
+then pass that token as one quoted argument. The result includes the new token.
+Stale revisions and pending move journals exit with code 5; ambiguous targets
+and unsupported edits fail without writing.
+If reporting the result fails after the write, the command exits with code 4
+and reports the committed path and revision on stderr. Inspect before retrying.
+Some invalid stdout descriptors may be silently ignored by Rust's standard
+output. If no result arrives, inspect the file even if the exit code is zero.
+
+On macOS, replacements refuse files with extended attributes, ACL entries,
+file flags or multiple hard links, and refuse a staged file with these features
+or different ownership, group or mode. Creation time is preserved. An
+inspection or creation-time preservation failure also refuses the write.
+Metadata-safe replacements are not yet available on other platforms; they fail
+without replacing the file. Identical-content edits do not replace it.
+
+`LOCK_DIR` must already exist outside the vault. Every cooperating writer for
+the vault must use the same local, protected, durable directory, including
+writers performing or recovering cross-file moves; choosing another directory
+bypasses coordination and journal checks. Do not sync this directory. The
+vault scan is not an atomic snapshot. Stop other writers and sync tools during
+mutations, including metadata changes: neither the content revision nor
+advisory locks prevent metadata-only changes, and checks cannot eliminate the
+final check-to-rename race. Keep backups.
 
 ### Read commands
 

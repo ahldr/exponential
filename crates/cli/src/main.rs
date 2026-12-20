@@ -6,6 +6,7 @@ mod diagnose;
 mod exit;
 mod files;
 mod move_journal;
+mod mutate;
 mod output;
 mod read;
 mod schema;
@@ -49,6 +50,7 @@ fn main() -> ExitCode {
 
 fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
     let mut stdout = io::stdout().lock();
+    let command_name = parsed.invocation.command_name();
     match parsed.invocation {
         Invocation::Help => writeln!(stdout, "{USAGE}")
             .map_err(|error| CliError::io(format!("cannot write usage: {error}"))),
@@ -87,6 +89,11 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
         }
         Invocation::ConflictSources(args) => conflict::show(&args, &mut stdout),
         Invocation::ConflictResolve(args) => conflict::resolve(&args, &mut stdout),
+        Invocation::EditTitle(args) | Invocation::SetRank(args) => {
+            let command = command_name.unwrap_or_default();
+            let report = mutate::run(command, &args)?;
+            mutate::write_result(&mut stdout, parsed.format, command, &args[0], &report)
+        }
         Invocation::MoveInspect(args) => move_journal::inspect(&args, &mut stdout),
         Invocation::MoveLegacyInspect(args) => move_journal::inspect_legacy(&args, &mut stdout),
         Invocation::MoveAdopt(args) => move_journal::adopt(&args, &mut stdout),
@@ -138,6 +145,10 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
 }
 
 fn report_error(format: OutputFormat, command: Option<&'static str>, error: &CliError) -> ExitCode {
+    if error.stderr_only() {
+        eprintln!("exp: {}", error.message());
+        return error.status().into();
+    }
     match format {
         OutputFormat::Human => {
             eprintln!("exp: {}", error.message());
