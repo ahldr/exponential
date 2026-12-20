@@ -78,6 +78,12 @@ pub fn build() -> SchemaDocument {
         ],
         commands: vec![
             CommandSpec {
+                name: "capture",
+                summary: "Append an inbox task to an Org file with an expected revision",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "conflict-resolve",
                 summary: "Create a separate resolution without replacing conflicting sources",
                 read_only: false,

@@ -17,6 +17,7 @@ Usage:
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+  exp capture [--json | --format human|json] VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
   exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
   exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp move-inspect STATE_DIR
@@ -43,6 +44,7 @@ pub enum Invocation {
     Diagnose(FilesRequest),
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
+    Capture(Vec<OsString>),
     EditTitle(Vec<OsString>),
     SetRank(Vec<OsString>),
     MoveInspect(Vec<OsString>),
@@ -68,6 +70,7 @@ impl Invocation {
             Self::Diagnose(_) => Some("diagnose"),
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
+            Self::Capture(_) => Some("capture"),
             Self::EditTitle(_) => Some("edit-title"),
             Self::SetRank(_) => Some("set-rank"),
             Self::MoveInspect(_) => Some("move-inspect"),
@@ -159,9 +162,11 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
-        Some("edit-title" | "set-rank") => {
+        Some("capture" | "edit-title" | "set-rank") => {
             let name = if command_arg == "edit-title" {
                 "edit-title"
+            } else if command_arg == "capture" {
+                "capture"
             } else {
                 "set-rank"
             };
@@ -238,7 +243,9 @@ pub fn parse_args(
             }
             Ok(ParsedInvocation {
                 format: format.unwrap_or_default(),
-                invocation: if name == "edit-title" {
+                invocation: if name == "capture" {
+                    Invocation::Capture(args)
+                } else if name == "edit-title" {
                     Invocation::EditTitle(args)
                 } else {
                     Invocation::SetRank(args)

@@ -1,0 +1,118 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use exponential_org::FileRevision;
+use serde_json::Value;
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "exp-capture-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("vault")).unwrap();
+        fs::create_dir(root.join("locks")).unwrap();
+        Self { root }
+    }
+
+    fn run(&self, revision: &str, title: &str) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_exp"))
+            .args(["capture", "--json"])
+            .arg(self.root.join("vault"))
+            .arg(self.root.join("locks"))
+            .args(["inbox.org", revision, title])
+            .output()
+            .unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn appends_revision_checked_capture_preserves_bytes_and_deduplicates() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/inbox.org");
+    let before = "#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    let result = fixture.run(&revision, "Buy milk");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n* INBOX Buy milk\r\n"
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["data"]["created"], true);
+    assert_eq!(report["data"]["state"], "INBOX");
+
+    let after = fs::read(&path).unwrap();
+    let revision = FileRevision::from_bytes(&after).to_string();
+    let duplicate = fixture.run(&revision, "Buy milk");
+    assert!(duplicate.status.success());
+    let report: Value = serde_json::from_slice(&duplicate.stdout).unwrap();
+    assert_eq!(report["data"]["created"], false);
+    assert_eq!(fs::read(&path).unwrap(), after);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn rejects_stale_revision_invalid_title_and_unsupported_workflow_without_writes() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/inbox.org");
+    let before = "* TODO Existing\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    fs::write(&path, "* TODO Concurrent edit\n").unwrap();
+    assert_eq!(fixture.run(&revision, "New task").status.code(), Some(5));
+
+    let unsupported = "#+TODO: WAITING | DONE\n* WAITING Existing\n";
+    fs::write(&path, unsupported).unwrap();
+    let revision = FileRevision::from_bytes(unsupported.as_bytes()).to_string();
+    assert_eq!(fixture.run(&revision, "New task").status.code(), Some(3));
+    assert_eq!(fs::read(&path).unwrap(), unsupported.as_bytes());
+    assert_eq!(
+        fixture.run(&revision, "bad\n* TODO Injected").status.code(),
+        Some(3)
+    );
+    assert_eq!(fs::read(&path).unwrap(), unsupported.as_bytes());
+
+    let unsupported_schema = ":PROPERTIES:\n:EXP_SCHEMA: 2\n:END:\n* TODO Existing\n";
+    fs::write(&path, unsupported_schema).unwrap();
+    let revision = FileRevision::from_bytes(unsupported_schema.as_bytes()).to_string();
+    assert_eq!(fixture.run(&revision, "New task").status.code(), Some(3));
+    assert_eq!(fs::read(&path).unwrap(), unsupported_schema.as_bytes());
+
+    let before = "* TODO Existing\n";
+    fs::write(&path, before).unwrap();
+    fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    assert_eq!(fixture.run(&revision, "New task").status.code(), Some(5));
+    assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+}
