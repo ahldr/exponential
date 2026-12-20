@@ -236,8 +236,13 @@ impl WriteCoordinator {
             }
             #[cfg(target_os = "macos")]
             {
-                let guard = stage_replacement(parent, path, contents, metadata.permissions())?;
-                preserve_creation_time(&guard.path, &metadata, path)?;
+                let (file, guard) = stage_replacement_contents(parent, path, contents)?;
+                preserve_creation_time(&file, &metadata, path)?;
+                file.set_permissions(metadata.permissions())
+                    .map_err(|error| io_error(path, "set permissions on", error))?;
+                file.sync_all()
+                    .map_err(|error| io_error(path, "sync temporary file", error))?;
+                drop(file);
                 #[cfg(test)]
                 AFTER_STAGING.with(|hook| {
                     if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -341,7 +346,7 @@ impl WriteCoordinator {
 
 #[cfg(target_os = "macos")]
 fn preserve_creation_time(
-    staged: &Path,
+    staged: &File,
     source: &fs::Metadata,
     display: &Path,
 ) -> Result<(), WriteError> {
@@ -350,16 +355,13 @@ fn preserve_creation_time(
     let created = source
         .created()
         .map_err(|error| io_error(display, "read file creation time", error))?;
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(staged)
-        .map_err(|error| io_error(display, "open staged file to preserve creation time", error))?;
-    file.set_times(std::fs::FileTimes::new().set_created(created))
+    staged
+        .set_times(std::fs::FileTimes::new().set_created(created))
         .map_err(|error| io_error(display, "preserve file creation time", error))?;
-    file.sync_all()
+    staged
+        .sync_all()
         .map_err(|error| io_error(display, "sync preserved creation time", error))?;
-    let preserved = file
+    let preserved = staged
         .metadata()
         .and_then(|metadata| metadata.created())
         .map_err(|error| io_error(display, "verify preserved creation time", error))?;
@@ -372,6 +374,7 @@ fn preserve_creation_time(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn ensure_simple_macos_metadata(
     target: &Path,
     staged: &Path,
@@ -693,6 +696,20 @@ fn stage_replacement(
     contents: &[u8],
     permissions: fs::Permissions,
 ) -> Result<TempFileGuard, WriteError> {
+    let (file, guard) = stage_replacement_contents(canonical_parent, display_path, contents)?;
+    file.set_permissions(permissions)
+        .map_err(|source| io_error(&guard.path, "set permissions on", source))?;
+    file.sync_all()
+        .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
+    drop(file);
+    Ok(guard)
+}
+
+fn stage_replacement_contents(
+    canonical_parent: &Path,
+    display_path: &Path,
+    contents: &[u8],
+) -> Result<(File, TempFileGuard), WriteError> {
     let (mut file, tmp_path) = create_temp_file(canonical_parent, display_path)?;
     let guard = TempFileGuard {
         path: tmp_path,
@@ -701,12 +718,9 @@ fn stage_replacement(
 
     file.write_all(contents)
         .map_err(|source| io_error(&guard.path, "write temporary file", source))?;
-    file.set_permissions(permissions)
-        .map_err(|source| io_error(&guard.path, "set permissions on", source))?;
     file.sync_all()
         .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
-    drop(file);
-    Ok(guard)
+    Ok((file, guard))
 }
 
 fn commit_replacement(

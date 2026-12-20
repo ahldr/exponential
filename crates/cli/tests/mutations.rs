@@ -370,21 +370,31 @@ fn inherited_staging_acl_is_refused() {
 #[cfg(target_os = "macos")]
 #[test]
 fn atomic_mutation_preserves_creation_time() {
-    use std::os::macos::fs::MetadataExt;
+    use std::os::{
+        macos::fs::MetadataExt,
+        unix::fs::{MetadataExt as _, PermissionsExt},
+    };
 
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, before).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
     let metadata = fs::metadata(&path).unwrap();
     let birthtime = (metadata.st_birthtime(), metadata.st_birthtime_nsec());
+    let mode = metadata.mode();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     let output = fixture.run("edit-title", &revision, "New");
     assert!(output.status.success());
-    let metadata = fs::metadata(path).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
     assert_eq!(
         (metadata.st_birthtime(), metadata.st_birthtime_nsec()),
         birthtime
+    );
+    assert_eq!(metadata.mode(), mode);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        before.replace("Old", "New")
     );
 }
 
