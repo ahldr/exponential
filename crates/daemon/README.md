@@ -68,9 +68,18 @@ Each response line is limited to 1,048,576 bytes, excluding LF. If a result
 does not fit, its response is replaced by error `-32008` with the same ID;
 the request may already have executed. Do not retry mutations blindly. If even
 the minimum error responses cannot fit, the whole batch is rejected before
-execution with `-32008` and a null ID. Handlers can themselves allocate memory
-before returning; the response limit bounds serialization and accumulation,
-not the memory used inside an embedding application's handler.
+execution with `-32008` and a null ID. Handler allocations are outside this
+limit; built-in change polls separately cap each returned page to three events.
+
+## HTTP adapter
+
+The optional `WebServer` uses the same JSON-RPC validation, ordered batches,
+notifications, and 1,048,576-byte response limit as TCP. Its request body limit
+is fixed at 65,536 bytes; an oversized body returns HTTP 413, and a body timeout
+returns HTTP 408, without a JSON-RPC envelope. HTTP uses a per-server bearer
+token and exact same-origin checks instead of `auth.authenticate`; that method
+returns `-32601` on HTTP requests. Oversized JSON-RPC responses use `-32008`
+with the original request ID, as on TCP.
 
 ## Authentication and built-in methods
 
@@ -102,17 +111,19 @@ domain command schemas, see `exp schema` and the
 ## Optional change feed
 
 An embedder can register a `ChangeFeed`; it is not registered by default and
-does not connect to a vault automatically. Actors are supplied by the embedder
-as attribution labels, not authenticated identities.
+does not connect to a vault automatically. The constructor's stream label is
+combined with a random per-instance nonce, so a cursor from a prior process
+is rejected after restart even when the caller reuses the label, barring a
+nonce collision. Labels must be 1–95 UTF-8 bytes. Actors are supplied by the
+embedder as attribution labels, not authenticated identities.
 
-The embedder must give each feed lifetime a unique stream string that is never
-reused after a restart. `changes.subscribe` accepts no parameters and returns
-the current position, for example `{"stream":"...","cursor":3}`. Poll with
-`changes.poll` and that object as parameters. The response has the same
-fields plus `events`, each containing `sequence`, `actor` and `change`.
-Pass the returned stream and cursor, without `events`, to the next poll.
-The feed retains the latest 128 changes, each at most 4,096 encoded bytes.
-Error `-32005` means the cursor is too old, ahead, or from another stream:
+`changes.subscribe` accepts no parameters and returns the current position, for
+example `{"stream":"...","cursor":3}`. Poll with `changes.poll` and that object
+as parameters. The response has the same fields plus `events`, each containing
+`sequence`, `actor` and `change`, and `has_more`. Each poll returns at most three
+events; continue from its returned cursor while `has_more` is true. The feed
+retains the latest 128 changes, each at most 4,096 encoded bytes.
+Error `-32005` means the cursor is too old, ahead, or from another feed instance:
 subscribe again, rescan authoritative state, then poll for changes during the
 scan; repeat if the cursor expires. Subscriptions are polling
 cursors, not server-pushed notifications or durable history. The embedder must
@@ -148,9 +159,11 @@ For example:
 | `-32700` | Invalid JSON or UTF-8 |
 | `-32600` | Invalid request, including an unsupported version or invalid batch size |
 | `-32601` | Method not found after authentication |
-| `-32602` | Invalid parameters for the selected method |
+| `-32602` | Invalid parameters, including malformed change cursors |
 | `-32001` | Authentication required or invalid token |
 | `-32002` | Request frame exceeds the configured limit; connection closes |
+| `-32005` | Change cursor requires resynchronization |
+| `-32006` | Change-feed state unavailable |
 | `-32008` | Response limit exceeded; a request may already have executed |
 
 Registered handlers may return additional structured errors. Clients should

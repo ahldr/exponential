@@ -8,6 +8,7 @@ use crate::{MethodRegistry, RegistryError, RpcError};
 
 const HISTORY_LIMIT: usize = 128;
 const EVENT_BYTES: usize = 4096;
+const POLL_EVENT_LIMIT: usize = 3;
 
 #[derive(Clone)]
 pub struct ChangeFeed {
@@ -30,10 +31,19 @@ struct Cursor {
 
 impl ChangeFeed {
     pub fn new(stream: impl Into<String>) -> Result<Self, RpcError> {
-        let stream = stream.into();
-        if stream.trim().is_empty() || stream.len() > 128 {
-            return Err(RpcError::invalid_params("stream must be 1–128 bytes"));
+        let label = stream.into();
+        if label.trim().is_empty() || label.len() > 95 {
+            return Err(RpcError::invalid_params("stream label must be 1–95 bytes"));
         }
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|_| unavailable())?;
+        let stream = format!(
+            "{label}:{}",
+            nonce
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
         Ok(Self {
             stream: stream.into(),
             state: Arc::new(Mutex::new(History::default())),
@@ -97,9 +107,23 @@ impl ChangeFeed {
                     .as_u64()
                     .is_some_and(|n| n > cursor.cursor)
             })
+            .take(POLL_EVENT_LIMIT)
             .cloned()
             .collect();
-        Ok(json!({ "stream": &*self.stream, "cursor": history.sequence, "events": events }))
+        let cursor = events
+            .last()
+            .and_then(|event| event["sequence"].as_u64())
+            .unwrap_or(cursor.cursor);
+        let has_more = history
+            .events
+            .iter()
+            .any(|event| event["sequence"].as_u64().is_some_and(|n| n > cursor));
+        Ok(json!({
+            "stream": &*self.stream,
+            "cursor": cursor,
+            "events": events,
+            "has_more": has_more
+        }))
     }
 }
 

@@ -368,6 +368,19 @@ fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Opt
             )));
         }
     };
+    handle_value(value, |request| {
+        handle_request(request, state, authenticated)
+    })
+}
+
+pub(crate) fn handle_web_value(value: Value, registry: &MethodRegistry) -> Option<Vec<u8>> {
+    handle_value(value, |request| handle_web_request(request, registry))
+}
+
+fn handle_value(
+    value: Value,
+    mut dispatch: impl FnMut(Value) -> Option<RpcResponse>,
+) -> Option<Vec<u8>> {
     match value {
         Value::Array(requests) if requests.is_empty() || requests.len() > MAX_BATCH_REQUESTS => {
             Some(encode_small(&RpcResponse::error(
@@ -375,8 +388,8 @@ fn handle_line(line: &str, state: &SharedState, authenticated: &mut bool) -> Opt
                 RpcError::invalid_request("batch must contain between 1 and 64 requests"),
             )))
         }
-        Value::Array(requests) => handle_batch(requests, state, authenticated),
-        request => handle_single(request, state, authenticated),
+        Value::Array(requests) => handle_batch(requests, &mut dispatch),
+        request => handle_single(request, &mut dispatch),
     }
 }
 
@@ -400,12 +413,15 @@ fn fallback(request: &Value) -> Result<Option<Vec<u8>>, ()> {
         .transpose()
 }
 
-fn handle_single(request: Value, state: &SharedState, authenticated: &mut bool) -> Option<Vec<u8>> {
+fn handle_single(
+    request: Value,
+    dispatch: &mut impl FnMut(Value) -> Option<RpcResponse>,
+) -> Option<Vec<u8>> {
     let fallback = match fallback(&request) {
         Ok(fallback) => fallback,
         Err(()) => return Some(encode_small(&response_limit_error(RequestId::Null))),
     };
-    handle_request(request, state, authenticated).map(|response| {
+    dispatch(request).map(|response| {
         encode_bounded(&response, MAX_RESPONSE_BYTES)
             .unwrap_or_else(|| fallback.expect("response has fallback"))
     })
@@ -413,8 +429,7 @@ fn handle_single(request: Value, state: &SharedState, authenticated: &mut bool) 
 
 fn handle_batch(
     requests: Vec<Value>,
-    state: &SharedState,
-    authenticated: &mut bool,
+    dispatch: &mut impl FnMut(Value) -> Option<RpcResponse>,
 ) -> Option<Vec<u8>> {
     let fallbacks: Vec<_> = match requests.iter().map(fallback).collect::<Result<_, _>>() {
         Ok(fallbacks) => fallbacks,
@@ -436,7 +451,7 @@ fn handle_batch(
     }
     let mut first = true;
     for (request, fallback) in requests.into_iter().zip(fallbacks) {
-        let response = handle_request(request, state, authenticated);
+        let response = dispatch(request);
         if let (Some(response), Some(fallback)) = (response, fallback) {
             let fallback_len = fallback.len();
             let budget = MAX_RESPONSE_BYTES - reserved + fallback_len;
@@ -506,6 +521,23 @@ fn handle_request(
         state.registry.dispatch(&request.method, request.params)
     };
 
+    let id = request.id?;
+    Some(match outcome {
+        Ok(result) => RpcResponse::result(id, result),
+        Err(error) => RpcResponse::error(id, error),
+    })
+}
+
+fn handle_web_request(value: Value, registry: &MethodRegistry) -> Option<RpcResponse> {
+    let request = match parse_request(value) {
+        Ok(request) => request,
+        Err((id, error)) => return Some(RpcResponse::error(id, error)),
+    };
+    let outcome = if request.method == AUTH_METHOD {
+        Err(RpcError::method_not_found(&request.method))
+    } else {
+        registry.dispatch(&request.method, request.params)
+    };
     let id = request.id?;
     Some(match outcome {
         Ok(result) => RpcResponse::result(id, result),

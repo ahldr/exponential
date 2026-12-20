@@ -85,6 +85,26 @@ fn subscribed_clients_observe_attributed_changes_and_detect_gaps() {
 }
 
 #[test]
+fn restarted_feed_rejects_cursor_when_caller_reuses_stream_label() {
+    let first = ChangeFeed::new("restarted-feed").unwrap();
+    let mut first_registry = MethodRegistry::new();
+    first.register(&mut first_registry).unwrap();
+    let first_server = server(first_registry);
+    let mut first_client = Client::connect(&first_server);
+    let cursor = first_client.call("changes.subscribe", json!({}))["result"].clone();
+
+    let second = ChangeFeed::new("restarted-feed").unwrap();
+    let mut second_registry = MethodRegistry::new();
+    second.register(&mut second_registry).unwrap();
+    let second_server = server(second_registry);
+    let mut second_client = Client::connect(&second_server);
+    assert_eq!(
+        second_client.call("changes.poll", cursor)["error"]["code"],
+        -32005
+    );
+}
+
+#[test]
 fn repeated_history_polls_have_a_bounded_batch_response() {
     let feed = ChangeFeed::new("batch-history").unwrap();
     let mut registry = MethodRegistry::new();
@@ -93,7 +113,8 @@ fn repeated_history_polls_have_a_bounded_batch_response() {
     let mut client = Client::connect(&server);
     let cursor = client.call("changes.subscribe", json!({}))["result"].clone();
     for _ in 0..128 {
-        feed.publish("editor", json!("x".repeat(4000))).unwrap();
+        feed.publish(&"e".repeat(128), json!("x".repeat(4000)))
+            .unwrap();
     }
     let requests: Vec<_> = (0..64)
         .map(|id| json!({"jsonrpc":"2.0","method":"changes.poll","params":cursor,"id":id}))
@@ -107,20 +128,44 @@ fn repeated_history_polls_have_a_bounded_batch_response() {
     assert_eq!(responses.len(), 64);
     assert_eq!(
         responses[0]["result"]["events"].as_array().unwrap().len(),
-        128
+        3
     );
-    assert!(
-        responses
-            .iter()
-            .any(|response| response["error"]["code"] == -32008)
-    );
+    assert_eq!(responses[0]["result"]["has_more"], true);
     for (id, response) in responses.iter().enumerate() {
         assert_eq!(response["id"], id);
+        assert_eq!(response["result"]["events"].as_array().unwrap().len(), 3);
     }
+    let first_page = client.call(
+        "changes.poll",
+        json!({"stream":cursor["stream"], "cursor":0}),
+    )["result"]
+        .clone();
+    assert_eq!(first_page["cursor"], 3);
+    assert_eq!(first_page["has_more"], true);
+    let second_page = client.call(
+        "changes.poll",
+        json!({"stream":cursor["stream"], "cursor":first_page["cursor"]}),
+    )["result"]
+        .clone();
+    assert_eq!(second_page["cursor"], 6);
+    assert_eq!(second_page["events"].as_array().unwrap().len(), 3);
     assert_eq!(
         client.call(
             "changes.poll",
-            json!({"stream":"batch-history","cursor":128})
+            json!({
+                "stream":cursor["stream"],
+                "cursor":0
+            })
+        )["result"]["cursor"],
+        3
+    );
+    assert_eq!(
+        client.call(
+            "changes.poll",
+            json!({
+                "stream":cursor["stream"],
+                "cursor":128
+            })
         )["result"]["events"],
         json!([])
     );
