@@ -139,6 +139,16 @@ and file name and is kept in place to avoid unlink races.
   the parent directory on Unix. Failed writes remove their temporary file.
   Identical contents return the current revision without rewriting the file.
 
+- `write_checked_with_metadata_guard` is the CLI's fail-closed replacement
+  path. On macOS it refuses source or staged files with extended attributes,
+  ACL entries, flags or multiple hard links, and refuses differing ownership,
+  group or mode, and preserves creation time. It fails on metadata inspection
+  or creation-time preservation errors. On other platforms it refuses
+  replacements; identical contents remain a no-op. Stop external
+  writers, including metadata changes, through replacement: these checks are
+  not atomic with the final rename. The older `write_checked` and cross-file
+  move recovery do not provide this metadata protection.
+
 All cooperating writers must use the same persistent lock directory. The
 caller prepares edits from the snapshot before submitting them. The
 revision is checked again after temporary-file sync, just

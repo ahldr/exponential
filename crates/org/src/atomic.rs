@@ -57,6 +57,10 @@ pub struct FileSnapshot {
 
 #[derive(Debug)]
 pub enum WriteError {
+    UnsupportedMetadata {
+        path: PathBuf,
+        reason: &'static str,
+    },
     PendingMove {
         path: PathBuf,
     },
@@ -84,6 +88,9 @@ pub enum WriteError {
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnsupportedMetadata { path, reason } => {
+                write!(f, "refusing to replace {}: {reason}", path.display())
+            }
             Self::PendingMove { path } => write!(
                 f,
                 "pending move at {}; recover or reconcile and acknowledge it before writing",
@@ -130,6 +137,7 @@ impl std::error::Error for WriteError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::StaleRevision { .. }
+            | Self::UnsupportedMetadata { .. }
             | Self::PendingMove { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
@@ -210,6 +218,50 @@ impl WriteCoordinator {
         let _gate = self.lock_gate()?;
         self.ensure_no_pending_move()?;
         self.write_checked_locked(path, expected, contents)
+    }
+
+    pub fn write_checked_with_metadata_guard(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
+        reject_non_regular_if_present(path)?;
+        let _gate = self.lock_gate()?;
+        self.ensure_no_pending_move()?;
+        self.with_target_lock(path, |parent, target| {
+            let (current, actual, metadata) = read_locked_target(&target, path, expected)?;
+            if current == contents {
+                return Ok(actual);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let (file, guard) = stage_replacement_contents(parent, path, contents)?;
+                preserve_creation_time(&file, &metadata, path)?;
+                file.set_permissions(metadata.permissions())
+                    .map_err(|error| io_error(path, "set permissions on", error))?;
+                file.sync_all()
+                    .map_err(|error| io_error(path, "sync temporary file", error))?;
+                drop(file);
+                #[cfg(test)]
+                AFTER_STAGING.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().as_mut() {
+                        hook(path);
+                    }
+                });
+                ensure_simple_macos_metadata(&target, &guard.path, path)?;
+                commit_replacement(guard, parent, &target, path, expected)?;
+                Ok(FileRevision::from_bytes(contents))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (parent, metadata);
+                Err(WriteError::UnsupportedMetadata {
+                    path: path.to_path_buf(),
+                    reason: "metadata-safe replacement is unavailable on this platform",
+                })
+            }
+        })
     }
 
     pub(crate) fn ensure_no_pending_move(&self) -> Result<(), WriteError> {
@@ -305,6 +357,104 @@ impl WriteCoordinator {
             .map_err(|source| io_error(&lock_path, "lock", source))?;
         Ok(LockGuard { file })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn preserve_creation_time(
+    staged: &File,
+    source: &fs::Metadata,
+    display: &Path,
+) -> Result<(), WriteError> {
+    use std::os::darwin::fs::FileTimesExt as _;
+
+    let created = source
+        .created()
+        .map_err(|error| io_error(display, "read file creation time", error))?;
+    staged
+        .set_times(std::fs::FileTimes::new().set_created(created))
+        .map_err(|error| io_error(display, "preserve file creation time", error))?;
+    staged
+        .sync_all()
+        .map_err(|error| io_error(display, "sync preserved creation time", error))?;
+    let preserved = staged
+        .metadata()
+        .and_then(|metadata| metadata.created())
+        .map_err(|error| io_error(display, "verify preserved creation time", error))?;
+    if preserved != created {
+        return Err(WriteError::UnsupportedMetadata {
+            path: display.to_path_buf(),
+            reason: "file creation time could not be preserved exactly",
+        });
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_simple_macos_metadata(
+    target: &Path,
+    staged: &Path,
+    display: &Path,
+) -> Result<(), WriteError> {
+    use std::os::macos::fs::MetadataExt as _;
+
+    let inspect = |path: &Path| -> Result<fs::Metadata, WriteError> {
+        let (file, metadata) = open_regular_file(path, display)?;
+        if metadata.st_flags() != 0 {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "file flags are not supported",
+            });
+        }
+        if metadata.nlink() != 1 {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "multiple hard links are not supported",
+            });
+        }
+        let count = rustix::fs::flistxattr_query(&file)
+            .map_err(|error| io_error(display, "inspect extended attributes", error.into()))?;
+        if count != 0 {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "extended attributes are not supported",
+            });
+        }
+        let acl =
+            exacl::getfacl(path, None).map_err(|error| io_error(display, "inspect ACL", error))?;
+        if !acl.is_empty() {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "ACL entries are not supported",
+            });
+        }
+        let latest = fs::symlink_metadata(path)
+            .map_err(|error| io_error(display, "recheck metadata", error))?;
+        verify_same_regular_file(path, display, &metadata, &latest)?;
+        if metadata.uid() != latest.uid()
+            || metadata.gid() != latest.gid()
+            || metadata.mode() != latest.mode()
+            || metadata.nlink() != latest.nlink()
+            || metadata.st_flags() != latest.st_flags()
+        {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "file metadata changed during inspection",
+            });
+        }
+        Ok(metadata)
+    };
+    let source = inspect(target)?;
+    let replacement = inspect(staged)?;
+    if source.uid() != replacement.uid()
+        || source.gid() != replacement.gid()
+        || source.mode() != replacement.mode()
+    {
+        return Err(WriteError::UnsupportedMetadata {
+            path: display.to_path_buf(),
+            reason: "ownership, group or mode would change",
+        });
+    }
+    Ok(())
 }
 
 pub(crate) struct LockGuard {
@@ -565,6 +715,20 @@ fn stage_replacement(
     contents: &[u8],
     permissions: fs::Permissions,
 ) -> Result<TempFileGuard, WriteError> {
+    let (file, guard) = stage_replacement_contents(canonical_parent, display_path, contents)?;
+    file.set_permissions(permissions)
+        .map_err(|source| io_error(&guard.path, "set permissions on", source))?;
+    file.sync_all()
+        .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
+    drop(file);
+    Ok(guard)
+}
+
+fn stage_replacement_contents(
+    canonical_parent: &Path,
+    display_path: &Path,
+    contents: &[u8],
+) -> Result<(File, TempFileGuard), WriteError> {
     let (mut file, tmp_path) = create_temp_file(canonical_parent, display_path)?;
     let guard = TempFileGuard {
         path: tmp_path,
@@ -573,12 +737,9 @@ fn stage_replacement(
 
     file.write_all(contents)
         .map_err(|source| io_error(&guard.path, "write temporary file", source))?;
-    file.set_permissions(permissions)
-        .map_err(|source| io_error(&guard.path, "set permissions on", source))?;
     file.sync_all()
         .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
-    drop(file);
-    Ok(guard)
+    Ok((file, guard))
 }
 
 fn commit_replacement(

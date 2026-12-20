@@ -150,6 +150,7 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "conflict-sources",
             "context",
             "diagnose",
+            "edit-title",
             "files",
             "list",
             "move-ack",
@@ -160,6 +161,7 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "query",
             "schema",
             "search",
+            "set-rank",
             "show",
             "summary",
             "version"

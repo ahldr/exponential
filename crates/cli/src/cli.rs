@@ -17,6 +17,8 @@ Usage:
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+  exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
+  exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp move-inspect STATE_DIR
   exp move-legacy-inspect STATE_DIR
   exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
@@ -41,6 +43,8 @@ pub enum Invocation {
     Diagnose(FilesRequest),
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
+    EditTitle(Vec<OsString>),
+    SetRank(Vec<OsString>),
     MoveInspect(Vec<OsString>),
     MoveLegacyInspect(Vec<OsString>),
     MoveAdopt(Vec<OsString>),
@@ -64,6 +68,8 @@ impl Invocation {
             Self::Diagnose(_) => Some("diagnose"),
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
+            Self::EditTitle(_) => Some("edit-title"),
+            Self::SetRank(_) => Some("set-rank"),
             Self::MoveInspect(_) => Some("move-inspect"),
             Self::MoveLegacyInspect(_) => Some("move-legacy-inspect"),
             Self::MoveAdopt(_) => Some("move-adopt"),
@@ -153,6 +159,92 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
+        Some("edit-title" | "set-rank") => {
+            let name = if command_arg == "edit-title" {
+                "edit-title"
+            } else {
+                "set-rank"
+            };
+            let mut format = format;
+            while let Some(arg) = iter.clone().next() {
+                let option = arg.to_string_lossy();
+                if matches!(option.as_ref(), "--help" | "-h") {
+                    return Ok(ParsedInvocation {
+                        format: OutputFormat::Human,
+                        invocation: Invocation::Help,
+                    });
+                }
+                if option == "--" {
+                    iter.next();
+                    break;
+                }
+                if option != "--json" && option != "--format" {
+                    break;
+                }
+                iter.next();
+                try_parse_format_flag(&option, &mut iter, &mut format).map_err(|error| {
+                    ParseFailure {
+                        format: resolve_error_format(format, iter.as_slice()),
+                        command: Some(name),
+                        error,
+                    }
+                })?;
+            }
+            let mut args: Vec<_> = iter.cloned().collect();
+            if args.len() > 5
+                && args
+                    .last()
+                    .is_some_and(|arg| arg == "--help" || arg == "-h")
+            {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
+                });
+            }
+            if args.len() > 5 && args.last().is_some_and(|arg| arg == "--json") {
+                args.pop();
+                if format.replace(OutputFormat::Json).is_some() {
+                    return Err(ParseFailure {
+                        format: OutputFormat::Json,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            } else if args.len() > 6 && args[args.len() - 2] == "--format" {
+                let value = args.pop().unwrap_or_default();
+                args.pop();
+                let parsed = value
+                    .to_str()
+                    .and_then(OutputFormat::parse)
+                    .ok_or_else(|| ParseFailure {
+                        format: format.unwrap_or_default(),
+                        command: Some(name),
+                        error: CliError::usage("expected human or json output format"),
+                    })?;
+                if format.replace(parsed).is_some() {
+                    return Err(ParseFailure {
+                        format: parsed,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            }
+            if args.len() != 5 {
+                return Err(ParseFailure {
+                    format: format.unwrap_or_default(),
+                    command: Some(name),
+                    error: CliError::usage(USAGE),
+                });
+            }
+            Ok(ParsedInvocation {
+                format: format.unwrap_or_default(),
+                invocation: if name == "edit-title" {
+                    Invocation::EditTitle(args)
+                } else {
+                    Invocation::SetRank(args)
+                },
+            })
+        }
         Some(
             "move-inspect" | "move-legacy-inspect" | "move-adopt" | "move-recover" | "move-ack",
         ) => {
