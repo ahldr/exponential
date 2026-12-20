@@ -78,6 +78,12 @@ pub fn build() -> SchemaDocument {
         ],
         commands: vec![
             CommandSpec {
+                name: "complete",
+                summary: "Complete a workflow-bearing headline with an expected file revision",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "conflict-resolve",
                 summary: "Create a separate resolution without replacing conflicting sources",
                 read_only: false,
@@ -159,6 +165,12 @@ pub fn build() -> SchemaDocument {
                 summary: "Evaluate a declarative query against indexed vault nodes",
                 read_only: true,
                 flags: vault_and_today_flags(),
+            },
+            CommandSpec {
+                name: "reopen",
+                summary: "Reopen a terminal headline with an expected file revision",
+                read_only: false,
+                flags: Vec::new(),
             },
             CommandSpec {
                 name: "schema",
