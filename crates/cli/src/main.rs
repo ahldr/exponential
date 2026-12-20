@@ -1,9 +1,11 @@
 mod cli;
+mod conflict;
 mod context;
 mod date;
 mod diagnose;
 mod exit;
 mod files;
+mod move_journal;
 mod output;
 mod read;
 mod schema;
@@ -83,6 +85,13 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
                 OutputFormat::Json => output::write_success(&mut stdout, "diagnose", &report),
             }
         }
+        Invocation::ConflictSources(args) => conflict::show(&args, &mut stdout),
+        Invocation::ConflictResolve(args) => conflict::resolve(&args, &mut stdout),
+        Invocation::MoveInspect(args) => move_journal::inspect(&args, &mut stdout),
+        Invocation::MoveLegacyInspect(args) => move_journal::inspect_legacy(&args, &mut stdout),
+        Invocation::MoveAdopt(args) => move_journal::adopt(&args, &mut stdout),
+        Invocation::MoveRecover(args) => move_journal::recover(&args, &mut stdout),
+        Invocation::MoveAck(args) => move_journal::acknowledge(&args, &mut stdout),
         Invocation::List(request) => {
             let report = read::run_list(&request)?;
             match parsed.format {

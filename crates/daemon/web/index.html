@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Exponential local service</title>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Exponential local service</h1>
+    <p>This preview checks the local API. Vault views are not connected yet.</p>
+    <label for="token">Web access token</label>
+    <input id="token" type="password" autocomplete="off">
+    <button id="connect" type="button">Check connection</button>
+    <p id="status" role="status">Not connected</p>
+    <h2>Available domain commands</h2>
+    <ul id="commands"></ul>
+  </main>
+</body>
+</html>

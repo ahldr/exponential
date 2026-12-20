@@ -99,6 +99,29 @@ pub mod typography {
     }
 }
 
+pub fn configure_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "ibm_plex_sans".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/IBMPlexSans.ttf")).into(),
+    );
+    fonts.font_data.insert(
+        "ibm_plex_mono".to_owned(),
+        egui::FontData::from_static(include_bytes!("../assets/fonts/IBMPlexMono.ttf")).into(),
+    );
+    fonts
+        .families
+        .get_mut(&FontFamily::Proportional)
+        .expect("egui proportional family")
+        .insert(0, "ibm_plex_sans".to_owned());
+    fonts
+        .families
+        .get_mut(&FontFamily::Monospace)
+        .expect("egui monospace family")
+        .insert(0, "ibm_plex_mono".to_owned());
+    ctx.set_fonts(fonts);
+}
+
 pub mod spacing {
     use super::*;
 
@@ -332,6 +355,7 @@ mod tests {
     #[test]
     fn configure_visuals_applies_typography_compact_spacing_and_focus_stroke() {
         let ctx = egui::Context::default();
+        configure_fonts(&ctx);
         configure_visuals(&ctx);
 
         let style = ctx.style();

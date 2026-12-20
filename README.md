@@ -6,7 +6,8 @@ Emacs, or give an agent the same files and commands.
 
 **Status:** The macOS preview shows the project backlog. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`,
-`context`). Both interfaces are read-only.
+`context`). The CLI can also prepare a separate conflict resolution and manage
+retained move journals; the preview is read-only.
 
 ## Start here
 
@@ -37,12 +38,15 @@ If `--vault` is omitted, the current directory is the vault. Pass `--json` or
 domain command discovery. See [the CLI reference](crates/cli/README.md) for the
 JSON envelope and exit codes.
 
-The embeddable local TCP service and its current methods are described in the
+The embeddable local TCP and browser preview services are described in the
 [JSON-RPC reference](crates/daemon/README.md).
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing
 files. Non-Org conflict copies are reported by filename without reading them.
+For manual conflict resolution, see [the CLI reference](crates/cli/README.md#conflict-resolution).
+For replication setup and recovery limitations, see
+[synchronisation and recovery](docs/synchronisation.md).
 
 The index library provides filesystem reconciliation and a watcher for external
 saves, renames, deletions and checkout changes. Watcher events trigger content
@@ -54,16 +58,41 @@ its read-only index rather than running a persistent watcher.
 ## macOS GUI preview
 
 `just run` builds the preview with a snapshot of `TODO.org`. Run it again
-after changing the backlog to refresh the snapshot. Click a tab or press
-`1` (List), `2` (Outline) or `3` (Board).
+after changing the backlog to refresh the snapshot. To inspect an Org vault
+instead, run `nix develop -c cargo run -p exponential-gui -- --vault PATH`.
+The preview reads the vault without modifying it.
+
+Click a tab or press `1` (Inbox), `2` (Backlog), `3` (Outline), `4` (List)
+or `5` (Board). Inbox shows `INBOX` tasks; the other views exclude archived
+headlines. Backlog groups tasks by top-level heading, Outline includes file-level
+notes when present (using the relative path when a file has no title), plus
+headline notes and other headlines, List shows tasks, and Board groups tasks
+by workflow state.
 
 Scroll with a mouse or trackpad to browse without changing selection.
 Click a row or card to select it in place. `j`/`k` and the up/down arrows
 move the selection, scrolling only when needed to reveal the new target.
 The preview supports navigation only.
+It bundles IBM Plex Sans for proportional text and IBM Plex Mono for metadata;
+the font assets are licensed under the SIL Open Font License.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
+
+The Org-roam interoperability test requires Emacs with Org-roam. Build it from
+the pinned nixpkgs, then run the test offline:
+
+```sh
+roam_emacs=$(nix build --no-link --print-out-paths --impure --expr 'let f = builtins.getFlake (toString ./.); p = f.inputs.nixpkgs.legacyPackages.${builtins.currentSystem}; in p.emacsPackages.emacsWithPackages (e: [ e.org-roam ])')
+nix develop --offline -c env PATH="$roam_emacs/bin:$PATH" cargo test --offline -p exponential-org --test org_roam --locked -- --ignored
+```
+
+The test uses a temporary HOME, vault and a fresh Org-roam database for each
+stage. It is ignored in the normal workspace suite because Emacs and Org-roam
+are not part of the development shell.
+
+The separate [org-roam.nvim compatibility test](docs/org-roam-nvim.md) uses
+the pinned Neovim, plugins and Org parser against an isolated temporary vault.
 
 [TODO.org](TODO.org) is the entire project backlog and the first project using
 [Org schema v1](docs/org-schema.md). Open it in Org mode or read it as text.
@@ -71,14 +100,15 @@ Use a temporary copy when testing the CLI.
 
 ## Design decisions
 
-| ADR | Decision |
-| --- | --- |
-| [0001](docs/adr/0001-local-first-single-user.md) | Single user, offline operation, local web frontend |
-| [0002](docs/adr/0002-org-mode-as-source-of-truth.md) | Org stores current state; SQLite is disposable |
-| [0003](docs/adr/0003-rust-workspace.md) | One Rust core, separate adapters |
-| [0004](docs/adr/0004-immediate-mode-gui.md) | Prototype egui on macOS and web; test Android separately |
-| [0005](docs/adr/0005-command-driven-interaction.md) | Named commands and Vim-first desktop navigation |
-| [0006](docs/adr/0006-external-synchronisation.md) | Git or Syncthing replicates files |
-| [0007](docs/adr/0007-agent-interfaces.md) | Standalone CLI, local TCP, MCP and declarative rules |
-| [0008](docs/adr/0008-org-roam-interoperability.md) | Interoperate with Org Agenda and Org-roam through files |
-| [0009](docs/adr/0009-progressive-org-schema.md) | Keep capture lightweight and give managed nodes stable identities |
+| ADR | Status | Summary |
+| --- | --- | --- |
+| [0001](docs/adr/0001-local-first-single-user.md) | Accepted | Single-user, offline native clients; locally served browser and API |
+| [0002](docs/adr/0002-org-mode-as-source-of-truth.md) | Accepted | Org files own current state; revision-checked edits and a disposable SQLite index |
+| [0003](docs/adr/0003-rust-workspace.md) | Accepted | Shared Rust domain core, separate Org and index crates, and platform adapters |
+| [0004](docs/adr/0004-immediate-mode-gui.md) | Proposed | Prototype egui on macOS and web; evaluate input, accessibility and Android separately |
+| [0005](docs/adr/0005-command-driven-interaction.md) | Accepted | Modal desktop navigation and shared named commands for equivalent inputs |
+| [0006](docs/adr/0006-external-synchronisation.md) | Accepted | Git or Syncthing replication, local writer coordination and conflict detection |
+| [0007](docs/adr/0007-agent-interfaces.md) | Accepted | Offline CLI, authenticated local APIs and validated declarative automation |
+| [0008](docs/adr/0008-org-roam-interoperability.md) | Accepted | Interoperate with Org Agenda and Org-roam using native IDs, links and planning |
+| [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
+| [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |

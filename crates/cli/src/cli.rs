@@ -15,6 +15,13 @@ pub const USAGE: &str = "\
 Usage:
   exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp conflict-sources LEFT RIGHT
+  exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+  exp move-inspect STATE_DIR
+  exp move-legacy-inspect STATE_DIR
+  exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
+  exp move-recover STATE_DIR
+  exp move-ack STATE_DIR JOURNAL_REV SOURCE_REV DEST_REV
   exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -32,6 +39,13 @@ pub enum Invocation {
     Schema,
     Files(FilesRequest),
     Diagnose(FilesRequest),
+    ConflictSources(Vec<OsString>),
+    ConflictResolve(Vec<OsString>),
+    MoveInspect(Vec<OsString>),
+    MoveLegacyInspect(Vec<OsString>),
+    MoveAdopt(Vec<OsString>),
+    MoveRecover(Vec<OsString>),
+    MoveAck(Vec<OsString>),
     List(ListRequest),
     Show(ShowRequest),
     Search(SearchRequest),
@@ -48,6 +62,13 @@ impl Invocation {
             Self::Schema => Some("schema"),
             Self::Files(_) => Some("files"),
             Self::Diagnose(_) => Some("diagnose"),
+            Self::ConflictSources(_) => Some("conflict-sources"),
+            Self::ConflictResolve(_) => Some("conflict-resolve"),
+            Self::MoveInspect(_) => Some("move-inspect"),
+            Self::MoveLegacyInspect(_) => Some("move-legacy-inspect"),
+            Self::MoveAdopt(_) => Some("move-adopt"),
+            Self::MoveRecover(_) => Some("move-recover"),
+            Self::MoveAck(_) => Some("move-ack"),
             Self::List(_) => Some("list"),
             Self::Show(_) => Some("show"),
             Self::Search(_) => Some("search"),
@@ -132,6 +153,65 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
+        Some(
+            "move-inspect" | "move-legacy-inspect" | "move-adopt" | "move-recover" | "move-ack",
+        ) => {
+            let name = command_arg.to_str().unwrap_or_default();
+            let args: Vec<_> = iter.cloned().collect();
+            let count = match name {
+                "move-ack" => 4,
+                "move-adopt" => 5,
+                _ => 1,
+            };
+            let command = match name {
+                "move-inspect" => "move-inspect",
+                "move-legacy-inspect" => "move-legacy-inspect",
+                "move-adopt" => "move-adopt",
+                "move-recover" => "move-recover",
+                _ => "move-ack",
+            };
+            if args.len() != count || format.is_some() {
+                return Err(ParseFailure {
+                    format: format.unwrap_or_default(),
+                    command: Some(command),
+                    error: CliError::usage(USAGE),
+                });
+            }
+            Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: match command {
+                    "move-inspect" => Invocation::MoveInspect(args),
+                    "move-legacy-inspect" => Invocation::MoveLegacyInspect(args),
+                    "move-adopt" => Invocation::MoveAdopt(args),
+                    "move-recover" => Invocation::MoveRecover(args),
+                    _ => Invocation::MoveAck(args),
+                },
+            })
+        }
+        Some("conflict-sources" | "conflict-resolve") => {
+            let name = command_arg.to_str().unwrap_or_default();
+            let args: Vec<_> = iter.cloned().collect();
+            let count = if name == "conflict-sources" { 2 } else { 6 };
+            if args.len() != count || format.is_some() {
+                return Err(ParseFailure {
+                    format: format.unwrap_or_default(),
+                    command: if count == 2 {
+                        Some("conflict-sources")
+                    } else {
+                        Some("conflict-resolve")
+                    },
+                    error: CliError::usage(USAGE),
+                });
+            }
+            Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: if count == 2 {
+                    Invocation::ConflictSources(args)
+                } else {
+                    Invocation::ConflictResolve(args)
+                },
+            })
+        }
         Some("files") => parse_vault_invocation(
             VaultCommandSpec {
                 name: "files",

@@ -78,6 +78,18 @@ pub fn build() -> SchemaDocument {
         ],
         commands: vec![
             CommandSpec {
+                name: "conflict-resolve",
+                summary: "Create a separate resolution without replacing conflicting sources",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "conflict-sources",
+                summary: "Display conflicting sources and their revisions",
+                read_only: true,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "context",
                 summary: "Retrieve bounded node, goal, blocker, link and activity context",
                 read_only: true,
@@ -100,6 +112,41 @@ pub fn build() -> SchemaDocument {
                 summary: "List indexed nodes in a vault",
                 read_only: true,
                 flags: vault_and_today_flags(),
+            },
+            CommandSpec {
+                name: "move-ack",
+                summary: "Acknowledge an inspected and reconciled move journal",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "move-adopt",
+                summary: "Adopt an inspected legacy coordination directory",
+                read_only: false,
+                flags: vec![FlagSpec {
+                    name: "--confirm",
+                    value: None,
+                    repeatable: false,
+                    description: "Confirm the inspected coordination directory and journal identity",
+                }],
+            },
+            CommandSpec {
+                name: "move-inspect",
+                summary: "Inspect a retained move journal and current file revisions",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "move-legacy-inspect",
+                summary: "Inspect a legacy journal without changing its directory",
+                read_only: true,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "move-recover",
+                summary: "Recover an interrupted move while retaining its journal",
+                read_only: false,
+                flags: Vec::new(),
             },
             CommandSpec {
                 name: "query",

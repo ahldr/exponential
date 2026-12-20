@@ -173,6 +173,119 @@ Obsolete zeppelin plans.
 ";
 
 #[test]
+fn offline_replicas_preserve_conflict_then_converge_after_manual_resolution() {
+    let left = TempDir::new("replica-left");
+    let right = TempDir::new("replica-right");
+    let backup = TempDir::new("replica-conflict-backup");
+    let base = "* TODO Shared\n:PROPERTIES:\n:ID: shared\n:END:\nOriginal plan.\n";
+    let left_edit = base.replace("Original plan.", "Left offline plan.");
+    let right_edit = base.replace("Original plan.", "Right offline plan.");
+    let resolved = base.replace("Original plan.", "Left offline plan.\nRight offline plan.");
+    let copy = "tasks.sync-conflict-20261219-120000-DEVICE.org";
+    let configs = [
+        VaultConfig::new(left.path()),
+        VaultConfig::new(right.path()),
+    ];
+    let mut indexes = [
+        Index::open_in_memory().unwrap(),
+        Index::open_in_memory().unwrap(),
+    ];
+
+    for (vault, index) in [left.path(), right.path()].into_iter().zip(&mut indexes) {
+        fs::write(vault.join("tasks.org"), base).unwrap();
+        index.reconcile_vault(&VaultConfig::new(vault)).unwrap();
+    }
+
+    fs::write(left.path().join("tasks.org"), &left_edit).unwrap();
+    fs::write(right.path().join("tasks.org"), &right_edit).unwrap();
+    fs::write(
+        left.path().join("left.org"),
+        "* TODO Left addition\n:PROPERTIES:\n:ID: left\n:END:\n[[id:shared]]\n",
+    )
+    .unwrap();
+    fs::write(
+        right.path().join("right.org"),
+        "* TODO Right addition\n:PROPERTIES:\n:ID: right\n:END:\n[[id:shared]]\n",
+    )
+    .unwrap();
+    for (index, config) in indexes.iter_mut().zip(&configs) {
+        index.reconcile_vault(config).unwrap();
+    }
+    assert_eq!(indexes[0].search("Left offline").unwrap().len(), 1);
+    assert_eq!(indexes[1].search("Right offline").unwrap().len(), 1);
+
+    // Simulate file replication, retaining the losing version as a conflict copy.
+    for vault in [left.path(), right.path()] {
+        fs::write(vault.join("tasks.org"), &left_edit).unwrap();
+        fs::write(vault.join(copy), &right_edit).unwrap();
+    }
+    fs::copy(left.path().join("left.org"), right.path().join("left.org")).unwrap();
+    fs::copy(
+        right.path().join("right.org"),
+        left.path().join("right.org"),
+    )
+    .unwrap();
+    let findings = exponential_org::diagnose(&[("tasks.org", &left_edit), (copy, &right_edit)]);
+    assert!(
+        findings
+            .iter()
+            .any(|d| d.path == copy && d.message == "Syncthing conflict copy")
+    );
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|d| d.message.contains("duplicate ID"))
+            .count(),
+        2
+    );
+    for (index, config) in indexes.iter_mut().zip(&configs) {
+        index
+            .reconcile_vault_with_mode(config, ReconcileMode::FullVerify)
+            .unwrap();
+        assert_eq!(index.nodes_by_id("shared").unwrap().len(), 2);
+        assert_matches_fresh_rebuild(index, config, &["Left", "Right"]);
+    }
+
+    // The operator retains exact source versions outside both active vaults.
+    fs::copy(
+        left.path().join("tasks.org"),
+        backup.path().join("left.org"),
+    )
+    .unwrap();
+    fs::copy(left.path().join(copy), backup.path().join("right.org")).unwrap();
+    for vault in [left.path(), right.path()] {
+        fs::write(vault.join("tasks.org"), &resolved).unwrap();
+        fs::remove_file(vault.join(copy)).unwrap();
+    }
+    assert_eq!(
+        fs::read(backup.path().join("left.org")).unwrap(),
+        left_edit.as_bytes()
+    );
+    assert_eq!(
+        fs::read(backup.path().join("right.org")).unwrap(),
+        right_edit.as_bytes()
+    );
+    for (index, config) in indexes.iter_mut().zip(&configs) {
+        index
+            .reconcile_vault_with_mode(config, ReconcileMode::FullVerify)
+            .unwrap();
+        assert_eq!(index.nodes_by_id("shared").unwrap().len(), 1);
+        assert_eq!(index.backlinks("shared").unwrap().len(), 2);
+        assert_eq!(index.search("Left offline").unwrap().len(), 1);
+        assert_eq!(index.search("Right offline").unwrap().len(), 1);
+        assert_matches_fresh_rebuild(index, config, &["Left", "Right", "Original"]);
+    }
+    assert_eq!(
+        indexes[0].all_nodes().unwrap(),
+        indexes[1].all_nodes().unwrap()
+    );
+    assert_eq!(
+        indexes[0].backlinks("shared").unwrap(),
+        indexes[1].backlinks("shared").unwrap()
+    );
+}
+
+#[test]
 fn reconcile_detects_saves_renames_deletes_and_exclusions_matching_fresh_rebuild() {
     let vault = TempDir::new("reconcile-vault");
     let db_dir = TempDir::new("reconcile-db");
@@ -510,4 +623,48 @@ fn watcher_recovers_missed_events_and_tracks_live_filesystem_changes() {
     assert_eq!(checkout_report.modified, ["a.org"]);
     assert_eq!(index.nodes_by_id("id-a").unwrap()[0].title, "Omega");
     assert_matches_fresh_rebuild(&index, &config, &["Delta", "Omega"]);
+}
+
+#[test]
+fn cross_file_move_reconciles_like_a_fresh_file_rebuild() {
+    use exponential_org::{EditTarget, MoveEndpoint, WriteCoordinator, read_revision};
+
+    let vault = TempDir::new("move-vault");
+    let state = TempDir::new("move-state");
+    let source = vault.path().join("source.org");
+    let destination = vault.path().join("destination.org");
+    fs::write(&source, "* TODO Move\n:PROPERTIES:\n:ID: move-id\n:END:\n").unwrap();
+    fs::write(
+        &destination,
+        "* Destination\n:PROPERTIES:\n:ID: destination-id\n:END:\n",
+    )
+    .unwrap();
+    let config = VaultConfig::new(vault.path());
+    let mut index = Index::open_in_memory().unwrap();
+    index.reconcile_vault(&config).unwrap();
+    let coordinator = WriteCoordinator::new(state.path());
+    coordinator
+        .move_subtree_checked(
+            MoveEndpoint {
+                path: &source,
+                revision: read_revision(&source).unwrap().revision,
+                target: EditTarget::Id("move-id"),
+            },
+            MoveEndpoint {
+                path: &destination,
+                revision: read_revision(&destination).unwrap().revision,
+                target: EditTarget::Id("destination-id"),
+            },
+        )
+        .unwrap();
+    index.reconcile_vault(&config).unwrap();
+    assert_matches_fresh_rebuild(&index, &config, &["Move"]);
+    let nodes = index.all_nodes().unwrap();
+    assert_eq!(
+        nodes
+            .iter()
+            .filter(|node| node.id.as_deref() == Some("move-id"))
+            .count(),
+        1
+    );
 }

@@ -6,6 +6,7 @@ mod diagnostics;
 mod edit;
 mod fold;
 mod links;
+mod move_recovery;
 mod outline;
 mod regions;
 mod roam;
@@ -13,7 +14,9 @@ mod section;
 mod text;
 mod workflow;
 
-pub use atomic::{FileRevision, FileSnapshot, WriteCoordinator, WriteError, read_revision};
+pub use atomic::{
+    FileRevision, FileSnapshot, WriteCoordinator, WriteError, create_resolution, read_revision,
+};
 pub use attach::{
     AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,
 };
@@ -25,6 +28,7 @@ pub use edit::{
 };
 pub use fold::{FoldState, Visibility, fold_visibility};
 pub use links::{AttachmentLink, IdLink, Relationship, RelationshipKind};
+pub use move_recovery::{MoveEndpoint, MoveError, MoveJournal, MoveRecovery, PendingMove};
 pub use outline::{Document, Headline, Priority, parse};
 pub use roam::{RoamAliasError, parse_roam_aliases, section_roam_aliases};
 pub use section::{

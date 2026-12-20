@@ -6,6 +6,7 @@ mod frame;
 mod protocol;
 mod server;
 mod vault_changes;
+mod web;
 
 pub use auth::{AuthToken, AuthTokenError};
 pub use changes::ChangeFeed;
@@ -16,3 +17,4 @@ pub use protocol::{
 };
 pub use server::{MethodRegistry, RegistryError, RpcServer, ServerConfig, ServerError};
 pub use vault_changes::{VaultChangeError, VaultChanges};
+pub use web::{WebServer, WebToken};

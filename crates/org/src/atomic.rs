@@ -15,6 +15,15 @@ use sha2::{Digest, Sha256};
 const MAX_TEMP_ATTEMPTS: usize = 64;
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+type StagingHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_STAGING: std::cell::RefCell<Option<StagingHook>> =
+        std::cell::RefCell::new(None);
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct FileRevision {
     sha256: [u8; 32],
@@ -48,6 +57,9 @@ pub struct FileSnapshot {
 
 #[derive(Debug)]
 pub enum WriteError {
+    PendingMove {
+        path: PathBuf,
+    },
     StaleRevision {
         path: PathBuf,
         expected: FileRevision,
@@ -72,6 +84,11 @@ pub enum WriteError {
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PendingMove { path } => write!(
+                f,
+                "pending move at {}; recover or reconcile and acknowledge it before writing",
+                path.display()
+            ),
             Self::StaleRevision {
                 path,
                 expected,
@@ -113,6 +130,7 @@ impl std::error::Error for WriteError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::StaleRevision { .. }
+            | Self::PendingMove { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
             | Self::InvalidPath { .. } => None,
@@ -124,6 +142,49 @@ pub fn read_revision(path: &Path) -> Result<FileSnapshot, WriteError> {
     let (bytes, _) = read_regular_file(path, path)?;
     let revision = FileRevision::from_bytes(&bytes);
     Ok(FileSnapshot { bytes, revision })
+}
+
+pub fn create_resolution(
+    left: (&Path, FileRevision),
+    right: (&Path, FileRevision),
+    destination: &Path,
+    contents: &[u8],
+) -> Result<(), WriteError> {
+    let (parent, name) = split_target(destination)?;
+    let canonical_parent =
+        fs::canonicalize(parent).map_err(|source| io_error(parent, "resolve", source))?;
+    read_locked_target(left.0, left.0, left.1)?;
+    read_locked_target(right.0, right.0, right.1)?;
+    let (mut file, path) = create_temp_file(&canonical_parent, destination)?;
+    let guard = TempFileGuard { path, armed: true };
+    file.write_all(contents)
+        .map_err(|source| io_error(&guard.path, "write temporary file", source))?;
+    file.sync_all()
+        .map_err(|source| io_error(&guard.path, "sync temporary file", source))?;
+    drop(file);
+    let canonical_destination = canonical_parent.join(name);
+    publish_resolution(
+        guard,
+        left,
+        right,
+        &canonical_destination,
+        &canonical_parent,
+    )
+}
+
+fn publish_resolution(
+    guard: TempFileGuard,
+    left: (&Path, FileRevision),
+    right: (&Path, FileRevision),
+    destination: &Path,
+    canonical_parent: &Path,
+) -> Result<(), WriteError> {
+    read_locked_target(left.0, left.0, left.1)?;
+    read_locked_target(right.0, right.0, right.1)?;
+    fs::hard_link(&guard.path, destination)
+        .map_err(|source| io_error(destination, "create resolution without replacing", source))?;
+    sync_parent_dir(canonical_parent);
+    Ok(())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -145,6 +206,32 @@ impl WriteCoordinator {
         expected: FileRevision,
         contents: &[u8],
     ) -> Result<FileRevision, WriteError> {
+        reject_non_regular_if_present(path)?;
+        let _gate = self.lock_gate()?;
+        self.ensure_no_pending_move()?;
+        self.write_checked_locked(path, expected, contents)
+    }
+
+    pub(crate) fn ensure_no_pending_move(&self) -> Result<(), WriteError> {
+        for path in [
+            self.journal_path(),
+            self.lock_dir.join("move.journal.staging"),
+        ] {
+            match fs::symlink_metadata(&path) {
+                Ok(_) => return Err(WriteError::PendingMove { path }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error(&path, "inspect move journal", source)),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_checked_locked(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
         self.with_target_lock(path, |canonical_parent, canonical_target| {
             let (current, actual, metadata) =
                 read_locked_target(&canonical_target, path, expected)?;
@@ -160,6 +247,35 @@ impl WriteCoordinator {
                 expected,
             )
         })
+    }
+
+    pub(crate) fn journal_path(&self) -> PathBuf {
+        self.lock_dir.join("move.journal")
+    }
+
+    pub(crate) fn lock_gate(&self) -> Result<LockGuard, WriteError> {
+        fs::create_dir_all(&self.lock_dir)
+            .map_err(|source| io_error(&self.lock_dir, "create lock directory", source))?;
+        let path = self.lock_dir.join("move-gate.lock");
+        let file = open_lock_file(&path)?;
+        file.lock()
+            .map_err(|source| io_error(&path, "lock", source))?;
+        Ok(LockGuard { file })
+    }
+
+    pub(crate) fn lock_existing_gate(&self) -> Result<LockGuard, WriteError> {
+        let path = self.lock_dir.join("move-gate.lock");
+        let file = open_existing_lock_file(&path)?;
+        file.lock()
+            .map_err(|source| io_error(&path, "lock", source))?;
+        Ok(LockGuard { file })
+    }
+
+    pub(crate) fn check_existing_gate(&self) -> Result<(), WriteError> {
+        let path = self.lock_dir.join("move-gate.lock");
+        let file = open_existing_lock_file(&path)?;
+        drop(file);
+        Ok(())
     }
 
     fn with_target_lock<T, F>(&self, path: &Path, action: F) -> Result<T, WriteError>
@@ -191,7 +307,7 @@ impl WriteCoordinator {
     }
 }
 
-struct LockGuard {
+pub(crate) struct LockGuard {
     file: File,
 }
 
@@ -258,20 +374,46 @@ fn read_regular_file(
     fs_path: &Path,
     display_path: &Path,
 ) -> Result<(Vec<u8>, fs::Metadata), WriteError> {
+    let (mut file, metadata) = open_regular_file(fs_path, display_path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|source| io_error(display_path, "read", source))?;
+    Ok((bytes, metadata))
+}
+
+fn open_regular_file(
+    fs_path: &Path,
+    display_path: &Path,
+) -> Result<(File, fs::Metadata), WriteError> {
     let pre = fs::symlink_metadata(fs_path)
         .map_err(|source| io_error(display_path, "inspect", source))?;
     ensure_regular(display_path, &pre)?;
 
-    let mut file = File::open(fs_path).map_err(|source| io_error(display_path, "open", source))?;
+    let file = File::open(fs_path).map_err(|source| io_error(display_path, "open", source))?;
     let post = file
         .metadata()
         .map_err(|source| io_error(display_path, "inspect", source))?;
     verify_same_regular_file(fs_path, display_path, &pre, &post)?;
 
+    Ok((file, post))
+}
+
+pub(crate) fn sync_checked_revision(path: &Path, expected: FileRevision) -> Result<(), WriteError> {
+    let (mut file, _) = open_regular_file(path, path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
-        .map_err(|source| io_error(display_path, "read", source))?;
-    Ok((bytes, post))
+        .map_err(|source| io_error(path, "read before sync", source))?;
+    let actual = FileRevision::from_bytes(&bytes);
+    if actual != expected {
+        return Err(WriteError::StaleRevision {
+            path: path.to_path_buf(),
+            expected,
+            actual: Some(actual),
+        });
+    }
+    file.sync_all()
+        .map_err(|source| io_error(path, "sync reconciled file", source))?;
+    Ok(())
 }
 
 fn read_locked_target(
@@ -343,22 +485,26 @@ fn open_lock_file(lock_path: &Path) -> Result<File, WriteError> {
     match create.open(lock_path) {
         Ok(file) => Ok(file),
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-            let pre = fs::symlink_metadata(lock_path)
-                .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
-            ensure_regular(lock_path, &pre)?;
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(lock_path)
-                .map_err(|err| io_error(lock_path, "open lock file", err))?;
-            let post = file
-                .metadata()
-                .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
-            verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
-            Ok(file)
+            open_existing_lock_file(lock_path)
         }
         Err(source) => Err(io_error(lock_path, "create lock file", source)),
     }
+}
+
+fn open_existing_lock_file(lock_path: &Path) -> Result<File, WriteError> {
+    let pre = fs::symlink_metadata(lock_path)
+        .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+    ensure_regular(lock_path, &pre)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|err| io_error(lock_path, "open lock file", err))?;
+    let post = file
+        .metadata()
+        .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+    verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
+    Ok(file)
 }
 
 fn lock_key_hex(canonical_parent: &Path, file_name: &OsStr) -> String {
@@ -397,6 +543,12 @@ fn replace_atomically(
     expected: FileRevision,
 ) -> Result<FileRevision, WriteError> {
     let guard = stage_replacement(canonical_parent, display_path, contents, permissions)?;
+    #[cfg(test)]
+    AFTER_STAGING.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(display_path);
+        }
+    });
     commit_replacement(
         guard,
         canonical_parent,
@@ -444,7 +596,10 @@ fn commit_replacement(
     Ok(())
 }
 
-fn create_temp_file(parent: &Path, display_path: &Path) -> Result<(File, PathBuf), WriteError> {
+pub(crate) fn create_temp_file(
+    parent: &Path,
+    display_path: &Path,
+) -> Result<(File, PathBuf), WriteError> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -496,7 +651,7 @@ fn io_error(path: &Path, operation: &'static str, source: io::Error) -> WriteErr
 mod tests {
     use super::{
         FileRevision, TempFileGuard, WriteError, commit_replacement, create_temp_file,
-        lock_key_hex, stage_replacement,
+        lock_key_hex, publish_resolution, stage_replacement,
     };
     use std::ffi::OsStr;
     use std::fs;
@@ -541,6 +696,46 @@ mod tests {
             Err(WriteError::StaleRevision { .. })
         ));
         assert_eq!(fs::read(&target).unwrap(), b"external");
+        assert!(!staged_path.exists());
+    }
+
+    #[test]
+    fn resolution_rechecks_both_sources_after_staging() {
+        let parent = std::env::temp_dir();
+        let (mut left_file, left) = create_temp_file(&parent, &parent).unwrap();
+        let _left_guard = TempFileGuard {
+            path: left.clone(),
+            armed: true,
+        };
+        left_file.write_all(b"left").unwrap();
+        let (mut right_file, right) = create_temp_file(&parent, &parent).unwrap();
+        let _right_guard = TempFileGuard {
+            path: right.clone(),
+            armed: true,
+        };
+        right_file.write_all(b"right").unwrap();
+        let permissions = right_file.metadata().unwrap().permissions();
+        drop(left_file);
+        drop(right_file);
+        let staged = stage_replacement(&parent, &left, b"resolution", permissions).unwrap();
+        let staged_path = staged.path.clone();
+        let (destination_file, destination) = create_temp_file(&parent, &parent).unwrap();
+        drop(destination_file);
+        fs::remove_file(&destination).unwrap();
+        fs::write(&right, b"changed").unwrap();
+        assert!(matches!(
+            publish_resolution(
+                staged,
+                (&left, FileRevision::from_bytes(b"left")),
+                (&right, FileRevision::from_bytes(b"right")),
+                &destination,
+                &parent
+            ),
+            Err(WriteError::StaleRevision { .. })
+        ));
+        assert_eq!(fs::read(&left).unwrap(), b"left");
+        assert_eq!(fs::read(&right).unwrap(), b"changed");
+        assert!(!destination.exists());
         assert!(!staged_path.exists());
     }
 }

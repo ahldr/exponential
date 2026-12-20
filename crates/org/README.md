@@ -145,3 +145,72 @@ revision is checked again after temporary-file sync, just
 before replacement. External editors do not honor these locks: an external
 change between that final check and the rename can still be overwritten.
 Atomic replacement also cannot make cross-file edits atomic.
+
+## Recoverable cross-file refiles
+
+`WriteCoordinator::move_subtree_checked` takes the paths, expected revisions
+and edit targets of two existing files. It validates and plans the refile, then
+persists a journal and installs the destination before removing the source.
+The journal contains exact before and after bytes for both files. The coordination
+directory must already exist, persist across restarts, be private and stay outside
+the synced vault. Use the same directory for every cooperating local writer.
+Before publication or replay, the coordinator syncs the journal directory
+and its ancestors through the root, including intermediate symlink targets.
+Before staging a new journal it also creates and syncs a versioned
+`move-coordinator` marker and its directory ancestors. `validate_move_directory`
+checks that marker without creating files. The marker is not an authorization
+boundary. Existing unmarked journals remain compatible with the original library
+recovery API. `inspect_move_for_adoption` reads a valid journal without creating
+files and requires an existing regular writer gate. `adopt_move_directory`
+checks its exact revision and recorded source and destination paths before and
+under that gate, then publishes the marker without replaying, acknowledging or
+deleting anything. The caller must independently verify the directory and
+quiesce writers and path changes. Marker publication uses a synced,
+unique temporary file and a no-replace hard link, requiring hard-link support.
+Interrupted staging may leave an unreferenced `.exp-tmp-*` file for manual
+inspection and cleanup.
+
+Successful moves and recovery retain the journal and block coordinated writes.
+`recover_move` returns `true` while a published journal remains or after it
+discards an unpublished staging file; it returns `false` when nothing is pending.
+`recover_move_status` distinguishes these three outcomes. The
+`recover_established_move` and `acknowledge_established_move` variants require
+the marker both before acquiring the writer gate and under the gate.
+`acknowledge_established_move` also checks the inspected journal revision under
+the gate, so a format upgrade invalidates an earlier inspection.
+It only applies journaled changes when both files match expected states.
+Missing, changed or ambiguous files and corrupt journals are reported without
+discarding the journal.
+
+Use `pending_move` to inspect the recorded paths and exact before/after bytes.
+`pending_move_snapshot` also returns a revision of the exact stored journal.
+Before calling `acknowledge_move`, stop external editors and sync tools, reconcile
+both files and stale replicas, and prevent file, directory, symlink and mount
+changes through acknowledgement. Retain a separate backup if later stale saves
+are possible. Pass the `MoveJournal` from `pending_move` and the inspected
+current file revisions to `acknowledge_move`. It rejects a different journal
+under the writer lock, even if both current revisions match. It then
+syncs both files and their directory ancestors through the filesystem root,
+including resolved symlink targets, rechecks the revisions, then removes the
+journal and unblocks writes. If a required file or directory cannot be synced,
+the journal remains in place. Some filesystems reject directory sync, including
+for an ancestor outside the vault; acknowledgement then cannot complete. If
+syncing the journal directory fails after removal, the call reports an error but
+the journal may already be absent; both files and their directories were synced
+first. This explicit action relinquishes
+that recovery copy. Revision checks do not lock out external editors, so
+quiescence through acknowledgement is essential.
+Recovery never runs as a side effect of reading. The CLI exposes explicit
+inspection, recovery and acknowledgement; the GUI does not yet invoke this API.
+
+New journals use format `EXPMOVE2`, which older implementations reject rather
+than automatically remove. Stop older implementations before recovering an
+existing `EXPMOVE1` journal; recovery upgrades it before changing either file.
+Do not roll back to an older version while a new journal is pending.
+
+On Unix, journal and directory sync failures are errors; on other platforms,
+cross-file moves are refused. Durability requires a filesystem that honors
+sync and atomic same-directory rename. A non-cooperating editor can still race
+a file replacement. Other devices may see an intermediate duplicate, and loss
+of the device-local journal can require manual recovery. See
+[ADR 0011](../../docs/adr/0011-retain-move-journals.md).

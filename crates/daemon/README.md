@@ -1,4 +1,35 @@
-# Local JSON-RPC protocol
+# Local services
+
+## Browser preview
+
+Run `nix develop -c cargo run --locked -p exponential-daemon --example web`.
+Open the printed numeric loopback URL and enter the printed web access token.
+The bundled page checks the API and lists domain command names; it does not
+show the host vault or provide editing. Press Enter in the terminal to stop it.
+The token is displayed in the terminal, not written to the vault or included
+in the URL. Do not share it. The page keeps it in the password field until
+closed or cleared; it is not saved in browser storage.
+
+`WebServer` is also embeddable. `WebToken::generate()` creates a fresh
+operating-system-random credential for each server instance, independent of
+the TCP credential. The embedding application must transfer it to the user
+over a trusted local channel and keep it out of logs and the vault. Each API
+request requires that token in a bearer authorization header, an exact Origin
+matching the server's numeric loopback address and port, and JSON content.
+All requests require the exact Host, including the port. No CORS access is
+granted. Registered methods have the same authority as on TCP: only register
+handlers that the browser should be allowed to invoke. The body limit is
+65,536 bytes, with a ten-second body-read timeout. HTTP headers and connection
+counts do not yet have application-configured limits; do not expose this service
+through a proxy or to untrusted local users.
+
+The HTTP API accepts one JSON-RPC 2.0 request per `POST /api`; notifications
+return HTTP 204. Authentication is per request, so `auth.authenticate` is not
+available over HTTP. Error envelopes and method registration otherwise match
+the TCP protocol below. Assets are bundled in the daemon binary. The egui
+preview is not bundled or served by this initial service.
+
+## Local JSON-RPC protocol
 
 The daemon crate provides an embeddable loopback TCP server, not a standalone
 daemon executable. The embedding application supplies the address, authentication
