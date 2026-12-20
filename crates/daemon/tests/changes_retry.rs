@@ -105,6 +105,51 @@ fn restarted_feed_rejects_cursor_when_caller_reuses_stream_label() {
 }
 
 #[test]
+fn polling_drains_retained_events_once_and_rejects_cursor_before_retention() {
+    let feed = ChangeFeed::new("retention-boundary").unwrap();
+    let mut registry = MethodRegistry::new();
+    feed.register(&mut registry).unwrap();
+    let server = server(registry);
+    let mut client = Client::connect(&server);
+    let start = client.call("changes.subscribe", json!({}))["result"].clone();
+    for sequence in 1..=130 {
+        feed.publish("editor", json!({"sequence":sequence}))
+            .unwrap();
+    }
+
+    let mut cursor = 2;
+    let mut seen = Vec::new();
+    loop {
+        let result = client.call(
+            "changes.poll",
+            json!({"stream":start["stream"], "cursor":cursor}),
+        )["result"]
+            .clone();
+        let events = result["events"].as_array().unwrap();
+        assert!(events.len() <= 3);
+        seen.extend(
+            events
+                .iter()
+                .map(|event| event["change"]["sequence"].as_u64().unwrap()),
+        );
+        cursor = result["cursor"].as_u64().unwrap();
+        if !result["has_more"].as_bool().unwrap() {
+            assert_eq!(cursor, 130);
+            break;
+        }
+    }
+
+    assert_eq!(seen, (3..=130).collect::<Vec<_>>());
+    assert_eq!(
+        client.call(
+            "changes.poll",
+            json!({"stream":start["stream"], "cursor":1}),
+        )["error"]["code"],
+        -32005
+    );
+}
+
+#[test]
 fn repeated_history_polls_have_a_bounded_batch_response() {
     let feed = ChangeFeed::new("batch-history").unwrap();
     let mut registry = MethodRegistry::new();

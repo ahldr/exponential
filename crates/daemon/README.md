@@ -70,6 +70,9 @@ the request may already have executed. Do not retry mutations blindly. If even
 the minimum error responses cannot fit, the whole batch is rejected before
 execution with `-32008` and a null ID. Handler allocations are outside this
 limit; built-in change polls separately cap each returned page to three events.
+This layer does not bound handler CPU, memory, or execution time. It executes
+every authorized batch item and notification in order, even when a response is
+replaced by `-32008`; it does not skip work to fit the response budget.
 
 ## HTTP adapter
 
@@ -123,6 +126,8 @@ as parameters. The response has the same fields plus `events`, each containing
 `sequence`, `actor` and `change`, and `has_more`. Each poll returns at most three
 events; continue from its returned cursor while `has_more` is true. The feed
 retains the latest 128 changes, each at most 4,096 encoded bytes.
+Pass only `{"stream":"...","cursor":3}` as the next poll's `params`; do not
+reuse the whole response, because `events` and `has_more` are response-only.
 Error `-32005` means the cursor is too old, ahead, or from another feed instance:
 subscribe again, rescan authoritative state, then poll for changes during the
 scan; repeat if the cursor expires. Subscriptions are polling
