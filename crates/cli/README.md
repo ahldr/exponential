@@ -50,8 +50,8 @@ output. If no result arrives, inspect the file even if the exit code is zero.
 
 On macOS, replacements refuse files with extended attributes, ACL entries,
 file flags or multiple hard links, and refuse a staged file with these features
-or different ownership, group or mode. Atomic replacement changes creation
-time; it is not preserved. An inspection failure also refuses the write.
+or different ownership, group or mode. Creation time is preserved. An
+inspection or creation-time preservation failure also refuses the write.
 Metadata-safe replacements are not yet available on other platforms; they fail
 without replacing the file. Identical-content edits do not replace it.
 

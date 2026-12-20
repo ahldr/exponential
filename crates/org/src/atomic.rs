@@ -237,6 +237,7 @@ impl WriteCoordinator {
             #[cfg(target_os = "macos")]
             {
                 let guard = stage_replacement(parent, path, contents, metadata.permissions())?;
+                preserve_creation_time(&guard.path, &metadata, path)?;
                 #[cfg(test)]
                 AFTER_STAGING.with(|hook| {
                     if let Some(hook) = hook.borrow_mut().as_mut() {
@@ -336,6 +337,39 @@ impl WriteCoordinator {
             .map_err(|source| io_error(&lock_path, "lock", source))?;
         Ok(LockGuard { file })
     }
+}
+
+#[cfg(target_os = "macos")]
+fn preserve_creation_time(
+    staged: &Path,
+    source: &fs::Metadata,
+    display: &Path,
+) -> Result<(), WriteError> {
+    use std::os::darwin::fs::FileTimesExt as _;
+
+    let created = source
+        .created()
+        .map_err(|error| io_error(display, "read file creation time", error))?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(staged)
+        .map_err(|error| io_error(display, "open staged file to preserve creation time", error))?;
+    file.set_times(std::fs::FileTimes::new().set_created(created))
+        .map_err(|error| io_error(display, "preserve file creation time", error))?;
+    file.sync_all()
+        .map_err(|error| io_error(display, "sync preserved creation time", error))?;
+    let preserved = file
+        .metadata()
+        .and_then(|metadata| metadata.created())
+        .map_err(|error| io_error(display, "verify preserved creation time", error))?;
+    if preserved != created {
+        return Err(WriteError::UnsupportedMetadata {
+            path: display.to_path_buf(),
+            reason: "file creation time could not be preserved exactly",
+        });
+    }
+    Ok(())
 }
 
 fn ensure_simple_macos_metadata(

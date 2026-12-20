@@ -142,9 +142,9 @@ and file name and is kept in place to avoid unlink races.
 - `write_checked_with_metadata_guard` is the CLI's fail-closed replacement
   path. On macOS it refuses source or staged files with extended attributes,
   ACL entries, flags or multiple hard links, and refuses differing ownership,
-  group or mode. Atomic replacement changes creation time. It fails on
-  metadata inspection errors. On other platforms it refuses replacements;
-  identical contents remain a no-op. Stop external
+  group or mode, and preserves creation time. It fails on metadata inspection
+  or creation-time preservation errors. On other platforms it refuses
+  replacements; identical contents remain a no-op. Stop external
   writers, including metadata changes, through replacement: these checks are
   not atomic with the final rename. The older `write_checked` and cross-file
   move recovery do not provide this metadata protection.

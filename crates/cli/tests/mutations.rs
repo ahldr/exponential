@@ -369,7 +369,7 @@ fn inherited_staging_acl_is_refused() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn atomic_mutation_changes_creation_time() {
+fn atomic_mutation_preserves_creation_time() {
     use std::os::macos::fs::MetadataExt;
 
     let fixture = Fixture::new();
@@ -382,7 +382,7 @@ fn atomic_mutation_changes_creation_time() {
     let output = fixture.run("edit-title", &revision, "New");
     assert!(output.status.success());
     let metadata = fs::metadata(path).unwrap();
-    assert_ne!(
+    assert_eq!(
         (metadata.st_birthtime(), metadata.st_birthtime_nsec()),
         birthtime
     );
