@@ -568,8 +568,15 @@ fn run_loaded(source: LoadedSource) -> Result<(), LaunchError> {
     };
     let today = today_utc();
     let app = BacklogApp::from_loaded(source, today).map_err(LaunchError::Index)?;
-    eframe::run_native("Exponential", options, Box::new(move |_| Ok(Box::new(app))))
-        .map_err(LaunchError::App)
+    eframe::run_native(
+        "Exponential",
+        options,
+        Box::new(move |ctx| {
+            theme::configure_fonts(&ctx.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(LaunchError::App)
 }
 
 pub fn run() -> Result<(), LaunchError> {
@@ -660,7 +667,13 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     fn harness() -> Harness<'static, BacklogApp> {
-        Harness::new_state(|ctx, app| app.show(ctx), app_from_org(FIXTURE))
+        Harness::new_state(
+            |ctx, app| {
+                theme::configure_fonts(ctx);
+                app.show(ctx);
+            },
+            app_from_org(FIXTURE),
+        )
     }
 
     #[test]
@@ -968,7 +981,13 @@ DEADLINE: <2026-12-21 Mon>
     fn wheel_scroll_moves_rows_without_selection_forcing_the_list_back() {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
-            .build_state(|ctx, app| app.show(ctx), app_from_org(FIXTURE));
+            .build_state(
+                |ctx, app| {
+                    theme::configure_fonts(ctx);
+                    app.show(ctx);
+                },
+                app_from_org(FIXTURE),
+            );
         let selected = harness.state().selected.clone();
         let before = harness.get_by_label("Ninth task").bounding_box().unwrap();
         push_wheel(&mut harness, -1200.0);
@@ -1014,7 +1033,13 @@ DEADLINE: <2026-12-21 Mon>
     fn keyboard_navigation_reveals_selection_after_manual_scroll() {
         let mut harness = Harness::builder()
             .with_size(Vec2::new(720.0, 420.0))
-            .build_state(|ctx, app| app.show(ctx), app_from_org(FIXTURE));
+            .build_state(
+                |ctx, app| {
+                    theme::configure_fonts(ctx);
+                    app.show(ctx);
+                },
+                app_from_org(FIXTURE),
+            );
         let header_bottom = harness
             .get_by_label(SHORTCUT_LEGEND)
             .bounding_box()

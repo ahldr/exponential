@@ -35,14 +35,23 @@ state. Consider Astra for failure recovery with credible data-loss risks.
 Reserve GPT-6.3 Astra xhigh for exceptional blockers. First isolate the failure
 and explain why a smaller model or narrower task cannot handle it.
 
-Run at most two task agents at a time, each in an isolated worktree. Commit
-each verified task with an imperative `type(scope): summary` subject and a
-`Task: EXP_KEY` trailer. Change only that task's status.
+Run at most three OpenAI task agents at a time, each in an isolated worktree.
+At most two may use Terra or Astra, and at most one may use Astra. The remaining
+OpenAI agents use Luna. Commit each verified task with an imperative
+`type(scope): summary` subject and a `Task: EXP_KEY` trailer. Change only that
+task's status.
 
-Keep both agent slots occupied when independent, eligible work is available.
-Assign each agent one task, its worktree and verification scope. Match the model
-and effort to the task, not just its estimate. A diagnosis is not completion:
-continue implementation unless a required resource or decision is missing.
+For simple, bounded tasks, up to two additional agents may use
+`opencode/deepseek-v4.1-flash-free` in a separate pool. Review their work and
+verification as for any other agent. They do not consume the OpenAI agent
+slots above.
+
+Keep agent slots occupied when independent, eligible work is available.
+Prefix each agent's displayed task label and prompt with a short model tag,
+such as `[Terra]`, `[Luna]`, `[Astra]` or `[DeepSeek Flash]`. Assign each agent
+one task, its worktree and verification scope. Match the model and effort to
+the task, not just its estimate. A diagnosis is not completion: continue
+implementation unless a required resource or decision is missing.
 Inspect existing worktrees and preserve uncommitted work before resuming them.
 Never count an unmerged PR as a completed prerequisite.
 Remove clean worktrees after their work is integrated or otherwise finished.

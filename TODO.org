@@ -350,7 +350,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
-** TODO Recover interrupted cross-file moves without losing or duplicating a subtree
+** DONE Recover interrupted cross-file moves without losing or duplicating a subtree
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb04fd21c92
 :EXP_KEY: SYNC-3
@@ -374,7 +374,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb14f77b944][SYNC-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
-** TODO Document Git and Syncthing setup, exclusions, device-local state and file recovery
+** DONE Document Git and Syncthing setup, exclusions, device-local state and file recovery
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb3b3592497
 :EXP_KEY: SYNC-6
@@ -382,7 +382,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb2803117fd][SYNC-5]]
-** TODO Exercise concurrent offline edits in two replicas and compare the reconciled indexes
+** DONE Exercise concurrent offline edits in two replicas and compare the reconciled indexes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fb42ef0f02c
 :EXP_KEY: SYNC-7
@@ -806,7 +806,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
-** TODO Rebuild an independent Org-roam index and check links after cross-file moves
+** DONE Rebuild an independent Org-roam index and check links after cross-file moves
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fe97d02d026
 :EXP_KEY: ROAM-5
@@ -814,6 +814,17 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
+** DONE Verify org-roam.nvim compatibility across file moves and index rebuilds
+:PROPERTIES:
+:ID: 01a2907a-2a2b-7e90-a26e-1aeaa45b7618
+:EXP_KEY: ROAM-6
+:EXP_MODEL: openai/gpt-6-luna#high
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe97d02d026][ROAM-5]]
+Exercise chipsenkbeil/org-roam.nvim against a temporary vault and independent
+index. Check IDs, aliases and links before and after cross-file moves,
+extraction, inlining and index rebuilds. Document supported behavior and
+limitations without modifying a personal vault.
 
 * macOS integration
 :PROPERTIES:
@@ -862,7 +873,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
-** TODO Enforce loopback binding, session authorization and origin validation
+** DONE Enforce loopback binding, session authorization and origin validation
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff0ac299da3
 :EXP_KEY: WEB-2
@@ -993,6 +1004,8 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff308ccbec9][WEB-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4feba41c2f16][MAC-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4facea07ac26][CLI-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
+Verify every GUI artifact containing IBM Plex includes the full OFL text and
+the applicable font copyright notices.
 ** TODO Document installation, upgrades, supported Org features and diagnostic collection
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-5000672684d9
