@@ -16,6 +16,18 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@v31
+      - uses: nix-community/cache-nix-action@v6
+        with:
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          restore-prefixes-first-match: nix-${{ runner.os }}-
+          gc-max-store-size-linux: 4G
+      - name: Expose Nix Rust toolchain for cache key
+        run: |
+          nix develop -c sh -c 'dirname "$(command -v cargo)"' >> "$GITHUB_PATH"
+          nix develop -c sh -c 'dirname "$(command -v rustc)"' >> "$GITHUB_PATH"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: nix-${{ hashFiles('flake.lock') }}
       - name: Check formatting
         run: nix develop -c cargo fmt --all -- --check
       - name: Lint workspace
