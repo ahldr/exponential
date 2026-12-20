@@ -10,6 +10,11 @@ exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+exp move-inspect STATE_DIR
+exp move-legacy-inspect STATE_DIR
+exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
+exp move-recover STATE_DIR
+exp move-ack STATE_DIR JOURNAL_REV SOURCE_REV DEST_REV
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -22,7 +27,7 @@ exp --version [--json | --format human|json]
 exp --help
 ```
 
-Except for the human-only conflict commands, `--json` is shorthand for `--format
+Except for the human-only conflict and move-journal commands, `--json` is shorthand for `--format
 json` and may appear before or after the subcommand. Index-backed read commands build an in-memory index over discovered
 `.org` files without modifying the vault or writing an index file.
 
@@ -64,6 +69,76 @@ Review the result, stop synchronization or other writers, and manually retain
 the original files outside the active vault before placing the chosen resolution
 in the vault. Then run `exp diagnose` again. The command does not move, delete,
 merge, or automatically resolve the original sources.
+
+### Move journal recovery
+
+The move-journal commands operate on an existing, persistent, private
+coordination directory outside the synced vault. Use the same directory as the
+writer that created the journal. It contains private copies of entire Org files;
+protect it and retain it across process restarts. These commands do not configure
+a directory for other writers. The CLI does not yet initiate vault moves.
+Before publishing a new move, the current writer establishes a durable
+`move-coordinator` marker; these commands reject directories without a valid
+marker before creating locks or removing staging files. They also preserve the
+supplied path's symlink components for the required ancestor syncs. A pending
+journal made by an older writer may lack a marker. Adopt such a directory
+explicitly as described below. A marker identifies an established directory,
+not an authorization boundary; keep the directory private.
+
+#### Adopt a legacy directory
+
+Stop older implementations, external writers and synchronization tools. Back up
+the entire coordination directory and both involved files. Independently verify
+that `STATE_DIR` is the original private, device-local coordination directory,
+outside the synced vault; the marker and journal cannot prove its ownership.
+Run `exp move-legacy-inspect STATE_DIR` and review the recorded paths, exact
+images and complete journal revision. This command requires an existing regular
+`move-gate.lock` and a valid published v1 or v2 journal, and creates no files.
+Then explicitly confirm the exact revision and both complete recorded paths:
+
+```sh
+exp move-adopt STATE_DIR 'JOURNAL_REV' 'SOURCE' 'DEST' --confirm
+```
+
+Adoption checks the journal and paths again under the existing writer gate and
+atomically publishes the marker. It does not replay or acknowledge the move, or
+delete or alter the journal, staging file or Org files. Retrying after an
+interruption is safe when the same journal remains. Keep writers, sync tools,
+directory paths, symlinks and mounts stable through adoption. For v1 journals,
+keep older implementations stopped; recovery upgrades the journal to v2 and
+requires a fresh inspection before acknowledgement. Do not roll back while v2
+is pending. Filesystems must support hard links and the required directory syncs.
+If there is only an unpublished staging file, a missing gate, a corrupt journal
+or an invalid marker, adoption refuses it; preserve the evidence and reconcile
+manually using the library recovery workflow where applicable.
+
+`exp move-inspect STATE_DIR` displays the journal revision, both paths, current
+file revisions, and the exact before and after images as hexadecimal bytes. It
+acquires a coordination lock and may create lock files in the state directory.
+The journal revision identifies its exact stored bytes; recovery may upgrade a
+legacy journal, requiring a fresh inspection before acknowledgement.
+`exp move-recover STATE_DIR` rolls an interrupted move forward only if both files
+match recorded images; it retains the journal even after success. An unexpected
+image is a conflict: preserve the files and journal and reconcile manually.
+If only an unpublished staging file exists, recovery removes it and reports
+that no published journal was recovered. When upgrading a v1 journal, recovery
+also discards any unpublished staging file before publishing the v2 journal;
+inspect and preserve it separately first if needed.
+
+After inspecting and reconciling, stop external editors, sync tools and other
+writers; prevent changes to files, directories, symlinks and mounts throughout
+acknowledgement. Inspect again and pass the three complete quoted revision tokens:
+
+```sh
+exp move-ack STATE_DIR 'JOURNAL_REV' 'SOURCE_REV' 'DEST_REV'
+```
+
+Acknowledgement checks the inspected journal and both file revisions under the
+writer gate and removes the journal only after the required syncs and checks.
+It relinquishes the journal's recovery copy; keep a separate backup when later
+stale saves are possible. A stale token fails with exit code 5. A directory-sync
+failure after removal is reported even though the journal may already be absent.
+The application never acknowledges automatically. See [ADR 0011](../../docs/adr/0011-retain-move-journals.md).
 
 ### Other read commands
 - `list`: list indexed nodes with key/ID, workflow state, kind, title and location.

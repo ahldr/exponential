@@ -54,5 +54,6 @@ remove the subtree after acknowledgement; backups and replica coordination remai
 the user's responsibility. Filesystems that reject a required ancestor-directory
 sync cannot complete acknowledgement. Durability depends on each involved
 filesystem and storage device honoring sync. Atomic file replacement retains the
-external-editor race described in ADR 0006. The CLI and GUI do not yet provide
-this workflow.
+external-editor race described in ADR 0006. The CLI provides explicit journal
+inspection, recovery and acknowledgement; the GUI does not yet provide this
+workflow.
