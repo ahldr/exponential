@@ -838,6 +838,30 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
+    fn outline_displays_file_path_when_file_title_is_missing() {
+        let source = ":PROPERTIES:\n:ID: file-project\n:EXP_TYPE: project\n:END:\n* TODO First task\n:PROPERTIES:\n:ID: task-first\n:END:\n";
+        let app = app_from_org(source);
+        let mut harness = Harness::new_state(|ctx, app| app.show(ctx), app);
+        harness.press_key(egui::Key::Num3);
+        harness.run();
+
+        assert!(harness.query(By::new().label("TODO.org")).is_some());
+        assert!(harness.query(By::new().label("First task")).is_some());
+
+        let query =
+            ViewDefinition::from_query("path-search", "Path search", "TODO.org", ViewLayout::List)
+                .unwrap();
+        let app = BacklogApp::with_views(
+            parse_snapshot(source),
+            vec![query],
+            0,
+            LocalDate::from_day_number(0),
+        )
+        .unwrap();
+        assert!(app.evaluated.visible_order().is_empty());
+    }
+
+    #[test]
     fn saved_query_text_uses_index_fts_token_matching() {
         let files = [(
             "tasks.org",

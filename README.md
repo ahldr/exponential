@@ -63,8 +63,9 @@ The preview reads the vault without modifying it.
 Click a tab or press `1` (Inbox), `2` (Backlog), `3` (Outline), `4` (List)
 or `5` (Board). Inbox shows `INBOX` tasks; the other views exclude archived
 headlines. Backlog groups tasks by top-level heading, Outline includes file-level
-notes when present, plus headline notes and other headlines, List shows tasks,
-and Board groups tasks by workflow state.
+notes when present (using the relative path when a file has no title), plus
+headline notes and other headlines, List shows tasks, and Board groups tasks
+by workflow state.
 
 Scroll with a mouse or trackpad to browse without changing selection.
 Click a row or card to select it in place. `j`/`k` and the up/down arrows

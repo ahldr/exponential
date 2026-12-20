@@ -285,7 +285,11 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
                 id: id.to_owned(),
                 path: path.to_owned(),
                 byte_start: document.preamble.source.span().start,
-                title: file_title.to_owned(),
+                title: if file_title.is_empty() {
+                    path.to_owned()
+                } else {
+                    file_title.to_owned()
+                },
                 status: None,
                 is_terminal: None,
                 key: property(&document.preamble, "EXP_KEY")
