@@ -104,6 +104,10 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             let report = mutate::run(mutate::MutationKind::Reopen, &args)?;
             mutate::write_result(&mut stdout, parsed.format, "reopen", &args[0], &report)
         }
+        Invocation::Refile(args) => {
+            let report = mutate::run(mutate::MutationKind::Refile, &args)?;
+            mutate::write_result(&mut stdout, parsed.format, "refile", &args[0], &report)
+        }
         Invocation::MoveInspect(args) => move_journal::inspect(&args, &mut stdout),
         Invocation::MoveLegacyInspect(args) => move_journal::inspect_legacy(&args, &mut stdout),
         Invocation::MoveAdopt(args) => move_journal::adopt(&args, &mut stdout),

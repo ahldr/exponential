@@ -1,8 +1,8 @@
 # `exp` CLI
 
 Standalone, offline CLI for inspecting Exponential Org vaults, editing titles
-and ranks, completing or reopening tasks, and preparing separate conflict
-resolutions.
+and ranks, completing or reopening tasks, refiling subtrees within a file, and
+preparing separate conflict resolutions.
 
 ## Commands
 
@@ -15,6 +15,7 @@ exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|
 exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
 exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
 exp reopen VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
+exp refile VAULT LOCK_DIR ID_OR_KEY REVISION PARENT_ID_OR_KEY [--json | --format human|json]
 exp move-inspect STATE_DIR
 exp move-legacy-inspect STATE_DIR
 exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
@@ -70,14 +71,24 @@ and body text. They do not add or remove `CLOSED:` timestamps, write
 task (a `SCHEDULED` or `DEADLINE` timestamp carrying a repeater) or a habit
 (`STYLE: habit`) is unsupported and fails with exit code `3` without writing.
 
-All four single-file mutations resolve an exact ID or `EXP_KEY` across the
-entire discovered vault, require a unique ID, validate through shared domain
-commands, and preserve unrelated source bytes. They do not create or move
-nodes. Inspect the target file and obtain its complete revision token with
-`conflict-sources FILE FILE`, then pass that token as one quoted argument. The
-result includes the new token (and `previous_state` and `state` for `complete`
-and `reopen`). Stale revisions and pending move journals exit with code 5;
-ambiguous targets and unsupported edits fail without writing.
+`refile` appends an existing headline and its descendants as the destination
+headline's last child. Both headlines must have unique IDs and be in the same
+file. The command adjusts headline depth and preserves IDs, links and unrelated
+bytes. It refuses to move a subtree when inherited tags (including `ARCHIVE`),
+`EXP_ENERGY` or the attachment directory differ at the old and new parent,
+even if a local property would mask the difference. It rejects `EXP_PARENT`,
+unknown or ambiguous properties in the participating sections, and unsupported
+directives or file-local settings instead of guessing at inheritance. It does
+not move subtrees to another file or to the file root.
+
+Single-file mutations resolve an exact ID or `EXP_KEY` across the entire
+discovered vault, require a unique ID, validate through shared domain commands,
+and preserve unrelated source bytes. Inspect the target file and obtain its
+complete revision token with `conflict-sources FILE FILE`, then pass that token
+as one quoted argument. The result includes the new token (and `previous_state`
+and `state` for `complete` and `reopen`). Stale revisions and pending move
+journals exit with code 5; ambiguous targets and unsupported edits fail without
+writing.
 If reporting the result fails after the write, the command exits with code 4
 and reports the committed path and revision on stderr. Inspect before retrying.
 Some invalid stdout descriptors may be silently ignored by Rust's standard

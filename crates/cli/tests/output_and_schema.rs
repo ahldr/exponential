@@ -160,6 +160,7 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "move-legacy-inspect",
             "move-recover",
             "query",
+            "refile",
             "reopen",
             "schema",
             "search",

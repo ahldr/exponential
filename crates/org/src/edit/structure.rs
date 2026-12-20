@@ -4,6 +4,7 @@ use super::preserve::{
     apply_properties_at, check_filetags, check_workflow_compatible, effective_attach_dir,
     effective_property, effective_tags, inherited_tags, move_properties, tag_patch_for_move,
 };
+use super::refile_context::check_refile_context;
 use super::{
     EditError, EditTarget, Node, Patch, apply_patches, check_no_id_overlap, check_structure,
     check_subtree_ids, headline_index, line_ending_at, resolve, resolve_headline,
@@ -46,7 +47,8 @@ pub fn refile_subtree(
     let src_end = subtree_end(&doc, src_idx);
     let _ = check_subtree_ids(&doc, src_idx..src_end)?;
 
-    let (dest_level, dest_end) = match resolve(&doc, destination)? {
+    let dest_node = resolve(&doc, destination)?;
+    let (dest_level, dest_end) = match dest_node {
         Node::File(_) => (1, doc.source.value.len()),
         Node::Heading(dest) => {
             let dest_idx = headline_index(&doc, dest);
@@ -59,6 +61,7 @@ pub fn refile_subtree(
         }
     };
 
+    check_refile_context(&doc, src_idx..src_end, dest_node)?;
     let src_span = doc.headlines[src_idx].subtree.span();
     let delta = dest_level as isize - doc.headlines[src_idx].level as isize;
     if src_span.end == dest_end && delta == 0 {

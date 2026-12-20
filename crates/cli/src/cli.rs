@@ -21,6 +21,7 @@ Usage:
   exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp complete [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
   exp reopen [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
+  exp refile [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION PARENT_ID_OR_KEY [--json | --format human|json]
   exp move-inspect STATE_DIR
   exp move-legacy-inspect STATE_DIR
   exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
@@ -49,6 +50,7 @@ pub enum Invocation {
     SetRank(Vec<OsString>),
     Complete(Vec<OsString>),
     Reopen(Vec<OsString>),
+    Refile(Vec<OsString>),
     MoveInspect(Vec<OsString>),
     MoveLegacyInspect(Vec<OsString>),
     MoveAdopt(Vec<OsString>),
@@ -76,6 +78,7 @@ impl Invocation {
             Self::SetRank(_) => Some("set-rank"),
             Self::Complete(_) => Some("complete"),
             Self::Reopen(_) => Some("reopen"),
+            Self::Refile(_) => Some("refile"),
             Self::MoveInspect(_) => Some("move-inspect"),
             Self::MoveLegacyInspect(_) => Some("move-legacy-inspect"),
             Self::MoveAdopt(_) => Some("move-adopt"),
@@ -194,6 +197,9 @@ pub fn parse_args(
         ),
         Some("reopen") => {
             parse_mutation_command("reopen", 4, 5, false, &mut iter, format, Invocation::Reopen)
+        }
+        Some("refile") => {
+            parse_mutation_command("refile", 5, 5, false, &mut iter, format, Invocation::Refile)
         }
         Some(
             "move-inspect" | "move-legacy-inspect" | "move-adopt" | "move-recover" | "move-ack",
