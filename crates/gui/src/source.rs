@@ -206,7 +206,7 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
     let file_tags = dedupe_tags(document.file_tags.iter().map(|tag| tag.as_str()));
     let mut current_epic = String::new();
 
-    document
+    let mut nodes: Vec<Node> = document
         .headlines
         .iter()
         .enumerate()
@@ -275,7 +275,43 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
                 epic,
             }
         })
-        .collect()
+        .collect();
+
+    if let Some(id) = property(&document.preamble, "ID") {
+        let tags = file_tags;
+        nodes.insert(
+            0,
+            Node {
+                id: id.to_owned(),
+                path: path.to_owned(),
+                byte_start: document.preamble.source.span().start,
+                title: file_title.to_owned(),
+                status: None,
+                is_terminal: None,
+                key: property(&document.preamble, "EXP_KEY")
+                    .unwrap_or_default()
+                    .to_owned(),
+                kind: property(&document.preamble, "EXP_TYPE").and_then(EntityKind::parse),
+                priority: None,
+                archived: tags.iter().any(|tag| tag == "ARCHIVE"),
+                tags,
+                scheduled: None,
+                deadline: None,
+                rank: property(&document.preamble, "EXP_RANK").map(str::to_owned),
+                body: document.preamble.source.as_str().to_owned(),
+                level: 0,
+                epic: if !file_title.is_empty() {
+                    file_title.to_owned()
+                } else if multi_file {
+                    path.to_owned()
+                } else {
+                    "Backlog".to_owned()
+                },
+            },
+        );
+    }
+
+    nodes
 }
 
 fn effective_tags(document: &Document<'_>, index: usize, file_tags: &[String]) -> Vec<String> {

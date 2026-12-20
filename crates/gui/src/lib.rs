@@ -814,6 +814,30 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
+    fn outline_includes_file_node_with_file_level_id() {
+        let source = ":PROPERTIES:\n:ID: file-project\n:EXP_TYPE: project\n:END:\n#+TITLE: Project notes\n* TODO First task\n:PROPERTIES:\n:ID: task-first\n:END:\n";
+        let app = app_from_org(source);
+        assert_eq!(app.active_view().id, "backlog");
+        assert!(app.nodes.iter().any(|node| node.id == "file-project"));
+
+        let mut harness = Harness::new_state(|ctx, app| app.show(ctx), app);
+        harness.press_key(egui::Key::Num3);
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "outline");
+        assert!(
+            harness
+                .state()
+                .evaluated
+                .visible_order()
+                .iter()
+                .any(|&index| { harness.state().nodes[index].id == "file-project" })
+        );
+
+        assert!(harness.query(By::new().label("Project notes")).is_some());
+        assert!(harness.query(By::new().label("First task")).is_some());
+    }
+
+    #[test]
     fn saved_query_text_uses_index_fts_token_matching() {
         let files = [(
             "tasks.org",
