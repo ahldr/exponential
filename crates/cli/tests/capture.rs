@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use std::{
     fs,
     path::PathBuf,
@@ -106,7 +104,6 @@ fn nested_matching_title_does_not_suppress_top_level_capture() {
 }
 
 #[test]
-#[cfg(target_os = "macos")]
 fn rejects_stale_revision_invalid_title_and_unsupported_workflow_without_writes() {
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/inbox.org");
@@ -139,5 +136,28 @@ fn rejects_stale_revision_invalid_title_and_unsupported_workflow_without_writes(
     fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     assert_eq!(fixture.run(&revision, "New task").status.code(), Some(5));
+    assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+}
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn refuses_capture_when_metadata_safe_replacement_is_unavailable() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/inbox.org");
+    let before = "* TODO Existing\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    let result = fixture.run(&revision, "New task");
+    assert_eq!(result.status.code(), Some(4));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error"]["code"], "io_error");
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("metadata-safe replacement is unavailable on this platform")
+    );
     assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
 }
