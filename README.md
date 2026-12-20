@@ -11,6 +11,33 @@ completes or reopens tasks with explicit revision checks. The CLI can also
 prepare a separate conflict resolution and manage retained move journals; the
 preview is read-only.
 
+## Roadmap
+
+The order below is a product direction, not a release schedule. Work in
+independent areas can proceed in parallel when its prerequisites are met.
+[TODO.org](TODO.org) is the authoritative backlog for task status,
+dependencies and platform requirements.
+
+1. **Finish the offline core.** Complete CLI capture, creation and moves;
+   add validation, preview, batch and undo; dogfood those operations on a
+   temporary backlog copy. Preserve the existing Org-file and recovery
+   guarantees.
+2. **Make the desktop usable end to end.** Verify the current views and
+   modal input on macOS, then add task details, persistent editing, keyboard
+   commands and configurable board workflows. Current native keyboard
+   acceptance targets the US English layout.
+3. **Connect local automation and agents.** Complete retry-safe, attributable
+   mutations and coordinated writes, then expose the shared commands through
+   MCP and verify agent workflows. Keep the CLI usable without the service.
+4. **Build personal planning.** Add agenda and review views, milestones,
+   goals, capacity planning, reminders and related-note navigation.
+5. **Extend to other surfaces.** Connect the local browser frontend, add
+   macOS capture and notifications, and build the Android offline client
+   after device and accessibility evaluation.
+6. **Package and prove recovery.** Ship supported clients with installation
+   guidance, platform checks and a fresh-device restore from Org files.
+   Evaluate optional semantic search separately against representative data.
+
 ## Start here
 
 ```sh

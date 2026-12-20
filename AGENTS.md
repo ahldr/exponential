@@ -168,6 +168,10 @@ available and authorized. Report unavailable tooling or permissions, and do
 not treat offscreen or browser checks as proof of native input, IME or screen
 reader behavior.
 
+For now, target the US English keyboard layout for native keyboard acceptance.
+Do not treat that scope as verification of other layouts or as permission to
+intercept text input or IME composition.
+
 ## Development
 
 Use the pinned Nix shell. Keep `Cargo.lock` and `flake.lock` under version
