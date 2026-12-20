@@ -77,6 +77,14 @@ fn diagnose_document<'a>(
     for region in regions(doc.source) {
         match region {
             Region::Line(line)
+                if directive(line).is_some_and(|(key, value)| {
+                    key.as_str().eq_ignore_ascii_case("FILETAGS")
+                        && crate::outline::tag_group(value).is_empty()
+                }) =>
+            {
+                push(diagnostics, path, line, "malformed #+FILETAGS directive");
+            }
+            Region::Line(line)
                 if matches!(doc.workflow, Workflow::Unsupported)
                     && directive(line).is_some_and(|(key, _)| {
                         ["TODO", "SEQ_TODO", "TYP_TODO"]

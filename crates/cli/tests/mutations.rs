@@ -81,7 +81,7 @@ impl Drop for Fixture {
 fn create_task_preserves_bytes_and_uses_declared_workflow() {
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/tasks.org");
-    let before = "#+TODO: OPEN NEXT | SHIPPED\r\n\r\n* OPEN Existing\r\n:PROPERTIES:\r\n:ID: old\r\n:END:\r\nbody  \r\n";
+    let before = "#+TODO: OPEN NEXT | SHIPPED\r\n#+FILETAGS: :good_tag:work2:\r\n\r\n* OPEN Existing\r\n:PROPERTIES:\r\n:ID: old\r\n:END:\r\nbody  \r\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     let result = fixture.run_create(&revision, "NEXT", "New task");
@@ -102,6 +102,19 @@ fn create_task_preserves_bytes_and_uses_declared_workflow() {
         )
         .as_bytes()
     );
+}
+
+#[test]
+fn create_task_rejects_malformed_filetags_without_writing() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "#+TODO: OPEN | SHIPPED\n#+FILETAGS: :bad-tag:\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let result = fixture.run_create(&revision, "OPEN", "New task");
+    assert_eq!(result.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("malformed #+FILETAGS directive"));
+    assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
 }
 
 #[test]
