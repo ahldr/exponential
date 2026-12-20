@@ -3,16 +3,17 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use axum::{Json, Router};
 use tokio::sync::oneshot;
 
-use crate::auth::{AUTH_METHOD, AuthToken};
-use crate::protocol::{RpcError, RpcResponse, parse_request};
+use crate::auth::AuthToken;
+use crate::protocol::{RequestId, RpcError, RpcResponse};
+use crate::server::handle_web_value;
 use crate::{DEFAULT_MAX_FRAME_BYTES, MethodRegistry, ServerError};
 
 pub struct WebToken {
@@ -178,27 +179,28 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
         Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
     };
     let response = match std::str::from_utf8(&body) {
-        Ok(line) => match parse_request(line) {
-            Ok(request) => {
-                let result = if request.method == AUTH_METHOD {
-                    Err(RpcError::method_not_found(&request.method))
-                } else {
-                    state.registry.dispatch(&request.method, request.params)
-                };
-                request.id.map(|id| match result {
-                    Ok(value) => RpcResponse::result(id, value),
-                    Err(error) => RpcResponse::error(id, error),
-                })
-            }
-            Err((id, error)) => Some(RpcResponse::error(id, error)),
+        Ok(line) => match serde_json::from_str(line) {
+            Ok(value) => handle_web_value(value, &state.registry),
+            Err(_) => Some(encode_error(RpcError::parse_error("invalid JSON"))),
         },
-        Err(_) => Some(RpcResponse::error(
-            crate::protocol::RequestId::Null,
-            RpcError::parse_error("request must be valid UTF-8"),
-        )),
+        Err(_) => Some(encode_error(RpcError::parse_error(
+            "frame must be valid UTF-8",
+        ))),
     };
     match response {
-        Some(response) => ([(header::CACHE_CONTROL, "no-store")], Json(response)).into_response(),
+        Some(body) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            body,
+        )
+            .into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     }
+}
+
+fn encode_error(error: RpcError) -> Vec<u8> {
+    serde_json::to_vec(&RpcResponse::error(RequestId::Null, error))
+        .expect("fixed parse error must serialize")
 }

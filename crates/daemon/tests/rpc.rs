@@ -1,5 +1,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use exponential_daemon::{
@@ -294,4 +296,131 @@ fn handles_jsonrpc_protocol_errors_and_notifications() {
     drop(stream);
     drop(reader);
     server.shutdown();
+}
+
+#[test]
+fn batches_return_individual_results_and_execute_in_order() {
+    let server = start_server(None);
+    let (mut reader, mut stream) = connect(server.local_addr());
+    send_line(
+        &mut stream,
+        &json!([
+            {"jsonrpc":"2.0","method":"system.ping","id":1},
+            {"jsonrpc":"2.0","method":"auth.authenticate","params":{"token":TEST_TOKEN},"id":2},
+            {"jsonrpc":"2.0","method":"system.ping"},
+            {"jsonrpc":"2.0","method":"system.ping","id":3},
+            {"jsonrpc":"2.0","method":"missing","id":4},
+            42
+        ])
+        .to_string(),
+    );
+    let replies = read_json(&mut reader);
+    assert_eq!(replies.as_array().unwrap().len(), 5);
+    assert_eq!(replies[0]["error"]["code"], UNAUTHORIZED);
+    assert_eq!(replies[1]["result"]["authenticated"], true);
+    assert_eq!(replies[2]["id"], 3);
+    assert_eq!(replies[2]["result"]["status"], "ok");
+    assert_eq!(replies[3]["error"]["code"], METHOD_NOT_FOUND);
+    assert_eq!(replies[4]["error"]["code"], INVALID_REQUEST);
+    assert!(replies[4]["id"].is_null());
+
+    send_line(&mut stream, r#"[{"jsonrpc":"2.0","method":"system.ping"}]"#);
+    send_line(
+        &mut stream,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":5}"#,
+    );
+    assert_eq!(read_json(&mut reader)["id"], 5);
+}
+
+#[test]
+fn rejects_oversized_batch_before_executing_any_request() {
+    let server = start_server(None);
+    let (mut reader, mut stream) = connect(server.local_addr());
+    let mut batch = vec![
+        json!({"jsonrpc":"2.0","method":"auth.authenticate","params":{"token":TEST_TOKEN},"id":1}),
+    ];
+    batch.extend((0..64).map(|_| json!({"jsonrpc":"2.0","method":"system.ping"})));
+    send_line(&mut stream, &json!(batch).to_string());
+    assert_eq!(read_json(&mut reader)["error"]["code"], INVALID_REQUEST);
+    send_line(
+        &mut stream,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":2}"#,
+    );
+    assert_eq!(read_json(&mut reader)["error"]["code"], UNAUTHORIZED);
+}
+
+#[test]
+fn oversized_results_preserve_ids_and_later_batch_results() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler_calls = calls.clone();
+    let mut registry = MethodRegistry::with_builtins();
+    registry
+        .register("large", move |_| {
+            handler_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(json!("x".repeat(1024 * 1024)))
+        })
+        .unwrap();
+    let config = ServerConfig::new(
+        "127.0.0.1:0".parse().unwrap(),
+        AuthToken::new(TEST_TOKEN).unwrap(),
+    );
+    let server = RpcServer::bind(config, registry).unwrap();
+    let (mut reader, mut stream) = connect(server.local_addr());
+    send_line(
+        &mut stream,
+        &json!({"jsonrpc":"2.0","method":"auth.authenticate","params":{"token":TEST_TOKEN},"id":1})
+            .to_string(),
+    );
+    read_json(&mut reader);
+    send_line(
+        &mut stream,
+        &json!([
+            {"jsonrpc":"2.0","method":"large","id":"big"},
+            {"jsonrpc":"2.0","method":"system.ping","id":"small"}
+        ])
+        .to_string(),
+    );
+    let response = read_json(&mut reader);
+    assert_eq!(response[0]["id"], "big");
+    assert_eq!(response[0]["error"]["code"], -32008);
+    assert_eq!(response[1]["result"]["status"], "ok");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn unrepresentable_batch_ids_are_rejected_before_handlers_run() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler_calls = calls.clone();
+    let mut registry = MethodRegistry::new();
+    registry
+        .register("mutate", move |_| {
+            handler_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(json!({}))
+        })
+        .unwrap();
+    let mut config = ServerConfig::new(
+        "127.0.0.1:0".parse().unwrap(),
+        AuthToken::new(TEST_TOKEN).unwrap(),
+    );
+    config.max_frame_bytes = 2 * 1024 * 1024;
+    let server = RpcServer::bind(config, registry).unwrap();
+    let (mut reader, mut stream) = connect(server.local_addr());
+    send_line(
+        &mut stream,
+        &json!({"jsonrpc":"2.0","method":"auth.authenticate","params":{"token":TEST_TOKEN},"id":1})
+            .to_string(),
+    );
+    read_json(&mut reader);
+    send_line(
+        &mut stream,
+        &json!([
+            {"jsonrpc":"2.0","method":"mutate","id":1},
+            {"jsonrpc":"2.0","method":"mutate","id":"x".repeat(1024 * 1024)}
+        ])
+        .to_string(),
+    );
+    let response = read_json(&mut reader);
+    assert_eq!(response["error"]["code"], -32008);
+    assert!(response["id"].is_null());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
