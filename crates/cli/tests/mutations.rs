@@ -49,6 +49,7 @@ impl Drop for Fixture {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn title_and_rank_preserve_source_and_reject_stale_writes() {
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/tasks.org");
@@ -136,6 +137,7 @@ fn rejects_internal_lock_directory_and_conflicted_source() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn mutation_format_flags_and_help_are_consistent() {
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/tasks.org");
@@ -204,7 +206,7 @@ fn mutation_format_flags_and_help_are_consistent() {
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 #[test]
 fn committed_mutation_is_reported_to_stderr_when_stdout_fails() {
     use std::{
@@ -239,4 +241,169 @@ fn committed_mutation_is_reported_to_stderr_when_stdout_fails() {
         assert!(stderr.contains(&after_revision));
         assert!(stderr.contains("inspect before retrying"));
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn metadata_bearing_files_are_not_replaced() {
+    use std::os::{macos::fs::MetadataExt as _, unix::fs::MetadataExt as _};
+
+    for kind in ["xattr", "acl", "flags", "hardlink"] {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("vault/tasks.org");
+        let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+        fs::write(&path, before).unwrap();
+        let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+        match kind {
+            "xattr" => assert!(
+                Command::new("/usr/bin/xattr")
+                    .args(["-w", "org.exponential.test", "value"])
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+            "acl" => assert!(
+                Command::new("/bin/chmod")
+                    .args(["+a", "everyone allow read"])
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+            "flags" => assert!(
+                Command::new("/usr/bin/chflags")
+                    .arg("hidden")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            ),
+            "hardlink" => fs::hard_link(&path, fixture.root.join("linked.org")).unwrap(),
+            _ => unreachable!(),
+        }
+        let before_metadata = fs::metadata(&path).unwrap();
+        let before_listing = Command::new("/bin/ls")
+            .args(["-lde@"])
+            .arg(&path)
+            .output()
+            .unwrap()
+            .stdout;
+        let output = fixture.run("edit-title", &revision, "New");
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{kind}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let message = report["error"]["message"].as_str().unwrap();
+        let expected = match kind {
+            "xattr" => "extended attributes",
+            "acl" => "ACL entries",
+            "flags" => "file flags",
+            _ => "hard links",
+        };
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(fs::metadata(&path).unwrap().ino(), before_metadata.ino());
+        assert_eq!(
+            fs::metadata(&path).unwrap().st_flags(),
+            before_metadata.st_flags()
+        );
+        assert_eq!(
+            Command::new("/bin/ls")
+                .args(["-lde@"])
+                .arg(&path)
+                .output()
+                .unwrap()
+                .stdout,
+            before_listing
+        );
+        if kind == "xattr" {
+            let value = Command::new("/usr/bin/xattr")
+                .args(["-p", "org.exponential.test"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(value.status.success());
+            assert_eq!(value.stdout, b"value\n");
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inherited_staging_acl_is_refused() {
+    let fixture = Fixture::new();
+    let vault = fixture.root.join("vault");
+    let path = vault.join("tasks.org");
+    let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    assert!(
+        Command::new("/bin/chmod")
+            .args(["+a", "everyone allow read,file_inherit"])
+            .arg(&vault)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = fixture.run("edit-title", &revision, "New");
+    assert_eq!(
+        output.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ACL entries")
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
+    assert_eq!(fs::read_dir(vault).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn atomic_mutation_changes_creation_time() {
+    use std::os::macos::fs::MetadataExt;
+
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(&path, before).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
+    let birthtime = (metadata.st_birthtime(), metadata.st_birthtime_nsec());
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let output = fixture.run("edit-title", &revision, "New");
+    assert!(output.status.success());
+    let metadata = fs::metadata(path).unwrap();
+    assert_ne!(
+        (metadata.st_birthtime(), metadata.st_birthtime_nsec()),
+        birthtime
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn mutations_fail_closed_when_metadata_safety_is_unavailable() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let output = fixture.run("edit-title", &revision, "New");
+    assert_eq!(output.status.code(), Some(4));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("metadata-safe replacement is unavailable")
+    );
+    assert_eq!(fs::read_to_string(path).unwrap(), before);
 }

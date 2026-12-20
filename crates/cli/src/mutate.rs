@@ -98,7 +98,7 @@ pub fn run(command: &str, args: &[OsString]) -> Result<MutationReport, CliError>
     let updated = edit(source, source, EditTarget::Id(&id), change)
         .map_err(|error| CliError::validation(error.to_string()))?;
     let revision = WriteCoordinator::new(canonical_locks)
-        .write_checked(
+        .write_checked_with_metadata_guard(
             &canonical_vault.join(&node.path),
             revision,
             updated.as_bytes(),

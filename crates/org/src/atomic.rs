@@ -57,6 +57,10 @@ pub struct FileSnapshot {
 
 #[derive(Debug)]
 pub enum WriteError {
+    UnsupportedMetadata {
+        path: PathBuf,
+        reason: &'static str,
+    },
     PendingMove {
         path: PathBuf,
     },
@@ -84,6 +88,9 @@ pub enum WriteError {
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnsupportedMetadata { path, reason } => {
+                write!(f, "refusing to replace {}: {reason}", path.display())
+            }
             Self::PendingMove { path } => write!(
                 f,
                 "pending move at {}; recover or reconcile and acknowledge it before writing",
@@ -130,6 +137,7 @@ impl std::error::Error for WriteError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::StaleRevision { .. }
+            | Self::UnsupportedMetadata { .. }
             | Self::PendingMove { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
@@ -212,6 +220,44 @@ impl WriteCoordinator {
         self.write_checked_locked(path, expected, contents)
     }
 
+    pub fn write_checked_with_metadata_guard(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
+        reject_non_regular_if_present(path)?;
+        let _gate = self.lock_gate()?;
+        self.ensure_no_pending_move()?;
+        self.with_target_lock(path, |parent, target| {
+            let (current, actual, metadata) = read_locked_target(&target, path, expected)?;
+            if current == contents {
+                return Ok(actual);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let guard = stage_replacement(parent, path, contents, metadata.permissions())?;
+                #[cfg(test)]
+                AFTER_STAGING.with(|hook| {
+                    if let Some(hook) = hook.borrow_mut().as_mut() {
+                        hook(path);
+                    }
+                });
+                ensure_simple_macos_metadata(&target, &guard.path, path)?;
+                commit_replacement(guard, parent, &target, path, expected)?;
+                Ok(FileRevision::from_bytes(contents))
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (parent, metadata);
+                Err(WriteError::UnsupportedMetadata {
+                    path: path.to_path_buf(),
+                    reason: "metadata-safe replacement is unavailable on this platform",
+                })
+            }
+        })
+    }
+
     pub(crate) fn ensure_no_pending_move(&self) -> Result<(), WriteError> {
         for path in [
             self.journal_path(),
@@ -290,6 +336,73 @@ impl WriteCoordinator {
             .map_err(|source| io_error(&lock_path, "lock", source))?;
         Ok(LockGuard { file })
     }
+}
+
+fn ensure_simple_macos_metadata(
+    target: &Path,
+    staged: &Path,
+    display: &Path,
+) -> Result<(), WriteError> {
+    use std::os::macos::fs::MetadataExt as _;
+
+    let inspect = |path: &Path| -> Result<fs::Metadata, WriteError> {
+        let (file, metadata) = open_regular_file(path, display)?;
+        if metadata.st_flags() != 0 {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "file flags are not supported",
+            });
+        }
+        if metadata.nlink() != 1 {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "multiple hard links are not supported",
+            });
+        }
+        let count = rustix::fs::flistxattr_query(&file)
+            .map_err(|error| io_error(display, "inspect extended attributes", error.into()))?;
+        if count != 0 {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "extended attributes are not supported",
+            });
+        }
+        let acl =
+            exacl::getfacl(path, None).map_err(|error| io_error(display, "inspect ACL", error))?;
+        if !acl.is_empty() {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "ACL entries are not supported",
+            });
+        }
+        let latest = fs::symlink_metadata(path)
+            .map_err(|error| io_error(display, "recheck metadata", error))?;
+        verify_same_regular_file(path, display, &metadata, &latest)?;
+        if metadata.uid() != latest.uid()
+            || metadata.gid() != latest.gid()
+            || metadata.mode() != latest.mode()
+            || metadata.nlink() != latest.nlink()
+            || metadata.st_flags() != latest.st_flags()
+        {
+            return Err(WriteError::UnsupportedMetadata {
+                path: display.to_path_buf(),
+                reason: "file metadata changed during inspection",
+            });
+        }
+        Ok(metadata)
+    };
+    let source = inspect(target)?;
+    let replacement = inspect(staged)?;
+    if source.uid() != replacement.uid()
+        || source.gid() != replacement.gid()
+        || source.mode() != replacement.mode()
+    {
+        return Err(WriteError::UnsupportedMetadata {
+            path: display.to_path_buf(),
+            reason: "ownership, group or mode would change",
+        });
+    }
+    Ok(())
 }
 
 pub(crate) struct LockGuard {

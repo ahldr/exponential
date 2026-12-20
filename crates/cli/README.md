@@ -48,14 +48,21 @@ and reports the committed path and revision on stderr. Inspect before retrying.
 Some invalid stdout descriptors may be silently ignored by Rust's standard
 output. If no result arrives, inspect the file even if the exit code is zero.
 
+On macOS, replacements refuse files with extended attributes, ACL entries,
+file flags or multiple hard links, and refuse a staged file with these features
+or different ownership, group or mode. Atomic replacement changes creation
+time; it is not preserved. An inspection failure also refuses the write.
+Metadata-safe replacements are not yet available on other platforms; they fail
+without replacing the file. Identical-content edits do not replace it.
+
 `LOCK_DIR` must already exist outside the vault. Every cooperating writer for
 the vault must use the same local, protected, durable directory, including
 writers performing or recovering cross-file moves; choosing another directory
 bypasses coordination and journal checks. Do not sync this directory. The
-vault scan is not an atomic snapshot: stop other writers when uniqueness or
-path stability might change. Advisory locks cannot stop editors or sync tools,
-and revision checks cannot eliminate the final check-to-rename race. Stop those
-writers during edits when losing their changes is unacceptable. Keep backups.
+vault scan is not an atomic snapshot. Stop other writers and sync tools during
+mutations, including metadata changes: neither the content revision nor
+advisory locks prevent metadata-only changes, and checks cannot eliminate the
+final check-to-rename race. Keep backups.
 
 ### Read commands
 
