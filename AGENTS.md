@@ -161,6 +161,13 @@ one `DeleteNode` for its ID. Cancelling must emit none. Test persistence
 separately. Reserve image comparisons for visual regressions and native
 checks for platform behavior such as IME composition and screen readers.
 
+For quick visual checks, prefer opt-in offscreen rendering when available;
+keep deterministic headless interaction tests in the normal workspace suite.
+At milestones, use Peekaboo MCP for slower native macOS window checks when
+available and authorized. Report unavailable tooling or permissions, and do
+not treat offscreen or browser checks as proof of native input, IME or screen
+reader behavior.
+
 ## Development
 
 Use the pinned Nix shell. Keep `Cargo.lock` and `flake.lock` under version
