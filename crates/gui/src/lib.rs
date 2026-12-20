@@ -2,6 +2,7 @@ mod source;
 mod theme;
 mod views;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
@@ -27,6 +28,27 @@ const VIEW_KEYS: [egui::Key; 9] = [
     egui::Key::Num8,
     egui::Key::Num9,
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Insert,
+    Visual,
+    Search,
+    Command,
+}
+
+impl Mode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "NORMAL",
+            Self::Insert => "INSERT",
+            Self::Visual => "VISUAL",
+            Self::Search => "SEARCH",
+            Self::Command => "COMMAND",
+        }
+    }
+}
 
 #[derive(Debug)]
 pub enum LaunchError {
@@ -65,6 +87,18 @@ struct BacklogApp {
     evaluated_views: Vec<EvaluatedView>,
     selected: String,
     reveal_selection: bool,
+    mode: Mode,
+    visual_anchor: Option<String>,
+    input: String,
+    composing: bool,
+    composition_event: bool,
+    message: String,
+}
+
+struct RenderState<'a> {
+    visual_selection: &'a HashSet<String>,
+    commands: &'a mut Vec<UiCommand>,
+    reveal_consumed: &'a mut bool,
 }
 
 impl BacklogApp {
@@ -120,6 +154,12 @@ impl BacklogApp {
             evaluated_views,
             selected,
             reveal_selection: false,
+            mode: Mode::Normal,
+            visual_anchor: None,
+            input: String::new(),
+            composing: false,
+            composition_event: false,
+            message: String::new(),
         })
     }
 
@@ -131,6 +171,9 @@ impl BacklogApp {
         match command {
             UiCommand::SelectView(index) => {
                 if index < self.views.len() && self.active_view != index {
+                    if self.mode == Mode::Visual {
+                        self.set_mode(Mode::Normal);
+                    }
                     self.active_view = index;
                     self.evaluated = self.evaluated_views[index].clone();
                     self.reveal_selection = self
@@ -165,11 +208,76 @@ impl BacklogApp {
         }
     }
 
+    fn visible_order(&self) -> Vec<usize> {
+        self.evaluated.visible_order()
+    }
+
+    fn visual_selection(&self) -> HashSet<String> {
+        let Some(anchor) = &self.visual_anchor else {
+            return HashSet::new();
+        };
+        let order = self.visible_order();
+        let ids: Vec<&str> = order
+            .iter()
+            .map(|&index| self.nodes[index].id.as_str())
+            .collect();
+        let (Some(start), Some(end)) = (
+            ids.iter().position(|id| *id == anchor),
+            ids.iter().position(|id| *id == self.selected),
+        ) else {
+            return HashSet::new();
+        };
+        ids[start.min(end)..=start.max(end)]
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect()
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.visual_anchor = if mode == Mode::Visual {
+            let visible = self.visible_order();
+            if !visible
+                .iter()
+                .any(|&index| self.nodes[index].id == self.selected)
+                && let Some(&first) = visible.first()
+            {
+                self.selected.clone_from(&self.nodes[first].id);
+                self.reveal_selection = true;
+            }
+            visible
+                .iter()
+                .any(|&index| self.nodes[index].id == self.selected)
+                .then(|| self.selected.clone())
+        } else {
+            None
+        };
+        self.mode = mode;
+        self.input.clear();
+        self.message.clear();
+    }
+
     fn show(&mut self, ctx: &egui::Context) {
         theme::configure_visuals(ctx);
-        let view_count = self.views.len();
-        if let Some(command) = ctx.input(|input| keyboard_command(input, view_count)) {
-            self.dispatch(command);
+        let was_composing = self.composing;
+        self.composition_event = false;
+        ctx.input(|input| {
+            for event in &input.events {
+                if matches!(event, egui::Event::Ime(_)) {
+                    self.composition_event = true;
+                }
+                match event {
+                    egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
+                        self.composing = !text.is_empty();
+                    }
+                    egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
+                        self.composing = false;
+                    }
+                    _ => {}
+                }
+            }
+        });
+        if !was_composing && !self.composing && !self.composition_event {
+            self.keyboard(ctx);
         }
         egui::CentralPanel::default()
             .frame(theme::central_panel_frame())
@@ -180,9 +288,18 @@ impl BacklogApp {
                     self.dispatch(command);
                 }
 
+                self.render_mode_bar(ui);
+                let visual_selection = self.visual_selection();
                 let mut body_commands = Vec::new();
                 let mut reveal_consumed = false;
-                self.render_body(ui, &mut body_commands, &mut reveal_consumed);
+                self.render_body(
+                    ui,
+                    &mut RenderState {
+                        visual_selection: &visual_selection,
+                        commands: &mut body_commands,
+                        reveal_consumed: &mut reveal_consumed,
+                    },
+                );
                 if reveal_consumed {
                     self.reveal_selection = false;
                 }
@@ -190,6 +307,128 @@ impl BacklogApp {
                     self.dispatch(command);
                 }
             });
+    }
+
+    fn keyboard(&mut self, ctx: &egui::Context) {
+        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if !self.composing && !self.composition_event {
+                self.set_mode(Mode::Normal);
+                if let Some(id) = ctx.memory(|memory| memory.focused()) {
+                    ctx.memory_mut(|memory| memory.surrender_focus(id));
+                }
+            }
+            return;
+        }
+        if matches!(self.mode, Mode::Search | Mode::Command)
+            && ctx.input(|input| input.key_pressed(egui::Key::Enter))
+            && !self.composing
+            && !self.composition_event
+        {
+            self.submit_input();
+            return;
+        }
+        if matches!(self.mode, Mode::Insert | Mode::Search | Mode::Command)
+            || ctx.wants_keyboard_input()
+        {
+            return;
+        }
+        let requested = ctx.input(|input| {
+            if input.modifiers.any() {
+                None
+            } else if input.key_pressed(egui::Key::V) {
+                Some(Mode::Visual)
+            } else if input.key_pressed(egui::Key::I) {
+                Some(Mode::Insert)
+            } else if input.key_pressed(egui::Key::Slash) {
+                Some(Mode::Search)
+            } else if input.key_pressed(egui::Key::Colon) {
+                Some(Mode::Command)
+            } else {
+                None
+            }
+        });
+        if let Some(mode) = requested {
+            self.set_mode(if self.mode == Mode::Visual && mode == Mode::Visual {
+                Mode::Normal
+            } else {
+                mode
+            });
+            return;
+        }
+        if let Some(command) = ctx.input(|input| keyboard_command(input, self.views.len())) {
+            self.dispatch(command);
+        }
+    }
+
+    fn render_mode_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(self.mode.label());
+            if matches!(self.mode, Mode::Insert | Mode::Search | Mode::Command) {
+                let hint = match self.mode {
+                    Mode::Insert => "Draft only — not saved",
+                    Mode::Search => "Search titles",
+                    Mode::Command => "list, outline, board",
+                    _ => unreachable!(),
+                };
+                let response = ui.add(egui::TextEdit::singleline(&mut self.input).hint_text(hint));
+                response.request_focus();
+                if response.lost_focus() && (self.composing || self.composition_event) {
+                    response.request_focus();
+                }
+                if self.mode == Mode::Insert {
+                    ui.label("Draft only — not saved");
+                } else if response.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && !self.composing
+                    && !self.composition_event
+                {
+                    self.submit_input();
+                }
+            }
+            if !self.message.is_empty() {
+                ui.label(&self.message);
+            }
+        });
+        ui.add_space(theme::spacing::ROW_GAP);
+    }
+
+    fn submit_input(&mut self) {
+        let mut message = None;
+        match self.mode {
+            Mode::Search => {
+                let query = self.input.to_lowercase();
+                let visible = self.visible_order();
+                if let Some(index) = self.nodes.iter().enumerate().find_map(|(index, node)| {
+                    (!query.is_empty()
+                        && visible.contains(&index)
+                        && node.title.to_lowercase().contains(&query))
+                    .then_some(index)
+                }) {
+                    self.selected.clone_from(&self.nodes[index].id);
+                    self.reveal_selection = true;
+                } else {
+                    message = Some("No matching title");
+                }
+            }
+            Mode::Command => {
+                let index = match self.input.trim() {
+                    "list" => Some(BuiltInView::List.index()),
+                    "outline" => Some(BuiltInView::Outline.index()),
+                    "board" => Some(BuiltInView::Board.index()),
+                    _ => None,
+                };
+                if let Some(index) = index {
+                    self.dispatch(UiCommand::SelectView(index));
+                } else {
+                    message = Some("Unknown command");
+                }
+            }
+            _ => {}
+        }
+        self.set_mode(Mode::Normal);
+        if let Some(message) = message {
+            self.message = message.to_owned();
+        }
     }
 
     fn render_header(&self, ui: &mut egui::Ui, commands: &mut Vec<UiCommand>) {
@@ -273,12 +512,7 @@ impl BacklogApp {
         parts.join("  ")
     }
 
-    fn render_body(
-        &self,
-        ui: &mut egui::Ui,
-        commands: &mut Vec<UiCommand>,
-        reveal_consumed: &mut bool,
-    ) {
+    fn render_body(&self, ui: &mut egui::Ui, state: &mut RenderState<'_>) {
         let view = self.active_view();
         let indented = view.layout == ViewLayout::Outline;
 
@@ -297,7 +531,7 @@ impl BacklogApp {
                             } else {
                                 0
                             };
-                            self.render_row(ui, index, depth, false, commands, reveal_consumed);
+                            self.render_row(ui, index, depth, false, state);
                         }
                     });
             }
@@ -324,7 +558,7 @@ impl BacklogApp {
                                 } else {
                                     0
                                 };
-                                self.render_row(ui, index, depth, false, commands, reveal_consumed);
+                                self.render_row(ui, index, depth, false, state);
                             }
                         }
                     });
@@ -349,7 +583,7 @@ impl BacklogApp {
                             .id_salt(("board", &view.id, column.category))
                             .show(column_ui, |ui| {
                                 for &index in &column.items {
-                                    self.render_row(ui, index, 0, true, commands, reveal_consumed);
+                                    self.render_row(ui, index, 0, true, state);
                                 }
                             });
                     }
@@ -364,11 +598,11 @@ impl BacklogApp {
         index: usize,
         depth: usize,
         board_card: bool,
-        commands: &mut Vec<UiCommand>,
-        reveal_consumed: &mut bool,
+        state: &mut RenderState<'_>,
     ) {
         let node = &self.nodes[index];
-        let selected = self.selected == node.id;
+        let active = self.selected == node.id;
+        let selected = active || state.visual_selection.contains(&node.id);
         let mut prepared = theme::item_frame(board_card, selected).begin(ui);
         let mut action = None;
         let mut inner_hovered = false;
@@ -500,12 +734,12 @@ impl BacklogApp {
             action = Some(UiCommand::SelectTask(node.id.clone()));
         }
         if let Some(action) = action {
-            commands.push(action);
+            state.commands.push(action);
         }
         theme::paint_item_indicators(ui, response.rect, selected, focused);
-        if selected && self.reveal_selection {
+        if active && self.reveal_selection {
             response.scroll_to_me(None);
-            *reveal_consumed = true;
+            *state.reveal_consumed = true;
         }
         ui.add_space(theme::spacing::ROW_GAP);
     }
@@ -674,6 +908,83 @@ DEADLINE: <2026-12-21 Mon>
             },
             app_from_org(FIXTURE),
         )
+    }
+
+    #[test]
+    fn modal_modes_keep_text_out_of_navigation_and_search_visible_tasks() {
+        let mut harness = harness();
+        harness.press_key(egui::Key::I);
+        harness.run();
+        harness.get_by_label("INSERT");
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("j2".into()));
+        harness.press_key(egui::Key::J);
+        harness.press_key(egui::Key::Num2);
+        harness.run();
+        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(harness.state().active_view().id, "backlog");
+        assert!(harness.state().input.contains("j2"));
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().mode, Mode::Normal);
+        assert!(harness.state().input.is_empty());
+
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        harness.get_by_label("SEARCH");
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("Second task".into()));
+        harness.run();
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().selected, "task-second");
+        assert_eq!(harness.state().mode, Mode::Normal);
+    }
+
+    #[test]
+    fn ime_composition_does_not_dispatch_escape_or_submit_search() {
+        let mut harness = harness();
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Ime(egui::ImeEvent::Preedit("Second".into())));
+        harness.press_key(egui::Key::Escape);
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().mode, Mode::Search);
+        assert_eq!(harness.state().selected, "task-first");
+    }
+
+    #[test]
+    fn visual_mode_selects_the_inclusive_range_in_query_order() {
+        let mut harness =
+            Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
+        harness.press_key(egui::Key::V);
+        harness.run();
+        harness.press_key(egui::Key::J);
+        harness.run();
+        assert_eq!(harness.state().mode, Mode::Visual);
+        assert_eq!(
+            harness.get_by_label("Sort capture queue").toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        assert_eq!(
+            harness.get_by_label("Triage incoming note").toggled(),
+            Some(egui::accesskit::Toggled::True)
+        );
+        harness.press_key(egui::Key::V);
+        harness.run();
+        assert_eq!(harness.state().mode, Mode::Normal);
+        assert_eq!(
+            harness.get_by_label("Triage incoming note").toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
     }
 
     #[test]

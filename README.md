@@ -77,6 +77,14 @@ The preview supports navigation only.
 It bundles IBM Plex Sans for proportional text and IBM Plex Mono for metadata;
 the font assets are licensed under the SIL Open Font License.
 
+The mode indicator starts at Normal. `v` enters Visual navigation, `/` opens
+title search, `:` opens commands (`list`, `outline`, `board`), and `i` opens
+an unsaved scratch draft. Enter submits search or commands; Escape returns to
+Normal and discards the input. Visual mode selects an inclusive range in the
+current view; move with `j`/`k` or click an endpoint. Press `v` or Escape to
+cancel it. Changing views also cancels the range. Persistent editing is not
+implemented. Shortcuts are suppressed while typing or composing text.
+
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
 
