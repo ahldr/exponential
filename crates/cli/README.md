@@ -12,6 +12,11 @@ exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
 exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
 exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
+exp move-inspect STATE_DIR
+exp move-legacy-inspect STATE_DIR
+exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
+exp move-recover STATE_DIR
+exp move-ack STATE_DIR JOURNAL_REV SOURCE_REV DEST_REV
 exp list [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp show <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
@@ -24,7 +29,7 @@ exp --version [--json | --format human|json]
 exp --help
 ```
 
-Except for the human-only conflict commands, `--json` is shorthand for `--format
+Except for the human-only conflict and move-journal commands, `--json` is shorthand for `--format
 json` and may appear before or after the subcommand. For mutations, place it
 before the first positional argument or after the last; use `--` before the
 first positional argument if its value is `--json` or `--format`. Index-backed

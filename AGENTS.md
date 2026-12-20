@@ -47,9 +47,11 @@ verification as for any other agent. They do not consume the OpenAI agent
 slots above.
 
 Keep agent slots occupied when independent, eligible work is available.
-Assign each agent one task, its worktree and verification scope. Match the model
-and effort to the task, not just its estimate. A diagnosis is not completion:
-continue implementation unless a required resource or decision is missing.
+Prefix each agent's displayed task label and prompt with a short model tag,
+such as `[Terra]`, `[Luna]`, `[Astra]` or `[DeepSeek Flash]`. Assign each agent
+one task, its worktree and verification scope. Match the model and effort to
+the task, not just its estimate. A diagnosis is not completion: continue
+implementation unless a required resource or decision is missing.
 Inspect existing worktrees and preserve uncommitted work before resuming them.
 Never count an unmerged PR as a completed prerequisite.
 Remove clean worktrees after their work is integrated or otherwise finished.

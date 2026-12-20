@@ -315,6 +315,21 @@ impl WriteCoordinator {
         Ok(LockGuard { file })
     }
 
+    pub(crate) fn lock_existing_gate(&self) -> Result<LockGuard, WriteError> {
+        let path = self.lock_dir.join("move-gate.lock");
+        let file = open_existing_lock_file(&path)?;
+        file.lock()
+            .map_err(|source| io_error(&path, "lock", source))?;
+        Ok(LockGuard { file })
+    }
+
+    pub(crate) fn check_existing_gate(&self) -> Result<(), WriteError> {
+        let path = self.lock_dir.join("move-gate.lock");
+        let file = open_existing_lock_file(&path)?;
+        drop(file);
+        Ok(())
+    }
+
     fn with_target_lock<T, F>(&self, path: &Path, action: F) -> Result<T, WriteError>
     where
         F: FnOnce(&Path, PathBuf) -> Result<T, WriteError>,
@@ -620,22 +635,26 @@ fn open_lock_file(lock_path: &Path) -> Result<File, WriteError> {
     match create.open(lock_path) {
         Ok(file) => Ok(file),
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
-            let pre = fs::symlink_metadata(lock_path)
-                .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
-            ensure_regular(lock_path, &pre)?;
-            let file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(lock_path)
-                .map_err(|err| io_error(lock_path, "open lock file", err))?;
-            let post = file
-                .metadata()
-                .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
-            verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
-            Ok(file)
+            open_existing_lock_file(lock_path)
         }
         Err(source) => Err(io_error(lock_path, "create lock file", source)),
     }
+}
+
+fn open_existing_lock_file(lock_path: &Path) -> Result<File, WriteError> {
+    let pre = fs::symlink_metadata(lock_path)
+        .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+    ensure_regular(lock_path, &pre)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .map_err(|err| io_error(lock_path, "open lock file", err))?;
+    let post = file
+        .metadata()
+        .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+    verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
+    Ok(file)
 }
 
 fn lock_key_hex(canonical_parent: &Path, file_name: &OsStr) -> String {
@@ -738,7 +757,10 @@ fn commit_replacement(
     Ok(())
 }
 
-fn create_temp_file(parent: &Path, display_path: &Path) -> Result<(File, PathBuf), WriteError> {
+pub(crate) fn create_temp_file(
+    parent: &Path,
+    display_path: &Path,
+) -> Result<(File, PathBuf), WriteError> {
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
