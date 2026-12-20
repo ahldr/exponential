@@ -114,6 +114,41 @@ pub fn build() -> SchemaDocument {
                 flags: vault_and_today_flags(),
             },
             CommandSpec {
+                name: "move-ack",
+                summary: "Acknowledge an inspected and reconciled move journal",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "move-adopt",
+                summary: "Adopt an inspected legacy coordination directory",
+                read_only: false,
+                flags: vec![FlagSpec {
+                    name: "--confirm",
+                    value: None,
+                    repeatable: false,
+                    description: "Confirm the inspected coordination directory and journal identity",
+                }],
+            },
+            CommandSpec {
+                name: "move-inspect",
+                summary: "Inspect a retained move journal and current file revisions",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "move-legacy-inspect",
+                summary: "Inspect a legacy journal without changing its directory",
+                read_only: true,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "move-recover",
+                summary: "Recover an interrupted move while retaining its journal",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "query",
                 summary: "Evaluate a declarative query against indexed vault nodes",
                 read_only: true,
