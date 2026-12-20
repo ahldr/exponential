@@ -125,9 +125,11 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
         }
     };
     if document.headlines.iter().any(|headline| {
-        headline
-            .keyword
-            .is_some_and(|keyword| keyword.as_str() == state)
+        headline.level == 1
+            && headline.parent.is_none()
+            && headline
+                .keyword
+                .is_some_and(|keyword| keyword.as_str() == state)
             && headline.title.as_str() == title
     }) {
         return Ok(CaptureReport {
@@ -214,4 +216,58 @@ pub fn write_result(
                 error.message()
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+
+    use super::{CaptureReport, OutputFormat, write_result};
+    use crate::exit::ExitStatus;
+
+    struct FailingWriter {
+        fail_flush: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_flush {
+                Ok(bytes.len())
+            } else {
+                Err(io::Error::other("write failed"))
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("flush failed"))
+        }
+    }
+
+    #[test]
+    fn output_failure_reports_committed_capture_path_and_revision() {
+        let report = CaptureReport {
+            path: "inbox.org".into(),
+            state: "TODO".into(),
+            title: "Buy milk".into(),
+            revision: "revision-token".into(),
+            created: true,
+        };
+        for format in [OutputFormat::Human, OutputFormat::Json] {
+            for fail_flush in [false, true] {
+                let error = write_result(
+                    &mut FailingWriter { fail_flush },
+                    format,
+                    std::ffi::OsStr::new("/vault"),
+                    &report,
+                )
+                .unwrap_err();
+                assert_eq!(error.status(), ExitStatus::Io);
+                assert!(error.stderr_only());
+                assert!(error.message().contains("capture committed"));
+                assert!(error.message().contains("/vault/inbox.org"));
+                assert!(error.message().contains("revision-token"));
+                assert!(error.message().contains("inspect before retrying"));
+            }
+        }
+    }
 }

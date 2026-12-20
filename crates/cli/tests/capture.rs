@@ -82,6 +82,29 @@ fn appends_revision_checked_capture_preserves_bytes_and_deduplicates() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn nested_matching_title_does_not_suppress_top_level_capture() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/inbox.org");
+    let before = "* Inbox\n** TODO Buy milk\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    let result = fixture.run(&revision, "Buy milk");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"* Inbox\n** TODO Buy milk\n* TODO Buy milk\n"
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["data"]["created"], true);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn rejects_stale_revision_invalid_title_and_unsupported_workflow_without_writes() {
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/inbox.org");
