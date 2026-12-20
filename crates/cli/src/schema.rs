@@ -102,6 +102,12 @@ pub fn build() -> SchemaDocument {
                 flags: vault_flags(),
             },
             CommandSpec {
+                name: "create-task",
+                summary: "Create a managed task in an existing Org file",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "diagnose",
                 summary: "Report Org diagnostics and source conflicts without changing files",
                 read_only: true,

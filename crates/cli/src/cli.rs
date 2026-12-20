@@ -18,6 +18,7 @@ Usage:
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
   exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
+  exp create-task [--json | --format human|json] VAULT LOCK_DIR FILE REVISION STATE TITLE [--json | --format human|json]
   exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp complete [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
   exp reopen [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
@@ -46,6 +47,7 @@ pub enum Invocation {
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
     EditTitle(Vec<OsString>),
+    CreateTask(Vec<OsString>),
     SetRank(Vec<OsString>),
     Complete(Vec<OsString>),
     Reopen(Vec<OsString>),
@@ -73,6 +75,7 @@ impl Invocation {
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
             Self::EditTitle(_) => Some("edit-title"),
+            Self::CreateTask(_) => Some("create-task"),
             Self::SetRank(_) => Some("set-rank"),
             Self::Complete(_) => Some("complete"),
             Self::Reopen(_) => Some("reopen"),
@@ -173,6 +176,15 @@ pub fn parse_args(
             &mut iter,
             format,
             Invocation::EditTitle,
+        ),
+        Some("create-task") => parse_mutation_command(
+            "create-task",
+            6,
+            6,
+            false,
+            &mut iter,
+            format,
+            Invocation::CreateTask,
         ),
         Some("set-rank") => parse_mutation_command(
             "set-rank",

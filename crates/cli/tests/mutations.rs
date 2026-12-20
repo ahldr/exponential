@@ -58,12 +58,95 @@ impl Fixture {
         }
         cmd.arg("--json").output().unwrap()
     }
+
+    fn run_create(&self, revision: &str, state: &str, title: &str) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_exp"))
+            .arg("create-task")
+            .arg(self.root.join("vault"))
+            .arg(self.root.join("locks"))
+            .args(["tasks.org", revision, state, title, "--json"])
+            .output()
+            .unwrap()
+    }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn create_task_preserves_bytes_and_uses_declared_workflow() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "#+TODO: OPEN NEXT | SHIPPED\r\n\r\n* OPEN Existing\r\n:PROPERTIES:\r\n:ID: old\r\n:END:\r\nbody  \r\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let result = fixture.run_create(&revision, "NEXT", "New task");
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let id = report["data"]["id"].as_str().unwrap();
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
+    assert_eq!(report["data"]["path"], "tasks.org");
+    assert_eq!(report["data"]["state"], "NEXT");
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        format!(
+            "{before}* NEXT New task\r\n:PROPERTIES:\r\n:ID: {id}\r\n:EXP_TYPE: task\r\n:END:\r\n"
+        )
+        .as_bytes()
+    );
+}
+
+#[test]
+fn create_task_rejects_stale_revision_and_pending_journal_without_writing() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "#+TODO: OPEN | SHIPPED\n* OPEN Existing\n";
+    fs::write(&path, before).unwrap();
+    let stale = FileRevision::from_bytes(b"old contents").to_string();
+    assert_eq!(
+        fixture.run_create(&stale, "OPEN", "New task").status.code(),
+        Some(5)
+    );
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
+    assert_eq!(
+        fixture
+            .run_create(&revision, "OPEN", "New task")
+            .status
+            .code(),
+        Some(5)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+    fs::remove_file(fixture.root.join("locks/move.journal")).unwrap();
+    let ambiguous = "#+TODO: OPEN | DONE\n#+TODO: TODO | CLOSED\n";
+    fs::write(&path, ambiguous).unwrap();
+    let revision = FileRevision::from_bytes(ambiguous.as_bytes()).to_string();
+    assert_eq!(
+        fixture
+            .run_create(&revision, "OPEN", "New task")
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(fs::read(&path).unwrap(), ambiguous.as_bytes());
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    assert_eq!(
+        fixture
+            .run_create(&revision, "OPEN", "[#A] New task")
+            .status
+            .code(),
+        Some(3)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
 }
 
 #[test]
