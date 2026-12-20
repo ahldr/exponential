@@ -125,6 +125,17 @@ cancel it. Changing views also cancels the range and active search filter.
 Persistent editing is not implemented. Shortcuts are suppressed while typing or
 composing text.
 
+Further Vim features work on both engines: relative line numbers (`Space n` or
+`:set rnu`/`:set nornu`), `zz`/`zt`/`zb` scroll alignment, `{`/`}` and `[[`/`]]`
+section jumps, marks (`ma`, `'a`) with `Ctrl-o`/`Ctrl-i` jump history, `*`/`#`
+word search with highlighting, `yy`/`Y`/Visual `y` copying titles to the
+clipboard (`Space y` copies the task ID), Which-Key hints for pending prefixes,
+`:42`/`:$` line jumps, `:noh`, `:marks`, `:reg`, `:q` and a key reference on
+`?`, `F1` or `:help`. Macros (`qa`…`q`, `@a`) and draft Visual mode, text
+objects and `.` repeat need the Neovim backend. The built-in engine covers the
+navigation subset and is the fallback for browser builds and machines without
+`nvim`.
+
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
 
