@@ -226,16 +226,47 @@ impl WriteCoordinator {
         expected: FileRevision,
         contents: &[u8],
     ) -> Result<FileRevision, WriteError> {
+        self.write_guarded(path, expected, contents, false)
+    }
+
+    /// Requires a canonical parent and syncs the directory after replacement.
+    /// An I/O error can occur after replacement. Do not retry without inspecting the source.
+    pub fn write_durable_with_metadata_guard(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
+        self.write_guarded(path, expected, contents, true)
+    }
+
+    fn write_guarded(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+        require_directory_sync: bool,
+    ) -> Result<FileRevision, WriteError> {
         reject_non_regular_if_present(path)?;
         let _gate = self.lock_gate()?;
         self.ensure_no_pending_move()?;
         self.with_target_lock(path, |parent, target| {
+            if require_directory_sync && path.parent() != Some(parent) {
+                return Err(WriteError::SymlinkRefused {
+                    path: path.to_path_buf(),
+                });
+            }
             let (current, actual, metadata) = read_locked_target(&target, path, expected)?;
             if current == contents {
                 return Ok(actual);
             }
             #[cfg(target_os = "macos")]
             {
+                if require_directory_sync {
+                    for directory in parent.ancestors() {
+                        sync_directory_checked(directory)?;
+                    }
+                }
                 let (file, guard) = stage_replacement_contents(parent, path, contents)?;
                 preserve_creation_time(&file, &metadata, path)?;
                 file.set_permissions(metadata.permissions())
@@ -250,12 +281,17 @@ impl WriteCoordinator {
                     }
                 });
                 ensure_simple_macos_metadata(&target, &guard.path, path)?;
-                commit_replacement(guard, parent, &target, path, expected)?;
+                commit_replacement(guard, &target, path, expected)?;
+                if require_directory_sync {
+                    sync_directory_checked(parent)?;
+                } else {
+                    sync_parent_dir(parent);
+                }
                 Ok(FileRevision::from_bytes(contents))
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let _ = (parent, metadata);
+                let _ = (parent, metadata, require_directory_sync);
                 Err(WriteError::UnsupportedMetadata {
                     path: path.to_path_buf(),
                     reason: "metadata-safe replacement is unavailable on this platform",
@@ -699,13 +735,8 @@ fn replace_atomically(
             hook(display_path);
         }
     });
-    commit_replacement(
-        guard,
-        canonical_parent,
-        canonical_target,
-        display_path,
-        expected,
-    )?;
+    commit_replacement(guard, canonical_target, display_path, expected)?;
+    sync_parent_dir(canonical_parent);
     Ok(FileRevision::from_bytes(contents))
 }
 
@@ -744,7 +775,6 @@ fn stage_replacement_contents(
 
 fn commit_replacement(
     mut guard: TempFileGuard,
-    canonical_parent: &Path,
     canonical_target: &Path,
     display_path: &Path,
     expected: FileRevision,
@@ -753,8 +783,14 @@ fn commit_replacement(
     fs::rename(&guard.path, canonical_target)
         .map_err(|source| io_error(display_path, "replace", source))?;
     guard.disarm();
-    sync_parent_dir(canonical_parent);
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn sync_directory_checked(path: &Path) -> Result<(), WriteError> {
+    File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|source| io_error(path, "sync directory", source))
 }
 
 pub(crate) fn create_temp_file(
@@ -849,7 +885,6 @@ mod tests {
         assert!(matches!(
             commit_replacement(
                 staged,
-                &parent,
                 &target,
                 &target,
                 FileRevision::from_bytes(b"original")

@@ -1,0 +1,341 @@
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::PathBuf;
+use std::process;
+use std::time::Duration;
+
+use exponential_index::Index;
+use exponential_org::FileRevision;
+
+use super::*;
+use crate::{AuthToken, RpcServer, ServerConfig, UNAUTHORIZED};
+
+const BEFORE: &str = "#+TITLE: Fixture\r\n* TODO Before :tag:\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\n#+BEGIN_SRC sh\r\n# leave untouched\r\n#+END_SRC\r\n";
+const AFTER: &str = "#+TITLE: Fixture\r\n* TODO After :tag:\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\n#+BEGIN_SRC sh\r\n# leave untouched\r\n#+END_SRC\r\n";
+
+struct Vault(PathBuf);
+
+impl Vault {
+    fn new(name: &str) -> Self {
+        let mount = std::env::temp_dir().join(format!("exp-rpc-{}-{name}", process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&mount).unwrap();
+        let vault = Self(mount);
+        fs::create_dir(vault.0.join("org")).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(vault.0.join("state"))
+            .unwrap();
+        fs::write(vault.source(), BEFORE).unwrap();
+        vault
+    }
+
+    fn source(&self) -> PathBuf {
+        self.0.join("org/tasks.org")
+    }
+
+    fn service(&self) -> VaultMutations {
+        VaultMutations::open(
+            &self.0.join("org"),
+            &self.0.join("state"),
+            ChangeFeed::new("test").unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn server(&self) -> RpcServer {
+        let mut registry = MethodRegistry::new();
+        let service = self.service();
+        service.feed.register(&mut registry).unwrap();
+        service.register(&mut registry).unwrap();
+        RpcServer::bind(
+            ServerConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                AuthToken::new("secret").unwrap(),
+            ),
+            registry,
+        )
+        .unwrap()
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn request(scope: String) -> EditTitleRequest {
+    EditTitleRequest {
+        retry_scope: scope,
+        retry_key: "edit-1".into(),
+        id: "task".into(),
+        expected_revision: FileRevision::from_bytes(BEFORE.as_bytes()).to_string(),
+        title: "After".into(),
+        actor_label: Some("Alice".into()),
+    }
+}
+
+fn connect(server: &RpcServer) -> BufReader<TcpStream> {
+    let stream = TcpStream::connect(server.local_addr()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    BufReader::new(stream)
+}
+
+fn rpc(method: &str, params: Value, id: u64) -> Value {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params, "id": id })
+}
+
+fn send(client: &mut BufReader<TcpStream>, request: Value) -> Value {
+    writeln!(client.get_mut(), "{request}").unwrap();
+    let mut line = String::new();
+    client.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+fn authenticate(client: &mut BufReader<TcpStream>) {
+    assert_eq!(
+        send(
+            client,
+            rpc("auth.authenticate", json!({"token":"secret"}), 0)
+        )["result"]["authenticated"],
+        true
+    );
+}
+
+#[test]
+fn authenticated_batch_returns_independent_receipts_and_replays_after_restart() {
+    let vault = Vault::new("batch");
+    let server = vault.server();
+    let mut client = connect(&server);
+    assert_eq!(
+        send(&mut client, rpc(RETRY_SCOPE, json!({}), 1))["error"]["code"],
+        UNAUTHORIZED
+    );
+    authenticate(&mut client);
+    let scope = send(&mut client, rpc(RETRY_SCOPE, json!({}), 2))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let params = json!(request(scope.clone()));
+    let mut unauthenticated = connect(&server);
+    assert_eq!(
+        send(
+            &mut unauthenticated,
+            rpc("auth.authenticate", json!({"token":"wrong"}), 1)
+        )["error"]["code"],
+        UNAUTHORIZED
+    );
+    assert_eq!(
+        send(&mut unauthenticated, rpc(EDIT_TITLE, params.clone(), 2))["error"]["code"],
+        UNAUTHORIZED
+    );
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+    let cursor = send(&mut client, rpc("changes.subscribe", json!({}), 3))["result"].clone();
+    let mut mismatched = params.clone();
+    mismatched["actor_label"] = json!("Bob");
+    let mut stale = params.clone();
+    stale["retry_key"] = json!("edit-2");
+    let batch = send(
+        &mut client,
+        json!([
+            rpc(EDIT_TITLE, params.clone(), 10),
+            rpc(EDIT_TITLE, stale.clone(), 11),
+            rpc(EDIT_TITLE, mismatched, 12),
+            rpc(EDIT_TITLE, params.clone(), 13),
+        ]),
+    );
+    let expected = json!({
+        "path": "tasks.org", "id": "task", "changed": true,
+        "revision": FileRevision::from_bytes(AFTER.as_bytes()).to_string(),
+        "actor": "shared-rpc-credential", "actor_label": "Alice",
+    });
+    assert_eq!(batch[0]["result"], expected, "{batch}");
+    assert_eq!(batch[1]["error"]["code"], REVISION_CONFLICT);
+    assert_eq!(batch[2]["error"]["code"], RETRY_CONFLICT);
+    assert_eq!(batch[3]["id"], 13);
+    assert_eq!(batch[3]["result"], expected);
+    assert_eq!(
+        send(&mut client, rpc("changes.poll", cursor, 14))["result"]["events"],
+        json!([
+            {"sequence":1,"actor":"shared-rpc-credential","change":{"kind":"vault.invalidated","actor_label":"Alice"}}
+        ])
+    );
+    let on_disk = fs::read_to_string(vault.source()).unwrap();
+    assert_eq!(on_disk, AFTER);
+    let index = Index::from_files([("tasks.org", on_disk.as_str())]).unwrap();
+    assert_eq!(index.nodes_by_id("task").unwrap()[0].title, "After");
+
+    drop(client);
+    drop(unauthenticated);
+    server.shutdown();
+    fs::write(vault.source(), BEFORE).unwrap();
+
+    let restarted = vault.server();
+    let mut client = connect(&restarted);
+    authenticate(&mut client);
+    let cursor = send(&mut client, rpc("changes.subscribe", json!({}), 1))["result"].clone();
+    assert_eq!(
+        send(&mut client, rpc(EDIT_TITLE, params, 2))["result"],
+        expected
+    );
+    assert_eq!(
+        send(&mut client, rpc(EDIT_TITLE, stale, 3))["error"]["code"],
+        REVISION_CONFLICT
+    );
+    assert_eq!(
+        send(&mut client, rpc("changes.poll", cursor, 4))["result"]["events"],
+        json!([])
+    );
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+}
+
+#[test]
+fn ambiguous_target_and_pending_move_preserve_external_bytes() {
+    let vault = Vault::new("conflicts");
+    let service = vault.service();
+    let duplicate = vault.0.join("org/duplicate.org");
+    fs::write(&duplicate, BEFORE).unwrap();
+    assert_eq!(
+        service
+            .edit_title(request(service.scope.clone()))
+            .unwrap_err()
+            .code,
+        REVISION_CONFLICT
+    );
+    assert_eq!(fs::read_to_string(&duplicate).unwrap(), BEFORE);
+    fs::remove_file(duplicate).unwrap();
+    let journal = vault.0.join("state/move.journal");
+    fs::write(&journal, b"preserve").unwrap();
+    let mut retry = request(service.scope.clone());
+    retry.retry_key = "edit-2".into();
+    assert_eq!(
+        service.edit_title(retry).unwrap_err().code,
+        REVISION_CONFLICT
+    );
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+    assert_eq!(fs::read(journal).unwrap(), b"preserve");
+}
+
+#[test]
+fn title_edit_preserves_the_rest_of_a_backlog_copy() {
+    let vault = Vault::new("backlog-copy");
+    let backlog = include_str!("../../../../TODO.org");
+    fs::write(vault.source(), backlog).unwrap();
+    let service = vault.service();
+    let mut edit = request(service.scope.clone());
+    edit.id = "01a28f40-cd26-7769-b37d-4fcbb59f312c".into();
+    edit.expected_revision = FileRevision::from_bytes(backlog.as_bytes()).to_string();
+    edit.title = "Local scripting fixture".into();
+    assert_eq!(service.edit_title(edit).unwrap()["changed"], true);
+    assert_eq!(
+        fs::read_to_string(vault.source()).unwrap(),
+        backlog.replacen(
+            "\n* Local scripting service\n",
+            "\n* Local scripting fixture\n",
+            1
+        )
+    );
+}
+
+#[test]
+fn replacement_ledger_fences_all_requests_from_the_lost_scope() {
+    let vault = Vault::new("lost-ledger");
+    let before_loss = vault.service();
+    let scope = before_loss.scope.clone();
+    before_loss.edit_title(request(scope.clone())).unwrap();
+    drop(before_loss);
+    fs::rename(
+        vault.0.join("state/rpc-retries.sqlite"),
+        vault.0.join("state/retained.sqlite"),
+    )
+    .unwrap();
+    fs::write(vault.source(), BEFORE).unwrap();
+    let after_loss = vault.service();
+    assert_ne!(after_loss.scope, scope);
+    assert_eq!(
+        after_loss.edit_title(request(scope)).unwrap_err().code,
+        RETRY_CONFLICT
+    );
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+}
+
+#[test]
+fn interrupted_attempts_never_guess_from_source_bytes() {
+    for (stage, initial, external) in [("reserved", BEFORE, AFTER), ("written", AFTER, BEFORE)] {
+        let vault = Vault::new(stage);
+        let scope = vault.service().scope.clone();
+        run_until_interrupted(&vault, stage);
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), initial);
+        let restarted = vault.service();
+        assert_eq!(
+            restarted
+                .edit_title(request(scope.clone()))
+                .unwrap_err()
+                .code,
+            UNCERTAIN_OUTCOME
+        );
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), initial);
+        fs::write(vault.source(), external).unwrap();
+        assert_eq!(
+            restarted.edit_title(request(scope)).unwrap_err().code,
+            UNCERTAIN_OUTCOME
+        );
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), external);
+    }
+}
+
+#[test]
+fn interruption_after_receipt_returns_success_without_reapplying() {
+    let vault = Vault::new("finished");
+    let scope = vault.service().scope.clone();
+    run_until_interrupted(&vault, "finished");
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), AFTER);
+    fs::write(vault.source(), BEFORE).unwrap();
+    let result = vault.service().edit_title(request(scope)).unwrap();
+    assert_eq!(
+        result["revision"],
+        FileRevision::from_bytes(AFTER.as_bytes()).to_string()
+    );
+    assert_eq!(result["changed"], true);
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+}
+
+fn run_until_interrupted(vault: &Vault, stage: &str) {
+    let output = process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "mutation::tests::interruption_child"])
+        .env("EXP_TEST_RPC_STAGE", stage)
+        .env("EXP_TEST_RPC_ROOT", &vault.0)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(74),
+        "child never reached {stage}: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn interruption_child() {
+    let Some(root) = std::env::var_os("EXP_TEST_RPC_ROOT") else {
+        return;
+    };
+    let service = VaultMutations::open(
+        &PathBuf::from(&root).join("org"),
+        &PathBuf::from(&root).join("state"),
+        ChangeFeed::new("child").unwrap(),
+    )
+    .unwrap();
+    service.edit_title(request(service.scope.clone())).unwrap();
+    panic!("expected abrupt process exit");
+}
+
+pub(super) fn interrupt_at(stage: &str) {
+    if std::env::var("EXP_TEST_RPC_STAGE").as_deref() == Ok(stage) {
+        process::exit(74);
+    }
+}

@@ -23,7 +23,7 @@ handlers that the browser should be allowed to invoke. The body limit is
 counts do not yet have application-configured limits; do not expose this service
 through a proxy or to untrusted local users.
 
-The HTTP API accepts one JSON-RPC 2.0 request per `POST /api`; notifications
+The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
 return HTTP 204. Authentication is per request, so `auth.authenticate` is not
 available over HTTP. Error envelopes and method registration otherwise match
 the TCP protocol below. Assets are bundled in the daemon binary. The egui
@@ -63,7 +63,8 @@ larger batches are rejected before any item executes. Items execute in order,
 including authentication, and responses are returned in order as one array;
 notifications have no response. A batch of only notifications has no response.
 Each item succeeds or fails independently: batches are not transactions, do not
-roll back earlier results, and provide no retry or deduplication guarantee.
+roll back earlier results, and have no batch-level retry key. Individual methods
+may define their own retry contract.
 Each response line is limited to 1,048,576 bytes, excluding LF. If a result
 does not fit, its response is replaced by error `-32008` with the same ID;
 the request may already have executed. Do not retry mutations blindly. If even
@@ -145,8 +146,53 @@ Notification failures are returned separately; the owner must stop relying on
 the feed and arrange client resynchronization. This adapter does not run a
 background watcher or publish changes made outside its reconciliation calls.
 
-Retry keys and mutation actor attribution are not supported. No durable mutation
-backend is registered.
+## Optional retry-keyed title editing
+
+On macOS, an embedder can open `VaultMutations` with an existing canonicalizable
+vault directory, a private coordination directory outside the vault (`0700`,
+without shared ACLs), and the same `ChangeFeed` used by its readers. Use the same
+coordination directory as other cooperating writers. The default registry and
+browser preview do not install mutations. This slice does not provide previews,
+durable undo, multi-file operations or transactional batches.
+
+After authentication, call `mutations.retry_scope` without parameters. Retain
+the returned `retry_scope` together with a fresh, unique `retry_key` and your
+request. `node.edit_title` also requires the exact Org `id`, the full file
+revision (from `exp conflict-sources FILE FILE` or `exponential_org::read_revision`), and the new
+`title`. `actor_label` is optional and self-reported. Use a request ID so you
+can observe the result. For example, with the scope and revision filled in:
+
+```json
+{"jsonrpc":"2.0","method":"mutations.retry_scope","id":10}
+{"jsonrpc":"2.0","method":"node.edit_title","params":{"retry_scope":"<scope>","retry_key":"<unique key>","id":"<Org ID>","expected_revision":"<full revision>","title":"Publish notes","actor_label":"agent-1"},"id":11}
+```
+
+The key and actor label must be nonblank and at most 128 UTF-8 bytes. The ID,
+revision and title are limited to 256, 96 and 4,096 UTF-8 bytes respectively.
+A successful result contains `path` (relative to the vault), `id`, `revision`,
+`changed`, `actor` (`shared-rpc-credential`) and `actor_label`. The shared
+credential proves authorization, not who made the request. A real change
+publishes a `vault.invalidated` event with the same attribution; a no-op or
+receipt replay does not. A watcher can separately publish a filesystem
+invalidation for the same edit.
+
+On disconnect or `-32008`, retry with the **original** scope, key and parameters
+(the JSON-RPC ID may change). An identical retry returns the prior terminal
+result or error, even after restart or subsequent external edits, or `-32007`
+if the original outcome cannot be confirmed. A running attempt can also return
+`-32007` before it finishes. If uncertainty persists, inspect and reconcile the
+vault before deciding whether to submit a **new** operation. Never change the
+scope or key just to retry. A different request with the same key or a request
+from a replaced ledger's scope returns `-32004`. Parameter and authentication
+errors that occur before key reservation do not consume a key.
+
+Keep the ledger (`rpc-retries.sqlite` and any SQLite side files) private,
+local and out of replication. It retains request data and receipts without
+automatic eviction. Do not modify or restore an older copy of the ledger.
+Loss of the ledger rejects old scopes instead of making their keys usable
+again. The write relies on local filesystems honoring sync and on vault and
+coordination directory paths remaining stable. Non-cooperating saves can still
+race the final revision check; a receipt is not a lock or a fresh read.
 
 ## Errors
 
@@ -167,8 +213,11 @@ For example:
 | `-32602` | Invalid parameters, including malformed change cursors |
 | `-32001` | Authentication required or invalid token |
 | `-32002` | Request frame exceeds the configured limit; connection closes |
+| `-32003` | Revision, identity or coordinated-write conflict |
+| `-32004` | Retry scope mismatch or key reused with different parameters |
 | `-32005` | Change cursor requires resynchronization |
-| `-32006` | Change-feed state unavailable |
+| `-32006` | Service state unavailable |
+| `-32007` | Mutation in progress or outcome uncertain; never automatically reapply |
 | `-32008` | Response limit exceeded; a request may already have executed |
 
 Registered handlers may return additional structured errors. Clients should

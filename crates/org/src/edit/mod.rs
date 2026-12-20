@@ -69,6 +69,13 @@ impl fmt::Display for EditError {
 
 impl std::error::Error for EditError {}
 
+pub fn count_id_occurrences(source: &str, id: &str) -> usize {
+    nodes(&parse(source))
+        .flat_map(ids)
+        .filter(|value| *value == id)
+        .count()
+}
+
 /// Apply one source-span edit to `current` if it exactly matches `expected`.
 pub fn edit(
     current: &str,

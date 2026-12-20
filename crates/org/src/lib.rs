@@ -23,8 +23,8 @@ pub use attach::{
 pub use diagnostics::{Diagnostic, diagnose, is_syncthing_conflict_copy};
 pub use edit::{
     Edit, EditError, EditTarget, ExtractKind, ExtractResult, LogEntry, RefileResult,
-    demote_subtree, edit, extract_subtree, inline_subtree, promote_subtree, refile_subtree,
-    refile_subtree_to,
+    count_id_occurrences, demote_subtree, edit, extract_subtree, inline_subtree, promote_subtree,
+    refile_subtree, refile_subtree_to,
 };
 pub use fold::{FoldState, Visibility, fold_visibility};
 pub use links::{AttachmentLink, IdLink, Relationship, RelationshipKind};
