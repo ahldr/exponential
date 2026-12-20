@@ -100,10 +100,14 @@ local exp = {
   layout_kind = "linear",
   board_cols = {},
   outline_levels = {},
+  section_starts = {},
   preferred_row = nil,
   last_horiz_row = nil,
   pending_action = nil,
   pending_action_arg = nil,
+  pending_scroll_align = nil,
+  pending_yank_text = nil,
+  last_word_highlight = "",
 }
 
 local function exit_to_normal()
@@ -119,6 +123,75 @@ local function sanitize_single_line(text)
   end
   local cleaned = text:gsub("[\r\n]", " ")
   return cleaned
+end
+
+local function truncate_utf8(str, max_bytes)
+  if type(str) ~= "string" then
+    return ""
+  end
+  if #str <= max_bytes then
+    return str
+  end
+  local cut = max_bytes
+  while cut > 0 do
+    local byte = str:byte(cut + 1)
+    if byte < 0x80 or byte >= 0xC0 then
+      break
+    end
+    cut = cut - 1
+  end
+  return str:sub(1, cut)
+end
+
+local function push_jumplist()
+  if vim.api.nvim_get_mode().mode == "n" then
+    pcall(vim.cmd, "normal! m'")
+  else
+    pcall(vim.fn.setpos, "''", vim.fn.getpos("."))
+  end
+end
+
+local function yank_nav_lines(start_row, end_row)
+  local max_line = vim.api.nvim_buf_line_count(nav_buf)
+  if max_line < 1 then
+    return
+  end
+  local lo = math.max(1, math.min(start_row, end_row))
+  local hi = math.min(max_line, math.max(start_row, end_row))
+  local lines = vim.api.nvim_buf_get_lines(nav_buf, lo - 1, hi, false)
+  if #lines == 0 then
+    return
+  end
+  local joined = table.concat(lines, "\n")
+  vim.fn.setreg('"', joined, "l")
+  exp.pending_action = "yank_lines"
+  exp.pending_yank_text = joined
+  exp.pending_action_arg = #lines
+end
+
+local function read_nav_marks()
+  local marks = {}
+  local line_count = vim.api.nvim_buf_line_count(nav_buf)
+  local cur_buf = vim.api.nvim_get_current_buf()
+  for byte = 97, 122 do
+    local ch = string.char(byte)
+    local row = 0
+    if cur_buf == nav_buf then
+      local pos = vim.fn.getpos("'" .. ch)
+      if type(pos) == "table" and (pos[1] == 0 or pos[1] == nav_buf) then
+        row = pos[2] or 0
+      end
+    else
+      local ok, pos = pcall(vim.api.nvim_buf_get_mark, nav_buf, ch)
+      if ok and type(pos) == "table" then
+        row = pos[1] or 0
+      end
+    end
+    if row > 0 and row <= line_count then
+      marks[#marks + 1] = { ch, row }
+    end
+  end
+  return marks
 end
 
 local function clamp_line(buf, line_1based)
@@ -241,7 +314,113 @@ function exp.move_horizontal(dir)
   end
 end
 
-function exp.sync_view(lines, layout_kind, meta, target_line_1based)
+function exp.move_section(dir)
+  local max_line = vim.api.nvim_buf_line_count(nav_buf)
+  if max_line < 1 then
+    return
+  end
+
+  local count = vim.v.count1
+  local original = vim.fn.line(".")
+  local cur = original
+  local starts = exp.section_starts
+
+  if dir > 0 then
+    for _ = 1, count do
+      local found = nil
+      for i = 1, #starts do
+        if starts[i] > cur then
+          found = starts[i]
+          break
+        end
+      end
+      if found ~= nil then
+        cur = found
+      else
+        cur = max_line
+        break
+      end
+    end
+  elseif dir < 0 then
+    for _ = 1, count do
+      local found = nil
+      for i = #starts, 1, -1 do
+        if starts[i] < cur then
+          found = starts[i]
+          break
+        end
+      end
+      if found ~= nil then
+        cur = found
+      else
+        cur = 1
+        break
+      end
+    end
+  end
+
+  cur = clamp_line(nav_buf, cur)
+  if cur ~= original then
+    push_jumplist()
+    vim.api.nvim_win_set_cursor(0, { cur, 0 })
+    exp.preferred_row = nil
+    exp.last_horiz_row = nil
+  end
+end
+
+function exp.search_word(backward)
+  local word = vim.fn.expand("<cword>")
+  if type(word) ~= "string" or word == "" then
+    local cur_line = vim.api.nvim_get_current_line()
+    word = cur_line:match("(%w+)") or ""
+  end
+  if word == "" then
+    return
+  end
+
+  local case_flag = word:match("%u") and "\\C" or "\\c"
+  local escaped = vim.fn.escape(word, "\\")
+  local pattern = case_flag .. "^.*\\V" .. escaped
+  local count = vim.v.count1
+  local flags = backward and "bw" or "w"
+
+  exp.last_word_highlight = word
+  pcall(function()
+    vim.fn.setreg("/", pattern)
+    vim.v.searchforward = backward and 0 or 1
+    pcall(vim.cmd, "normal! m'")
+    vim.api.nvim_win_set_cursor(0, { vim.fn.line("."), 0 })
+    for _ = 1, count do
+      local found = vim.fn.search(pattern, flags)
+      if found == 0 then
+        break
+      end
+    end
+    vim.v.searchforward = backward and 0 or 1
+  end)
+  exp.preferred_row = nil
+  exp.last_horiz_row = nil
+end
+
+function exp.jump_to_line(line_1based)
+  exit_to_normal()
+  if vim.api.nvim_get_current_buf() ~= nav_buf then
+    vim.api.nvim_win_set_buf(0, nav_buf)
+  end
+  local target = clamp_line(nav_buf, line_1based)
+  pcall(vim.cmd, "normal! m'")
+  vim.api.nvim_win_set_cursor(0, { target, 0 })
+  exp.preferred_row = nil
+  exp.last_horiz_row = nil
+  return target
+end
+
+function exp.clear_highlight()
+  exp.last_word_highlight = ""
+  pcall(vim.cmd, "nohlsearch")
+end
+
+function exp.sync_view(lines, layout_kind, meta, target_line_1based, section_starts)
   exit_to_normal()
   if vim.api.nvim_get_current_buf() ~= nav_buf then
     vim.api.nvim_win_set_buf(0, nav_buf)
@@ -255,10 +434,13 @@ function exp.sync_view(lines, layout_kind, meta, target_line_1based)
   exp.layout_kind = layout_kind or "linear"
   exp.board_cols = (exp.layout_kind == "board" and type(meta) == "table") and meta or {}
   exp.outline_levels = (exp.layout_kind == "outline" and type(meta) == "table") and meta or {}
+  exp.section_starts = (type(section_starts) == "table") and section_starts or {}
   exp.preferred_row = nil
   exp.last_horiz_row = nil
   exp.pending_action = nil
   exp.pending_action_arg = nil
+  exp.pending_scroll_align = nil
+  exp.pending_yank_text = nil
 
   if target_line_1based ~= nil then
     vim.api.nvim_win_set_cursor(0, { clamp_line(nav_buf, target_line_1based), 0 })
@@ -286,6 +468,7 @@ function exp.search(pattern, backward)
   local ok, res = pcall(function()
     vim.fn.setreg("/", pattern)
     vim.v.searchforward = backward and 0 or 1
+    pcall(vim.cmd, "normal! m'")
     local flags = backward and "bw" or "w"
     local found_row = vim.fn.search(pattern, flags)
     vim.v.searchforward = backward and 0 or 1
@@ -324,6 +507,8 @@ function exp.enter_draft(text, byte_col)
   set_text_cursor(clean, byte_col)
   exp.pending_action = nil
   exp.pending_action_arg = nil
+  exp.pending_scroll_align = nil
+  exp.pending_yank_text = nil
 end
 
 function exp.sync_draft(text, byte_col)
@@ -359,6 +544,8 @@ function exp.exit_draft(nav_line_1based)
   exp.last_horiz_row = nil
   exp.pending_action = nil
   exp.pending_action_arg = nil
+  exp.pending_scroll_align = nil
+  exp.pending_yank_text = nil
 end
 
 function exp.read_state()
@@ -368,20 +555,40 @@ function exp.read_state()
   local row = vim.fn.line(".")
   local col = vim.fn.col(".")
   local vrow = vim.fn.line("v")
+  local vcol = vim.fn.col("v")
   local line = vim.api.nvim_get_current_line()
   local action = exp.pending_action or ""
   local action_arg = exp.pending_action_arg or 0
+  local scroll_align = exp.pending_scroll_align or ""
+  local yank_text = exp.pending_yank_text or ""
+  local yank_reg_raw = vim.fn.getreg('"')
+  if type(yank_reg_raw) ~= "string" then
+    yank_reg_raw = ""
+  end
+  local yank_reg = truncate_utf8((yank_reg_raw:gsub("\n$", "")), 256)
+  local recording = vim.fn.reg_recording() or ""
+  local highlight_word = exp.last_word_highlight or ""
+  local marks = read_nav_marks()
   exp.pending_action = nil
   exp.pending_action_arg = nil
+  exp.pending_scroll_align = nil
+  exp.pending_yank_text = nil
   return {
     mode = mode,
     buf = buf,
     row = row,
     col = col,
     vrow = vrow,
+    vcol = vcol,
     line = line,
     action = action,
     action_arg = action_arg,
+    scroll_align = scroll_align,
+    yank_text = yank_text,
+    yank_reg = yank_reg,
+    recording = recording,
+    highlight_word = highlight_word,
+    marks = marks,
   }
 end
 
@@ -447,7 +654,127 @@ for _, mode in ipairs({ "n", "x" }) do
       exp.move_horizontal(1)
     end,
   })
+  for _, spec in ipairs({
+    { "zz", "center" },
+    { "zt", "top" },
+    { "zb", "bottom" },
+  }) do
+    local lhs, align = spec[1], spec[2]
+    vim.api.nvim_buf_set_keymap(nav_buf, mode, lhs, "", {
+      noremap = true,
+      silent = true,
+      expr = true,
+      callback = function()
+        exp.pending_scroll_align = align
+        return lhs
+      end,
+    })
+  end
+  for _, lhs in ipairs({ "}", "]]" }) do
+    vim.api.nvim_buf_set_keymap(nav_buf, mode, lhs, "", {
+      noremap = true,
+      silent = true,
+      callback = function()
+        exp.move_section(1)
+      end,
+    })
+  end
+  for _, lhs in ipairs({ "{", "[[" }) do
+    vim.api.nvim_buf_set_keymap(nav_buf, mode, lhs, "", {
+      noremap = true,
+      silent = true,
+      callback = function()
+        exp.move_section(-1)
+      end,
+    })
+  end
 end
+
+vim.api.nvim_buf_set_keymap(nav_buf, "n", "*", "", {
+  noremap = true,
+  silent = true,
+  callback = function()
+    exp.search_word(false)
+  end,
+})
+
+vim.api.nvim_buf_set_keymap(nav_buf, "n", "#", "", {
+  noremap = true,
+  silent = true,
+  callback = function()
+    exp.search_word(true)
+  end,
+})
+
+for _, lhs in ipairs({ "yy", "Y" }) do
+  vim.api.nvim_buf_set_keymap(nav_buf, "n", lhs, "", {
+    noremap = true,
+    silent = true,
+    callback = function()
+      local cur = vim.fn.line(".")
+      yank_nav_lines(cur, cur + vim.v.count1 - 1)
+    end,
+  })
+end
+
+vim.api.nvim_buf_set_keymap(nav_buf, "x", "y", "", {
+  noremap = true,
+  silent = true,
+  callback = function()
+    yank_nav_lines(vim.fn.line("."), vim.fn.line("v"))
+    exit_to_normal()
+  end,
+})
+
+vim.api.nvim_buf_set_keymap(nav_buf, "n", "<Space>y", "", {
+  noremap = true,
+  silent = true,
+  callback = function()
+    exp.pending_action = "yank_id"
+  end,
+})
+
+vim.api.nvim_buf_set_keymap(nav_buf, "n", "<Space>n", "", {
+  noremap = true,
+  silent = true,
+  callback = function()
+    exp.pending_action = "toggle_rnu"
+  end,
+})
+
+for _, lhs in ipairs({ "<Space>?", "g?", "<F1>" }) do
+  vim.api.nvim_buf_set_keymap(nav_buf, "n", lhs, "", {
+    noremap = true,
+    silent = true,
+    callback = function()
+      exp.pending_action = "toggle_help"
+    end,
+  })
+end
+
+vim.api.nvim_create_autocmd("RecordingEnter", {
+  callback = function()
+    for _, buf in ipairs({ nav_buf, text_buf }) do
+      for _, mode in ipairs({ "n", "x" }) do
+        vim.api.nvim_buf_set_keymap(buf, mode, "q", "q", {
+          noremap = true,
+          silent = true,
+          nowait = true,
+        })
+      end
+    end
+  end,
+})
+
+vim.api.nvim_create_autocmd("RecordingLeave", {
+  callback = function()
+    for _, buf in ipairs({ nav_buf, text_buf }) do
+      for _, mode in ipairs({ "n", "x" }) do
+        pcall(vim.api.nvim_buf_del_keymap, buf, mode, "q")
+      end
+    end
+  end,
+})
 
 vim.api.nvim_create_autocmd("CursorMoved", {
   buffer = nav_buf,

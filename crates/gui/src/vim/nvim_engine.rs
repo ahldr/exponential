@@ -5,8 +5,8 @@ use super::msgpack::Value;
 use super::nvim_rpc::NvimRpc;
 use super::projection::{ProjectionLayout, ViewProjection, sanitize_line};
 use super::types::{
-    EngineError, EngineOutcome, Mode, MotionState, SearchDirection, SearchState, UiCommand,
-    ViewportMetrics, VimKey,
+    EngineError, EngineOutcome, Mode, MotionState, ScrollAlign, SearchDirection, SearchState,
+    UiCommand, ViewportMetrics, VimKey,
 };
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
@@ -29,9 +29,16 @@ struct LuaState {
     row: usize,
     col: usize,
     vrow: usize,
+    vcol: usize,
     line: String,
     action: String,
     action_arg: i64,
+    scroll_align: ScrollAlign,
+    yank_text: String,
+    yank_reg: String,
+    recording: Option<char>,
+    highlight_word: String,
+    marks: Vec<(char, usize)>,
 }
 
 impl NeovimEngine {
@@ -96,6 +103,13 @@ impl NeovimEngine {
                 .map(|line| Value::from(sanitize_line(line)))
                 .collect(),
         );
+        let section_starts = Value::Array(
+            projection
+                .section_starts
+                .iter()
+                .map(|&idx| Value::from(idx + 1))
+                .collect(),
+        );
 
         self.exec_lua(
             "return _G._exp.sync_view(...)",
@@ -104,6 +118,7 @@ impl NeovimEngine {
                 Value::from(layout_kind),
                 meta,
                 Value::from(target_line),
+                section_starts,
             ],
         )?;
 
@@ -111,10 +126,55 @@ impl NeovimEngine {
         self.pending_showcmd.clear();
         state.pending_keys.clear();
         state.visual_anchor_id = None;
+        state.draft_visual = None;
+        state.scroll_align = ScrollAlign::Auto;
+        state.marks.clear();
         if !matches!(state.mode, Mode::Search(_) | Mode::Command) {
             state.mode = Mode::Normal;
         }
         let _ = self.rpc.take_notifications();
+        Ok(())
+    }
+
+    pub fn jump_to_line(
+        &mut self,
+        line_1based: usize,
+        projection: &ViewProjection,
+        state: &mut MotionState,
+    ) -> Result<(), EngineError> {
+        self.clear_blocking_if_needed()?;
+        let result = self.exec_lua(
+            "return _G._exp.jump_to_line(...)",
+            vec![Value::from(line_1based)],
+        )?;
+        let _ = self.rpc.take_notifications();
+
+        self.in_draft = false;
+        self.pending_showcmd.clear();
+        state.mode = Mode::Normal;
+        state.visual_anchor_id = None;
+        state.draft_visual = None;
+        state.pending_keys.clear();
+
+        if projection.is_empty() {
+            state.selected_id = None;
+        } else {
+            let row = result
+                .as_usize()
+                .unwrap_or(line_1based)
+                .clamp(1, projection.len());
+            state.selected_id = projection.id_at(row - 1).map(str::to_owned);
+            state.reveal_selection = true;
+            state.scroll_align = ScrollAlign::Center;
+        }
+        Ok(())
+    }
+
+    pub fn clear_search_highlight(&mut self, state: &mut MotionState) -> Result<(), EngineError> {
+        self.clear_blocking_if_needed()?;
+        self.exec_lua("return _G._exp.clear_highlight()", Vec::new())?;
+        let _ = self.rpc.take_notifications();
+        state.highlight_word = None;
         Ok(())
     }
 
@@ -147,6 +207,7 @@ impl NeovimEngine {
         view_count: usize,
     ) -> Result<EngineOutcome, EngineError> {
         state.reveal_selection = false;
+        state.scroll_align = ScrollAlign::Auto;
         if state.mode.accepts_text_input() {
             return Ok(EngineOutcome::default());
         }
@@ -297,6 +358,7 @@ impl NeovimEngine {
         state.mode = Mode::Insert;
         state.input = clean;
         state.draft_cursor = clamped_char;
+        state.draft_visual = None;
         state.visual_anchor_id = None;
         state.pending_keys.clear();
         state.message = None;
@@ -352,6 +414,7 @@ impl NeovimEngine {
         self.in_draft = true;
         self.pending_showcmd.clear();
         state.mode = Mode::DraftNormal;
+        state.draft_visual = None;
         state.pending_keys.clear();
         state.input = snapshot.line;
         state.draft_cursor =
@@ -381,6 +444,7 @@ impl NeovimEngine {
         self.pending_showcmd.clear();
         state.mode = Mode::Normal;
         state.visual_anchor_id = None;
+        state.draft_visual = None;
         state.pending_keys.clear();
         state.input.clear();
         state.draft_cursor = 0;
@@ -441,7 +505,7 @@ impl NeovimEngine {
 
         if state.mode == Mode::DraftNormal {
             match key.as_str() {
-                "<Esc>" => {
+                "<Esc>" if state.draft_visual.is_none() => {
                     self.cancel_to_normal(projection, state)?;
                     return Ok(Some(EngineOutcome {
                         surrender_focus: true,
@@ -465,6 +529,30 @@ impl NeovimEngine {
         state.input = snapshot.line;
         state.draft_cursor =
             byte_offset_to_char_offset(&state.input, snapshot.col.saturating_sub(1));
+        state.recording_register = snapshot.recording;
+        if !snapshot.yank_reg.is_empty() {
+            state.last_yank = Some(snapshot.yank_reg);
+        }
+
+        let char_count = state.input.chars().count();
+        state.draft_visual = match snapshot.mode.as_str() {
+            "V" => (char_count > 0).then_some((0, char_count - 1)),
+            "v" | "\x16" => {
+                if char_count == 0 {
+                    None
+                } else {
+                    let max_idx = char_count - 1;
+                    let a =
+                        byte_offset_to_char_offset(&state.input, snapshot.col.saturating_sub(1))
+                            .min(max_idx);
+                    let b =
+                        byte_offset_to_char_offset(&state.input, snapshot.vcol.saturating_sub(1))
+                            .min(max_idx);
+                    Some((a.min(b), a.max(b)))
+                }
+            }
+            _ => None,
+        };
 
         if snapshot.mode.starts_with('i') || snapshot.mode == "R" {
             state.mode = Mode::Insert;
@@ -486,6 +574,7 @@ impl NeovimEngine {
         view_count: usize,
     ) -> EngineOutcome {
         self.in_draft = false;
+        state.draft_visual = None;
         state.mode = match snapshot.mode.as_str() {
             "v" | "V" | "\x16" => Mode::Visual,
             _ => Mode::Normal,
@@ -500,6 +589,28 @@ impl NeovimEngine {
             state.selected_id = next_selected;
             state.reveal_selection = true;
         }
+
+        state.scroll_align = snapshot.scroll_align;
+        if snapshot.scroll_align != ScrollAlign::Auto {
+            state.reveal_selection = true;
+        }
+
+        state.recording_register = snapshot.recording;
+        state.marks = snapshot
+            .marks
+            .into_iter()
+            .filter_map(|(letter, mark_row)| {
+                mark_row
+                    .checked_sub(1)
+                    .and_then(|idx| projection.id_at(idx))
+                    .map(|id| (letter, id.to_owned()))
+            })
+            .collect();
+        if !snapshot.yank_reg.is_empty() {
+            state.last_yank = Some(snapshot.yank_reg);
+        }
+        state.highlight_word =
+            (!snapshot.highlight_word.is_empty()).then_some(snapshot.highlight_word);
 
         state.visual_anchor_id = if state.mode == Mode::Visual {
             snapshot
@@ -526,6 +637,32 @@ impl NeovimEngine {
                 {
                     outcome.commands.push(UiCommand::CycleView(delta));
                 }
+            }
+            "yank_lines" => {
+                let count = usize::try_from(snapshot.action_arg).unwrap_or(1).max(1);
+                let label = if count == 1 {
+                    "Yanked title".to_owned()
+                } else {
+                    format!("Yanked {count} titles")
+                };
+                outcome.commands.push(UiCommand::YankText {
+                    text: snapshot.yank_text,
+                    label,
+                });
+            }
+            "yank_id" => {
+                if let Some(id) = state.selected_id.as_ref() {
+                    outcome.commands.push(UiCommand::YankText {
+                        text: id.clone(),
+                        label: format!("Yanked ID {id}"),
+                    });
+                }
+            }
+            "toggle_rnu" => {
+                outcome.commands.push(UiCommand::ToggleRelativeNumbers);
+            }
+            "toggle_help" => {
+                outcome.commands.push(UiCommand::ToggleHelp);
             }
             _ => {}
         }
@@ -661,6 +798,10 @@ fn parse_lua_state(value: &Value) -> Result<LuaState, EngineError> {
         .map_get("vrow")
         .and_then(Value::as_usize)
         .unwrap_or(row);
+    let vcol = value
+        .map_get("vcol")
+        .and_then(Value::as_usize)
+        .unwrap_or(col);
     let line = value
         .map_get("line")
         .and_then(Value::as_str)
@@ -675,6 +816,49 @@ fn parse_lua_state(value: &Value) -> Result<LuaState, EngineError> {
         .map_get("action_arg")
         .and_then(Value::as_i64)
         .unwrap_or(0);
+    let scroll_align = match value
+        .map_get("scroll_align")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+    {
+        "center" => ScrollAlign::Center,
+        "top" => ScrollAlign::Top,
+        "bottom" => ScrollAlign::Bottom,
+        _ => ScrollAlign::Auto,
+    };
+    let yank_text = value
+        .map_get("yank_text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let yank_reg = value
+        .map_get("yank_reg")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let recording = value
+        .map_get("recording")
+        .and_then(Value::as_str)
+        .and_then(|s| s.chars().next());
+    let highlight_word = value
+        .map_get("highlight_word")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut marks = Vec::new();
+    if let Some(entries) = value.map_get("marks").and_then(Value::as_array) {
+        for entry in entries {
+            if let Some(pair) = entry.as_array()
+                && let Some(letter) = pair
+                    .first()
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.chars().next())
+                && let Some(mark_row) = pair.get(1).and_then(Value::as_usize)
+            {
+                marks.push((letter, mark_row));
+            }
+        }
+    }
 
     Ok(LuaState {
         mode,
@@ -682,9 +866,16 @@ fn parse_lua_state(value: &Value) -> Result<LuaState, EngineError> {
         row,
         col,
         vrow,
+        vcol,
         line,
         action,
         action_arg,
+        scroll_align,
+        yank_text,
+        yank_reg,
+        recording,
+        highlight_word,
+        marks,
     })
 }
 
@@ -761,6 +952,7 @@ mod tests {
             line_to_id,
             id_to_line,
             search_lines,
+            section_starts: Vec::new(),
         }
     }
 
@@ -1311,5 +1503,401 @@ mod tests {
         let started = Instant::now();
         drop(engine);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn scroll_align_zz_zt_zb_sets_alignment_and_reveals_selection() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(20);
+        let viewport = ViewportMetrics {
+            visible_rows: 10,
+            top_row: 0,
+        };
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("5"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-5"));
+
+        for (second_key, expected) in [
+            ("z", ScrollAlign::Center),
+            ("t", ScrollAlign::Top),
+            ("b", ScrollAlign::Bottom),
+        ] {
+            engine
+                .handle_key(&VimKey::new("z"), &projection, &mut state, viewport, 5)
+                .unwrap();
+            engine
+                .handle_key(
+                    &VimKey::new(second_key),
+                    &projection,
+                    &mut state,
+                    viewport,
+                    5,
+                )
+                .unwrap();
+            assert_eq!(state.scroll_align, expected);
+            assert!(state.reveal_selection);
+            assert_eq!(state.selected_id.as_deref(), Some("id-5"));
+        }
+
+        // Visual mode preserves selection while recording scroll alignment.
+        engine
+            .handle_key(&VimKey::new("v"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::Visual);
+        engine
+            .handle_key(&VimKey::new("z"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("z"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::Visual);
+        assert_eq!(state.scroll_align, ScrollAlign::Center);
+        assert!(state.reveal_selection);
+
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.scroll_align, ScrollAlign::Auto);
+    }
+
+    #[test]
+    fn section_jumps_and_jumplist_navigation() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let mut projection = linear_projection(10);
+        projection.section_starts = vec![0, 3, 7];
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-0"));
+
+        engine
+            .handle_key(&VimKey::new("}"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-3"));
+
+        engine
+            .handle_key(&VimKey::new("}"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-7"));
+
+        engine
+            .handle_key(&VimKey::new("}"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-9"));
+
+        engine
+            .handle_key(&VimKey::new("{"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-7"));
+
+        // Ctrl-o walks back through the jump list pushed by `{`/`}`.
+        // Neovim dedups jump-list entries on the same line, so the second Ctrl-o lands on id-3.
+        engine
+            .handle_key(&VimKey::new("<C-o>"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-9"));
+        engine
+            .handle_key(&VimKey::new("<C-o>"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-3"));
+
+        // Explicit jump_to_line also pushes onto the jump list and centers scroll.
+        engine.jump_to_line(9, &projection, &mut state).unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-8"));
+        assert!(state.reveal_selection);
+        assert_eq!(state.scroll_align, ScrollAlign::Center);
+
+        engine
+            .handle_key(&VimKey::new("<C-o>"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-3"));
+    }
+
+    #[test]
+    fn marks_set_jump_and_expose_in_state() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(10);
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("2"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-2"));
+
+        engine
+            .handle_key(&VimKey::new("m"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("a"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.marks, vec![('a', "id-2".to_owned())]);
+
+        engine
+            .handle_key(&VimKey::new("G"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-9"));
+        assert_eq!(state.marks, vec![('a', "id-2".to_owned())]);
+
+        engine
+            .handle_key(&VimKey::new("'"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("a"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-2"));
+    }
+
+    #[test]
+    fn macro_recording_and_replay() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(10);
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+        assert_eq!(state.recording_register, None);
+
+        engine
+            .handle_key(&VimKey::new("q"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("a"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.recording_register, Some('a'));
+
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-1"));
+        assert_eq!(state.recording_register, Some('a'));
+
+        engine
+            .handle_key(&VimKey::new("q"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.recording_register, None);
+
+        engine
+            .handle_key(&VimKey::new("@"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("a"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-2"));
+    }
+
+    #[test]
+    fn yank_lines_visual_yank_and_leader_actions() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(5);
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("y"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        let yy = engine
+            .handle_key(&VimKey::new("y"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(
+            yy.commands,
+            vec![UiCommand::YankText {
+                text: "Task 0 alpha".to_owned(),
+                label: "Yanked title".to_owned(),
+            }]
+        );
+        assert_eq!(state.last_yank.as_deref(), Some("Task 0 alpha"));
+
+        engine
+            .handle_key(&VimKey::new("v"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        let vy = engine
+            .handle_key(&VimKey::new("y"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::Normal);
+        assert_eq!(state.visual_anchor_id, None);
+        assert_eq!(
+            vy.commands,
+            vec![UiCommand::YankText {
+                text: "Task 0 alpha\nTask 1 beta".to_owned(),
+                label: "Yanked 2 titles".to_owned(),
+            }]
+        );
+        assert_eq!(
+            state.last_yank.as_deref(),
+            Some("Task 0 alpha\nTask 1 beta")
+        );
+
+        engine
+            .handle_key(
+                &VimKey::new("<Space>"),
+                &projection,
+                &mut state,
+                viewport,
+                5,
+            )
+            .unwrap();
+        let yank_id = engine
+            .handle_key(&VimKey::new("y"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(
+            yank_id.commands,
+            vec![UiCommand::YankText {
+                text: "id-1".to_owned(),
+                label: "Yanked ID id-1".to_owned(),
+            }]
+        );
+
+        engine
+            .handle_key(
+                &VimKey::new("<Space>"),
+                &projection,
+                &mut state,
+                viewport,
+                5,
+            )
+            .unwrap();
+        let rnu = engine
+            .handle_key(&VimKey::new("n"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(rnu.commands, vec![UiCommand::ToggleRelativeNumbers]);
+
+        engine
+            .handle_key(&VimKey::new("g"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        let help = engine
+            .handle_key(&VimKey::new("?"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(help.commands, vec![UiCommand::ToggleHelp]);
+    }
+
+    #[test]
+    fn word_under_cursor_search_star_and_hash() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = build_projection(
+            ProjectionLayout::Linear,
+            &[
+                ("t-0", "alpha first"),
+                ("t-1", "beta second"),
+                ("t-2", "alpha third"),
+                ("t-3", "gamma fourth"),
+            ],
+        );
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("*"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("t-2"));
+        assert_eq!(state.highlight_word.as_deref(), Some("alpha"));
+
+        engine
+            .handle_key(&VimKey::new("#"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("t-0"));
+        assert_eq!(state.highlight_word.as_deref(), Some("alpha"));
+
+        engine.clear_search_highlight(&mut state).unwrap();
+        assert_eq!(state.highlight_word, None);
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.highlight_word, None);
+    }
+
+    #[test]
+    fn draft_normal_visual_text_objects_and_dot_repeat() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(2);
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("i"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .sync_draft_from_ui("alpha beta gamma delta", 6, &mut state)
+            .unwrap();
+        engine.exit_insert_to_draft_normal(&mut state).unwrap();
+        assert_eq!(state.mode, Mode::DraftNormal);
+        assert_eq!(state.draft_cursor, 6);
+        assert_eq!(state.draft_visual, None);
+
+        // Visual inner word selection + delete in DraftNormal.
+        engine
+            .handle_key(&VimKey::new("v"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::DraftNormal);
+        assert_eq!(state.draft_visual, Some((6, 6)));
+
+        engine
+            .handle_key(&VimKey::new("i"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("w"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::DraftNormal);
+        assert_eq!(state.draft_visual, Some((6, 9)));
+
+        engine
+            .handle_key(&VimKey::new("d"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::DraftNormal);
+        assert_eq!(state.draft_visual, None);
+        assert_eq!(state.input, "alpha  gamma delta");
+
+        // Dot repeat works natively in text_buf.
+        engine
+            .handle_key(&VimKey::new("w"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("d"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("i"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("w"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.input, "alpha   delta");
+
+        engine
+            .handle_key(&VimKey::new("w"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("."), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.input, "alpha   ");
     }
 }

@@ -204,6 +204,7 @@ fn translate_special_key(key: Key, modifiers: Modifiers) -> Option<VimKey> {
         Key::PageDown => "<PageDown>",
         Key::Home => "<Home>",
         Key::End => "<End>",
+        Key::F1 => "<F1>",
         _ => return None,
     };
     Some(VimKey::new(notation))
@@ -383,6 +384,67 @@ mod tests {
             [
                 "G", ":", ":", "?", "%", "<C-d>", "<C-u>", "<S-Tab>", "<Esc>"
             ]
+        );
+    }
+
+    #[test]
+    fn translates_extended_vim_punctuation_and_f1() {
+        let shift = Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+
+        let synthetic = [
+            key_event(Key::OpenBracket, shift),
+            key_event(Key::CloseBracket, shift),
+            key_event(Key::OpenBracket, Modifiers::NONE),
+            key_event(Key::CloseBracket, Modifiers::NONE),
+            key_event(Key::Num8, shift),
+            key_event(Key::Num3, shift),
+            key_event(Key::Num2, shift),
+            key_event(Key::Num4, shift),
+            key_event(Key::Num6, shift),
+            key_event(Key::F1, Modifiers::NONE),
+            key_event(Key::Quote, Modifiers::NONE),
+            key_event(Key::Quote, shift),
+            key_event(Key::Backtick, Modifiers::NONE),
+            key_event(Key::Backtick, shift),
+            key_event(Key::Period, Modifiers::NONE),
+            key_event(Key::Period, shift),
+            key_event(Key::Comma, Modifiers::NONE),
+            key_event(Key::Comma, shift),
+        ];
+
+        assert_eq!(
+            key_strings(&synthetic),
+            [
+                "{", "}", "[", "]", "*", "#", "@", "$", "^", "<F1>", "'", "\"", "`", "~", ".", ">",
+                ",", "<lt>",
+            ]
+        );
+
+        let paired = [
+            key_event(Key::OpenBracket, shift),
+            Event::Text("{".into()),
+            key_event(Key::CloseBracket, shift),
+            Event::Text("}".into()),
+            key_event(Key::OpenBracket, Modifiers::NONE),
+            Event::Text("[".into()),
+            key_event(Key::CloseBracket, Modifiers::NONE),
+            Event::Text("]".into()),
+            key_event(Key::Num8, shift),
+            Event::Text("*".into()),
+            key_event(Key::Num3, shift),
+            Event::Text("#".into()),
+            key_event(Key::Quote, Modifiers::NONE),
+            Event::Text("'".into()),
+            key_event(Key::Comma, shift),
+            Event::Text("<".into()),
+        ];
+
+        assert_eq!(
+            key_strings(&paired),
+            ["{", "}", "[", "]", "*", "#", "'", "<lt>"]
         );
     }
 

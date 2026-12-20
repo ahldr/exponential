@@ -36,6 +36,19 @@ pub mod palette {
 
     pub const SEARCH_MATCH_BG: Color32 = Color32::from_rgb(86, 67, 26);
     pub const SEARCH_MATCH_FG: Color32 = Color32::from_rgb(255, 228, 158);
+
+    pub const MODE_NORMAL_BG: Color32 = Color32::from_rgb(30, 48, 82);
+    pub const MODE_NORMAL_FG: Color32 = Color32::from_rgb(168, 200, 255);
+    pub const MODE_INSERT_BG: Color32 = Color32::from_rgb(24, 62, 44);
+    pub const MODE_INSERT_FG: Color32 = Color32::from_rgb(154, 226, 182);
+    pub const MODE_VISUAL_BG: Color32 = Color32::from_rgb(56, 40, 84);
+    pub const MODE_VISUAL_FG: Color32 = Color32::from_rgb(206, 188, 248);
+    pub const MODE_DRAFT_BG: Color32 = Color32::from_rgb(76, 54, 24);
+    pub const MODE_DRAFT_FG: Color32 = Color32::from_rgb(246, 208, 140);
+    pub const MODE_COMMAND_BG: Color32 = Color32::from_rgb(38, 44, 56);
+    pub const MODE_COMMAND_FG: Color32 = Color32::from_rgb(228, 234, 244);
+    pub const RECORDING_BG: Color32 = Color32::from_rgb(88, 30, 34);
+    pub const RECORDING_FG: Color32 = Color32::from_rgb(255, 180, 180);
 }
 
 pub mod typography {
@@ -287,6 +300,17 @@ pub fn paint_item_indicators(ui: &egui::Ui, rect: Rect, selected: bool, focused:
     }
 }
 
+pub fn mode_badge_colors(mode: crate::vim::Mode) -> (Color32, Color32) {
+    match mode {
+        crate::vim::Mode::Normal => (palette::MODE_NORMAL_BG, palette::MODE_NORMAL_FG),
+        crate::vim::Mode::Insert => (palette::MODE_INSERT_BG, palette::MODE_INSERT_FG),
+        crate::vim::Mode::Visual => (palette::MODE_VISUAL_BG, palette::MODE_VISUAL_FG),
+        crate::vim::Mode::DraftNormal => (palette::MODE_DRAFT_BG, palette::MODE_DRAFT_FG),
+        crate::vim::Mode::Search(_) => (palette::SEARCH_MATCH_BG, palette::SEARCH_MATCH_FG),
+        crate::vim::Mode::Command => (palette::MODE_COMMAND_BG, palette::MODE_COMMAND_FG),
+    }
+}
+
 pub fn status_color(status: &str) -> Color32 {
     match status {
         "DONE" | "CANCELLED" | "COMPLETE" => palette::STATUS_DONE,
@@ -354,11 +378,26 @@ mod tests {
             }
         }
 
-        let search_ratio = contrast_ratio(palette::SEARCH_MATCH_FG, palette::SEARCH_MATCH_BG);
-        assert!(
-            search_ratio >= 4.5,
-            "search match contrast ratio {search_ratio:.2} is below WCAG AA 4.5:1"
-        );
+        let badge_pairs = [
+            ("search", palette::SEARCH_MATCH_BG, palette::SEARCH_MATCH_FG),
+            ("normal", palette::MODE_NORMAL_BG, palette::MODE_NORMAL_FG),
+            ("insert", palette::MODE_INSERT_BG, palette::MODE_INSERT_FG),
+            ("visual", palette::MODE_VISUAL_BG, palette::MODE_VISUAL_FG),
+            ("draft", palette::MODE_DRAFT_BG, palette::MODE_DRAFT_FG),
+            (
+                "command",
+                palette::MODE_COMMAND_BG,
+                palette::MODE_COMMAND_FG,
+            ),
+            ("recording", palette::RECORDING_BG, palette::RECORDING_FG),
+        ];
+        for (name, bg, fg) in badge_pairs {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(
+                ratio >= 4.5,
+                "{name} badge contrast ratio {ratio:.2} is below WCAG AA 4.5:1"
+            );
+        }
     }
 
     #[test]

@@ -18,8 +18,9 @@ use crate::views::{
     BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views, evaluate_view,
 };
 use crate::vim::{
-    ImeGate, Mode, MotionController, SearchDirection, UiCommand, ViewProjection, ViewportMetrics,
-    translate_events,
+    ExCommand, HELP_SECTIONS, ImeGate, Mode, MotionController, ScrollAlign, SearchDirection,
+    UiCommand, ViewProjection, ViewportMetrics, complete_ex_command, parse_ex_command,
+    translate_events, which_key_hints,
 };
 
 pub use crate::vim::{ActiveBackend, EngineError, VimBackendChoice};
@@ -73,11 +74,17 @@ struct BacklogApp {
     active_search: Option<(String, SearchDirection)>,
     live_search_query: String,
     pre_search_selected: Option<String>,
+    show_relative_numbers: bool,
+    show_line_numbers: bool,
+    show_help: bool,
+    pending_copy: Option<String>,
+    pending_close: bool,
 }
 
 struct RenderState<'a> {
     visual_selection: &'a HashSet<String>,
     highlight_query: Option<&'a str>,
+    selected_row: Option<usize>,
     commands: &'a mut Vec<UiCommand>,
     reveal_consumed: &'a mut bool,
     first_visible_row: &'a mut Option<usize>,
@@ -171,6 +178,11 @@ impl BacklogApp {
             active_search: None,
             live_search_query: String::new(),
             pre_search_selected: None,
+            show_relative_numbers: true,
+            show_line_numbers: true,
+            show_help: false,
+            pending_copy: None,
+            pending_close: false,
         })
     }
 
@@ -186,8 +198,10 @@ impl BacklogApp {
         if matches!(self.motion.state().mode, Mode::Search(_)) {
             let query = self.motion.state().input.as_str();
             (!query.is_empty()).then_some(query)
+        } else if let Some((query, _)) = &self.active_search {
+            Some(query.as_str())
         } else {
-            self.active_search.as_ref().map(|(query, _)| query.as_str())
+            self.motion.state().highlight_word.as_deref()
         }
     }
 
@@ -251,6 +265,21 @@ impl BacklogApp {
             UiCommand::SelectTask(id) => {
                 self.motion.select_task_pointer(id);
             }
+            UiCommand::YankText { text, label } => {
+                self.pending_copy = Some(text);
+                self.motion.state_mut().message = Some(label);
+            }
+            UiCommand::ToggleHelp => {
+                self.show_help = !self.show_help;
+            }
+            UiCommand::ToggleRelativeNumbers => {
+                self.show_relative_numbers = !self.show_relative_numbers;
+                self.motion.state_mut().message = Some(if self.show_relative_numbers {
+                    "relativenumber on".to_owned()
+                } else {
+                    "relativenumber off".to_owned()
+                });
+            }
         }
     }
 
@@ -267,6 +296,14 @@ impl BacklogApp {
             self.keyboard(ctx);
         }
 
+        if let Some(text) = self.pending_copy.take() {
+            ctx.copy_text(text);
+        }
+        if self.pending_close {
+            self.pending_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
         egui::CentralPanel::default()
             .frame(theme::central_panel_frame())
             .show(ctx, |ui| {
@@ -280,6 +317,7 @@ impl BacklogApp {
                 self.sync_live_search();
                 let visual_selection = self.motion.visual_selection();
                 let highlight_query = self.active_highlight_query().map(str::to_owned);
+                let selected_row = self.selected_row_index();
                 let mut body_commands = Vec::new();
                 let mut reveal_consumed = false;
                 let mut first_visible_row = None;
@@ -288,6 +326,7 @@ impl BacklogApp {
                     &mut RenderState {
                         visual_selection: &visual_selection,
                         highlight_query: highlight_query.as_deref(),
+                        selected_row,
                         commands: &mut body_commands,
                         reveal_consumed: &mut reveal_consumed,
                         first_visible_row: &mut first_visible_row,
@@ -304,9 +343,38 @@ impl BacklogApp {
                     self.dispatch(command);
                 }
             });
+
+        if self.show_help {
+            self.render_help_overlay(ctx);
+        }
+    }
+
+    fn selected_row_index(&self) -> Option<usize> {
+        let selected = self.selected_id();
+        self.displayed
+            .visible_order()
+            .iter()
+            .position(|&idx| self.nodes[idx].id == selected)
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
+        if self.show_help {
+            let close_help = ctx.input(|input| {
+                input.key_pressed(egui::Key::Escape)
+                    || input.key_pressed(egui::Key::Q)
+                    || input.key_pressed(egui::Key::F1)
+                    || input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::Text(text) if text == "?"))
+            });
+            if close_help {
+                self.show_help = false;
+                ctx.request_repaint();
+            }
+            return;
+        }
+
         let mode = self.motion.state().mode;
 
         if mode.accepts_text_input() {
@@ -330,7 +398,20 @@ impl BacklogApp {
                     _ => {}
                 }
                 surrender_focus(ctx);
+                ctx.request_repaint();
                 return;
+            }
+            if mode == Mode::Command
+                && !self.motion.state().input.trim().is_empty()
+                && ctx.input(|input| input.key_pressed(egui::Key::Tab))
+            {
+                let prefix = self.motion.state().input.clone();
+                if let Some(first) = complete_ex_command(&prefix).into_iter().next() {
+                    self.motion.state_mut().input = first.to_owned();
+                    self.focus_input = true;
+                    ctx.request_repaint();
+                    return;
+                }
             }
             if matches!(mode, Mode::Search(_)) {
                 let search_delta = ctx.input(|input| {
@@ -350,6 +431,7 @@ impl BacklogApp {
                 });
                 if let Some(delta) = search_delta {
                     self.motion.move_selection_in_projection(delta);
+                    ctx.request_repaint();
                     return;
                 }
             }
@@ -358,6 +440,7 @@ impl BacklogApp {
             {
                 self.submit_input();
                 surrender_focus(ctx);
+                ctx.request_repaint();
                 return;
             }
             return;
@@ -367,18 +450,25 @@ impl BacklogApp {
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 self.motion.cancel_to_normal();
                 surrender_focus(ctx);
+                ctx.request_repaint();
             }
             return;
         }
 
         let keys = ctx.input(|input| translate_events(&input.events));
+        if !keys.is_empty() {
+            ctx.request_repaint();
+        }
         for key in keys {
             if key.as_str() == "<Esc>"
                 && self.motion.state().mode == Mode::Normal
                 && self.motion.state().pending_keys.is_empty()
-                && self.active_search.is_some()
+                && (self.active_search.is_some() || self.motion.state().highlight_word.is_some())
             {
-                self.clear_search_filter(None);
+                if self.active_search.is_some() {
+                    self.clear_search_filter(None);
+                }
+                self.motion.clear_search_highlight();
                 self.motion.state_mut().message = None;
                 continue;
             }
@@ -419,28 +509,71 @@ impl BacklogApp {
         let backend_badge = self.motion.active_backend().badge();
         let pending_keys = self.motion.state().pending_keys.clone();
         let message = self.motion.state().message.clone();
+        let recording = self.motion.state().recording_register;
+        let (mode_bg, mode_fg) = theme::mode_badge_colors(mode);
+        let ruler = self.format_ruler();
+        let current_marks = self.marks_for_node(self.selected_id());
 
         ui.horizontal(|ui| {
-            ui.label(mode.label());
+            egui::Frame::new()
+                .fill(mode_bg)
+                .corner_radius(theme::spacing::RADIUS)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(mode.label())
+                            .text_style(theme::typography::meta())
+                            .strong()
+                            .color(mode_fg),
+                    );
+                });
             ui.label(
                 RichText::new(backend_badge)
                     .text_style(theme::typography::meta())
                     .color(theme::palette::TEXT_MUTED),
             );
+            if let Some(reg) = recording {
+                egui::Frame::new()
+                    .fill(theme::palette::RECORDING_BG)
+                    .corner_radius(theme::spacing::RADIUS)
+                    .inner_margin(egui::Margin::symmetric(5, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("REC @{reg}"))
+                                .text_style(theme::typography::meta())
+                                .strong()
+                                .color(theme::palette::RECORDING_FG),
+                        );
+                    });
+            }
             if !pending_keys.is_empty() {
                 ui.label(
                     RichText::new(&pending_keys)
                         .text_style(theme::typography::meta())
+                        .strong()
                         .color(theme::palette::ACCENT_FOCUS),
                 );
             }
 
             if mode.accepts_text_input() {
+                if let Some(prefix) = match mode {
+                    Mode::Search(SearchDirection::Forward) => Some("/"),
+                    Mode::Search(SearchDirection::Backward) => Some("?"),
+                    Mode::Command => Some(":"),
+                    _ => None,
+                } {
+                    ui.label(
+                        RichText::new(prefix)
+                            .text_style(theme::typography::meta())
+                            .strong()
+                            .color(theme::palette::ACCENT_FOCUS),
+                    );
+                }
                 let hint = match mode {
                     Mode::Insert => "Draft only — not saved",
-                    Mode::Search(SearchDirection::Forward) => "Search titles (/)",
-                    Mode::Search(SearchDirection::Backward) => "Search titles backwards (?)",
-                    Mode::Command => "inbox, backlog, outline, list, board",
+                    Mode::Search(SearchDirection::Forward) => "Search titles",
+                    Mode::Search(SearchDirection::Backward) => "Search titles backwards",
+                    Mode::Command => "inbox, backlog, outline, list, board, help, 42, set rnu, q",
                     _ => unreachable!(),
                 };
                 let output = egui::TextEdit::singleline(&mut self.motion.state_mut().input)
@@ -493,6 +626,20 @@ impl BacklogApp {
                             .text_style(theme::typography::caption())
                             .color(theme::palette::TEXT_MUTED),
                     );
+                } else if mode == Mode::Command {
+                    let candidates = complete_ex_command(&self.motion.state().input);
+                    if !candidates.is_empty() {
+                        let preview = candidates
+                            .into_iter()
+                            .take(6)
+                            .collect::<Vec<_>>()
+                            .join(" · ");
+                        ui.label(
+                            RichText::new(preview)
+                                .text_style(theme::typography::meta())
+                                .color(theme::palette::TEXT_MUTED),
+                        );
+                    }
                 }
                 if !matches!(mode, Mode::Insert)
                     && response.lost_focus()
@@ -505,6 +652,7 @@ impl BacklogApp {
                 let preview = format_draft_preview(
                     &self.motion.state().input,
                     self.motion.state().draft_cursor,
+                    self.motion.state().draft_visual,
                 );
                 ui.label(
                     RichText::new(preview)
@@ -512,7 +660,7 @@ impl BacklogApp {
                         .color(theme::palette::TEXT_PRIMARY),
                 );
                 ui.label(
-                    RichText::new("Draft Normal — Vim motions (i insert, Esc discard)")
+                    RichText::new("Draft Normal — Vim motions (i insert, v visual, Esc discard)")
                         .text_style(theme::typography::caption())
                         .color(theme::palette::TEXT_MUTED),
                 );
@@ -533,13 +681,155 @@ impl BacklogApp {
                         .text_style(theme::typography::caption())
                         .color(theme::palette::TEXT_MUTED),
                 );
+            } else if let Some(word) = self.motion.state().highlight_word.as_deref() {
+                ui.label(
+                    RichText::new(format!("*{word}"))
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::SEARCH_MATCH_FG),
+                );
+                ui.label(
+                    RichText::new("n/N step · Esc clear")
+                        .text_style(theme::typography::caption())
+                        .color(theme::palette::TEXT_MUTED),
+                );
             }
 
             if let Some(message) = message.as_deref().filter(|text| !text.is_empty()) {
                 ui.label(message);
             }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(&ruler)
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::TEXT_MUTED),
+                );
+                if !current_marks.is_empty() {
+                    ui.add_space(theme::spacing::SECTION_GAP);
+                    ui.label(
+                        RichText::new(current_marks)
+                            .text_style(theme::typography::meta())
+                            .color(theme::palette::SEARCH_MATCH_FG),
+                    );
+                }
+            });
         });
+
+        if let Some(hints) = which_key_hints(&pending_keys, mode) {
+            ui.add_space(theme::spacing::ROW_GAP);
+            egui::Frame::new()
+                .fill(theme::palette::BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, theme::palette::BORDER_SUBTLE))
+                .corner_radius(theme::spacing::RADIUS)
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (key, desc) in hints {
+                            ui.label(
+                                RichText::new(*key)
+                                    .text_style(theme::typography::meta())
+                                    .strong()
+                                    .color(theme::palette::ACCENT_FOCUS),
+                            );
+                            ui.label(
+                                RichText::new(*desc)
+                                    .text_style(theme::typography::caption())
+                                    .color(theme::palette::TEXT_SECONDARY),
+                            );
+                            ui.add_space(theme::spacing::SECTION_GAP);
+                        }
+                    });
+                });
+        }
+
         ui.add_space(theme::spacing::ROW_GAP);
+    }
+
+    fn format_ruler(&self) -> String {
+        let total = self.displayed.item_count();
+        if total == 0 {
+            return "0/0  Empty".to_owned();
+        }
+        let row = self.selected_row_index().unwrap_or(0);
+        let position = if total == 1 {
+            "All".to_owned()
+        } else if row == 0 {
+            "Top".to_owned()
+        } else if row + 1 >= total {
+            "Bot".to_owned()
+        } else {
+            let pct = ((row + 1) * 100) / total;
+            format!("{pct}%")
+        };
+        format!("{}/{total}  {position}", row + 1)
+    }
+
+    fn marks_for_node(&self, id: &str) -> String {
+        self.motion
+            .state()
+            .marks
+            .iter()
+            .filter(|(_, node_id)| node_id == id)
+            .map(|(ch, _)| format!("'{ch}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn render_help_overlay(&mut self, ctx: &egui::Context) {
+        let mut open = self.show_help;
+        egui::Window::new("Vim Key Reference")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .frame(
+                egui::Frame::window(&ctx.style())
+                    .fill(theme::palette::BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, theme::palette::BORDER_STRONG))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(640.0);
+                egui::ScrollArea::vertical()
+                    .max_height(460.0)
+                    .show(ui, |ui| {
+                        for (section, entries) in HELP_SECTIONS {
+                            ui.label(
+                                RichText::new(*section)
+                                    .text_style(theme::typography::caption())
+                                    .strong()
+                                    .color(theme::palette::ACCENT_FOCUS),
+                            );
+                            ui.add_space(2.0);
+                            egui::Grid::new(("help", *section))
+                                .num_columns(2)
+                                .spacing([16.0, 3.0])
+                                .show(ui, |ui| {
+                                    for (keys, desc) in *entries {
+                                        ui.label(
+                                            RichText::new(*keys)
+                                                .text_style(theme::typography::meta())
+                                                .color(theme::palette::TEXT_PRIMARY),
+                                        );
+                                        ui.label(
+                                            RichText::new(*desc)
+                                                .text_style(theme::typography::body())
+                                                .color(theme::palette::TEXT_SECONDARY),
+                                        );
+                                        ui.end_row();
+                                    }
+                                });
+                            ui.add_space(theme::spacing::SECTION_GAP);
+                        }
+                    });
+                ui.separator();
+                ui.label(
+                    RichText::new("Press Esc, q, ? or F1 to close")
+                        .text_style(theme::typography::caption())
+                        .color(theme::palette::TEXT_MUTED),
+                );
+            });
+        self.show_help = open;
     }
 
     fn submit_input(&mut self) {
@@ -564,20 +854,79 @@ impl BacklogApp {
                 }
             }
             Mode::Command => {
-                let raw = self.motion.state().input.trim().to_owned();
-                let target = match raw.as_str() {
-                    "inbox" => Some(BuiltInView::Inbox.index()),
-                    "backlog" => Some(BuiltInView::Backlog.index()),
-                    "outline" => Some(BuiltInView::Outline.index()),
-                    "list" => Some(BuiltInView::List.index()),
-                    "board" => Some(BuiltInView::Board.index()),
-                    _ => None,
-                };
+                let raw = self.motion.state().input.clone();
                 self.motion.cancel_to_normal();
-                if let Some(index) = target {
-                    self.dispatch(UiCommand::SelectView(index));
-                } else {
-                    self.motion.state_mut().message = Some("Unknown command".to_owned());
+                match parse_ex_command(&raw) {
+                    Ok(ExCommand::SelectView(index)) => {
+                        self.dispatch(UiCommand::SelectView(index));
+                    }
+                    Ok(ExCommand::JumpToLine(line)) => {
+                        self.motion.jump_to_line(line);
+                    }
+                    Ok(ExCommand::JumpToLastLine) => {
+                        let last = self.displayed.item_count().max(1);
+                        self.motion.jump_to_line(last);
+                    }
+                    Ok(ExCommand::NoHighlight) => {
+                        if self.active_search.is_some() {
+                            self.clear_search_filter(None);
+                        }
+                        self.motion.clear_search_highlight();
+                    }
+                    Ok(ExCommand::SetRelativeNumbers(enabled)) => {
+                        self.show_relative_numbers = enabled;
+                    }
+                    Ok(ExCommand::SetLineNumbers(enabled)) => {
+                        self.show_line_numbers = enabled;
+                    }
+                    Ok(ExCommand::ShowMarks) => {
+                        let summary = if self.motion.state().marks.is_empty() {
+                            "No marks set".to_owned()
+                        } else {
+                            self.motion
+                                .state()
+                                .marks
+                                .iter()
+                                .map(|(ch, id)| {
+                                    let line = self
+                                        .displayed
+                                        .visible_order()
+                                        .iter()
+                                        .position(|&idx| self.nodes[idx].id == *id)
+                                        .map(|idx| idx + 1)
+                                        .unwrap_or(0);
+                                    format!("'{ch}:{line}")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("  ")
+                        };
+                        self.motion.state_mut().message = Some(summary);
+                    }
+                    Ok(ExCommand::ShowRegisters) => {
+                        let yank = self
+                            .motion
+                            .state()
+                            .last_yank
+                            .as_deref()
+                            .unwrap_or("(empty)");
+                        let search = self
+                            .motion
+                            .state()
+                            .search
+                            .as_ref()
+                            .map(|state| state.pattern.as_str())
+                            .unwrap_or("(empty)");
+                        self.motion.state_mut().message = Some(format!("\" {yank}   / {search}"));
+                    }
+                    Ok(ExCommand::ToggleHelp) => {
+                        self.show_help = !self.show_help;
+                    }
+                    Ok(ExCommand::Quit) => {
+                        self.pending_close = true;
+                    }
+                    Err(error) => {
+                        self.motion.state_mut().message = Some(error);
+                    }
                 }
             }
             _ => {}
@@ -660,7 +1009,7 @@ impl BacklogApp {
 
     fn shortcut_legend(&self) -> String {
         let max_view = self.views.len().min(9);
-        format!("SPC 1-{max_view} VIEWS  GT/gT CYCLE  J/K MOVE  H/L COL  / SEARCH  : CMD")
+        format!("SPC 1-{max_view} VIEWS  J/K/H/L MOVE  / SEARCH  : CMD  SPC ? HELP")
     }
 
     fn render_body(&self, ui: &mut egui::Ui, state: &mut RenderState<'_>) {
@@ -821,6 +1170,40 @@ impl BacklogApp {
                 });
             } else {
                 ui.horizontal(|ui| {
+                    if self.show_line_numbers || self.show_relative_numbers {
+                        let gutter_text = if active {
+                            if self.show_line_numbers {
+                                format!("{:>3}", row_index + 1)
+                            } else {
+                                "  0".to_owned()
+                            }
+                        } else if self.show_relative_numbers {
+                            let dist = state
+                                .selected_row
+                                .map_or(row_index + 1, |sel| row_index.abs_diff(sel));
+                            format!("{dist:>3}")
+                        } else {
+                            format!("{:>3}", row_index + 1)
+                        };
+                        let gutter_color = if active {
+                            theme::palette::ACCENT_FOCUS
+                        } else {
+                            theme::palette::TEXT_MUTED
+                        };
+                        ui.label(
+                            RichText::new(gutter_text)
+                                .text_style(theme::typography::meta())
+                                .color(gutter_color),
+                        );
+                    }
+                    let row_marks = self.marks_for_node(&node.id);
+                    if !row_marks.is_empty() {
+                        ui.label(
+                            RichText::new(row_marks)
+                                .text_style(theme::typography::meta())
+                                .color(theme::palette::SEARCH_MATCH_FG),
+                        );
+                    }
                     ui.add_space(depth as f32 * ui.spacing().indent);
                     let marker = status_marker(node.status.as_deref());
                     ui.label(
@@ -889,7 +1272,13 @@ impl BacklogApp {
         }
         theme::paint_item_indicators(ui, response.rect, selected, focused);
         if active && self.motion.state().reveal_selection {
-            response.scroll_to_me(None);
+            let align = match self.motion.state().scroll_align {
+                ScrollAlign::Auto => None,
+                ScrollAlign::Center => Some(egui::Align::Center),
+                ScrollAlign::Top => Some(egui::Align::TOP),
+                ScrollAlign::Bottom => Some(egui::Align::BOTTOM),
+            };
+            response.scroll_to_me(align);
             *state.reveal_consumed = true;
         }
         ui.add_space(theme::spacing::ROW_GAP);
@@ -908,10 +1297,25 @@ fn surrender_focus(ctx: &egui::Context) {
     }
 }
 
-fn format_draft_preview(text: &str, cursor_char: usize) -> String {
+fn format_draft_preview(text: &str, cursor_char: usize, visual: Option<(usize, usize)>) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return "│".to_owned();
+    }
+    if let Some((lo, hi)) = visual {
+        let lo = lo.min(chars.len().saturating_sub(1));
+        let hi = hi.min(chars.len().saturating_sub(1));
+        let mut out = String::with_capacity(text.len() + 4);
+        for (i, ch) in chars.iter().enumerate() {
+            if i == lo {
+                out.push('«');
+            }
+            out.push(*ch);
+            if i == hi {
+                out.push('»');
+            }
+        }
+        return out;
     }
     let idx = cursor_char.min(chars.len());
     let mut out = String::with_capacity(text.len() + 4);
@@ -1000,7 +1404,7 @@ mod tests {
     use exponential_index::Index;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/backlog.org");
-    const SHORTCUT_LEGEND: &str = "SPC 1-5 VIEWS  GT/gT CYCLE  J/K MOVE  H/L COL  / SEARCH  : CMD";
+    const SHORTCUT_LEGEND: &str = "SPC 1-5 VIEWS  J/K/H/L MOVE  / SEARCH  : CMD  SPC ? HELP";
 
     const MULTI_VIEW_FIXTURE: &str = "\
 #+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED

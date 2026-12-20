@@ -32,6 +32,7 @@ pub struct ViewProjection {
     pub line_to_id: Vec<String>,
     pub id_to_line: HashMap<String, usize>,
     pub search_lines: Vec<String>,
+    pub section_starts: Vec<usize>,
 }
 
 impl ViewProjection {
@@ -65,12 +66,79 @@ impl ViewProjection {
             _ => ProjectionLayout::Linear,
         };
 
+        let section_starts = match (layout, evaluated) {
+            (_, EvaluatedView::Grouped(sections)) => {
+                let mut offset = 0usize;
+                let mut starts = Vec::new();
+                for section in sections {
+                    if !section.items.is_empty() {
+                        starts.push(offset);
+                        offset += section.items.len();
+                    }
+                }
+                starts
+            }
+            (_, EvaluatedView::Board(columns)) => {
+                let mut offset = 0usize;
+                let mut starts = Vec::new();
+                for column in columns {
+                    if !column.items.is_empty() {
+                        starts.push(offset);
+                        offset += column.items.len();
+                    }
+                }
+                starts
+            }
+            (ViewLayout::Outline, EvaluatedView::Flat(_)) => {
+                let min_level = order.iter().map(|&idx| nodes[idx].level).min().unwrap_or(1);
+                order
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(line, &idx)| (nodes[idx].level == min_level).then_some(line))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+
         Self {
             layout: projection_layout,
             line_to_id,
             id_to_line,
             search_lines,
+            section_starts,
         }
+    }
+
+    pub fn next_section_line(&self, current: usize, count: usize) -> Option<usize> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut cur = current;
+        for _ in 0..count.max(1) {
+            if let Some(&next) = self.section_starts.iter().find(|&&start| start > cur) {
+                cur = next;
+            } else {
+                cur = self.len() - 1;
+                break;
+            }
+        }
+        (cur != current).then_some(cur)
+    }
+
+    pub fn prev_section_line(&self, current: usize, count: usize) -> Option<usize> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut cur = current;
+        for _ in 0..count.max(1) {
+            if let Some(&prev) = self.section_starts.iter().rev().find(|&&start| start < cur) {
+                cur = prev;
+            } else {
+                cur = 0;
+                break;
+            }
+        }
+        (cur != current).then_some(cur)
     }
 
     pub fn is_empty(&self) -> bool {

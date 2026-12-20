@@ -1,15 +1,23 @@
 use super::projection::{ProjectionLayout, ViewProjection};
 use super::types::{
-    EngineOutcome, Mode, MotionState, SearchDirection, SearchState, UiCommand, ViewportMetrics,
-    VimKey,
+    EngineOutcome, Mode, MotionState, ScrollAlign, SearchDirection, SearchState, UiCommand,
+    ViewportMetrics, VimKey,
 };
 
 const MAX_COUNT: usize = 9999;
+const MAX_JUMP_LIST: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingPrefix {
     G,
     Space,
+    Z,
+    OpenBracket,
+    CloseBracket,
+    MarkSet,
+    Quote,
+    Backtick,
+    Yank,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +32,8 @@ pub struct BuiltinEngine {
     count: Option<usize>,
     pending: Option<PendingPrefix>,
     preferred_board_row: Option<usize>,
+    jump_list: Vec<String>,
+    jump_pos: usize,
 }
 
 impl BuiltinEngine {
@@ -36,6 +46,8 @@ impl BuiltinEngine {
             count: None,
             pending: None,
             preferred_board_row: board_row_for_selection(projection, state),
+            jump_list: Vec::new(),
+            jump_pos: 0,
         }
     }
 
@@ -74,6 +86,8 @@ impl BuiltinEngine {
         viewport: ViewportMetrics,
         view_count: usize,
     ) -> EngineOutcome {
+        state.reveal_selection = false;
+        state.scroll_align = ScrollAlign::Auto;
         match state.mode {
             Mode::Normal | Mode::Visual => {
                 self.handle_navigation_key(key, projection, state, viewport, view_count)
@@ -136,6 +150,24 @@ impl BuiltinEngine {
             pattern: pattern.to_owned(),
             direction,
         });
+    }
+
+    pub fn jump_to_line(
+        &mut self,
+        line_1based: usize,
+        projection: &ViewProjection,
+        state: &mut MotionState,
+    ) {
+        self.clear_pending(state);
+        if projection.is_empty() {
+            return;
+        }
+        let target = line_1based.saturating_sub(1).min(projection.len() - 1);
+        self.jump_to_target(target, projection, state);
+    }
+
+    pub fn clear_search_highlight(&mut self, state: &mut MotionState) {
+        state.highlight_word = None;
     }
 
     pub fn enter_insert(&mut self, state: &mut MotionState) {
@@ -224,11 +256,47 @@ impl BuiltinEngine {
                 self.sync_pending_keys(state);
                 return EngineOutcome::default();
             }
+            "z" => {
+                self.pending = Some(PendingPrefix::Z);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
+            "[" => {
+                self.pending = Some(PendingPrefix::OpenBracket);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
+            "]" => {
+                self.pending = Some(PendingPrefix::CloseBracket);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
+            "m" => {
+                self.pending = Some(PendingPrefix::MarkSet);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
+            "'" => {
+                self.pending = Some(PendingPrefix::Quote);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
+            "`" => {
+                self.pending = Some(PendingPrefix::Backtick);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
+            "y" if state.mode == Mode::Normal => {
+                self.pending = Some(PendingPrefix::Yank);
+                self.sync_pending_keys(state);
+                return EngineOutcome::default();
+            }
             _ => {}
         }
 
         let count = self.take_count(state);
         state.message = None;
+        let mut outcome = EngineOutcome::default();
 
         match raw {
             "j" | "<Down>" => {
@@ -244,7 +312,7 @@ impl BuiltinEngine {
                         Some(n) => n.saturating_sub(1).min(last),
                         None => last,
                     };
-                    self.select_line(target, projection, state, true);
+                    self.jump_to_target(target, projection, state);
                 }
             }
             "<C-d>" => {
@@ -276,7 +344,7 @@ impl BuiltinEngine {
             "H" => {
                 if !projection.is_empty() {
                     let target = viewport.top_row.min(projection.len() - 1);
-                    self.select_line(target, projection, state, true);
+                    self.jump_to_target(target, projection, state);
                 }
             }
             "M" => {
@@ -285,7 +353,7 @@ impl BuiltinEngine {
                         .top_row
                         .saturating_add(viewport.visible_rows / 2)
                         .min(projection.len() - 1);
-                    self.select_line(target, projection, state, true);
+                    self.jump_to_target(target, projection, state);
                 }
             }
             "L" => {
@@ -294,9 +362,41 @@ impl BuiltinEngine {
                         .top_row
                         .saturating_add(viewport.visible_rows.saturating_sub(1))
                         .min(projection.len() - 1);
-                    self.select_line(target, projection, state, true);
+                    self.jump_to_target(target, projection, state);
                 }
             }
+            "{" => self.jump_section(false, count.unwrap_or(1), projection, state),
+            "}" => self.jump_section(true, count.unwrap_or(1), projection, state),
+            "<C-o>" => self.step_jump_list(false, count.unwrap_or(1), projection, state),
+            "<C-i>" => self.step_jump_list(true, count.unwrap_or(1), projection, state),
+            "*" => self.search_word_under_cursor(
+                SearchDirection::Forward,
+                count.unwrap_or(1),
+                projection,
+                state,
+            ),
+            "#" => self.search_word_under_cursor(
+                SearchDirection::Backward,
+                count.unwrap_or(1),
+                projection,
+                state,
+            ),
+            "y" if state.mode == Mode::Visual => {
+                if let Some(cmd) = yank_visual(projection, state) {
+                    outcome.commands.push(cmd);
+                }
+            }
+            "Y" => {
+                let cmd = if state.mode == Mode::Visual {
+                    yank_visual(projection, state)
+                } else {
+                    yank_lines(count.unwrap_or(1), projection, state)
+                };
+                if let Some(cmd) = cmd {
+                    outcome.commands.push(cmd);
+                }
+            }
+            "<F1>" => outcome.commands.push(UiCommand::ToggleHelp),
             "h" | "<Left>" => self.move_horizontal(false, count.unwrap_or(1), projection, state),
             "l" | "<Right>" => self.move_horizontal(true, count.unwrap_or(1), projection, state),
             "v" | "V" => self.toggle_visual(projection, state),
@@ -316,7 +416,7 @@ impl BuiltinEngine {
             _ => {}
         }
 
-        EngineOutcome::default()
+        outcome
     }
 
     fn handle_draft_normal_key(
@@ -443,7 +543,7 @@ impl BuiltinEngine {
                             .unwrap_or(1)
                             .saturating_sub(1)
                             .min(projection.len() - 1);
-                        self.select_line(target, projection, state, true);
+                        self.jump_to_target(target, projection, state);
                     }
                 }
                 "t" => match count {
@@ -461,16 +561,81 @@ impl BuiltinEngine {
                         .commands
                         .push(UiCommand::CycleView(-clamp_isize(count.unwrap_or(1))));
                 }
+                "?" => outcome.commands.push(UiCommand::ToggleHelp),
                 _ => {}
             },
-            PendingPrefix::Space => {
-                if let Some(digit) = parse_digit(raw)
-                    && digit >= 1
-                {
-                    let index = digit - 1;
-                    if index < view_count {
-                        outcome.commands.push(UiCommand::SelectView(index));
+            PendingPrefix::Space => match raw {
+                "y" => {
+                    if let Some(id) = state.selected_id.clone() {
+                        state.last_yank = Some(id.clone());
+                        let label = format!("Yanked ID {id}");
+                        outcome
+                            .commands
+                            .push(UiCommand::YankText { text: id, label });
                     }
+                }
+                "n" => outcome.commands.push(UiCommand::ToggleRelativeNumbers),
+                "?" => outcome.commands.push(UiCommand::ToggleHelp),
+                _ => {
+                    if let Some(digit) = parse_digit(raw)
+                        && digit >= 1
+                    {
+                        let index = digit - 1;
+                        if index < view_count {
+                            outcome.commands.push(UiCommand::SelectView(index));
+                        }
+                    }
+                }
+            },
+            PendingPrefix::Z => match raw {
+                "z" => {
+                    state.scroll_align = ScrollAlign::Center;
+                    state.reveal_selection = true;
+                }
+                "t" => {
+                    state.scroll_align = ScrollAlign::Top;
+                    state.reveal_selection = true;
+                }
+                "b" => {
+                    state.scroll_align = ScrollAlign::Bottom;
+                    state.reveal_selection = true;
+                }
+                _ => {}
+            },
+            PendingPrefix::OpenBracket => {
+                if raw == "[" {
+                    self.jump_section(false, count.unwrap_or(1), projection, state);
+                }
+            }
+            PendingPrefix::CloseBracket => {
+                if raw == "]" {
+                    self.jump_section(true, count.unwrap_or(1), projection, state);
+                }
+            }
+            PendingPrefix::MarkSet => {
+                if let Some(ch) = parse_lower_mark(raw) {
+                    set_mark(ch, state);
+                }
+            }
+            PendingPrefix::Quote => {
+                if raw == "'" {
+                    self.jump_previous(projection, state);
+                } else if let Some(ch) = parse_lower_mark(raw) {
+                    self.jump_mark(ch, projection, state);
+                }
+            }
+            PendingPrefix::Backtick => {
+                if raw == "`" {
+                    self.jump_previous(projection, state);
+                } else if let Some(ch) = parse_lower_mark(raw) {
+                    self.jump_mark(ch, projection, state);
+                }
+            }
+            PendingPrefix::Yank => {
+                if raw == "y"
+                    && let Some(cmd) = yank_lines(count.unwrap_or(1), projection, state)
+                {
+                    outcome.commands.push(cmd);
                 }
             }
         }
@@ -607,6 +772,177 @@ impl BuiltinEngine {
         }
     }
 
+    fn jump_to_target(
+        &mut self,
+        target: usize,
+        projection: &ViewProjection,
+        state: &mut MotionState,
+    ) {
+        let Some(target_id) = projection.id_at(target) else {
+            return;
+        };
+        if let Some(prior) = state.selected_id.as_deref()
+            && prior != target_id
+        {
+            self.record_jump(prior);
+        }
+        self.select_line(target, projection, state, true);
+    }
+
+    fn jump_section(
+        &mut self,
+        forward: bool,
+        count: usize,
+        projection: &ViewProjection,
+        state: &mut MotionState,
+    ) {
+        if projection.is_empty() {
+            return;
+        }
+        let cur = current_line(projection, state).unwrap_or(0);
+        let target = if forward {
+            projection.next_section_line(cur, count)
+        } else {
+            projection.prev_section_line(cur, count)
+        };
+        if let Some(target) = target {
+            self.jump_to_target(target, projection, state);
+        }
+    }
+
+    fn record_jump(&mut self, from_id: &str) {
+        if self.jump_pos < self.jump_list.len() {
+            self.jump_list.truncate(self.jump_pos + 1);
+        }
+        if self.jump_list.last().map(String::as_str) != Some(from_id) {
+            self.jump_list.push(from_id.to_owned());
+            if self.jump_list.len() > MAX_JUMP_LIST {
+                let excess = self.jump_list.len() - MAX_JUMP_LIST;
+                self.jump_list.drain(..excess);
+            }
+        }
+        self.jump_pos = self.jump_list.len();
+    }
+
+    fn step_jump_list(
+        &mut self,
+        forward: bool,
+        count: usize,
+        projection: &ViewProjection,
+        state: &mut MotionState,
+    ) {
+        if self.jump_list.is_empty() {
+            return;
+        }
+        if !forward {
+            if self.jump_pos >= self.jump_list.len() {
+                if let Some(cur) = state.selected_id.as_deref()
+                    && self.jump_list.last().map(String::as_str) != Some(cur)
+                {
+                    self.jump_list.push(cur.to_owned());
+                    if self.jump_list.len() > MAX_JUMP_LIST {
+                        let excess = self.jump_list.len() - MAX_JUMP_LIST;
+                        self.jump_list.drain(..excess);
+                    }
+                }
+                self.jump_pos = self.jump_list.len().saturating_sub(1);
+            }
+            let mut pos = self.jump_pos;
+            let mut remaining = count.max(1);
+            let mut chosen = None;
+            while pos > 0 && remaining > 0 {
+                pos -= 1;
+                if let Some(line) = projection.line_of(&self.jump_list[pos]) {
+                    chosen = Some((pos, line));
+                    remaining -= 1;
+                }
+            }
+            if let Some((new_pos, line)) = chosen {
+                self.jump_pos = new_pos;
+                self.select_line(line, projection, state, true);
+            }
+        } else {
+            let mut pos = self.jump_pos;
+            let mut remaining = count.max(1);
+            let mut chosen = None;
+            while pos + 1 < self.jump_list.len() && remaining > 0 {
+                pos += 1;
+                if let Some(line) = projection.line_of(&self.jump_list[pos]) {
+                    chosen = Some((pos, line));
+                    remaining -= 1;
+                }
+            }
+            if let Some((new_pos, line)) = chosen {
+                self.jump_pos = new_pos;
+                self.select_line(line, projection, state, true);
+            }
+        }
+    }
+
+    fn jump_previous(&mut self, projection: &ViewProjection, state: &mut MotionState) {
+        let current_id = state.selected_id.as_deref();
+        let target_line = self
+            .jump_list
+            .iter()
+            .rev()
+            .filter(|id| Some(id.as_str()) != current_id)
+            .find_map(|id| projection.line_of(id));
+        if let Some(target_line) = target_line {
+            self.jump_to_target(target_line, projection, state);
+        }
+    }
+
+    fn jump_mark(&mut self, mark: char, projection: &ViewProjection, state: &mut MotionState) {
+        let target_line = state
+            .marks
+            .iter()
+            .find_map(|(ch, id)| (*ch == mark).then_some(id.as_str()))
+            .and_then(|id| projection.line_of(id));
+        if let Some(target_line) = target_line {
+            self.jump_to_target(target_line, projection, state);
+        }
+    }
+
+    fn search_word_under_cursor(
+        &mut self,
+        direction: SearchDirection,
+        count: usize,
+        projection: &ViewProjection,
+        state: &mut MotionState,
+    ) {
+        let Some(cur) = current_line(projection, state) else {
+            return;
+        };
+        let Some(word) = projection
+            .search_lines
+            .get(cur)
+            .and_then(|line| first_word(line))
+        else {
+            return;
+        };
+        let prior = state.selected_id.clone();
+        state.search = Some(SearchState {
+            pattern: word.clone(),
+            direction,
+        });
+        state.highlight_word = Some(word.clone());
+        let mut found = false;
+        for _ in 0..count.max(1) {
+            if self.search_step(&word, direction, projection, state) {
+                found = true;
+            } else {
+                break;
+            }
+        }
+        if !found {
+            state.message = Some("No matching title".to_owned());
+        } else if let Some(prior_id) = prior
+            && state.selected_id.as_deref() != Some(prior_id.as_str())
+        {
+            self.record_jump(&prior_id);
+        }
+    }
+
     fn repeat_search(
         &mut self,
         reverse: bool,
@@ -710,6 +1046,13 @@ impl BuiltinEngine {
             state.pending_keys.push_str(match prefix {
                 PendingPrefix::G => "g",
                 PendingPrefix::Space => "<Space>",
+                PendingPrefix::Z => "z",
+                PendingPrefix::OpenBracket => "[",
+                PendingPrefix::CloseBracket => "]",
+                PendingPrefix::MarkSet => "m",
+                PendingPrefix::Quote => "'",
+                PendingPrefix::Backtick => "`",
+                PendingPrefix::Yank => "y",
             });
         }
     }
@@ -735,6 +1078,76 @@ fn parse_digit(raw: &str) -> Option<usize> {
         return None;
     }
     ch.to_digit(10).map(|d| d as usize)
+}
+
+fn parse_lower_mark(raw: &str) -> Option<char> {
+    let mut chars = raw.chars();
+    let ch = chars.next()?;
+    (chars.next().is_none() && ch.is_ascii_lowercase()).then_some(ch)
+}
+
+fn set_mark(mark: char, state: &mut MotionState) {
+    let Some(selected_id) = state.selected_id.clone() else {
+        return;
+    };
+    state.marks.retain(|(ch, _)| *ch != mark);
+    state.marks.push((mark, selected_id));
+    state.marks.sort_by_key(|(ch, _)| *ch);
+}
+
+fn first_word(text: &str) -> Option<String> {
+    let word: String = text
+        .chars()
+        .skip_while(|ch| !(ch.is_alphanumeric() || *ch == '_'))
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .collect();
+    (!word.is_empty()).then_some(word)
+}
+
+fn yank_lines(
+    count: usize,
+    projection: &ViewProjection,
+    state: &mut MotionState,
+) -> Option<UiCommand> {
+    let start = current_line(projection, state)?;
+    let end = start.saturating_add(count.max(1)).min(projection.len());
+    let slice = &projection.search_lines[start..end];
+    if slice.is_empty() {
+        return None;
+    }
+    let text = slice.join("\n");
+    let label = yank_label(slice.len());
+    state.last_yank = Some(text.clone());
+    Some(UiCommand::YankText { text, label })
+}
+
+fn yank_visual(projection: &ViewProjection, state: &mut MotionState) -> Option<UiCommand> {
+    let current = current_line(projection, state);
+    let anchor = state
+        .visual_anchor_id
+        .as_deref()
+        .and_then(|id| projection.line_of(id))
+        .or(current);
+    state.mode = Mode::Normal;
+    state.visual_anchor_id = None;
+    let (Some(start), Some(end)) = (anchor, current) else {
+        return None;
+    };
+    let lo = start.min(end);
+    let hi = start.max(end);
+    let slice = &projection.search_lines[lo..=hi];
+    let text = slice.join("\n");
+    let label = yank_label(slice.len());
+    state.last_yank = Some(text.clone());
+    Some(UiCommand::YankText { text, label })
+}
+
+fn yank_label(line_count: usize) -> String {
+    if line_count == 1 {
+        "Yanked 1 line".to_owned()
+    } else {
+        format!("Yanked {line_count} lines")
+    }
 }
 
 fn clamp_isize(value: usize) -> isize {
@@ -805,6 +1218,14 @@ mod tests {
     use crate::vim::projection::ColSpan;
 
     fn make_projection(items: &[(&str, &str)], layout: ProjectionLayout) -> ViewProjection {
+        make_sectioned_projection(items, layout, Vec::new())
+    }
+
+    fn make_sectioned_projection(
+        items: &[(&str, &str)],
+        layout: ProjectionLayout,
+        section_starts: Vec<usize>,
+    ) -> ViewProjection {
         let mut line_to_id = Vec::with_capacity(items.len());
         let mut id_to_line = HashMap::with_capacity(items.len());
         let mut search_lines = Vec::with_capacity(items.len());
@@ -818,6 +1239,7 @@ mod tests {
             line_to_id,
             id_to_line,
             search_lines,
+            section_starts,
         }
     }
 
@@ -1099,5 +1521,260 @@ mod tests {
         assert!(to_normal.surrender_focus);
         assert!(state.input.is_empty());
         assert_eq!(state.draft_cursor, 0);
+    }
+
+    #[test]
+    fn z_prefix_sets_scroll_alignment_and_resets_on_next_key() {
+        let projection = linear_projection(5);
+        let mut state = MotionState {
+            selected_id: Some("item-2".to_owned()),
+            ..Default::default()
+        };
+        let mut engine = BuiltinEngine::new();
+
+        press(&mut engine, &projection, &mut state, "z");
+        assert_eq!(state.pending_keys, "z");
+        press(&mut engine, &projection, &mut state, "z");
+        assert_eq!(state.scroll_align, ScrollAlign::Center);
+        assert!(state.reveal_selection);
+
+        press(&mut engine, &projection, &mut state, "z");
+        press(&mut engine, &projection, &mut state, "t");
+        assert_eq!(state.scroll_align, ScrollAlign::Top);
+        assert!(state.reveal_selection);
+
+        press(&mut engine, &projection, &mut state, "z");
+        press(&mut engine, &projection, &mut state, "b");
+        assert_eq!(state.scroll_align, ScrollAlign::Bottom);
+        assert!(state.reveal_selection);
+
+        press(&mut engine, &projection, &mut state, "j");
+        assert_eq!(state.scroll_align, ScrollAlign::Auto);
+        assert_eq!(state.selected_id.as_deref(), Some("item-3"));
+    }
+
+    #[test]
+    fn section_jumps_navigate_braces_and_double_brackets() {
+        let projection = make_sectioned_projection(
+            &[
+                ("s0-a", "Section 0 A"),
+                ("s0-b", "Section 0 B"),
+                ("s1-a", "Section 1 A"),
+                ("s1-b", "Section 1 B"),
+                ("s2-a", "Section 2 A"),
+                ("s2-b", "Section 2 B"),
+            ],
+            ProjectionLayout::Linear,
+            vec![0, 2, 4],
+        );
+        let mut state = MotionState {
+            selected_id: Some("s0-a".to_owned()),
+            ..Default::default()
+        };
+        let mut engine = BuiltinEngine::new();
+
+        press(&mut engine, &projection, &mut state, "}");
+        assert_eq!(state.selected_id.as_deref(), Some("s1-a"));
+
+        press(&mut engine, &projection, &mut state, "]");
+        assert_eq!(state.pending_keys, "]");
+        press(&mut engine, &projection, &mut state, "]");
+        assert_eq!(state.selected_id.as_deref(), Some("s2-a"));
+
+        press(&mut engine, &projection, &mut state, "{");
+        assert_eq!(state.selected_id.as_deref(), Some("s1-a"));
+
+        press(&mut engine, &projection, &mut state, "[");
+        assert_eq!(state.pending_keys, "[");
+        press(&mut engine, &projection, &mut state, "[");
+        assert_eq!(state.selected_id.as_deref(), Some("s0-a"));
+
+        press(&mut engine, &projection, &mut state, "2");
+        press(&mut engine, &projection, &mut state, "}");
+        assert_eq!(state.selected_id.as_deref(), Some("s2-a"));
+
+        press(&mut engine, &projection, &mut state, "<C-o>");
+        assert_eq!(state.selected_id.as_deref(), Some("s0-a"));
+    }
+
+    #[test]
+    fn marks_and_jump_list_navigate_and_cap_history() {
+        let projection = linear_projection(80);
+        let mut state = MotionState {
+            selected_id: Some("item-1".to_owned()),
+            ..Default::default()
+        };
+        let mut engine = BuiltinEngine::new();
+
+        press(&mut engine, &projection, &mut state, "m");
+        press(&mut engine, &projection, &mut state, "b");
+        engine.jump_to_line(10, &projection, &mut state);
+        assert_eq!(state.selected_id.as_deref(), Some("item-9"));
+
+        press(&mut engine, &projection, &mut state, "m");
+        press(&mut engine, &projection, &mut state, "a");
+        assert_eq!(
+            state.marks,
+            vec![('a', "item-9".to_owned()), ('b', "item-1".to_owned())]
+        );
+
+        press(&mut engine, &projection, &mut state, "'");
+        press(&mut engine, &projection, &mut state, "b");
+        assert_eq!(state.selected_id.as_deref(), Some("item-1"));
+
+        press(&mut engine, &projection, &mut state, "`");
+        press(&mut engine, &projection, &mut state, "a");
+        assert_eq!(state.selected_id.as_deref(), Some("item-9"));
+
+        press(&mut engine, &projection, &mut state, "<C-o>");
+        assert_eq!(state.selected_id.as_deref(), Some("item-1"));
+
+        press(&mut engine, &projection, &mut state, "<C-i>");
+        assert_eq!(state.selected_id.as_deref(), Some("item-9"));
+
+        press(&mut engine, &projection, &mut state, "'");
+        press(&mut engine, &projection, &mut state, "'");
+        assert_eq!(state.selected_id.as_deref(), Some("item-1"));
+
+        for line in 2..=75 {
+            engine.jump_to_line(line, &projection, &mut state);
+        }
+        assert!(engine.jump_list.len() <= MAX_JUMP_LIST);
+    }
+
+    #[test]
+    fn yank_commands_cover_normal_visual_and_leader_id() {
+        let projection = make_projection(
+            &[
+                ("id-0", "Alpha"),
+                ("id-1", "Beta"),
+                ("id-2", "Gamma"),
+                ("id-3", "Delta"),
+            ],
+            ProjectionLayout::Linear,
+        );
+        let mut state = MotionState {
+            selected_id: Some("id-1".to_owned()),
+            ..Default::default()
+        };
+        let mut engine = BuiltinEngine::new();
+
+        press(&mut engine, &projection, &mut state, "y");
+        assert_eq!(state.pending_keys, "y");
+        let single = press(&mut engine, &projection, &mut state, "y");
+        assert_eq!(state.last_yank.as_deref(), Some("Beta"));
+        assert_eq!(
+            single.commands,
+            vec![UiCommand::YankText {
+                text: "Beta".to_owned(),
+                label: "Yanked 1 line".to_owned(),
+            }]
+        );
+
+        press(&mut engine, &projection, &mut state, "2");
+        let multi = press(&mut engine, &projection, &mut state, "Y");
+        assert_eq!(state.last_yank.as_deref(), Some("Beta\nGamma"));
+        assert_eq!(
+            multi.commands,
+            vec![UiCommand::YankText {
+                text: "Beta\nGamma".to_owned(),
+                label: "Yanked 2 lines".to_owned(),
+            }]
+        );
+
+        press(&mut engine, &projection, &mut state, "v");
+        press(&mut engine, &projection, &mut state, "2");
+        press(&mut engine, &projection, &mut state, "j");
+        let visual = press(&mut engine, &projection, &mut state, "y");
+        assert_eq!(state.mode, Mode::Normal);
+        assert_eq!(state.visual_anchor_id, None);
+        assert_eq!(state.last_yank.as_deref(), Some("Beta\nGamma\nDelta"));
+        assert_eq!(
+            visual.commands,
+            vec![UiCommand::YankText {
+                text: "Beta\nGamma\nDelta".to_owned(),
+                label: "Yanked 3 lines".to_owned(),
+            }]
+        );
+
+        press(&mut engine, &projection, &mut state, "<Space>");
+        let leader_y = press(&mut engine, &projection, &mut state, "y");
+        assert_eq!(
+            leader_y.commands,
+            vec![UiCommand::YankText {
+                text: "id-3".to_owned(),
+                label: "Yanked ID id-3".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn leader_and_help_actions_emit_expected_commands() {
+        let projection = linear_projection(2);
+        let mut state = MotionState {
+            selected_id: Some("item-0".to_owned()),
+            ..Default::default()
+        };
+        let mut engine = BuiltinEngine::new();
+
+        press(&mut engine, &projection, &mut state, "<Space>");
+        let relnum = press(&mut engine, &projection, &mut state, "n");
+        assert_eq!(relnum.commands, vec![UiCommand::ToggleRelativeNumbers]);
+
+        press(&mut engine, &projection, &mut state, "<Space>");
+        let space_help = press(&mut engine, &projection, &mut state, "?");
+        assert_eq!(space_help.commands, vec![UiCommand::ToggleHelp]);
+
+        press(&mut engine, &projection, &mut state, "g");
+        let g_help = press(&mut engine, &projection, &mut state, "?");
+        assert_eq!(g_help.commands, vec![UiCommand::ToggleHelp]);
+
+        let f1_help = press(&mut engine, &projection, &mut state, "<F1>");
+        assert_eq!(f1_help.commands, vec![UiCommand::ToggleHelp]);
+    }
+
+    #[test]
+    fn word_search_star_and_hash_highlight_jump_and_clear() {
+        let projection = make_projection(
+            &[
+                ("a", "Deploy api"),
+                ("b", "Review docs"),
+                ("c", "Deploy worker"),
+                ("d", "Fix bug"),
+            ],
+            ProjectionLayout::Linear,
+        );
+        let mut state = MotionState {
+            selected_id: Some("a".to_owned()),
+            ..Default::default()
+        };
+        let mut engine = BuiltinEngine::new();
+
+        press(&mut engine, &projection, &mut state, "*");
+        assert_eq!(state.selected_id.as_deref(), Some("c"));
+        assert_eq!(state.highlight_word.as_deref(), Some("Deploy"));
+        assert_eq!(
+            state.search,
+            Some(SearchState {
+                pattern: "Deploy".to_owned(),
+                direction: SearchDirection::Forward,
+            })
+        );
+
+        press(&mut engine, &projection, &mut state, "#");
+        assert_eq!(state.selected_id.as_deref(), Some("a"));
+        assert_eq!(
+            state.search,
+            Some(SearchState {
+                pattern: "Deploy".to_owned(),
+                direction: SearchDirection::Backward,
+            })
+        );
+
+        press(&mut engine, &projection, &mut state, "<C-o>");
+        assert_eq!(state.selected_id.as_deref(), Some("c"));
+
+        engine.clear_search_highlight(&mut state);
+        assert_eq!(state.highlight_word, None);
     }
 }

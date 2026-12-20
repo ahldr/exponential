@@ -6,6 +6,15 @@ pub enum SearchDirection {
     Backward,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollAlign {
+    #[default]
+    Auto,
+    Center,
+    Top,
+    Bottom,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Normal,
@@ -116,6 +125,9 @@ pub enum UiCommand {
     SelectView(usize),
     CycleView(isize),
     SelectTask(String),
+    YankText { text: String, label: String },
+    ToggleHelp,
+    ToggleRelativeNumbers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,10 +137,16 @@ pub struct MotionState {
     pub visual_anchor_id: Option<String>,
     pub pending_keys: String,
     pub search: Option<SearchState>,
+    pub highlight_word: Option<String>,
     pub input: String,
     pub draft_cursor: usize,
+    pub draft_visual: Option<(usize, usize)>,
     pub message: Option<String>,
     pub reveal_selection: bool,
+    pub scroll_align: ScrollAlign,
+    pub recording_register: Option<char>,
+    pub marks: Vec<(char, String)>,
+    pub last_yank: Option<String>,
 }
 
 impl Default for MotionState {
@@ -139,10 +157,16 @@ impl Default for MotionState {
             visual_anchor_id: None,
             pending_keys: String::new(),
             search: None,
+            highlight_word: None,
             input: String::new(),
             draft_cursor: 0,
+            draft_visual: None,
             message: None,
             reveal_selection: false,
+            scroll_align: ScrollAlign::Auto,
+            recording_register: None,
+            marks: Vec::new(),
+            last_yank: None,
         }
     }
 }

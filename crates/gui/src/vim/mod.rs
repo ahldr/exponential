@@ -1,4 +1,5 @@
 pub mod builtin;
+pub mod commands;
 pub mod keymap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod msgpack;
@@ -9,11 +10,14 @@ pub mod nvim_rpc;
 pub mod projection;
 pub mod types;
 
+pub use commands::{
+    ExCommand, HELP_SECTIONS, complete_ex_command, parse_ex_command, which_key_hints,
+};
 pub use keymap::{ImeGate, translate_events};
 pub use projection::ViewProjection;
 pub use types::{
-    ActiveBackend, EngineError, EngineOutcome, Mode, MotionState, SearchDirection, UiCommand,
-    ViewportMetrics, VimBackendChoice, VimKey,
+    ActiveBackend, EngineError, EngineOutcome, Mode, MotionState, ScrollAlign, SearchDirection,
+    UiCommand, ViewportMetrics, VimBackendChoice, VimKey,
 };
 
 use std::collections::HashSet;
@@ -136,6 +140,43 @@ impl MotionController {
 
     pub fn consume_reveal(&mut self) {
         self.state.reveal_selection = false;
+        self.state.scroll_align = ScrollAlign::Auto;
+    }
+
+    pub fn jump_to_line(&mut self, line_1based: usize) {
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                if let Err(error) =
+                    engine.jump_to_line(line_1based, &self.projection, &mut self.state)
+                {
+                    self.fallback_from_nvim(&error);
+                    if let Backend::Builtin(builtin) = &mut self.backend {
+                        builtin.jump_to_line(line_1based, &self.projection, &mut self.state);
+                    }
+                }
+            }
+            Backend::Builtin(engine) => {
+                engine.jump_to_line(line_1based, &self.projection, &mut self.state);
+            }
+        }
+    }
+
+    pub fn clear_search_highlight(&mut self) {
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                if let Err(error) = engine.clear_search_highlight(&mut self.state) {
+                    self.fallback_from_nvim(&error);
+                    if let Backend::Builtin(builtin) = &mut self.backend {
+                        builtin.clear_search_highlight(&mut self.state);
+                    }
+                }
+            }
+            Backend::Builtin(engine) => {
+                engine.clear_search_highlight(&mut self.state);
+            }
+        }
     }
 
     pub fn sync_view(&mut self, projection: ViewProjection) {
