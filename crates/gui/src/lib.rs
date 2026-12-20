@@ -1,6 +1,7 @@
 mod source;
 mod theme;
 mod views;
+mod vim;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -14,46 +15,20 @@ use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapsh
 use crate::views::{
     BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views, evaluate_view,
 };
+use crate::vim::{
+    ImeGate, Mode, MotionController, SearchDirection, UiCommand, ViewProjection, ViewportMetrics,
+    translate_events,
+};
+
+pub use crate::vim::{ActiveBackend, EngineError, VimBackendChoice};
 
 const BACKLOG: &str = include_str!("../../../TODO.org");
-
-const VIEW_KEYS: [egui::Key; 9] = [
-    egui::Key::Num1,
-    egui::Key::Num2,
-    egui::Key::Num3,
-    egui::Key::Num4,
-    egui::Key::Num5,
-    egui::Key::Num6,
-    egui::Key::Num7,
-    egui::Key::Num8,
-    egui::Key::Num9,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Normal,
-    Insert,
-    Visual,
-    Search,
-    Command,
-}
-
-impl Mode {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Normal => "NORMAL",
-            Self::Insert => "INSERT",
-            Self::Visual => "VISUAL",
-            Self::Search => "SEARCH",
-            Self::Command => "COMMAND",
-        }
-    }
-}
 
 #[derive(Debug)]
 pub enum LaunchError {
     Vault(VaultLoadError),
     Index(IndexError),
+    VimBackend(EngineError),
     App(eframe::Error),
 }
 
@@ -62,6 +37,7 @@ impl fmt::Display for LaunchError {
         match self {
             Self::Vault(error) => write!(f, "{error}"),
             Self::Index(error) => write!(f, "{error}"),
+            Self::VimBackend(error) => write!(f, "{error}"),
             Self::App(error) => write!(f, "{error}"),
         }
     }
@@ -72,6 +48,7 @@ impl std::error::Error for LaunchError {
         match self {
             Self::Vault(error) => Some(error),
             Self::Index(error) => Some(error),
+            Self::VimBackend(error) => Some(error),
             Self::App(error) => Some(error),
         }
     }
@@ -85,39 +62,58 @@ struct BacklogApp {
     active_view: usize,
     evaluated: EvaluatedView,
     evaluated_views: Vec<EvaluatedView>,
-    selected: String,
-    reveal_selection: bool,
-    mode: Mode,
-    visual_anchor: Option<String>,
-    input: String,
+    motion: MotionController,
+    ime: ImeGate,
     focus_input: bool,
-    composing: bool,
-    composition_event: bool,
-    message: String,
+    sync_draft_cursor: bool,
+    top_visible_row: usize,
 }
 
 struct RenderState<'a> {
     visual_selection: &'a HashSet<String>,
     commands: &'a mut Vec<UiCommand>,
     reveal_consumed: &'a mut bool,
+    first_visible_row: &'a mut Option<usize>,
+    row_counter: usize,
 }
 
 impl BacklogApp {
-    fn from_loaded(source: LoadedSource, today: LocalDate) -> Result<Self, IndexError> {
-        Self::with_views(
+    #[cfg(test)]
+    fn from_loaded(source: LoadedSource, today: LocalDate) -> Result<Self, LaunchError> {
+        Self::from_loaded_with_backend(source, today, VimBackendChoice::Builtin)
+    }
+
+    fn from_loaded_with_backend(
+        source: LoadedSource,
+        today: LocalDate,
+        vim_backend: VimBackendChoice,
+    ) -> Result<Self, LaunchError> {
+        Self::with_views_and_backend(
             source,
             built_in_views(),
             BuiltInView::Backlog.index(),
             today,
+            vim_backend,
         )
     }
 
+    #[cfg(test)]
     fn with_views(
         source: LoadedSource,
         views: Vec<ViewDefinition>,
         active_view: usize,
         today: LocalDate,
-    ) -> Result<Self, IndexError> {
+    ) -> Result<Self, LaunchError> {
+        Self::with_views_and_backend(source, views, active_view, today, VimBackendChoice::Builtin)
+    }
+
+    fn with_views_and_backend(
+        source: LoadedSource,
+        views: Vec<ViewDefinition>,
+        active_view: usize,
+        today: LocalDate,
+        vim_backend: VimBackendChoice,
+    ) -> Result<Self, LaunchError> {
         assert!(!views.is_empty(), "BacklogApp requires at least one view");
         let active_view = active_view.min(views.len() - 1);
         let index = Index::from_files(
@@ -125,7 +121,8 @@ impl BacklogApp {
                 .files
                 .iter()
                 .map(|(path, content)| (path.as_str(), content.as_str())),
-        )?;
+        )
+        .map_err(LaunchError::Index)?;
         let evaluated_views: Vec<EvaluatedView> = views
             .iter()
             .map(|view| {
@@ -137,14 +134,19 @@ impl BacklogApp {
                     &results,
                 ))
             })
-            .collect::<Result<_, IndexError>>()?;
+            .collect::<Result<_, IndexError>>()
+            .map_err(LaunchError::Index)?;
         let evaluated = evaluated_views[active_view].clone();
-        let selected = evaluated
+        let initial_selected = evaluated
             .visible_order()
             .first()
             .map(|&index| source.nodes[index].id.clone())
-            .or_else(|| source.nodes.first().map(|node| node.id.clone()))
-            .unwrap_or_default();
+            .or_else(|| source.nodes.first().map(|node| node.id.clone()));
+        let projection =
+            ViewProjection::from_evaluated(&source.nodes, &evaluated, views[active_view].layout);
+        let motion = MotionController::new(vim_backend, projection, initial_selected)
+            .map_err(LaunchError::VimBackend)?;
+
         Ok(Self {
             source_title: source.title,
             source_badge: source.badge,
@@ -153,15 +155,11 @@ impl BacklogApp {
             active_view,
             evaluated,
             evaluated_views,
-            selected,
-            reveal_selection: false,
-            mode: Mode::Normal,
-            visual_anchor: None,
-            input: String::new(),
+            motion,
+            ime: ImeGate::new(),
             focus_input: false,
-            composing: false,
-            composition_event: false,
-            message: String::new(),
+            sync_draft_cursor: false,
+            top_visible_row: 0,
         })
     }
 
@@ -169,125 +167,51 @@ impl BacklogApp {
         &self.views[self.active_view]
     }
 
+    fn selected_id(&self) -> &str {
+        self.motion.selected_id()
+    }
+
     fn dispatch(&mut self, command: UiCommand) {
         match command {
             UiCommand::SelectView(index) => {
                 if index < self.views.len() && self.active_view != index {
-                    if self.mode == Mode::Visual {
-                        self.set_mode(Mode::Normal);
-                    }
                     self.active_view = index;
                     self.evaluated = self.evaluated_views[index].clone();
-                    self.reveal_selection = self
-                        .evaluated
-                        .visible_order()
-                        .iter()
-                        .any(|&node_index| self.nodes[node_index].id == self.selected);
+                    let projection = ViewProjection::from_evaluated(
+                        &self.nodes,
+                        &self.evaluated,
+                        self.views[index].layout,
+                    );
+                    self.top_visible_row = 0;
+                    self.motion.sync_view(projection);
+                }
+            }
+            UiCommand::CycleView(delta) => {
+                if !self.views.is_empty() {
+                    let count = self.views.len() as isize;
+                    let next = (self.active_view as isize + delta).rem_euclid(count) as usize;
+                    self.dispatch(UiCommand::SelectView(next));
                 }
             }
             UiCommand::SelectTask(id) => {
-                self.selected = id;
-                self.reveal_selection = false;
-            }
-            UiCommand::MoveSelection(delta) => {
-                let visible = self.evaluated.visible_order();
-                if let Some(position) = visible
-                    .iter()
-                    .position(|&node_index| self.nodes[node_index].id == self.selected)
-                {
-                    let next = (position as isize + delta)
-                        .clamp(0, visible.len().saturating_sub(1) as isize)
-                        as usize;
-                    if let Some(&node_index) = visible.get(next) {
-                        let next_id = &self.nodes[node_index].id;
-                        if next_id != &self.selected {
-                            self.selected.clone_from(next_id);
-                            self.reveal_selection = true;
-                        }
-                    }
-                } else if let Some(&node_index) = visible.first() {
-                    let next_id = &self.nodes[node_index].id;
-                    if next_id != &self.selected {
-                        self.selected.clone_from(next_id);
-                        self.reveal_selection = true;
-                    }
-                }
+                self.motion.select_task_pointer(id);
             }
         }
-    }
-
-    fn visible_order(&self) -> Vec<usize> {
-        self.evaluated.visible_order()
-    }
-
-    fn visual_selection(&self) -> HashSet<String> {
-        let Some(anchor) = &self.visual_anchor else {
-            return HashSet::new();
-        };
-        let order = self.visible_order();
-        let ids: Vec<&str> = order
-            .iter()
-            .map(|&index| self.nodes[index].id.as_str())
-            .collect();
-        let (Some(start), Some(end)) = (
-            ids.iter().position(|id| *id == anchor),
-            ids.iter().position(|id| *id == self.selected),
-        ) else {
-            return HashSet::new();
-        };
-        ids[start.min(end)..=start.max(end)]
-            .iter()
-            .map(|id| (*id).to_owned())
-            .collect()
-    }
-
-    fn set_mode(&mut self, mode: Mode) {
-        self.visual_anchor = if mode == Mode::Visual {
-            let visible = self.visible_order();
-            if !visible
-                .iter()
-                .any(|&index| self.nodes[index].id == self.selected)
-                && let Some(&first) = visible.first()
-            {
-                self.selected.clone_from(&self.nodes[first].id);
-                self.reveal_selection = true;
-            }
-            visible
-                .iter()
-                .any(|&index| self.nodes[index].id == self.selected)
-                .then(|| self.selected.clone())
-        } else {
-            None
-        };
-        self.mode = mode;
-        self.input.clear();
-        self.message.clear();
-        self.focus_input = matches!(mode, Mode::Insert | Mode::Search | Mode::Command);
     }
 
     fn show(&mut self, ctx: &egui::Context) {
         theme::configure_visuals(ctx);
-        let was_composing = self.composing;
-        self.composition_event = false;
-        ctx.input(|input| {
-            for event in &input.events {
-                if matches!(event, egui::Event::Ime(_)) {
-                    self.composition_event = true;
-                }
-                match event {
-                    egui::Event::Ime(egui::ImeEvent::Preedit(text)) => {
-                        self.composing = !text.is_empty();
-                    }
-                    egui::Event::Ime(egui::ImeEvent::Commit(_) | egui::ImeEvent::Disabled) => {
-                        self.composing = false;
-                    }
-                    _ => {}
-                }
-            }
+        let viewport_rows = ((ctx.screen_rect().height() - 160.0).max(112.0) / 28.0) as usize;
+        self.motion.set_viewport(ViewportMetrics {
+            visible_rows: viewport_rows.max(4),
+            top_row: self.top_visible_row,
         });
-        if !was_composing && !self.composing && !self.composition_event {
+
+        let ime_suppressed = ctx.input(|input| self.ime.update(&input.events));
+        if !ime_suppressed {
             self.keyboard(ctx);
         }
+
         egui::CentralPanel::default()
             .frame(theme::central_panel_frame())
             .show(ctx, |ui| {
@@ -298,19 +222,25 @@ impl BacklogApp {
                 }
 
                 self.render_mode_bar(ui);
-                let visual_selection = self.visual_selection();
+                let visual_selection = self.motion.visual_selection();
                 let mut body_commands = Vec::new();
                 let mut reveal_consumed = false;
+                let mut first_visible_row = None;
                 self.render_body(
                     ui,
                     &mut RenderState {
                         visual_selection: &visual_selection,
                         commands: &mut body_commands,
                         reveal_consumed: &mut reveal_consumed,
+                        first_visible_row: &mut first_visible_row,
+                        row_counter: 0,
                     },
                 );
+                if let Some(top_row) = first_visible_row {
+                    self.top_visible_row = top_row;
+                }
                 if reveal_consumed {
-                    self.reveal_selection = false;
+                    self.motion.consume_reveal();
                 }
                 for command in body_commands {
                     self.dispatch(command);
@@ -319,112 +249,162 @@ impl BacklogApp {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            if !self.composing && !self.composition_event {
-                self.set_mode(Mode::Normal);
-                if let Some(id) = ctx.memory(|memory| memory.focused()) {
-                    ctx.memory_mut(|memory| memory.surrender_focus(id));
+        let mode = self.motion.state().mode;
+
+        if mode.accepts_text_input() {
+            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                match mode {
+                    Mode::Insert => {
+                        if self.motion.state().input.is_empty() {
+                            self.motion.cancel_to_normal();
+                        } else {
+                            self.motion.exit_insert_to_draft_normal();
+                        }
+                    }
+                    Mode::Search(_) | Mode::Command => {
+                        self.motion.cancel_to_normal();
+                    }
+                    _ => {}
                 }
+                surrender_focus(ctx);
+                return;
             }
-            return;
-        }
-        if matches!(self.mode, Mode::Search | Mode::Command)
-            && ctx.input(|input| input.key_pressed(egui::Key::Enter))
-            && !self.composing
-            && !self.composition_event
-        {
-            self.submit_input();
-            return;
-        }
-        if matches!(self.mode, Mode::Insert | Mode::Search | Mode::Command)
-            || ctx.wants_keyboard_input()
-        {
-            return;
-        }
-        let requested = ctx.input(|input| {
-            if input.key_pressed(egui::Key::Colon)
-                && !input.modifiers.ctrl
-                && !input.modifiers.alt
-                && !input.modifiers.mac_cmd
+            if matches!(mode, Mode::Search(_) | Mode::Command)
+                && ctx.input(|input| input.key_pressed(egui::Key::Enter))
             {
-                Some(Mode::Command)
-            } else if input.modifiers.any() {
-                None
-            } else if input.key_pressed(egui::Key::V) {
-                Some(Mode::Visual)
-            } else if input.key_pressed(egui::Key::I) {
-                Some(Mode::Insert)
-            } else if input.key_pressed(egui::Key::Slash) {
-                Some(Mode::Search)
-            } else {
-                None
+                self.submit_input();
+                surrender_focus(ctx);
+                return;
             }
-        });
-        if let Some(mode) = requested {
-            self.set_mode(if self.mode == Mode::Visual && mode == Mode::Visual {
-                Mode::Normal
-            } else {
-                mode
-            });
             return;
         }
-        if let Some(command) = ctx.input(|input| keyboard_command(input, self.views.len())) {
-            self.dispatch(command);
+
+        if ctx.wants_keyboard_input() {
+            if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+                self.motion.cancel_to_normal();
+                surrender_focus(ctx);
+            }
+            return;
+        }
+
+        let keys = ctx.input(|input| translate_events(&input.events));
+        for key in keys {
+            let outcome = self.motion.handle_key(&key, self.views.len());
+            if outcome.focus_input {
+                self.focus_input = true;
+                self.sync_draft_cursor = true;
+            }
+            if outcome.surrender_focus {
+                surrender_focus(ctx);
+            }
+            for command in outcome.commands {
+                self.dispatch(command);
+            }
+            if self.motion.state().mode.accepts_text_input() {
+                break;
+            }
         }
     }
 
     fn render_mode_bar(&mut self, ui: &mut egui::Ui) {
+        let mode = self.motion.state().mode;
+        let backend_badge = self.motion.active_backend().badge();
+        let pending_keys = self.motion.state().pending_keys.clone();
+        let message = self.motion.state().message.clone();
+
         ui.horizontal(|ui| {
-            ui.label(self.mode.label());
-            if matches!(self.mode, Mode::Insert | Mode::Search | Mode::Command) {
-                let hint = match self.mode {
+            ui.label(mode.label());
+            ui.label(
+                RichText::new(backend_badge)
+                    .text_style(theme::typography::meta())
+                    .color(theme::palette::TEXT_MUTED),
+            );
+            if !pending_keys.is_empty() {
+                ui.label(
+                    RichText::new(&pending_keys)
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::ACCENT_FOCUS),
+                );
+            }
+
+            if mode.accepts_text_input() {
+                let hint = match mode {
                     Mode::Insert => "Draft only — not saved",
-                    Mode::Search => "Search titles",
+                    Mode::Search(SearchDirection::Forward) => "Search titles (/)",
+                    Mode::Search(SearchDirection::Backward) => "Search titles backwards (?)",
                     Mode::Command => "inbox, backlog, outline, list, board",
                     _ => unreachable!(),
                 };
-                let response = ui.add(egui::TextEdit::singleline(&mut self.input).hint_text(hint));
+                let output = egui::TextEdit::singleline(&mut self.motion.state_mut().input)
+                    .hint_text(hint)
+                    .show(ui);
+                let response = output.response;
                 if self.focus_input {
                     response.request_focus();
                     self.focus_input = false;
                 }
-                if response.lost_focus() && (self.composing || self.composition_event) {
+                if self.sync_draft_cursor && mode == Mode::Insert {
+                    let cursor_char = self.motion.state().draft_cursor;
+                    let mut state = output.state;
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(
+                            egui::text::CCursor::new(cursor_char),
+                        )));
+                    state.store(ui.ctx(), response.id);
+                    self.sync_draft_cursor = false;
+                } else if mode == Mode::Insert {
+                    let cursor_char = output
+                        .cursor_range
+                        .map(|range| range.primary.ccursor.index)
+                        .unwrap_or_else(|| self.motion.state().input.chars().count());
+                    if response.changed() || cursor_char != self.motion.state().draft_cursor {
+                        self.motion.sync_draft_from_ui(cursor_char);
+                    }
+                }
+                if response.lost_focus() && self.ime.is_active() {
                     response.request_focus();
                 }
-                if self.mode == Mode::Insert {
+                if mode == Mode::Insert {
                     ui.label("Draft only — not saved");
                 } else if response.lost_focus()
                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                    && !self.composing
-                    && !self.composition_event
+                    && !self.ime.is_active()
                 {
                     self.submit_input();
                 }
+            } else if mode == Mode::DraftNormal {
+                let preview = format_draft_preview(
+                    &self.motion.state().input,
+                    self.motion.state().draft_cursor,
+                );
+                ui.label(
+                    RichText::new(preview)
+                        .text_style(theme::typography::meta())
+                        .color(theme::palette::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new("Draft Normal — Vim motions (i insert, Esc discard)")
+                        .text_style(theme::typography::caption())
+                        .color(theme::palette::TEXT_MUTED),
+                );
             }
-            if !self.message.is_empty() {
-                ui.label(&self.message);
+
+            if let Some(message) = message.as_deref().filter(|text| !text.is_empty()) {
+                ui.label(message);
             }
         });
         ui.add_space(theme::spacing::ROW_GAP);
     }
 
     fn submit_input(&mut self) {
-        let mut message = None;
-        match self.mode {
-            Mode::Search => {
-                let query = self.input.to_lowercase();
-                let visible = self.visible_order();
-                if let Some(index) = visible.iter().copied().find(|&index| {
-                    !query.is_empty() && self.nodes[index].title.to_lowercase().contains(&query)
-                }) {
-                    self.selected.clone_from(&self.nodes[index].id);
-                    self.reveal_selection = true;
-                } else {
-                    message = Some("No matching title");
-                }
+        match self.motion.state().mode {
+            Mode::Search(direction) => {
+                self.motion.submit_search(direction);
             }
             Mode::Command => {
-                let index = match self.input.trim() {
+                let raw = self.motion.state().input.trim().to_owned();
+                let target = match raw.as_str() {
                     "inbox" => Some(BuiltInView::Inbox.index()),
                     "backlog" => Some(BuiltInView::Backlog.index()),
                     "outline" => Some(BuiltInView::Outline.index()),
@@ -432,17 +412,14 @@ impl BacklogApp {
                     "board" => Some(BuiltInView::Board.index()),
                     _ => None,
                 };
-                if let Some(index) = index {
+                self.motion.cancel_to_normal();
+                if let Some(index) = target {
                     self.dispatch(UiCommand::SelectView(index));
                 } else {
-                    message = Some("Unknown command");
+                    self.motion.state_mut().message = Some("Unknown command".to_owned());
                 }
             }
             _ => {}
-        }
-        self.set_mode(Mode::Normal);
-        if let Some(message) = message {
-            self.message = message.to_owned();
         }
     }
 
@@ -516,15 +493,8 @@ impl BacklogApp {
     }
 
     fn shortcut_legend(&self) -> String {
-        let mut parts: Vec<String> = self
-            .views
-            .iter()
-            .take(VIEW_KEYS.len())
-            .enumerate()
-            .map(|(index, view)| format!("{} {}", index + 1, view.label.to_uppercase()))
-            .collect();
-        parts.push(" J/K MOVE".to_owned());
-        parts.join("  ")
+        let max_view = self.views.len().min(9);
+        format!("SPC 1-{max_view} VIEWS  GT/gT CYCLE  J/K MOVE  H/L COL  / SEARCH  : CMD")
     }
 
     fn render_body(&self, ui: &mut egui::Ui, state: &mut RenderState<'_>) {
@@ -615,8 +585,11 @@ impl BacklogApp {
         board_card: bool,
         state: &mut RenderState<'_>,
     ) {
+        let row_index = state.row_counter;
+        state.row_counter += 1;
+
         let node = &self.nodes[index];
-        let active = self.selected == node.id;
+        let active = self.selected_id() == node.id;
         let selected = active || state.visual_selection.contains(&node.id);
         let mut prepared = theme::item_frame(board_card, selected).begin(ui);
         let mut action = None;
@@ -738,6 +711,9 @@ impl BacklogApp {
         }
 
         let response = prepared.allocate_space(ui).interact(egui::Sense::CLICK);
+        if state.first_visible_row.is_none() && response.rect.bottom() > ui.clip_rect().top() {
+            *state.first_visible_row = Some(row_index);
+        }
         let hovered = response.hovered() || inner_hovered;
         let focused = response.has_focus() || inner_focused;
         let (fill, stroke) = theme::item_frame_style(board_card, selected, hovered);
@@ -752,7 +728,7 @@ impl BacklogApp {
             state.commands.push(action);
         }
         theme::paint_item_indicators(ui, response.rect, selected, focused);
-        if active && self.reveal_selection {
+        if active && self.motion.state().reveal_selection {
             response.scroll_to_me(None);
             *state.reveal_consumed = true;
         }
@@ -766,29 +742,32 @@ impl eframe::App for BacklogApp {
     }
 }
 
-#[derive(Clone)]
-enum UiCommand {
-    SelectView(usize),
-    SelectTask(String),
-    MoveSelection(isize),
+fn surrender_focus(ctx: &egui::Context) {
+    if let Some(id) = ctx.memory(|memory| memory.focused()) {
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
+    }
 }
 
-fn keyboard_command(input: &egui::InputState, view_count: usize) -> Option<UiCommand> {
-    if input.modifiers.any() {
-        return None;
+fn format_draft_preview(text: &str, cursor_char: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return "│".to_owned();
     }
-    for (index, key) in VIEW_KEYS.iter().take(view_count).enumerate() {
-        if input.key_pressed(*key) {
-            return Some(UiCommand::SelectView(index));
+    let idx = cursor_char.min(chars.len());
+    let mut out = String::with_capacity(text.len() + 4);
+    for (i, ch) in chars.iter().enumerate() {
+        if i == idx {
+            out.push('[');
+            out.push(*ch);
+            out.push(']');
+        } else {
+            out.push(*ch);
         }
     }
-    if input.key_pressed(egui::Key::J) || input.key_pressed(egui::Key::ArrowDown) {
-        Some(UiCommand::MoveSelection(1))
-    } else if input.key_pressed(egui::Key::K) || input.key_pressed(egui::Key::ArrowUp) {
-        Some(UiCommand::MoveSelection(-1))
-    } else {
-        None
+    if idx == chars.len() {
+        out.push('│');
     }
+    out
 }
 
 fn render_empty_state(ui: &mut egui::Ui) {
@@ -809,7 +788,7 @@ fn status_marker(status: Option<&str>) -> &'static str {
     }
 }
 
-fn run_loaded(source: LoadedSource) -> Result<(), LaunchError> {
+fn run_loaded(source: LoadedSource, vim_backend: VimBackendChoice) -> Result<(), LaunchError> {
     let window_title = format!("Exponential — {}", source.title);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -819,7 +798,7 @@ fn run_loaded(source: LoadedSource) -> Result<(), LaunchError> {
         ..Default::default()
     };
     let today = today_utc();
-    let app = BacklogApp::from_loaded(source, today).map_err(LaunchError::Index)?;
+    let app = BacklogApp::from_loaded_with_backend(source, today, vim_backend)?;
     eframe::run_native(
         "Exponential",
         options,
@@ -832,12 +811,23 @@ fn run_loaded(source: LoadedSource) -> Result<(), LaunchError> {
 }
 
 pub fn run() -> Result<(), LaunchError> {
-    run_loaded(parse_snapshot(BACKLOG))
+    run_with_backend(VimBackendChoice::Auto)
+}
+
+pub fn run_with_backend(vim_backend: VimBackendChoice) -> Result<(), LaunchError> {
+    run_loaded(parse_snapshot(BACKLOG), vim_backend)
 }
 
 pub fn run_vault(path: &Path) -> Result<(), LaunchError> {
+    run_vault_with_backend(path, VimBackendChoice::Auto)
+}
+
+pub fn run_vault_with_backend(
+    path: &Path,
+    vim_backend: VimBackendChoice,
+) -> Result<(), LaunchError> {
     let source = load_vault(path).map_err(LaunchError::Vault)?;
-    run_loaded(source)
+    run_loaded(source, vim_backend)
 }
 
 #[cfg(test)]
@@ -850,7 +840,7 @@ mod tests {
     use exponential_index::Index;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/backlog.org");
-    const SHORTCUT_LEGEND: &str = "1 INBOX  2 BACKLOG  3 OUTLINE  4 LIST  5 BOARD   J/K MOVE";
+    const SHORTCUT_LEGEND: &str = "SPC 1-5 VIEWS  GT/gT CYCLE  J/K MOVE  H/L COL  / SEARCH  : CMD";
 
     const MULTI_VIEW_FIXTURE: &str = "\
 #+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED
@@ -918,6 +908,15 @@ DEADLINE: <2026-12-21 Mon>
         BacklogApp::from_loaded(parse_snapshot(source), LocalDate::from_day_number(0)).unwrap()
     }
 
+    fn app_from_org_with_backend(source: &str, backend: VimBackendChoice) -> BacklogApp {
+        BacklogApp::from_loaded_with_backend(
+            parse_snapshot(source),
+            LocalDate::from_day_number(0),
+            backend,
+        )
+        .unwrap()
+    }
+
     fn harness() -> Harness<'static, BacklogApp> {
         Harness::new_state(
             |ctx, app| {
@@ -934,7 +933,6 @@ DEADLINE: <2026-12-21 Mon>
         modifiers: egui::Modifiers,
     ) {
         let input = harness.input_mut();
-        input.modifiers = modifiers;
         input.events.push(egui::Event::Key {
             key,
             physical_key: Some(key),
@@ -942,6 +940,172 @@ DEADLINE: <2026-12-21 Mon>
             repeat: false,
             modifiers,
         });
+    }
+
+    fn press_leader_view(harness: &mut Harness<'_, BacklogApp>, key: egui::Key) {
+        harness.press_key(egui::Key::Space);
+        harness.run();
+        harness.press_key(key);
+        harness.run();
+    }
+
+    fn nvim_available() -> bool {
+        let program = std::env::var_os("EXPONENTIAL_NVIM_BIN")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| std::ffi::OsString::from("nvim"));
+        std::process::Command::new(program)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    fn assert_vim_motion_contract(backend: VimBackendChoice) {
+        let mut harness = Harness::new_state(
+            |ctx, app| app.show(ctx),
+            app_from_org_with_backend(MULTI_VIEW_FIXTURE, backend),
+        );
+
+        // Numeric count motion: 3j jumps 3 tasks down in Backlog.
+        harness.press_key(egui::Key::Num3);
+        harness.run();
+        harness.press_key(egui::Key::J);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+
+        // Boundary jump: gg -> top, G -> bottom.
+        harness.press_key(egui::Key::G);
+        harness.run();
+        harness.press_key(egui::Key::G);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
+
+        press_modified_key(
+            &mut harness,
+            egui::Key::G,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-done");
+
+        // Leader switch to Board (<Space>5) and 2D column h/l navigation.
+        press_leader_view(&mut harness, egui::Key::Num5);
+        assert_eq!(harness.state().active_view().id, "board");
+        // task-done is in COMPLETE (col 3). h moves to WAITING (task-waiting).
+        harness.press_key(egui::Key::H);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-waiting");
+        // l moves back to COMPLETE (task-done).
+        harness.press_key(egui::Key::L);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-done");
+
+        // Cycle views with gT (Board -> List) and search with / + n/N.
+        harness.press_key(egui::Key::G);
+        harness.run();
+        press_modified_key(
+            &mut harness,
+            egui::Key::T,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "list");
+
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("task".into()));
+        harness.run();
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-unranked");
+
+        harness.press_key(egui::Key::N);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+
+        harness.press_key(egui::Key::N);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
+
+        press_modified_key(
+            &mut harness,
+            egui::Key::N,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+
+        // Visual range + anchor flip with o.
+        harness.press_key(egui::Key::V);
+        harness.run();
+        harness.press_key(egui::Key::J);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Visual);
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
+        harness.press_key(egui::Key::O);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+
+        // Outline h/l hierarchy navigation (<Space>3).
+        press_leader_view(&mut harness, egui::Key::Num3);
+        assert_eq!(harness.state().active_view().id, "outline");
+        harness.press_key(egui::Key::H);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "epic-core");
+        harness.press_key(egui::Key::L);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
+
+        // Modal draft editing: i -> type -> Esc (DraftNormal) -> x -> Esc (Normal).
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("hello world".into()));
+        harness.run();
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::DraftNormal);
+        harness.press_key(egui::Key::Num0);
+        harness.run();
+        harness.press_key(egui::Key::X);
+        harness.run();
+        assert_eq!(harness.state().motion.state().input, "ello world");
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().input.is_empty());
+    }
+
+    #[test]
+    fn vim_motion_contract_passes_on_builtin_backend() {
+        assert_vim_motion_contract(VimBackendChoice::Builtin);
+    }
+
+    #[test]
+    fn vim_motion_contract_passes_on_neovim_daemon_when_available() {
+        if !nvim_available() {
+            return;
+        }
+        assert_vim_motion_contract(VimBackendChoice::Nvim);
     }
 
     #[test]
@@ -957,13 +1121,16 @@ DEADLINE: <2026-12-21 Mon>
         harness.press_key(egui::Key::J);
         harness.press_key(egui::Key::Num2);
         harness.run();
-        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(harness.state().selected_id(), "task-first");
         assert_eq!(harness.state().active_view().id, "backlog");
-        assert!(harness.state().input.contains("j2"));
+        assert!(harness.state().motion.state().input.contains("j2"));
         harness.press_key(egui::Key::Escape);
         harness.run();
-        assert_eq!(harness.state().mode, Mode::Normal);
-        assert!(harness.state().input.is_empty());
+        assert_eq!(harness.state().motion.state().mode, Mode::DraftNormal);
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().input.is_empty());
 
         harness.press_key(egui::Key::Slash);
         harness.run();
@@ -975,8 +1142,8 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         harness.press_key(egui::Key::Enter);
         harness.run();
-        assert_eq!(harness.state().selected, "task-second");
-        assert_eq!(harness.state().mode, Mode::Normal);
+        assert_eq!(harness.state().selected_id(), "task-second");
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
     }
 
     #[test]
@@ -991,7 +1158,7 @@ DEADLINE: <2026-12-21 Mon>
             },
         );
         harness.run();
-        assert_eq!(harness.state().mode, Mode::Command);
+        assert_eq!(harness.state().motion.state().mode, Mode::Command);
 
         harness.press_key(egui::Key::Escape);
         harness.run();
@@ -1013,7 +1180,7 @@ DEADLINE: <2026-12-21 Mon>
             },
         );
         harness.run();
-        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(harness.state().selected_id(), "task-first");
         assert_eq!(harness.state().active_view().id, "backlog");
     }
 
@@ -1057,11 +1224,10 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
-    fn search_chooses_first_match_in_saved_view_order() {
+    fn search_advances_and_wraps_in_saved_view_order() {
         let mut harness =
             Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
-        harness.press_key(egui::Key::Num4);
-        harness.run();
+        press_leader_view(&mut harness, egui::Key::Num4);
         harness.press_key(egui::Key::Slash);
         harness.run();
         harness
@@ -1071,7 +1237,11 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         harness.press_key(egui::Key::Enter);
         harness.run();
-        assert_eq!(harness.state().selected, "task-rank-2");
+        assert_eq!(harness.state().selected_id(), "task-unranked");
+
+        harness.press_key(egui::Key::N);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
     }
 
     #[test]
@@ -1086,8 +1256,11 @@ DEADLINE: <2026-12-21 Mon>
         harness.press_key(egui::Key::Escape);
         harness.press_key(egui::Key::Enter);
         harness.run();
-        assert_eq!(harness.state().mode, Mode::Search);
-        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(
+            harness.state().motion.state().mode,
+            Mode::Search(SearchDirection::Forward)
+        );
+        assert_eq!(harness.state().selected_id(), "task-first");
     }
 
     #[test]
@@ -1098,7 +1271,7 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         harness.press_key(egui::Key::J);
         harness.run();
-        assert_eq!(harness.state().mode, Mode::Visual);
+        assert_eq!(harness.state().motion.state().mode, Mode::Visual);
         assert_eq!(
             harness.get_by_label("Sort capture queue").toggled(),
             Some(egui::accesskit::Toggled::True)
@@ -1109,7 +1282,7 @@ DEADLINE: <2026-12-21 Mon>
         );
         harness.press_key(egui::Key::V);
         harness.run();
-        assert_eq!(harness.state().mode, Mode::Normal);
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
         assert_eq!(
             harness.get_by_label("Triage incoming note").toggled(),
             Some(egui::accesskit::Toggled::False)
@@ -1135,8 +1308,7 @@ DEADLINE: <2026-12-21 Mon>
         let mut populated =
             Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
 
-        populated.press_key(egui::Key::Num1);
-        populated.run();
+        press_leader_view(&mut populated, egui::Key::Num1);
         assert_eq!(populated.state().active_view().id, "inbox");
         assert_eq!(
             populated.state().active_view().query,
@@ -1166,8 +1338,7 @@ DEADLINE: <2026-12-21 Mon>
         );
 
         let mut empty_inbox = harness();
-        empty_inbox.press_key(egui::Key::Num1);
-        empty_inbox.run();
+        press_leader_view(&mut empty_inbox, egui::Key::Num1);
         assert!(
             empty_inbox
                 .query(By::new().label("No items match this view."))
@@ -1180,7 +1351,7 @@ DEADLINE: <2026-12-21 Mon>
         let mut harness =
             Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
         assert_eq!(harness.state().active_view().id, "backlog");
-        assert_eq!(harness.state().selected, "task-inbox-1");
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
         assert!(
             harness
                 .query(By::new().label("Hidden archived task"))
@@ -1189,13 +1360,12 @@ DEADLINE: <2026-12-21 Mon>
 
         harness.get_by_label("Beta top-ranked task").click();
         harness.run();
-        assert_eq!(harness.state().selected, "task-rank-1");
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
 
         // Outline (3) preserves epics, notes, and tasks while keeping selection identity.
-        harness.press_key(egui::Key::Num3);
-        harness.run();
+        press_leader_view(&mut harness, egui::Key::Num3);
         assert_eq!(harness.state().active_view().id, "outline");
-        assert_eq!(harness.state().selected, "task-rank-1");
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
         assert!(harness.query(By::new().label("Core epic")).is_some());
         assert!(harness.query(By::new().label("Reference notes")).is_some());
 
@@ -1203,7 +1373,7 @@ DEADLINE: <2026-12-21 Mon>
         harness.get_by_label("List").click();
         harness.run();
         assert_eq!(harness.state().active_view().id, "list");
-        assert_eq!(harness.state().selected, "task-rank-1");
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
         assert!(harness.query(By::new().label("Core epic")).is_none());
         let list_ids: Vec<&str> = harness
             .state()
@@ -1216,10 +1386,9 @@ DEADLINE: <2026-12-21 Mon>
         assert_eq!(list_ids[1], "task-rank-1");
 
         // Board (5) preserves selection and orders EXP_RANK cards before unranked cards.
-        harness.press_key(egui::Key::Num5);
-        harness.run();
+        press_leader_view(&mut harness, egui::Key::Num5);
         assert_eq!(harness.state().active_view().id, "board");
-        assert_eq!(harness.state().selected, "task-rank-1");
+        assert_eq!(harness.state().selected_id(), "task-rank-1");
         assert!(harness.query(By::new().label("TO DO")).is_some());
         assert!(harness.query(By::new().label("IN PROGRESS")).is_some());
         assert!(harness.get_all(By::new().label("WAITING")).count() >= 2);
@@ -1228,17 +1397,16 @@ DEADLINE: <2026-12-21 Mon>
         // Moving down in TO DO advances from rank 0010 -> rank 0020 -> unranked outline order.
         harness.press_key(egui::Key::J);
         harness.run();
-        assert_eq!(harness.state().selected, "task-rank-2");
+        assert_eq!(harness.state().selected_id(), "task-rank-2");
 
         harness.press_key(egui::Key::J);
         harness.run();
-        assert_eq!(harness.state().selected, "task-inbox-1");
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
 
         // Switching to Inbox (1) keeps the INBOX item selected and visible.
-        harness.press_key(egui::Key::Num1);
-        harness.run();
+        press_leader_view(&mut harness, egui::Key::Num1);
         assert_eq!(harness.state().active_view().id, "inbox");
-        assert_eq!(harness.state().selected, "task-inbox-1");
+        assert_eq!(harness.state().selected_id(), "task-inbox-1");
     }
 
     #[test]
@@ -1274,8 +1442,7 @@ DEADLINE: <2026-12-21 Mon>
         assert!(app.nodes.iter().any(|node| node.id == "file-project"));
 
         let mut harness = Harness::new_state(|ctx, app| app.show(ctx), app);
-        harness.press_key(egui::Key::Num3);
-        harness.run();
+        press_leader_view(&mut harness, egui::Key::Num3);
         assert_eq!(harness.state().active_view().id, "outline");
         assert!(
             harness
@@ -1295,8 +1462,7 @@ DEADLINE: <2026-12-21 Mon>
         let source = ":PROPERTIES:\n:ID: file-project\n:EXP_TYPE: project\n:END:\n* TODO First task\n:PROPERTIES:\n:ID: task-first\n:END:\n";
         let app = app_from_org(source);
         let mut harness = Harness::new_state(|ctx, app| app.show(ctx), app);
-        harness.press_key(egui::Key::Num3);
-        harness.run();
+        press_leader_view(&mut harness, egui::Key::Num3);
 
         assert!(harness.query(By::new().label("TODO.org")).is_some());
         assert!(harness.query(By::new().label("First task")).is_some());
@@ -1428,11 +1594,11 @@ DEADLINE: <2026-12-21 Mon>
                 },
                 app_from_org(FIXTURE),
             );
-        let selected = harness.state().selected.clone();
+        let selected = harness.state().selected_id().to_owned();
         let before = harness.get_by_label("Ninth task").bounding_box().unwrap();
         push_wheel(&mut harness, -1200.0);
         harness.run();
-        assert_eq!(harness.state().selected, selected);
+        assert_eq!(harness.state().selected_id(), selected);
         let after = harness.get_by_label("Ninth task").bounding_box().unwrap();
         assert!(
             after.y0 < before.y0,
@@ -1458,7 +1624,7 @@ DEADLINE: <2026-12-21 Mon>
         );
         visible_task.click();
         harness.run();
-        assert_eq!(harness.state().selected, "task-twentieth");
+        assert_eq!(harness.state().selected_id(), "task-twentieth");
         let clicked = harness
             .get_by_label("Twentieth task")
             .bounding_box()
@@ -1499,7 +1665,7 @@ DEADLINE: <2026-12-21 Mon>
         );
         harness.press_key(egui::Key::J);
         harness.run();
-        assert_eq!(harness.state().selected, "task-active");
+        assert_eq!(harness.state().selected_id(), "task-active");
         let revealed = harness
             .get_by_label(
                 "A long title that should wrap within a board card without obscuring metadata",
@@ -1532,7 +1698,7 @@ DEADLINE: <2026-12-21 Mon>
         );
         harness.press_key(egui::Key::K);
         harness.run();
-        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(harness.state().selected_id(), "task-first");
         let after = harness.get_by_label("First task").bounding_box().unwrap();
         assert!(
             (after.y0 - before.y0).abs() < 1.0,
@@ -1577,7 +1743,7 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         harness.press_key(egui::Key::J);
         harness.run();
-        assert_eq!(harness.state().selected, "task-second");
+        assert_eq!(harness.state().selected_id(), "task-second");
 
         let row_title = harness.get_by_label("First task").bounding_box().unwrap();
         let blank_space = egui::pos2(680.0, ((row_title.y0 + row_title.y1) / 2.0) as f32);
@@ -1600,7 +1766,7 @@ DEADLINE: <2026-12-21 Mon>
             },
         ]);
         harness.run();
-        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(harness.state().selected_id(), "task-first");
     }
 
     fn push_wheel(harness: &mut Harness<'_, BacklogApp>, delta_y: f32) {
