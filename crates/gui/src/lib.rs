@@ -90,6 +90,7 @@ struct BacklogApp {
     mode: Mode,
     visual_anchor: Option<String>,
     input: String,
+    focus_input: bool,
     composing: bool,
     composition_event: bool,
     message: String,
@@ -157,6 +158,7 @@ impl BacklogApp {
             mode: Mode::Normal,
             visual_anchor: None,
             input: String::new(),
+            focus_input: false,
             composing: false,
             composition_event: false,
             message: String::new(),
@@ -197,12 +199,18 @@ impl BacklogApp {
                         .clamp(0, visible.len().saturating_sub(1) as isize)
                         as usize;
                     if let Some(&node_index) = visible.get(next) {
-                        self.selected.clone_from(&self.nodes[node_index].id);
-                        self.reveal_selection = true;
+                        let next_id = &self.nodes[node_index].id;
+                        if next_id != &self.selected {
+                            self.selected.clone_from(next_id);
+                            self.reveal_selection = true;
+                        }
                     }
                 } else if let Some(&node_index) = visible.first() {
-                    self.selected.clone_from(&self.nodes[node_index].id);
-                    self.reveal_selection = true;
+                    let next_id = &self.nodes[node_index].id;
+                    if next_id != &self.selected {
+                        self.selected.clone_from(next_id);
+                        self.reveal_selection = true;
+                    }
                 }
             }
         }
@@ -254,6 +262,7 @@ impl BacklogApp {
         self.mode = mode;
         self.input.clear();
         self.message.clear();
+        self.focus_input = matches!(mode, Mode::Insert | Mode::Search | Mode::Command);
     }
 
     fn show(&mut self, ctx: &egui::Context) {
@@ -333,7 +342,13 @@ impl BacklogApp {
             return;
         }
         let requested = ctx.input(|input| {
-            if input.modifiers.any() {
+            if input.key_pressed(egui::Key::Colon)
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.mac_cmd
+            {
+                Some(Mode::Command)
+            } else if input.modifiers.any() {
                 None
             } else if input.key_pressed(egui::Key::V) {
                 Some(Mode::Visual)
@@ -341,8 +356,6 @@ impl BacklogApp {
                 Some(Mode::Insert)
             } else if input.key_pressed(egui::Key::Slash) {
                 Some(Mode::Search)
-            } else if input.key_pressed(egui::Key::Colon) {
-                Some(Mode::Command)
             } else {
                 None
             }
@@ -367,11 +380,14 @@ impl BacklogApp {
                 let hint = match self.mode {
                     Mode::Insert => "Draft only — not saved",
                     Mode::Search => "Search titles",
-                    Mode::Command => "list, outline, board",
+                    Mode::Command => "inbox, backlog, outline, list, board",
                     _ => unreachable!(),
                 };
                 let response = ui.add(egui::TextEdit::singleline(&mut self.input).hint_text(hint));
-                response.request_focus();
+                if self.focus_input {
+                    response.request_focus();
+                    self.focus_input = false;
+                }
                 if response.lost_focus() && (self.composing || self.composition_event) {
                     response.request_focus();
                 }
@@ -398,11 +414,8 @@ impl BacklogApp {
             Mode::Search => {
                 let query = self.input.to_lowercase();
                 let visible = self.visible_order();
-                if let Some(index) = self.nodes.iter().enumerate().find_map(|(index, node)| {
-                    (!query.is_empty()
-                        && visible.contains(&index)
-                        && node.title.to_lowercase().contains(&query))
-                    .then_some(index)
+                if let Some(index) = visible.iter().copied().find(|&index| {
+                    !query.is_empty() && self.nodes[index].title.to_lowercase().contains(&query)
                 }) {
                     self.selected.clone_from(&self.nodes[index].id);
                     self.reveal_selection = true;
@@ -412,8 +425,10 @@ impl BacklogApp {
             }
             Mode::Command => {
                 let index = match self.input.trim() {
-                    "list" => Some(BuiltInView::List.index()),
+                    "inbox" => Some(BuiltInView::Inbox.index()),
+                    "backlog" => Some(BuiltInView::Backlog.index()),
                     "outline" => Some(BuiltInView::Outline.index()),
+                    "list" => Some(BuiltInView::List.index()),
                     "board" => Some(BuiltInView::Board.index()),
                     _ => None,
                 };
@@ -759,6 +774,9 @@ enum UiCommand {
 }
 
 fn keyboard_command(input: &egui::InputState, view_count: usize) -> Option<UiCommand> {
+    if input.modifiers.any() {
+        return None;
+    }
     for (index, key) in VIEW_KEYS.iter().take(view_count).enumerate() {
         if input.key_pressed(*key) {
             return Some(UiCommand::SelectView(index));
@@ -910,6 +928,22 @@ DEADLINE: <2026-12-21 Mon>
         )
     }
 
+    fn press_modified_key(
+        harness: &mut Harness<'_, BacklogApp>,
+        key: egui::Key,
+        modifiers: egui::Modifiers,
+    ) {
+        let input = harness.input_mut();
+        input.modifiers = modifiers;
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        });
+    }
+
     #[test]
     fn modal_modes_keep_text_out_of_navigation_and_search_visible_tasks() {
         let mut harness = harness();
@@ -943,6 +977,101 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         assert_eq!(harness.state().selected, "task-second");
         assert_eq!(harness.state().mode, Mode::Normal);
+    }
+
+    #[test]
+    fn shifted_colon_opens_command_and_modified_navigation_is_ignored() {
+        let mut harness = harness();
+        press_modified_key(
+            &mut harness,
+            egui::Key::Colon,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        harness.run();
+        assert_eq!(harness.state().mode, Mode::Command);
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        press_modified_key(
+            &mut harness,
+            egui::Key::J,
+            egui::Modifiers {
+                mac_cmd: true,
+                ..Default::default()
+            },
+        );
+        harness.run();
+        press_modified_key(
+            &mut harness,
+            egui::Key::Num5,
+            egui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        harness.run();
+        assert_eq!(harness.state().selected, "task-first");
+        assert_eq!(harness.state().active_view().id, "backlog");
+    }
+
+    #[test]
+    fn tab_can_leave_a_mode_input_after_initial_focus() {
+        let mut harness = harness();
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        let input_focus = harness.ctx.memory(|memory| memory.focused());
+        assert!(input_focus.is_some());
+
+        harness.press_key(egui::Key::Tab);
+        harness.run();
+        let tab_focus = harness.ctx.memory(|memory| memory.focused());
+        assert_ne!(tab_focus, input_focus);
+        harness.run();
+        assert_eq!(harness.ctx.memory(|memory| memory.focused()), tab_focus);
+    }
+
+    #[test]
+    fn command_mode_selects_each_built_in_view() {
+        for (command, view_id) in [
+            ("inbox", "inbox"),
+            ("backlog", "backlog"),
+            ("outline", "outline"),
+            ("list", "list"),
+            ("board", "board"),
+        ] {
+            let mut harness = harness();
+            harness.press_key(egui::Key::Colon);
+            harness.run();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::Text(command.to_owned()));
+            harness.run();
+            harness.press_key(egui::Key::Enter);
+            harness.run();
+            assert_eq!(harness.state().active_view().id, view_id, "{command}");
+        }
+    }
+
+    #[test]
+    fn search_chooses_first_match_in_saved_view_order() {
+        let mut harness =
+            Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
+        harness.press_key(egui::Key::Num4);
+        harness.run();
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("task".into()));
+        harness.run();
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().selected, "task-rank-2");
     }
 
     #[test]
@@ -1380,6 +1509,34 @@ DEADLINE: <2026-12-21 Mon>
         assert!(
             revealed.y0 >= header_bottom && revealed.y1 <= 420.0,
             "keyboard navigation should reveal the new selection: {revealed:?}"
+        );
+    }
+
+    #[test]
+    fn movement_at_the_first_item_keeps_the_manual_scroll_position() {
+        let mut harness = Harness::builder()
+            .with_size(Vec2::new(720.0, 420.0))
+            .build_state(
+                |ctx, app| {
+                    theme::configure_fonts(ctx);
+                    app.show(ctx);
+                },
+                app_from_org(FIXTURE),
+            );
+        push_wheel(&mut harness, -1200.0);
+        harness.run();
+        let before = harness.get_by_label("First task").bounding_box().unwrap();
+        assert!(
+            before.y1 < 0.0,
+            "the selected first row must start offscreen: {before:?}"
+        );
+        harness.press_key(egui::Key::K);
+        harness.run();
+        assert_eq!(harness.state().selected, "task-first");
+        let after = harness.get_by_label("First task").bounding_box().unwrap();
+        assert!(
+            (after.y0 - before.y0).abs() < 1.0,
+            "clamped movement must preserve manual scroll: before={before:?}, after={after:?}"
         );
     }
 
