@@ -800,6 +800,43 @@ fn complete_and_reopen_reject_stale_revision_and_pending_move_and_usage_errors()
             .unwrap();
         assert_eq!(too_few.status.code(), Some(2));
 
+        let trailing_help = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .arg(command)
+            .arg(fixture.root.join("vault"))
+            .arg(fixture.root.join("locks"))
+            .args(["task", "--help"])
+            .output()
+            .unwrap();
+        assert!(trailing_help.status.success());
+        assert!(String::from_utf8_lossy(&trailing_help.stdout).contains(&format!("exp {command}")));
+
+        for trailing_usage in [
+            vec!["task", "--json"],
+            vec!["task", "--format", "json"],
+            vec!["--format", "json"],
+            vec!["task", &rev, "--json", "--json"],
+            vec!["task", &rev, "--json", "--format", "json"],
+            vec!["task", &rev, "--format", "human", "--json"],
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+                .arg(command)
+                .arg(fixture.root.join("vault"))
+                .arg(fixture.root.join("locks"))
+                .args(&trailing_usage)
+                .output()
+                .unwrap();
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{command} {trailing_usage:?}: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["command"], command);
+            assert_eq!(report["error"]["code"], "usage_error");
+        }
+
         let dup_format = Command::new(env!("CARGO_BIN_EXE_exp"))
             .args(["--json", command])
             .arg(fixture.root.join("vault"))

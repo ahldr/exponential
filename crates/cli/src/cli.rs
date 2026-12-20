@@ -165,17 +165,35 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
-        Some("edit-title") => {
-            parse_mutation_command("edit-title", 5, 5, &mut iter, format, Invocation::EditTitle)
-        }
-        Some("set-rank") => {
-            parse_mutation_command("set-rank", 5, 5, &mut iter, format, Invocation::SetRank)
-        }
-        Some("complete") => {
-            parse_mutation_command("complete", 4, 5, &mut iter, format, Invocation::Complete)
-        }
+        Some("edit-title") => parse_mutation_command(
+            "edit-title",
+            5,
+            5,
+            true,
+            &mut iter,
+            format,
+            Invocation::EditTitle,
+        ),
+        Some("set-rank") => parse_mutation_command(
+            "set-rank",
+            5,
+            5,
+            false,
+            &mut iter,
+            format,
+            Invocation::SetRank,
+        ),
+        Some("complete") => parse_mutation_command(
+            "complete",
+            4,
+            5,
+            false,
+            &mut iter,
+            format,
+            Invocation::Complete,
+        ),
         Some("reopen") => {
-            parse_mutation_command("reopen", 4, 5, &mut iter, format, Invocation::Reopen)
+            parse_mutation_command("reopen", 4, 5, false, &mut iter, format, Invocation::Reopen)
         }
         Some(
             "move-inspect" | "move-legacy-inspect" | "move-adopt" | "move-recover" | "move-ack",
@@ -362,6 +380,7 @@ fn parse_mutation_command(
     name: &'static str,
     min_args: usize,
     max_args: usize,
+    allow_literal_last_arg: bool,
     iter: &mut std::slice::Iter<'_, OsString>,
     mut format: Option<OutputFormat>,
     build: impl FnOnce(Vec<OsString>) -> Invocation,
@@ -392,54 +411,70 @@ fn parse_mutation_command(
     }
     let mut args: Vec<_> = iter.cloned().collect();
     if !options_ended {
-        if args.len() > min_args
-            && args
-                .last()
-                .is_some_and(|arg| arg == "--help" || arg == "-h")
-        {
-            return Ok(ParsedInvocation {
-                format: OutputFormat::Human,
-                invocation: Invocation::Help,
-            });
-        }
-        if args.len() > min_args && args.last().is_some_and(|arg| arg == "--json") {
-            args.pop();
-            if format.replace(OutputFormat::Json).is_some() {
-                return Err(ParseFailure {
-                    format: OutputFormat::Json,
-                    command: Some(name),
-                    error: CliError::usage("specify output format only once"),
+        loop {
+            let protect_last = allow_literal_last_arg && args.len() == min_args;
+            if !protect_last
+                && args
+                    .last()
+                    .is_some_and(|arg| arg == "--help" || arg == "-h")
+            {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
                 });
             }
-        } else if args.len() > min_args && args.last().is_some_and(|arg| arg == "--format") {
-            return Err(ParseFailure {
-                format: format.unwrap_or_default(),
-                command: Some(name),
-                error: CliError::usage(format!("--format requires human or json\n{USAGE}")),
-            });
-        } else if args.len() > min_args + 1 && args[args.len() - 2] == "--format" {
-            let value = args.pop().unwrap_or_default();
-            args.pop();
-            let parsed = value
-                .to_str()
-                .and_then(OutputFormat::parse)
-                .ok_or_else(|| ParseFailure {
-                    format: format.unwrap_or_default(),
-                    command: Some(name),
-                    error: CliError::usage("expected human or json output format"),
-                })?;
-            if format.replace(parsed).is_some() {
+            if !protect_last && args.last().is_some_and(|arg| arg == "--json") {
+                args.pop();
+                if format.replace(OutputFormat::Json).is_some() {
+                    return Err(ParseFailure {
+                        format: OutputFormat::Json,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            } else if !protect_last && args.last().is_some_and(|arg| arg == "--format") {
                 return Err(ParseFailure {
-                    format: parsed,
+                    format: resolve_error_format(format, &args),
                     command: Some(name),
-                    error: CliError::usage("specify output format only once"),
+                    error: CliError::usage(format!("--format requires human or json\n{USAGE}")),
                 });
+            } else if args.len() >= 2 && args[args.len() - 2] == "--format" {
+                let value = args.pop().unwrap_or_default();
+                args.pop();
+                let parsed = value
+                    .to_str()
+                    .and_then(OutputFormat::parse)
+                    .ok_or_else(|| ParseFailure {
+                        format: resolve_error_format(format, &args),
+                        command: Some(name),
+                        error: CliError::usage("expected human or json output format"),
+                    })?;
+                if let Some(previous) = format.replace(parsed) {
+                    let error_format = if matches!(previous, OutputFormat::Json)
+                        || matches!(parsed, OutputFormat::Json)
+                    {
+                        OutputFormat::Json
+                    } else {
+                        parsed
+                    };
+                    return Err(ParseFailure {
+                        format: error_format,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            } else {
+                break;
             }
         }
     }
     if !(min_args..=max_args).contains(&args.len()) {
         return Err(ParseFailure {
-            format: format.unwrap_or_default(),
+            format: if options_ended {
+                format.unwrap_or_default()
+            } else {
+                resolve_error_format(format, &args)
+            },
             command: Some(name),
             error: CliError::usage(USAGE),
         });
