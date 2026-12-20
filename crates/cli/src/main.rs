@@ -51,7 +51,6 @@ fn main() -> ExitCode {
 
 fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
     let mut stdout = io::stdout().lock();
-    let command_name = parsed.invocation.command_name();
     match parsed.invocation {
         Invocation::Help => writeln!(stdout, "{USAGE}")
             .map_err(|error| CliError::io(format!("cannot write usage: {error}"))),
@@ -94,10 +93,21 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             let report = capture::run(&args)?;
             capture::write_result(&mut stdout, parsed.format, &args[0], &report)
         }
-        Invocation::EditTitle(args) | Invocation::SetRank(args) => {
-            let command = command_name.unwrap_or_default();
-            let report = mutate::run(command, &args)?;
-            mutate::write_result(&mut stdout, parsed.format, command, &args[0], &report)
+        Invocation::EditTitle(args) => {
+            let report = mutate::run(mutate::MutationKind::EditTitle, &args)?;
+            mutate::write_result(&mut stdout, parsed.format, "edit-title", &args[0], &report)
+        }
+        Invocation::SetRank(args) => {
+            let report = mutate::run(mutate::MutationKind::SetRank, &args)?;
+            mutate::write_result(&mut stdout, parsed.format, "set-rank", &args[0], &report)
+        }
+        Invocation::Complete(args) => {
+            let report = mutate::run(mutate::MutationKind::Complete, &args)?;
+            mutate::write_result(&mut stdout, parsed.format, "complete", &args[0], &report)
+        }
+        Invocation::Reopen(args) => {
+            let report = mutate::run(mutate::MutationKind::Reopen, &args)?;
+            mutate::write_result(&mut stdout, parsed.format, "reopen", &args[0], &report)
         }
         Invocation::MoveInspect(args) => move_journal::inspect(&args, &mut stdout),
         Invocation::MoveLegacyInspect(args) => move_journal::inspect_legacy(&args, &mut stdout),

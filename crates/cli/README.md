@@ -1,7 +1,8 @@
 # `exp` CLI
 
 Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
-tasks, editing titles and ranks, and preparing separate conflict resolutions.
+tasks, editing titles and ranks, completing or reopening tasks, and preparing
+separate conflict resolutions.
 
 ## Commands
 
@@ -13,6 +14,8 @@ exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
 exp capture VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
 exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
 exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
+exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
+exp reopen VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
 exp move-inspect STATE_DIR
 exp move-legacy-inspect STATE_DIR
 exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
@@ -53,13 +56,40 @@ implemented by this command.
 `edit-title` changes a headline title. The title must be a nonempty, trimmed
 single line without NUL and must not be interpreted as another headline field
 or a `COMMENT` subtree. `set-rank` sets its nonempty ASCII
-alphanumeric `EXP_RANK`. Both resolve an exact ID or EXP_KEY across the entire
-discovered vault, require a unique ID, validate the command, and preserve
-unrelated source bytes. They do not create or move nodes. Inspect the target
-file and obtain its complete revision token with `conflict-sources FILE FILE`,
-then pass that token as one quoted argument. The result includes the new token.
-Stale revisions and pending move journals exit with code 5; ambiguous targets
-and unsupported edits fail without writing.
+alphanumeric `EXP_RANK`. `complete` moves an active workflow-bearing headline
+into a terminal state declared by its file's workflow, and `reopen` moves a
+terminal workflow-bearing headline back into an active state declared by its
+file's workflow.
+
+For `complete` and `reopen`, `[STATE]` is optional when the file's workflow
+unambiguously declares a single candidate state (one terminal state for
+`complete`, or one active state for `reopen`, such as the default `TODO | DONE`
+workflow or a custom `#+TODO: OPEN | SHIPPED` workflow). When a workflow
+declares multiple terminal states (for example `DONE` and `CANCELLED` or custom
+terminal keywords) or multiple active states, omitting `[STATE]` fails with
+exit code `3` (`validation_error`) instead of guessing; pass the desired
+declared keyword explicitly. Unsupported or ambiguous workflow declarations
+(such as multiple `#+TODO` lines, `#+SEQ_TODO`, `#+TYP_TODO`, or duplicate
+keywords), workflows with no eligible target state, nodes without a recognized
+workflow state (including file nodes and plain notes), already-terminal targets
+for `complete`, already-active targets for `reopen`, unknown states, and
+wrong-polarity states all fail with exit code `3` without writing.
+
+`complete` and `reopen` patch only the headline workflow keyword and preserve
+unrelated bytes, fast-selection keys, logging suffixes, planning lines, drawers
+and body text. They do not add or remove `CLOSED:` timestamps, write
+`:LOGBOOK:` state-change entries, or advance repeaters. Completing a repeating
+task (a `SCHEDULED` or `DEADLINE` timestamp carrying a repeater) or a habit
+(`STYLE: habit`) is unsupported and fails with exit code `3` without writing.
+
+The four ID-based single-file mutations resolve an exact ID or `EXP_KEY` across
+the entire discovered vault, require a unique ID, validate through shared domain
+commands, and preserve unrelated source bytes. They do not create or move
+nodes. Inspect the target file and obtain its complete revision token with
+`conflict-sources FILE FILE`, then pass that token as one quoted argument. The
+result includes the new token (and `previous_state` and `state` for `complete`
+and `reopen`). Stale revisions and pending move journals exit with code 5;
+ambiguous targets and unsupported edits fail without writing.
 If reporting the result fails after the write, the command exits with code 4
 and reports the committed path and revision on stderr. Inspect before retrying.
 Some invalid stdout descriptors may be silently ignored by Rust's standard
