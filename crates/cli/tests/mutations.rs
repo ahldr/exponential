@@ -40,6 +40,24 @@ impl Fixture {
             .output()
             .unwrap()
     }
+
+    fn run_state(
+        &self,
+        command: &str,
+        selector: &str,
+        revision: &str,
+        state: Option<&str>,
+    ) -> std::process::Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_exp"));
+        cmd.arg(command)
+            .arg(self.root.join("vault"))
+            .arg(self.root.join("locks"))
+            .args([selector, revision]);
+        if let Some(state) = state {
+            cmd.arg(state);
+        }
+        cmd.arg("--json").output().unwrap()
+    }
 }
 
 impl Drop for Fixture {
@@ -415,5 +433,433 @@ fn mutations_fail_closed_when_metadata_safety_is_unavailable() {
             .unwrap()
             .contains("metadata-safe replacement is unavailable")
     );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let complete = fixture.run_state("complete", "task", &revision, None);
+    assert_eq!(complete.status.code(), Some(4));
     assert_eq!(fs::read_to_string(path).unwrap(), before);
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = concat!(
+        "#+TITLE: 東京\r\n",
+        "# comment\r\n",
+        "*\tTODO  [#A] Café [1/2]   :rust:  \r\n",
+        "SCHEDULED: <2026-12-21 Mon>\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: task-id\r\n",
+        ":EXP_KEY: EXP-1\r\n",
+        ":EXTRA: keep\r\n",
+        ":END:\r\n",
+        "| col | TODO |\r\n",
+        "#+begin_src text\r\nTODO\r\n#+end_src\r\n",
+        "Tail without newline café",
+    );
+    fs::write(&path, before).unwrap();
+    let rev1 = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    let completed = fixture.run_state("complete", "EXP-1", &rev1, None);
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stdout)
+    );
+    let report: Value = serde_json::from_slice(&completed.stdout).unwrap();
+    assert_eq!(report["command"], "complete");
+    assert_eq!(report["data"]["path"], "tasks.org");
+    assert_eq!(report["data"]["id"], "task-id");
+    assert_eq!(report["data"]["previous_state"], "TODO");
+    assert_eq!(report["data"]["state"], "DONE");
+    let after_complete = before.replacen("*\tTODO  ", "*\tDONE  ", 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), after_complete);
+    let rev2 = report["data"]["revision"].as_str().unwrap().to_owned();
+    assert_eq!(
+        rev2,
+        FileRevision::from_bytes(after_complete.as_bytes()).to_string()
+    );
+
+    let stale = fixture.run_state("complete", "EXP-1", &rev1, None);
+    assert_eq!(stale.status.code(), Some(5));
+    assert_eq!(fs::read_to_string(&path).unwrap(), after_complete);
+
+    let reopened = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("reopen")
+        .arg(fixture.root.join("vault"))
+        .arg(fixture.root.join("locks"))
+        .args(["task-id", &rev2])
+        .output()
+        .unwrap();
+    assert!(
+        reopened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reopened.stderr)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let human = String::from_utf8(reopened.stdout).unwrap();
+    assert!(human.contains("tasks.org: task-id (DONE -> TODO, revision: "));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/custom.org");
+
+    let single_custom =
+        "#+TODO: OPEN | SHIPPED\n* OPEN Ship release\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(&path, single_custom).unwrap();
+    let rev = FileRevision::from_bytes(single_custom.as_bytes()).to_string();
+    let out = fixture.run_state("complete", "task", &rev, None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let shipped = single_custom.replace("* OPEN ", "* SHIPPED ");
+    assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
+    let rev = FileRevision::from_bytes(shipped.as_bytes()).to_string();
+    let out = fixture.run_state("reopen", "task", &rev, None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), single_custom);
+
+    let implicit_terminal =
+        "#+TODO: BACKLOG DOING SHIPPED\n* DOING Build\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(&path, implicit_terminal).unwrap();
+    let rev = FileRevision::from_bytes(implicit_terminal.as_bytes()).to_string();
+    let out = fixture.run_state("complete", "task", &rev, None);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let shipped = implicit_terminal.replace("* DOING ", "* SHIPPED ");
+    assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
+    let rev = FileRevision::from_bytes(shipped.as_bytes()).to_string();
+    let ambiguous_reopen = fixture.run_state("reopen", "task", &rev, None);
+    assert_eq!(ambiguous_reopen.status.code(), Some(3));
+    assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
+    let explicit_reopen = fixture.run_state("reopen", "task", &rev, Some("DOING"));
+    assert!(
+        explicit_reopen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&explicit_reopen.stdout)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), implicit_terminal);
+
+    let multi = concat!(
+        "#+TODO: OPEN(o) WORKING(w) | SHIPPED(s!) DROPPED(d@)\n",
+        "* WORKING Feature\n:PROPERTIES:\n:ID: task\n:END:\n",
+    );
+    fs::write(&path, multi).unwrap();
+    let rev = FileRevision::from_bytes(multi.as_bytes()).to_string();
+    let ambiguous_complete = fixture.run_state("complete", "task", &rev, None);
+    assert_eq!(ambiguous_complete.status.code(), Some(3));
+    let err: Value = serde_json::from_slice(&ambiguous_complete.stdout).unwrap();
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ambiguous completion state")
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), multi);
+
+    let cancelled = fixture.run_state("complete", "task", &rev, Some("DROPPED"));
+    assert!(
+        cancelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cancelled.stdout)
+    );
+    let dropped = multi.replace("* WORKING ", "* DROPPED ");
+    assert_eq!(fs::read_to_string(&path).unwrap(), dropped);
+    let rev = FileRevision::from_bytes(dropped.as_bytes()).to_string();
+    let reopened = fixture.run_state("reopen", "task", &rev, Some("OPEN"));
+    assert!(
+        reopened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reopened.stdout)
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        multi.replace("* WORKING ", "* OPEN ")
+    );
+}
+
+#[test]
+fn complete_and_reopen_reject_invalid_ambiguous_and_unsupported_cases_without_writing() {
+    let cases: &[(&str, &str, Option<&str>, u8, &str)] = &[
+        (
+            "#+TODO: TODO | DONE CANCELLED\n* DONE Done\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "already in terminal state",
+        ),
+        (
+            "#+TODO: TODO | DONE CANCELLED\n* DONE Done\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            Some("CANCELLED"),
+            3,
+            "already in terminal state",
+        ),
+        (
+            "#+TODO: TODO ACTIVE | DONE\n* ACTIVE Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "reopen",
+            None,
+            3,
+            "already in active state",
+        ),
+        (
+            "#+TODO: TODO ACTIVE | DONE\n* ACTIVE Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "reopen",
+            Some("TODO"),
+            3,
+            "already in active state",
+        ),
+        (
+            "#+TODO: OPEN | SHIPPED\n* OPEN Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            Some("DONE"),
+            3,
+            "unknown workflow state",
+        ),
+        (
+            "#+TODO: OPEN WORKING | SHIPPED\n* OPEN Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            Some("WORKING"),
+            3,
+            "cannot complete with active state",
+        ),
+        (
+            "#+TODO: OPEN | SHIPPED DROPPED\n* SHIPPED Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "reopen",
+            Some("DROPPED"),
+            3,
+            "cannot reopen with terminal state",
+        ),
+        (
+            "#+TODO: | DONE\n* DONE Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "reopen",
+            None,
+            3,
+            "declares no active state",
+        ),
+        (
+            "#+TODO: TODO | DONE\n#+TODO: OPEN | CLOSED\n* TODO Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            Some("DONE"),
+            3,
+            "unsupported or ambiguous workflow",
+        ),
+        (
+            "#+SEQ_TODO: TODO | DONE\n* TODO Work\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            Some("DONE"),
+            3,
+            "unsupported or ambiguous workflow",
+        ),
+        (
+            "* Plain note\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "no recognized workflow state",
+        ),
+        (
+            ":PROPERTIES:\n:ID: task\n:END:\n#+TITLE: File node\n",
+            "complete",
+            None,
+            3,
+            "headline with a workflow state",
+        ),
+        (
+            "#+TODO: OPEN | SHIPPED\n* TODO Unrecognized\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "no recognized workflow state",
+        ),
+        (
+            "* TODO Repeat\nSCHEDULED: <2026-12-21 Mon +1w>\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "repeating tasks are not supported",
+        ),
+        (
+            "* TODO Repeat deadline\nDEADLINE: <2026-12-24 Thu ++2d>\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "repeating tasks are not supported",
+        ),
+        (
+            "* TODO Habit\n:PROPERTIES:\n:ID: task\n:STYLE: habit\n:END:\n",
+            "complete",
+            None,
+            3,
+            "habit tasks are not supported",
+        ),
+        (
+            "* TODO Bad planning\nSCHEDULED: <bad>\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "node not found",
+        ),
+        (
+            "* COMMENT Hidden\n** TODO Inside comment\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "COMMENT subtree",
+        ),
+        (
+            ":PROPERTIES:\n:EXP_SCHEMA: 2\n:END:\n* TODO Future\n:PROPERTIES:\n:ID: task\n:END:\n",
+            "complete",
+            None,
+            3,
+            "schema marker",
+        ),
+        (
+            "* TODO Conflicted\n:PROPERTIES:\n:ID: task\n:END:\n<<<<<<< HEAD\n",
+            "complete",
+            None,
+            3,
+            "conflict marker",
+        ),
+        (
+            "* TODO Unknown kind\n:PROPERTIES:\n:ID: task\n:EXP_TYPE: bogus\n:END:\n",
+            "complete",
+            None,
+            3,
+            "unsupported EXP_TYPE",
+        ),
+    ];
+
+    for (source, command, state, expected_code, expected_message) in cases {
+        let fixture = Fixture::new();
+        let path = fixture.root.join("vault/tasks.org");
+        fs::write(&path, source).unwrap();
+        let rev = FileRevision::from_bytes(source.as_bytes()).to_string();
+        let out = fixture.run_state(command, "task", &rev, *state);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(*expected_code)),
+            "{command} ({state:?}) on {source:?}: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(expected_message),
+            "expected {expected_message:?} in {message:?} for {source:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), *source);
+    }
+}
+
+#[test]
+fn complete_and_reopen_reject_stale_revision_and_pending_move_and_usage_errors() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Work\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(&path, before).unwrap();
+    let rev = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
+    let pending = fixture.run_state("complete", "task", &rev, None);
+    assert_eq!(pending.status.code(), Some(5));
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    fs::remove_file(fixture.root.join("locks/move.journal")).unwrap();
+
+    let stale = fixture.run_state("complete", "task", "stale-revision", None);
+    assert_eq!(stale.status.code(), Some(5));
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    for command in ["complete", "reopen"] {
+        let help = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .args([command, "--help"])
+            .output()
+            .unwrap();
+        assert!(help.status.success());
+        assert!(String::from_utf8_lossy(&help.stdout).contains(&format!("exp {command}")));
+
+        let too_few = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .arg(command)
+            .arg(fixture.root.join("vault"))
+            .arg(fixture.root.join("locks"))
+            .arg("task")
+            .output()
+            .unwrap();
+        assert_eq!(too_few.status.code(), Some(2));
+
+        let dup_format = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .args(["--json", command])
+            .arg(fixture.root.join("vault"))
+            .arg(fixture.root.join("locks"))
+            .args(["task", &rev, "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(dup_format.status.code(), Some(2));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn complete_preserves_metadata_protection_and_accepts_format_flag_positions() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Work\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let rev = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    for (before_command, before_args, after_args) in [
+        (vec!["--json"], vec![], vec![]),
+        (vec![], vec!["--json"], vec![]),
+        (vec![], vec!["--format", "json"], vec![]),
+        (vec![], vec![], vec!["--json"]),
+        (vec![], vec![], vec!["--format", "json"]),
+        (vec![], vec![], vec!["DONE", "--json"]),
+        (vec![], vec![], vec!["DONE", "--format", "json"]),
+    ] {
+        fs::write(&path, before).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .args(before_command)
+            .arg("complete")
+            .args(before_args)
+            .arg(fixture.root.join("vault"))
+            .arg(fixture.root.join("locks"))
+            .args(["task", &rev])
+            .args(after_args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["command"], "complete");
+        assert_eq!(report["data"]["state"], "DONE");
+    }
+
+    fs::write(&path, before).unwrap();
+    assert!(
+        Command::new("/usr/bin/xattr")
+            .args(["-w", "org.exponential.test", "value"])
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let refused = fixture.run_state("complete", "task", &rev, None);
+    assert_eq!(refused.status.code(), Some(4));
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
 }
