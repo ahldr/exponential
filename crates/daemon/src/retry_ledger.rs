@@ -49,6 +49,7 @@ impl RetryLedger {
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
+        connection.execute_batch("PRAGMA busy_timeout = 5000;")?;
         let journal_mode: String =
             connection.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
         if journal_mode != "delete" {

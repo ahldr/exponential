@@ -187,8 +187,9 @@ from a replaced ledger's scope returns `-32004`. Parameter and authentication
 errors that occur before key reservation do not consume a key.
 
 Keep the ledger (`rpc-retries.sqlite` and any SQLite side files) private,
-local and out of replication. It retains request data and receipts without
-automatic eviction. Do not modify or restore an older copy of the ledger.
+local, owned by one daemon instance at a time, and out of replication. It
+retains request data and receipts without automatic eviction. Do not modify or
+restore an older copy of the ledger.
 Loss of the ledger rejects old scopes instead of making their keys usable
 again. The write relies on local filesystems honoring sync and on vault and
 coordination directory paths remaining stable. Non-cooperating saves can still

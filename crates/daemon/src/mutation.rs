@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use exponential_core::{Command, CommandName, NodeId};
 use exponential_index::{VaultConfig, discover_org_files};
 use exponential_org::{
-    Edit, EditTarget, FileSnapshot, WriteCoordinator, WriteError, count_id_occurrences, edit,
-    is_syncthing_conflict_copy, read_revision,
+    Edit, EditError, EditTarget, FileSnapshot, WriteCoordinator, WriteError, count_id_occurrences,
+    edit, is_syncthing_conflict_copy, read_revision,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -157,7 +157,7 @@ impl VaultMutations {
             EditTarget::Id(id.as_str()),
             Edit::Title(&request.title),
         )
-        .map_err(|error| RpcError::invalid_params(error.to_string()))?;
+        .map_err(edit_error)?;
         let rev = self
             .coordinator
             .write_durable_with_metadata_guard(
@@ -248,6 +248,18 @@ fn uncertain() -> RpcError {
         UNCERTAIN_OUTCOME,
         "mutation is incomplete or outcome is unknown; inspect the vault, do not resubmit with a new key",
     )
+}
+
+fn edit_error(error: EditError) -> RpcError {
+    match error {
+        EditError::StaleRevision | EditError::Ambiguous(_) => conflict(error.to_string()),
+        EditError::Unsupported(reason) if reason.contains("merge conflict marker") => {
+            conflict(error.to_string())
+        }
+        EditError::TargetNotFound | EditError::Unsupported(_) | EditError::Invalid(_) => {
+            RpcError::invalid_params(error.to_string())
+        }
+    }
 }
 
 fn write_error(error: WriteError) -> ApplyError {

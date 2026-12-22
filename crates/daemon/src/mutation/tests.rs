@@ -217,6 +217,45 @@ fn ambiguous_target_and_pending_move_preserve_external_bytes() {
     );
     assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
     assert_eq!(fs::read(journal).unwrap(), b"preserve");
+    fs::remove_file(vault.0.join("state/move.journal")).unwrap();
+    let conflicted = format!("{BEFORE}<<<<<<< HEAD\n=======\n>>>>>>> other\n");
+    fs::write(vault.source(), &conflicted).unwrap();
+    let mut marked = request(service.scope.clone());
+    marked.retry_key = "edit-3".into();
+    marked.expected_revision = FileRevision::from_bytes(conflicted.as_bytes()).to_string();
+    assert_eq!(
+        service.edit_title(marked).unwrap_err().code,
+        REVISION_CONFLICT
+    );
+}
+
+#[test]
+fn noop_edit_emits_no_event_and_validation_error_does_not_consume_key() {
+    let vault = Vault::new("noop-and-validation");
+    let server = vault.server();
+    let mut client = connect(&server);
+    authenticate(&mut client);
+    let scope = send(&mut client, rpc(RETRY_SCOPE, json!({}), 1))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let cursor = send(&mut client, rpc("changes.subscribe", json!({}), 2))["result"].clone();
+
+    let mut invalid = request(scope.clone());
+    invalid.title = "Bad\nTitle".into();
+    assert_eq!(
+        send(&mut client, rpc(EDIT_TITLE, json!(invalid), 3))["error"]["code"],
+        crate::INVALID_PARAMS
+    );
+
+    let mut noop = request(scope);
+    noop.title = "Before".into();
+    let result = send(&mut client, rpc(EDIT_TITLE, json!(noop), 4))["result"].clone();
+    assert_eq!(result["changed"], false);
+    assert_eq!(
+        send(&mut client, rpc("changes.poll", cursor, 5))["result"]["events"],
+        json!([])
+    );
 }
 
 #[test]
