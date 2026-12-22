@@ -110,8 +110,10 @@ directives or file-local settings instead of guessing at inheritance.
 headlines need unique IDs. Obtain and pass the complete revision of each file.
 The move preserves IDs and `id:` links, adjusts headline depth and carries over
 supported inherited tags, energy and attachment settings. It checks workflow
-compatibility and refuses conflict copies, file-local settings, unsupported
-directives and `EXP_PARENT` in the moved subtree. Moves between directories
+compatibility, including note titles that a destination workflow would parse as
+tasks. It refuses conflict copies, file-local settings, unsupported directives
+and `EXP_PARENT` in the moved subtree. Moves refuse to replace an implicit
+attachment store with an inherited explicit directory. Moves between directories
 require an explicit absolute attachment directory for any moved attachment links.
 Relative file and fuzzy links resolve in the destination context.
 

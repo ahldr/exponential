@@ -580,3 +580,56 @@ fn cross_file_moves_reject_malformed_filetags_and_duplicate_inherited_energy() {
         Err(EditError::Ambiguous("duplicate or additive property"))
     );
 }
+
+#[test]
+fn moving_notes_cannot_turn_title_words_into_workflow_keywords() {
+    let source = "* Plan\n** NEXT Steps\n";
+    let target = "#+TODO: TODO NEXT | DONE\n* Target\n";
+    let heading = EditTarget::HeadlineAt(target.find("* Target").unwrap());
+    let expected =
+        EditError::Unsupported("destination workflow would assign a keyword to a moved note");
+    assert_eq!(
+        refile_subtree_to(
+            source,
+            source,
+            EditTarget::HeadlineAt(0),
+            target,
+            target,
+            heading
+        ),
+        Err(expected)
+    );
+    assert_eq!(
+        inline_subtree(target, target, heading, source, source),
+        Err(expected)
+    );
+
+    let container = ":PROPERTIES:\n:ID: plan\n:END:\n#+TITLE: NEXT Steps\n";
+    assert_eq!(
+        inline_subtree(target, target, heading, container, container),
+        Err(expected)
+    );
+}
+
+#[test]
+fn moving_an_implicit_attachment_store_cannot_inherit_an_explicit_directory() {
+    let source = "* Plan\n** Run\n:PROPERTIES:\n:ID: run\n:END:\n[[attachment:route.gpx]]\n";
+    let target = "* Target\n:PROPERTIES:\n:DIR: assets\n:END:\n";
+    let heading = EditTarget::HeadlineAt(0);
+    let expected =
+        EditError::Unsupported("destination would override the implicit attachment directory");
+    assert_eq!(
+        refile_subtree_to(source, source, heading, target, target, heading),
+        Err(expected)
+    );
+    assert_eq!(
+        inline_subtree(target, target, heading, source, source),
+        Err(expected)
+    );
+
+    let container = ":PROPERTIES:\n:ID: run\n:END:\n#+TITLE: Run\n\n[[attachment:route.gpx]]\n";
+    assert_eq!(
+        inline_subtree(target, target, heading, container, container),
+        Err(expected)
+    );
+}

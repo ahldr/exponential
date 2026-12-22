@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 
-use crate::outline::directive;
+use crate::outline::{directive, heading_fields};
 use crate::regions::{Region, regions};
 use crate::{Document, Headline, Section, Workflow, parse};
 
@@ -18,6 +18,7 @@ pub(super) fn check_workflow_compatible(
     }
     for headline in headlines {
         let Some(keyword) = headline.keyword else {
+            check_note_workflow(headline.source, headline.level, destination)?;
             continue;
         };
         let name = keyword.as_str();
@@ -37,6 +38,19 @@ pub(super) fn check_workflow_compatible(
             }
             Some(_) => {}
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check_note_workflow(
+    line: crate::Text<'_>,
+    level: usize,
+    destination: &Workflow<'_>,
+) -> Result<(), EditError> {
+    if heading_fields(line, level, destination).keyword.is_some() {
+        return Err(EditError::Unsupported(
+            "destination workflow would assign a keyword to a moved note",
+        ));
     }
     Ok(())
 }
@@ -337,14 +351,25 @@ pub(super) fn move_properties<'a>(
     {
         props.push(("EXP_ENERGY", energy));
     }
-    if local_attach_dir(&root.section)?.is_none()
-        && subtree_needs_attach_dir(src_doc, range)?
-        && let Some(dir) = inherited_attach_dir(src_doc, root)?
-        && dest_attach_dir != Some(dir)
+    if subtree_needs_attach_dir(src_doc, range)?
+        && let Some(dir) =
+            attachment_dir_to_preserve(inherited_attach_dir(src_doc, root)?, dest_attach_dir)?
     {
         props.push(("DIR", dir));
     }
     Ok(props)
+}
+
+pub(super) fn attachment_dir_to_preserve<'a>(
+    source_dir: Option<&'a str>,
+    destination_dir: Option<&str>,
+) -> Result<Option<&'a str>, EditError> {
+    if source_dir == destination_dir {
+        return Ok(None);
+    }
+    source_dir.map(Some).ok_or(EditError::Unsupported(
+        "destination would override the implicit attachment directory",
+    ))
 }
 
 pub(super) fn apply_properties_at(
