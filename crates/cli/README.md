@@ -1,19 +1,8 @@
 # `exp` CLI
 
-<<<<<<< HEAD
-Standalone, offline CLI for inspecting Exponential Org vaults, editing titles
-<<<<<<< HEAD
-and ranks, completing or reopening tasks, refiling subtrees within a file, and
-preparing separate conflict resolutions.
-=======
 Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
-tasks, editing titles and ranks, completing or reopening tasks, and preparing
-separate conflict resolutions.
->>>>>>> b68fe47476699fb9b234e9446edb01881c0034fd
-=======
-and ranks, creating tasks, completing or reopening tasks, and preparing separate
-conflict resolutions.
->>>>>>> 5f698f3cc147d1a1db7ba6fdc6545117faa77e8a
+tasks, creating tasks, editing titles and ranks, completing or reopening tasks,
+refiling subtrees within a file, and preparing separate conflict resolutions.
 
 ## Commands
 
