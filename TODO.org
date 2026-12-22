@@ -437,6 +437,15 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb934c08685][GUI-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff22be7cd54][WEB-4]]
+** DONE Verify routine desktop UI changes with automated interaction, system and snapshot tests
+:PROPERTIES:
+:ID: 01a29fe1-d946-76ae-813e-f501149178a0
+:EXP_KEY: GUI-6
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb75262f48a][GUI-2]]
+Exercise the preview against isolated fixtures and run headless tests, Linux
+software-rendered snapshots and a US QWERTY window smoke test in CI.
 
 * Vim navigation and command palette
 :PROPERTIES:

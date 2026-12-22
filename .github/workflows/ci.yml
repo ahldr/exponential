@@ -31,6 +31,20 @@ jobs:
       - name: Check formatting
         run: nix develop -c cargo fmt --all -- --check
       - name: Lint workspace
-        run: nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Run workspace tests
         run: nix develop -c cargo test --workspace --locked
+      - name: Compare GUI snapshots
+        id: gui-snapshots
+        run: nix develop .#ui -c cargo test --locked -p exponential-gui --features ui-snapshots --lib visual_snapshots
+      - name: Exercise the GUI executable on X11
+        run: nix develop .#ui -c xvfb-run -a -s '-screen 0 1280x900x24' bash crates/gui/tests/native_smoke.sh
+      - name: Upload GUI snapshot differences
+        if: failure() && steps.gui-snapshots.outcome == 'failure'
+        uses: actions/upload-artifact@v6
+        with:
+          name: gui-snapshot-differences
+          if-no-files-found: ignore
+          path: |
+            crates/gui/tests/snapshots/*.new.png
+            crates/gui/tests/snapshots/*.diff.png

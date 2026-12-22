@@ -1418,6 +1418,9 @@ pub fn run_vault_with_backend(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(feature = "ui-snapshots", target_os = "linux"))]
+    mod ui_snapshots;
+
     use super::*;
     use crate::source::{local_date_from_ymd, parse_org_files};
     use egui::Vec2;
@@ -2092,6 +2095,35 @@ DEADLINE: <2026-12-21 Mon>
                 .query(By::new().label("No items match this view."))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn vault_query_results_reach_the_inbox_and_keep_the_selected_task_on_the_board() {
+        let vault = tempfile::tempdir().unwrap();
+        std::fs::write(vault.path().join("project.org"), MULTI_VIEW_FIXTURE).unwrap();
+        std::fs::write(
+            vault.path().join("queue.org"),
+            "#+TODO: INBOX TODO | DONE\n* INBOX Second file capture\n:PROPERTIES:\n:ID: second-file-capture\n:END:\n",
+        )
+        .unwrap();
+        let app = BacklogApp::from_loaded(
+            load_vault(vault.path()).unwrap(),
+            LocalDate::from_day_number(0),
+        )
+        .unwrap();
+        let mut harness = Harness::new_state(|ctx, app| app.show(ctx), app);
+
+        harness.get_by_label("Inbox").click();
+        harness.run();
+        harness.get_by_label("Triage incoming note");
+        assert!(harness.query(By::new().label("Shipping work")).is_none());
+        harness.get_by_label("Second file capture").click();
+        harness.run();
+
+        press_leader_view(&mut harness, egui::Key::Num5);
+        harness.get_by_label("IN PROGRESS");
+        assert_eq!(harness.state().selected_id(), "second-file-capture");
+        harness.get_by_label("Second file capture");
     }
 
     #[test]

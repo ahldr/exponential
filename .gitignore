@@ -8,3 +8,7 @@
 .\#*
 \#*\#
 .org-id-locations
+
+/crates/gui/tests/snapshots/*.diff.png
+/crates/gui/tests/snapshots/*.new.png
+/crates/gui/tests/snapshots/*.old.png

@@ -44,6 +44,8 @@ dependencies and platform requirements.
 ```sh
 just run       # Open the macOS backlog preview
 just test-ui   # Run GUI tests headlessly
+just test-ui-snapshots  # Compare screenshots on Linux
+just test-ui-system     # Drive a real preview window on virtual Linux X11
 just check     # Check formatting, build, lint and test the workspace
 ```
 
@@ -138,6 +140,27 @@ clipboard (`Space y` copies the task ID), Which-Key hints for pending prefixes,
 objects and `.` repeat need the Neovim backend. The built-in engine covers the
 navigation subset and is the fallback for browser builds and machines without
 `nvim`.
+
+### Automated GUI checks
+
+`just test-ui` runs the GUI unit and integration tests and exercises the real
+egui view with keyboard and mouse events against fixed Org fixtures. It needs
+no display or GPU and also runs in `just test`.
+
+On Linux, `just test-ui-snapshots` compares fixed-size backlog, board and
+live-search screenshots using the pinned Nix shell's Mesa software Vulkan
+driver. `just test-ui-system` launches the GUI executable against a temporary
+vault on an Xvfb display. The system check uses US QWERTY keys to read a task
+ID from the clipboard, navigate to the next task and exit with `:q`. It also
+checks that the vault file stays byte-for-byte unchanged. GitHub Actions runs
+both checks on pushes to `master` and pull requests.
+
+For an intended visual change, review `*.new.png` and `*.diff.png` under
+`crates/gui/tests/snapshots/` or download them from the failed CI run. Run
+`UPDATE_SNAPSHOTS=1 just test-ui-snapshots` on Linux to refresh the expected
+PNGs, then rerun the comparison and commit the reviewed baselines. These
+checks cover routine preview changes. Native macOS IME and VoiceOver still
+need platform acceptance checks.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
