@@ -190,11 +190,13 @@ pub fn complete_ex_command(prefix: &str) -> Vec<&'static str> {
     if query.is_empty() {
         return TOP_COMMANDS.to_vec();
     }
-    ALL_COMMANDS
+    let mut commands: Vec<_> = ALL_COMMANDS
         .iter()
         .copied()
-        .filter(|command| command.starts_with(&query))
-        .collect()
+        .filter(|command| command.contains(&query))
+        .collect();
+    commands.sort_by_key(|command| !command.starts_with(&query));
+    commands
 }
 
 pub fn which_key_hints(
@@ -347,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn complete_ex_command_matches_prefixes_and_defaults_on_empty() {
+    fn complete_ex_command_searches_names_and_defaults_on_empty() {
         assert_eq!(
             complete_ex_command(""),
             vec![
@@ -355,12 +357,13 @@ mod tests {
             ]
         );
         assert_eq!(complete_ex_command("   "), complete_ex_command(""));
-        assert_eq!(complete_ex_command("B"), vec!["backlog", "board"]);
+        assert_eq!(complete_ex_command("B"), vec!["backlog", "board", "inbox"]);
         assert_eq!(
             complete_ex_command("SET N"),
             vec!["set nornu", "set nu", "set nonu"]
         );
         assert_eq!(complete_ex_command(" :reg "), vec!["registers"]);
+        assert_eq!(complete_ex_command(":ISTER"), vec!["registers"]);
         assert!(complete_ex_command("zzz").is_empty());
     }
 

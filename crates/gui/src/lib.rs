@@ -69,6 +69,7 @@ struct BacklogApp {
     motion: MotionController,
     ime: ImeGate,
     focus_input: bool,
+    command_completion: Option<(String, usize)>,
     sync_draft_cursor: bool,
     top_visible_row: usize,
     active_search: Option<(String, SearchDirection)>,
@@ -173,6 +174,7 @@ impl BacklogApp {
             motion,
             ime: ImeGate::new(),
             focus_input: false,
+            command_completion: None,
             sync_draft_cursor: false,
             top_visible_row: 0,
             active_search: None,
@@ -393,6 +395,7 @@ impl BacklogApp {
                         self.clear_search_filter(restore);
                     }
                     Mode::Command => {
+                        self.command_completion = None;
                         self.motion.cancel_to_normal();
                     }
                     _ => {}
@@ -405,9 +408,18 @@ impl BacklogApp {
                 && !self.motion.state().input.trim().is_empty()
                 && ctx.input(|input| input.key_pressed(egui::Key::Tab))
             {
-                let prefix = self.motion.state().input.clone();
-                if let Some(first) = complete_ex_command(&prefix).into_iter().next() {
-                    self.motion.state_mut().input = first.to_owned();
+                let query = self.command_completion.as_ref().map_or_else(
+                    || self.motion.state().input.clone(),
+                    |(query, _)| query.clone(),
+                );
+                let candidates = complete_ex_command(&query);
+                if !candidates.is_empty() {
+                    let index = self
+                        .command_completion
+                        .as_ref()
+                        .map_or(0, |(_, index)| (index + 1) % candidates.len());
+                    self.motion.state_mut().input = candidates[index].to_owned();
+                    self.command_completion = Some((query, index));
                     self.focus_input = true;
                     ctx.request_repaint();
                     return;
@@ -580,6 +592,9 @@ impl BacklogApp {
                     .hint_text(hint)
                     .show(ui);
                 let response = output.response;
+                if mode == Mode::Command && response.changed() {
+                    self.command_completion = None;
+                }
                 if self.focus_input {
                     response.request_focus();
                     self.focus_input = false;
@@ -627,7 +642,13 @@ impl BacklogApp {
                             .color(theme::palette::TEXT_MUTED),
                     );
                 } else if mode == Mode::Command {
-                    let candidates = complete_ex_command(&self.motion.state().input);
+                    let query = self
+                        .command_completion
+                        .as_ref()
+                        .map_or(self.motion.state().input.as_str(), |(query, _)| {
+                            query.as_str()
+                        });
+                    let candidates = complete_ex_command(query);
                     if !candidates.is_empty() {
                         let preview = candidates
                             .into_iter()
@@ -854,6 +875,7 @@ impl BacklogApp {
                 }
             }
             Mode::Command => {
+                self.command_completion = None;
                 let raw = self.motion.state().input.clone();
                 self.motion.cancel_to_normal();
                 match parse_ex_command(&raw) {
@@ -1733,6 +1755,45 @@ DEADLINE: <2026-12-21 Mon>
         harness.press_key(egui::Key::Escape);
         harness.run();
         harness.get_by_label("NORMAL");
+    }
+
+    #[test]
+    fn command_search_completes_and_executes_a_matching_name() {
+        let mut harness = harness();
+        harness.press_key(egui::Key::Colon);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("oard".into()));
+        harness.run();
+        harness.press_key(egui::Key::Tab);
+        harness.run();
+        assert_eq!(harness.state().motion.state().input, "board");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "board");
+    }
+
+    #[test]
+    fn command_search_cycles_matches_with_tab() {
+        let mut harness = harness();
+        harness.press_key(egui::Key::Colon);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("b".into()));
+        harness.run();
+        harness.press_key(egui::Key::Tab);
+        harness.run();
+        assert_eq!(harness.state().motion.state().input, "backlog");
+        harness.press_key(egui::Key::Tab);
+        harness.run();
+        assert_eq!(harness.state().motion.state().input, "board");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "board");
     }
 
     #[test]
