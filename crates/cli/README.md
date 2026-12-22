@@ -2,6 +2,7 @@
 
 <<<<<<< HEAD
 Standalone, offline CLI for inspecting Exponential Org vaults, editing titles
+<<<<<<< HEAD
 and ranks, completing or reopening tasks, refiling subtrees within a file, and
 preparing separate conflict resolutions.
 =======
@@ -9,6 +10,10 @@ Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
 tasks, editing titles and ranks, completing or reopening tasks, and preparing
 separate conflict resolutions.
 >>>>>>> b68fe47476699fb9b234e9446edb01881c0034fd
+=======
+and ranks, creating tasks, completing or reopening tasks, and preparing separate
+conflict resolutions.
+>>>>>>> 5f698f3cc147d1a1db7ba6fdc6545117faa77e8a
 
 ## Commands
 
@@ -19,6 +24,7 @@ exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
 exp capture VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
 exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
+exp create-task VAULT LOCK_DIR FILE REVISION STATE TITLE [--json | --format human|json]
 exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
 exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
 exp reopen VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
@@ -60,6 +66,17 @@ stale revisions, pending move journals and unsafe file metadata fail without
 writing. Capture does not assign an ID; edit, move, complete and reopen are not
 implemented by this command.
 
+`create-task` creates one managed top-level task at the end of an existing
+vault-relative `.org` file. Pass its exact current revision, an active workflow
+state declared by that file (or `TODO` for the default workflow), and a
+nonempty single-line title. The command assigns a UUIDv7 `ID`, writes
+`:EXP_TYPE: task`, and validates creation through the shared domain command.
+It preserves existing bytes and EOF line-ending style, and refuses UTF-8 BOMs,
+lone CRs, and `# Local Variables:` footers. It does not create files, infer a
+state, or place the task under an existing parent. Stale revisions and pending
+move journals exit with code 5; invalid paths, states and titles exit with
+code 3.
+
 `edit-title` changes a headline title. The title must be a nonempty, trimmed
 single line without NUL and must not be interpreted as another headline field
 or a `COMMENT` subtree. `set-rank` sets its nonempty ASCII
@@ -99,14 +116,14 @@ unknown or ambiguous properties in the participating sections, and unsupported
 directives or file-local settings instead of guessing at inheritance. It does
 not move subtrees to another file or to the file root.
 
-Single-file mutations resolve an exact ID or `EXP_KEY` across the entire
-discovered vault, require a unique ID, validate through shared domain commands,
-and preserve unrelated source bytes. Inspect the target file and obtain its
-complete revision token with `conflict-sources FILE FILE`, then pass that token
-as one quoted argument. The result includes the new token (and `previous_state`
-and `state` for `complete` and `reopen`). Stale revisions and pending move
-journals exit with code 5; ambiguous targets and unsupported edits fail without
-writing.
+Single-file mutations validate through shared domain commands and preserve
+unrelated source bytes. Mutations that select an existing node resolve an exact
+ID or `EXP_KEY` across the entire discovered vault and require a unique ID.
+Inspect the target file and obtain its complete revision token with
+`conflict-sources FILE FILE`, then pass that token as one quoted argument. The
+result includes the new token (and `previous_state` and `state` for `complete`
+and `reopen`). Stale revisions and pending move journals exit with code 5;
+ambiguous targets and unsupported edits fail without writing.
 If reporting the result fails after the write, the command exits with code 4
 and reports the committed path and revision on stderr. Inspect before retrying.
 Some invalid stdout descriptors may be silently ignored by Rust's standard

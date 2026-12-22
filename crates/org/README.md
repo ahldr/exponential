@@ -29,8 +29,9 @@ rest of the document rather than exposing uncertain headings or metadata.
 Invalid fields remain in source; parse success does not imply valid Org or a
 valid schema. `diagnose(&[("path.org", source)])` reports malformed and
 ambiguous schema data with byte spans into the supplied source and the supplied
-path. It checks recognized managed properties, workflow declarations, unclosed
-blocks/drawers, and duplicate IDs and keys across the supplied documents.
+path. It checks recognized managed properties, workflow declarations, malformed
+`#+FILETAGS` directives, unclosed blocks/drawers, and duplicate IDs and keys
+across the supplied documents.
 Diagnostics are observations only; they do not repair input. Locations are
 UTF-8 byte ranges (including original CRLF offsets). The checker does not
 interpret or diagnose opaque block/drawer content, validate full Org markup,

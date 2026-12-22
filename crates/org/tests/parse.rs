@@ -106,6 +106,26 @@ fn diagnostics_share_region_and_property_parsing() {
 }
 
 #[test]
+fn diagnoses_only_active_malformed_filetags_directives() {
+    let source = concat!(
+        "#+FILETAGS: :bad-tag:\n",
+        "#+BEGIN_SRC org\n",
+        "#+FILETAGS: :bad-tag:\n",
+        "#+END_SRC\n",
+        "# #+FILETAGS: :bad-tag:\n",
+        "#+FILETAGS: :valid_tag:work2:\n",
+    );
+    let diagnostics = diagnose(&[("tags.org", source)]);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].path, "tags.org");
+    assert_eq!(diagnostics[0].message, "malformed #+FILETAGS directive");
+    assert_eq!(
+        &source[diagnostics[0].source.clone()],
+        "#+FILETAGS: :bad-tag:"
+    );
+}
+
+#[test]
 fn diagnostics_use_shared_unclosed_region_locations() {
     let block = "#+begin_src rust\n# Local Variables:\n";
     let drawer = "* TODO Node\n:PROPERTIES:\n:ID: unfinished\n";

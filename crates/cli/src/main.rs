@@ -2,6 +2,7 @@ mod capture;
 mod cli;
 mod conflict;
 mod context;
+mod create_task;
 mod date;
 mod diagnose;
 mod exit;
@@ -96,6 +97,10 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
         Invocation::EditTitle(args) => {
             let report = mutate::run(mutate::MutationKind::EditTitle, &args)?;
             mutate::write_result(&mut stdout, parsed.format, "edit-title", &args[0], &report)
+        }
+        Invocation::CreateTask(args) => {
+            let report = create_task::run(&args)?;
+            create_task::write_result(&mut stdout, parsed.format, &args[0], &report)
         }
         Invocation::SetRank(args) => {
             let report = mutate::run(mutate::MutationKind::SetRank, &args)?;
