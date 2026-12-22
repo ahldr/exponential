@@ -1689,6 +1689,31 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
+    fn pending_navigation_shows_and_clears_contextual_key_help() {
+        let mut harness = harness();
+        assert!(harness.query(By::new().label("First item")).is_none());
+
+        harness.press_key(egui::Key::G);
+        harness.run();
+        harness.get_by_label("First item");
+        assert!(harness.query(By::new().label("Switch view")).is_none());
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert!(harness.query(By::new().label("First item")).is_none());
+
+        harness.press_key(egui::Key::Space);
+        harness.run();
+        harness.get_by_label("Switch view");
+        assert!(harness.query(By::new().label("First item")).is_none());
+
+        harness.press_key(egui::Key::Num3);
+        harness.run();
+        assert_eq!(harness.state().active_view().id, "outline");
+        assert!(harness.query(By::new().label("Switch view")).is_none());
+    }
+
+    #[test]
     fn mode_indicator_tracks_visual_and_command_transitions() {
         let mut harness = harness();
         harness.get_by_label("NORMAL");

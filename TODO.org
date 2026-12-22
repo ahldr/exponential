@@ -451,7 +451,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff22be7cd54][WEB-4]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb609c8e877][GUI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
-** TODO Support j/k, h/l, gg/G, counts, leader sequences and contextual key help
+** DONE Support j/k, h/l, gg/G, counts, leader sequences and contextual key help
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbd13aa8d42
 :EXP_KEY: VIM-2
