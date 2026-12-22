@@ -19,6 +19,7 @@ const BRIDGE_LUA: &str = include_str!("nvim_bridge.lua");
 pub struct NeovimEngine {
     rpc: NvimRpc,
     attached_rows: usize,
+    synced_viewport: Option<(usize, usize)>,
     in_draft: bool,
     pending_showcmd: String,
 }
@@ -67,6 +68,7 @@ impl NeovimEngine {
         Ok(Self {
             rpc,
             attached_rows: DEFAULT_UI_ROWS,
+            synced_viewport: None,
             in_draft: false,
             pending_showcmd: String::new(),
         })
@@ -79,7 +81,7 @@ impl NeovimEngine {
         viewport: ViewportMetrics,
     ) -> Result<(), EngineError> {
         self.clear_blocking_if_needed()?;
-        self.ensure_viewport_rows(viewport)?;
+        self.sync_viewport(viewport)?;
 
         let target_line = if projection.is_empty() {
             state.selected_id = None;
@@ -216,8 +218,8 @@ impl NeovimEngine {
             return Ok(outcome);
         }
 
-        if state.pending_keys.is_empty() {
-            self.ensure_viewport_rows(viewport)?;
+        if !self.in_draft && state.pending_keys.is_empty() {
+            self.sync_viewport(viewport)?;
         }
 
         // Wait for nvim_input before querying mode so Neovim has processed the key
@@ -554,7 +556,7 @@ impl NeovimEngine {
             _ => None,
         };
 
-        if snapshot.mode.starts_with('i') || snapshot.mode == "R" {
+        if snapshot.mode.starts_with('i') || snapshot.mode.starts_with('R') {
             state.mode = Mode::Insert;
             EngineOutcome {
                 focus_input: true,
@@ -669,7 +671,7 @@ impl NeovimEngine {
         outcome
     }
 
-    fn ensure_viewport_rows(&mut self, viewport: ViewportMetrics) -> Result<(), EngineError> {
+    fn sync_viewport(&mut self, viewport: ViewportMetrics) -> Result<(), EngineError> {
         let rows = viewport.visible_rows.clamp(MIN_UI_ROWS, MAX_UI_ROWS);
         if rows != self.attached_rows {
             self.rpc.call(
@@ -679,20 +681,33 @@ impl NeovimEngine {
             )?;
             self.attached_rows = rows;
         }
+        let top_line = viewport.top_row.saturating_add(1);
+        if self.synced_viewport != Some((top_line, rows)) {
+            self.exec_lua(
+                "return _G._exp.set_viewport(...)",
+                vec![Value::from(top_line), Value::from(rows)],
+            )?;
+            self.synced_viewport = Some((top_line, rows));
+        }
         Ok(())
     }
 
     fn ensure_normal_mode(&mut self) -> Result<(), EngineError> {
-        let mode_val = self.rpc.call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)?;
-        let blocking = mode_val
+        let mut mode_val = self.rpc.call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)?;
+        if mode_val
             .map_get("blocking")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+        {
+            self.rpc
+                .call("nvim_input", vec![Value::from("<C-c>")], RPC_TIMEOUT)?;
+            mode_val = self.rpc.call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)?;
+        }
         let mode = mode_val
             .map_get("mode")
             .and_then(Value::as_str)
             .unwrap_or("n");
-        if blocking || mode != "n" {
+        if mode != "n" {
             self.rpc
                 .call("nvim_input", vec![Value::from("<C-\\><C-n>")], RPC_TIMEOUT)?;
             let _ = self.rpc.call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)?;
@@ -1899,5 +1914,243 @@ mod tests {
             .handle_key(&VimKey::new("."), &projection, &mut state, viewport, 5)
             .unwrap();
         assert_eq!(state.input, "alpha   ");
+    }
+
+    #[test]
+    fn counted_slash_does_not_trap_neovim_in_cmdline_mode() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(5);
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("1"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("/"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        let mode = engine
+            .rpc
+            .call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)
+            .unwrap();
+        assert_eq!(mode.map_get("mode").and_then(Value::as_str), Some("n"));
+        assert_eq!(state.mode, Mode::Normal);
+
+        engine
+            .handle_key(&VimKey::new("j"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert!(state.pending_keys.is_empty());
+        assert_eq!(state.selected_id.as_deref(), Some("id-1"));
+
+        engine
+            .handle_key(&VimKey::new("i"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .sync_draft_from_ui("alpha beta", 0, &mut state)
+            .unwrap();
+        engine.exit_insert_to_draft_normal(&mut state).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("d"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("/"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        let mode = engine
+            .rpc
+            .call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)
+            .unwrap();
+        assert_ne!(mode.map_get("mode").and_then(Value::as_str), Some("c"));
+        assert_eq!(state.mode, Mode::DraftNormal);
+        assert_eq!(state.input, "alpha beta");
+
+        engine
+            .handle_key(&VimKey::new("<Esc>"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("w"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.draft_cursor, 6);
+    }
+
+    #[test]
+    fn sync_view_clears_buffer_marks() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let first = linear_projection(5);
+        let second = build_projection(
+            ProjectionLayout::Linear,
+            &[
+                ("other-0", "Other 0"),
+                ("other-1", "Other 1"),
+                ("other-2", "Other 2"),
+                ("other-3", "Other 3"),
+            ],
+        );
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&first, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("2"), &first, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("j"), &first, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("m"), &first, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("a"), &first, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.marks, vec![('a', "id-2".to_owned())]);
+
+        engine.sync_view(&second, &mut state, viewport).unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("other-0"));
+        assert!(state.marks.is_empty());
+
+        engine
+            .handle_key(&VimKey::new("'"), &second, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .handle_key(&VimKey::new("a"), &second, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("other-0"));
+        assert!(state.marks.is_empty());
+    }
+
+    #[test]
+    fn draft_normal_blocks_open_line_and_handles_virtual_replace() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(2);
+        let viewport = ViewportMetrics::default();
+        let mut state = MotionState::default();
+        engine.sync_view(&projection, &mut state, viewport).unwrap();
+
+        engine
+            .handle_key(&VimKey::new("i"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        engine
+            .sync_draft_from_ui("keep this draft", 5, &mut state)
+            .unwrap();
+        engine.exit_insert_to_draft_normal(&mut state).unwrap();
+
+        for key in ["o", "O", "<CR>"] {
+            let outcome = engine
+                .handle_key(&VimKey::new(key), &projection, &mut state, viewport, 5)
+                .unwrap();
+            assert_eq!(state.mode, Mode::DraftNormal, "key {key} changed mode");
+            assert!(!outcome.focus_input, "key {key} requested insert focus");
+            assert_eq!(state.input, "keep this draft", "key {key} altered draft");
+        }
+
+        engine
+            .handle_key(&VimKey::new("g"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        let virtual_replace = engine
+            .handle_key(&VimKey::new("R"), &projection, &mut state, viewport, 5)
+            .unwrap();
+        assert_eq!(state.mode, Mode::Insert);
+        assert!(virtual_replace.focus_input);
+    }
+
+    #[test]
+    fn viewport_motions_h_m_l_respect_top_row() {
+        let Some(mut engine) = spawn_or_skip() else {
+            return;
+        };
+        let projection = linear_projection(30);
+        let initial_viewport = ViewportMetrics {
+            visible_rows: 10,
+            top_row: 0,
+        };
+        let scrolled_viewport = ViewportMetrics {
+            visible_rows: 10,
+            top_row: 10,
+        };
+        let mut state = MotionState::default();
+        engine
+            .sync_view(&projection, &mut state, initial_viewport)
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-0"));
+
+        engine
+            .handle_key(
+                &VimKey::new("H"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-10"));
+
+        engine
+            .handle_key(
+                &VimKey::new("M"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-14"));
+
+        engine
+            .handle_key(
+                &VimKey::new("L"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-19"));
+
+        engine
+            .handle_key(
+                &VimKey::new("2"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        engine
+            .handle_key(
+                &VimKey::new("H"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-11"));
+
+        engine
+            .handle_key(
+                &VimKey::new("2"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        engine
+            .handle_key(
+                &VimKey::new("L"),
+                &projection,
+                &mut state,
+                scrolled_viewport,
+                5,
+            )
+            .unwrap();
+        assert_eq!(state.selected_id.as_deref(), Some("id-18"));
     }
 }

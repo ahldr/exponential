@@ -61,14 +61,6 @@ impl VimBackendChoice {
             )),
         }
     }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Nvim => "nvim",
-            Self::Builtin => "builtin",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

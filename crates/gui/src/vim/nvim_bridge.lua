@@ -54,6 +54,11 @@ for _, lhs in ipairs(blocked_normal_visual) do
   vim.api.nvim_set_keymap("x", lhs, "<Nop>", map_opts)
 end
 
+for _, mode in ipairs({ "n", "x", "o" }) do
+  vim.api.nvim_set_keymap(mode, "/", "<Nop>", map_opts)
+  vim.api.nvim_set_keymap(mode, "?", "<Nop>", map_opts)
+end
+
 local blocked_expr_reg = {
   "<C-r>=",
   "<C-r><C-r>=",
@@ -68,13 +73,11 @@ end
 
 vim.api.nvim_set_keymap("c", "<C-f>", "<Nop>", map_opts)
 vim.api.nvim_set_keymap("i", "<C-o>", "<Nop>", map_opts)
+vim.api.nvim_set_keymap("i", "<C-\\><C-o>", "<Nop>", map_opts)
 
 vim.api.nvim_create_autocmd("CmdlineEnter", {
   callback = function()
-    local cmdtype = vim.fn.getcmdtype()
-    if cmdtype ~= "/" and cmdtype ~= "?" then
-      vim.api.nvim_feedkeys("\003", "n", false)
-    end
+    vim.api.nvim_feedkeys("\003", "n", false)
   end,
 })
 
@@ -101,6 +104,8 @@ local exp = {
   board_cols = {},
   outline_levels = {},
   section_starts = {},
+  viewport_top = 1,
+  viewport_rows = 24,
   preferred_row = nil,
   last_horiz_row = nil,
   pending_action = nil,
@@ -420,6 +425,40 @@ function exp.clear_highlight()
   pcall(vim.cmd, "nohlsearch")
 end
 
+function exp.set_viewport(top_line_1based, visible_rows)
+  exp.viewport_top = math.max(1, top_line_1based or 1)
+  exp.viewport_rows = math.max(1, visible_rows or 1)
+end
+
+function exp.move_viewport(kind)
+  local max_line = vim.api.nvim_buf_line_count(nav_buf)
+  if max_line < 1 then
+    return
+  end
+
+  local top = clamp_line(nav_buf, exp.viewport_top or 1)
+  local rows = math.max(1, exp.viewport_rows or vim.api.nvim_win_get_height(0))
+  local bottom = clamp_line(nav_buf, top + rows - 1)
+  local count = vim.v.count1
+  local target = top
+
+  if kind == "H" then
+    target = clamp_line(nav_buf, math.min(bottom, top + count - 1))
+  elseif kind == "M" then
+    target = clamp_line(nav_buf, math.floor((top + bottom) / 2))
+  elseif kind == "L" then
+    target = clamp_line(nav_buf, math.max(top, bottom - (count - 1)))
+  end
+
+  if target ~= vim.fn.line(".") then
+    push_jumplist()
+  end
+  vim.api.nvim_win_set_cursor(0, { target, 0 })
+  pcall(vim.fn.winrestview, { topline = top })
+  exp.preferred_row = nil
+  exp.last_horiz_row = nil
+end
+
 function exp.sync_view(lines, layout_kind, meta, target_line_1based, section_starts)
   exit_to_normal()
   if vim.api.nvim_get_current_buf() ~= nav_buf then
@@ -430,6 +469,7 @@ function exp.sync_view(lines, layout_kind, meta, target_line_1based, section_sta
   vim.api.nvim_set_option_value("modifiable", true, { buf = nav_buf })
   vim.api.nvim_buf_set_lines(nav_buf, 0, -1, false, buf_lines)
   vim.api.nvim_set_option_value("modifiable", false, { buf = nav_buf })
+  pcall(vim.cmd, "delmarks a-z")
 
   exp.layout_kind = layout_kind or "linear"
   exp.board_cols = (exp.layout_kind == "board" and type(meta) == "table") and meta or {}
@@ -688,6 +728,19 @@ for _, mode in ipairs({ "n", "x" }) do
       end,
     })
   end
+  for _, kind in ipairs({ "H", "M", "L" }) do
+    vim.api.nvim_buf_set_keymap(nav_buf, mode, kind, "", {
+      noremap = true,
+      silent = true,
+      callback = function()
+        exp.move_viewport(kind)
+      end,
+    })
+  end
+end
+
+for _, lhs in ipairs({ "o", "O", "<CR>" }) do
+  vim.api.nvim_buf_set_keymap(text_buf, "n", lhs, "<Nop>", map_opts)
 end
 
 vim.api.nvim_buf_set_keymap(nav_buf, "n", "*", "", {
@@ -794,11 +847,16 @@ end
 
 if os then
   os.execute = sandbox_blocked
+  os.remove = sandbox_blocked
+  os.rename = sandbox_blocked
 end
 if io then
   io.popen = sandbox_blocked
   io.open = sandbox_blocked
+  io.lines = sandbox_blocked
 end
+dofile = sandbox_blocked
+loadfile = sandbox_blocked
 if vim.system then
   vim.system = sandbox_blocked
 end

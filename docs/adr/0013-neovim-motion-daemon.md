@@ -1,4 +1,4 @@
-# 0012. Use an embedded Neovim daemon for desktop Vim motions
+# 0013. Use an embedded Neovim daemon for desktop Vim motions
 
 **Status:** Proposed
 
@@ -67,7 +67,7 @@ fallback, WASM/browser targets and fast headless UI tests.
    `--embed --headless --clean -u NONE -i NONE --noplugin -n`, disable
    modelines, exrc, swap/undo/backup/shada files, external `shell`/`*prg`
    commands, and block escape vectors (`:`, `!`, `q:`, `q/`, `q?`, `<C-r>=`,
-   `<C-f>`, `<C-o>`, `CmdlineEnter` for non-search cmdtypes, and Lua process/IO
+   `<C-f>`, `<C-o>`, `<C-\><C-o>`, `CmdlineEnter`, and Lua process/IO
    APIs). Neovim operates exclusively on in-memory `buftype=nofile` scratch
    buffers:
    - `nav_buf` projects the active `EvaluatedView` (one sanitized line per

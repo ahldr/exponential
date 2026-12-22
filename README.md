@@ -131,7 +131,7 @@ section jumps, marks (`ma`, `'a`) with `Ctrl-o`/`Ctrl-i` jump history, `*`/`#`
 word search with highlighting, `yy`/`Y`/Visual `y` copying titles to the
 clipboard (`Space y` copies the task ID), Which-Key hints for pending prefixes,
 `:42`/`:$` line jumps, `:noh`, `:marks`, `:reg`, `:q` and a key reference on
-`?`, `F1` or `:help`. Macros (`qa`…`q`, `@a`) and draft Visual mode, text
+`Space ?`, `g?`, `F1` or `:help`. Macros (`qa`…`q`, `@a`) and draft Visual mode, text
 objects and `.` repeat need the Neovim backend. The built-in engine covers the
 navigation subset and is the fallback for browser builds and machines without
 `nvim`.
@@ -172,4 +172,4 @@ Use a temporary copy when testing the CLI.
 | [0008](docs/adr/0008-org-roam-interoperability.md) | Accepted | Interoperate with Org Agenda and Org-roam using native IDs, links and planning |
 | [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
 | [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
-| [0012](docs/adr/0012-neovim-motion-daemon.md) | Proposed | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback |
+| [0013](docs/adr/0013-neovim-motion-daemon.md) | Proposed | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback |
