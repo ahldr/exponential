@@ -32,11 +32,15 @@ impl Fixture {
     }
 
     fn run(&self, revision: &str, title: &str) -> std::process::Output {
+        self.run_file("inbox.org", revision, title)
+    }
+
+    fn run_file(&self, file: &str, revision: &str, title: &str) -> std::process::Output {
         Command::new(env!("CARGO_BIN_EXE_exp"))
             .args(["capture", "--json"])
             .arg(self.root.join("vault"))
             .arg(self.root.join("locks"))
-            .args(["inbox.org", revision, title])
+            .args([file, revision, title])
             .output()
             .unwrap()
     }
@@ -136,7 +140,73 @@ fn rejects_stale_revision_invalid_title_and_unsupported_workflow_without_writes(
     fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     assert_eq!(fixture.run(&revision, "New task").status.code(), Some(5));
+    assert_eq!(fixture.run(&revision, "Existing").status.code(), Some(5));
     assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+}
+
+#[test]
+#[cfg(unix)]
+fn refuses_symlinked_capture_file_inside_vault() {
+    let fixture = Fixture::new();
+    let real = fixture.root.join("vault/real.org");
+    let link = fixture.root.join("vault/link.org");
+    let before = "* TODO Existing\n";
+    fs::write(&real, before).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    let result = fixture.run_file("link.org", &revision, "New task");
+    assert_eq!(result.status.code(), Some(3));
+    assert_eq!(fs::read(&real).unwrap(), before.as_bytes());
+}
+
+#[test]
+fn rejects_ambiguous_headline_metadata_titles() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/inbox.org");
+    let before = "* TODO Existing\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+
+    for title in ["COMMENT foo", "[#Z] foo", "[#A] foo", "Task :work:"] {
+        let result = fixture.run(&revision, title);
+        assert_eq!(
+            result.status.code(),
+            Some(3),
+            "expected refusal for {title}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+    }
+}
+
+#[test]
+fn rejects_local_variables_footer_bom_and_lone_cr() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/inbox.org");
+
+    let cases = [
+        (
+            "* TODO Existing\n# Local Variables:\n# fill-column: 80\n# End:\n",
+            "Local Variables",
+        ),
+        ("\u{feff}* TODO Existing\n", "BOM"),
+        ("* TODO Existing\r* TODO Second\n", "CR"),
+    ];
+    for (before, expected_message) in cases {
+        fs::write(&path, before).unwrap();
+        let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+        let result = fixture.run(&revision, "New task");
+        assert_eq!(result.status.code(), Some(3));
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expected_message),
+            "unexpected error: {report}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
+    }
 }
 
 #[test]

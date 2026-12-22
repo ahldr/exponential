@@ -26,13 +26,13 @@ pub struct CaptureReport {
 }
 
 pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
+    let vault = Path::new(&args[0]);
+    let lock_dir = Path::new(&args[1]);
     let text = |index: usize| {
         args[index]
             .to_str()
             .ok_or_else(|| CliError::validation("expected UTF-8 argument"))
     };
-    let vault = Path::new(text(0)?);
-    let lock_dir = Path::new(text(1)?);
     let relative_path = Path::new(text(2)?);
     let expected = text(3)?;
     let title = text(4)?;
@@ -72,27 +72,14 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
             "lock directory must exist outside the vault",
         ));
     }
-    let target_path = fs::canonicalize(canonical_vault.join(relative_path)).map_err(|error| {
-        CliError::io(format!(
-            "cannot resolve capture file {}: {error}",
-            relative_path.display()
-        ))
-    })?;
-    if !target_path.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "capture file must remain inside the vault",
-        ));
-    }
+    let normalized: PathBuf = relative_path.components().collect();
+    let path = normalized.to_string_lossy().replace('\\', "/");
+    let target_path = canonical_vault.join(&normalized);
 
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
     })?;
-    let path = target_path
-        .strip_prefix(&canonical_vault)
-        .map_err(|_| CliError::validation("capture file must remain inside the vault"))?
-        .to_string_lossy()
-        .replace('\\', "/");
     let source = loaded
         .source(&path)
         .ok_or_else(|| CliError::validation("capture file is not a discovered Org file"))?;
@@ -102,6 +89,7 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
             "{path} changed; inspect the source again"
         )));
     }
+    check_capture_source(source)?;
     if let Some(diagnostic) = diagnose(&[(&path, source)]).first() {
         return Err(CliError::validation(format!(
             "capture file has unsupported or malformed Org metadata at byte {}: {}",
@@ -124,28 +112,8 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
             ));
         }
     };
-    if document.headlines.iter().any(|headline| {
-        headline.level == 1
-            && headline.parent.is_none()
-            && headline
-                .keyword
-                .is_some_and(|keyword| keyword.as_str() == state)
-            && headline.title.as_str() == title
-    }) {
-        return Ok(CaptureReport {
-            path,
-            state: state.into(),
-            title: title.into(),
-            revision: expected.into(),
-            created: false,
-        });
-    }
 
-    let eol = if source.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    };
+    let eol = line_ending_at_eof(source);
     let separator = if source.is_empty() || source.ends_with('\n') {
         ""
     } else {
@@ -156,17 +124,36 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
     let updated_document = parse(&updated);
     if !updated_document.headlines.last().is_some_and(|headline| {
         headline.source.span().start == appended_at
+            && headline.level == 1
             && headline
                 .keyword
                 .is_some_and(|keyword| keyword.as_str() == state)
+            && headline.priority.is_none()
+            && headline.tags.is_empty()
             && headline.title.as_str() == title
+            && headline.title.as_str().split([' ', '\t']).next() != Some("COMMENT")
+            && !headline.title.as_str().starts_with("[#")
     }) {
         return Err(CliError::validation(
             "capture title would be interpreted as Org headline metadata",
         ));
     }
+
+    let already_present = document.headlines.iter().any(|headline| {
+        headline.level == 1
+            && headline.parent.is_none()
+            && headline
+                .keyword
+                .is_some_and(|keyword| keyword.as_str() == state)
+            && headline.title.as_str() == title
+    });
+    let (contents, created) = if already_present {
+        (source.as_bytes(), false)
+    } else {
+        (updated.as_bytes(), true)
+    };
     let new_revision = WriteCoordinator::new(canonical_locks)
-        .write_checked_with_metadata_guard(&target_path, revision, updated.as_bytes())
+        .write_checked_with_metadata_guard(&target_path, revision, contents)
         .map_err(|error| match error {
             WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
                 CliError::conflict(error.to_string())
@@ -178,8 +165,46 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
         state: state.into(),
         title: title.into(),
         revision: new_revision.to_string(),
-        created: true,
+        created,
     })
+}
+
+fn check_capture_source(source: &str) -> Result<(), CliError> {
+    if source.starts_with('\u{feff}') {
+        return Err(CliError::validation("capture file contains a UTF-8 BOM"));
+    }
+    if source.lines().any(|line| line.contains('\r')) {
+        return Err(CliError::validation(
+            "capture file contains unsupported lone CR line endings",
+        ));
+    }
+    if has_local_variables_footer(source) {
+        return Err(CliError::validation(
+            "capture file contains a Local Variables footer",
+        ));
+    }
+    Ok(())
+}
+
+fn has_local_variables_footer(source: &str) -> bool {
+    source.lines().any(|line| {
+        let trimmed = line.trim_start();
+        trimmed.starts_with('#')
+            && trimmed[1..]
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("local variables:")
+    })
+}
+
+fn line_ending_at_eof(source: &str) -> &'static str {
+    if let Some(pos) = source.rfind('\n')
+        && pos > 0
+        && source.as_bytes()[pos - 1] == b'\r'
+    {
+        return "\r\n";
+    }
+    "\n"
 }
 
 pub fn write_result(
