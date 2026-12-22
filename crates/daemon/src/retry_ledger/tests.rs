@@ -15,7 +15,7 @@ impl StateDir {
             .mode(0o700)
             .create(&directory)
             .unwrap();
-        Self(directory)
+        Self(fs::canonicalize(directory).unwrap())
     }
 
     fn open(&self) -> io::Result<RetryLedger> {
