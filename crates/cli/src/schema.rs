@@ -138,6 +138,12 @@ pub fn build() -> SchemaDocument {
                 flags: vault_and_today_flags(),
             },
             CommandSpec {
+                name: "move",
+                summary: "Move a subtree to a headline in another file with both expected revisions",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "move-ack",
                 summary: "Acknowledge an inspected and reconciled move journal",
                 read_only: false,

@@ -28,7 +28,9 @@ pub use edit::{
 };
 pub use fold::{FoldState, Visibility, fold_visibility};
 pub use links::{AttachmentLink, IdLink, Relationship, RelationshipKind};
-pub use move_recovery::{MoveEndpoint, MoveError, MoveJournal, MoveRecovery, PendingMove};
+pub use move_recovery::{
+    MoveEndpoint, MoveError, MoveJournal, MoveRecovery, MoveRevisions, PendingMove,
+};
 pub use outline::{Document, Headline, Priority, parse};
 pub use roam::{RoamAliasError, parse_roam_aliases, section_roam_aliases};
 pub use section::{

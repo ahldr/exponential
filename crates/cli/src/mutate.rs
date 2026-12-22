@@ -1,4 +1,9 @@
-use std::{ffi::OsString, fs, io::Write, path::Path};
+use std::{
+    ffi::OsString,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use exponential_core::{
     Change, Command, DomainNode, DomainState, EntityKind, EntityType, LifecycleError, NodeId,
@@ -18,7 +23,7 @@ use crate::{
     vault::LoadedVault,
 };
 
-mod refile;
+pub(crate) mod refile;
 
 #[derive(Clone, Copy)]
 pub enum MutationKind {
@@ -60,33 +65,14 @@ struct PlannedStateChange {
 pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
-    })?;
-    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
-        CliError::io(format!(
-            "cannot resolve lock directory {}: {error}",
-            lock_dir.display()
-        ))
-    })?;
-    if !canonical_locks.is_dir() || canonical_locks.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "lock directory must exist outside the vault",
-        ));
-    }
-    let text = |index: usize| {
-        args[index]
-            .to_str()
-            .ok_or_else(|| CliError::validation("expected UTF-8 argument"))
+    let (canonical_vault, canonical_locks, loaded) = open_for_write(vault, lock_dir)?;
+    let selector = text_arg(args, 2)?;
+    let expected = text_arg(args, 3)?;
+    let optional_value = if args.len() > 4 {
+        Some(text_arg(args, 4)?)
+    } else {
+        None
     };
-    let selector = text(2)?;
-    let expected = text(3)?;
-    let optional_value = if args.len() > 4 { Some(text(4)?) } else { None };
-    let request = FilesRequest {
-        vault: canonical_vault.clone(),
-        excludes: Vec::new(),
-    };
-    let loaded = LoadedVault::open_for_mutation(&request)?;
     let node = loaded.resolve_node(selector)?;
     let id = node
         .id
@@ -197,6 +183,38 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
         state,
         revision: revision.to_string(),
     })
+}
+
+fn open_for_write(
+    vault: &Path,
+    lock_dir: &Path,
+) -> Result<(PathBuf, PathBuf, LoadedVault), CliError> {
+    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
+        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
+    })?;
+    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve lock directory {}: {error}",
+            lock_dir.display()
+        ))
+    })?;
+    if !canonical_locks.is_dir() || canonical_locks.starts_with(&canonical_vault) {
+        return Err(CliError::validation(
+            "lock directory must exist outside the vault",
+        ));
+    }
+    let request = FilesRequest {
+        vault: canonical_vault.clone(),
+        excludes: Vec::new(),
+    };
+    let loaded = LoadedVault::open_for_mutation(&request)?;
+    Ok((canonical_vault, canonical_locks, loaded))
+}
+
+fn text_arg(args: &[OsString], index: usize) -> Result<&str, CliError> {
+    args[index]
+        .to_str()
+        .ok_or_else(|| CliError::validation("expected UTF-8 argument"))
 }
 
 fn check_revision(path: &str, revision: FileRevision, expected: &str) -> Result<(), CliError> {

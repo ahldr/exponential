@@ -151,8 +151,8 @@ and file name and is kept in place to avoid unlink races.
   or creation-time preservation errors. On other platforms it refuses
   replacements; identical contents remain a no-op. Stop external
   writers, including metadata changes, through replacement: these checks are
-  not atomic with the final rename. The older `write_checked` and cross-file
-  move recovery do not provide this metadata protection.
+  not atomic with the final rename. The older `write_checked` and v1/v2
+  journal replay use the original replacement policy.
 
 All cooperating writers must use the same persistent lock directory. The
 caller prepares edits from the snapshot before submitting them. The
@@ -218,10 +218,17 @@ quiescence through acknowledgement is essential.
 Recovery never runs as a side effect of reading. The CLI exposes explicit
 inspection, recovery and acknowledgement; the GUI does not yet invoke this API.
 
-New journals use format `EXPMOVE2`, which older implementations reject rather
-than automatically remove. Stop older implementations before recovering an
-existing `EXPMOVE1` journal; recovery upgrades it before changing either file.
-Do not roll back to an older version while a new journal is pending.
+`move_subtree_checked_with_metadata_guard` stages both metadata-checked
+replacements before publishing an `EXPMOVE3` journal and returns the two new
+revisions. It requires canonical paths and rechecks metadata before committing
+each staged replacement. Recovery recognizes the v3 marker and applies the same
+guard to any outstanding replacement. Current support for metadata-safe
+replacement is macOS only. See [ADR 0014](../../docs/adr/0014-guard-cross-file-metadata.md).
+
+The original `move_subtree_checked` continues to write `EXPMOVE2` journals.
+Stop older implementations before recovering an existing `EXPMOVE1` journal.
+Recovery upgrades it to v2 before changing either file. Keep a writer that
+understands the pending journal format available until acknowledgement.
 
 On Unix, journal and directory sync failures are errors; on other platforms,
 cross-file moves are refused. Durability requires a filesystem that honors
