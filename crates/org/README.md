@@ -98,7 +98,11 @@ duplicate-ID checks as `edit`:
   Promotion fails at level 1.
 - `refile_subtree` moves a subtree under a destination headline or top-level
   (`EditTarget::File`), adjusting depth and boundary newlines while rejecting
-  self/descendant targets. `refile_subtree_to` moves a subtree to another
+  self/descendant targets. It requires equal inherited tags, `EXP_ENERGY` and
+  attachment directory at the old and new parent. It rejects `EXP_PARENT`,
+  unknown or ambiguous properties in participating sections, and unsupported
+  file configuration instead of attempting to preserve unknown inheritance.
+  `refile_subtree_to` moves a subtree to another
   document, rejects ID collisions, incompatible or unsupported workflows, and
   malformed `#+FILETAGS`, preserves `ID`, `id:` links, and `ROAM_ALIASES`, and
   materializes missing inherited tags, `EXP_ENERGY`, and attachment `:DIR:`

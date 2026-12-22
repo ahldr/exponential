@@ -53,7 +53,7 @@ pub(crate) fn regions(source: Text<'_>) -> impl Iterator<Item = Region<'_>> {
     })
 }
 
-fn local_variables(line: &str) -> bool {
+pub(crate) fn local_variables(line: &str) -> bool {
     let line = line.trim_start_matches([' ', '\t']);
     let line = line.strip_prefix('#').map_or(line, str::trim_start);
     line.trim_end().eq_ignore_ascii_case("Local Variables:")

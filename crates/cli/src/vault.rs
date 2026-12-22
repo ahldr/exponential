@@ -58,9 +58,22 @@ pub struct LoadedVault {
 
 impl LoadedVault {
     pub fn open(request: &FilesRequest) -> Result<Self, CliError> {
+        Self::open_with_path_check(request, false)
+    }
+
+    pub fn open_for_mutation(request: &FilesRequest) -> Result<Self, CliError> {
+        Self::open_with_path_check(request, true)
+    }
+
+    fn open_with_path_check(request: &FilesRequest, require_utf8: bool) -> Result<Self, CliError> {
         let paths = files::discover_vault(request)?;
         let mut loaded = Vec::with_capacity(paths.len());
         for relative in paths {
+            if require_utf8 && relative.to_str().is_none() {
+                return Err(CliError::validation(format!(
+                    "mutation requires an unambiguous UTF-8 vault path: {relative:?}"
+                )));
+            }
             let full_path = request.vault.join(&relative);
             let source = fs::read_to_string(&full_path).map_err(|error| {
                 CliError::io(format!("cannot read {}: {error}", full_path.display()))

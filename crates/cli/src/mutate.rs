@@ -18,12 +18,15 @@ use crate::{
     vault::LoadedVault,
 };
 
+mod refile;
+
 #[derive(Clone, Copy)]
 pub enum MutationKind {
     EditTitle,
     SetRank,
     Complete,
     Reopen,
+    Refile,
 }
 
 #[derive(Clone, Copy)]
@@ -79,10 +82,11 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
     let selector = text(2)?;
     let expected = text(3)?;
     let optional_value = if args.len() > 4 { Some(text(4)?) } else { None };
-    let loaded = LoadedVault::open(&FilesRequest {
+    let request = FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
-    })?;
+    };
+    let loaded = LoadedVault::open_for_mutation(&request)?;
     let node = loaded.resolve_node(selector)?;
     let id = node
         .id
@@ -139,6 +143,11 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
             )
             .map_err(|error| CliError::validation(error.to_string()))?;
             (updated, None, None)
+        }
+        MutationKind::Refile => {
+            check_revision(&node.path, revision, expected)?;
+            let parent = loaded.resolve_node(optional_value.unwrap_or_default())?;
+            (refile::plan(&loaded, source, &node, &parent)?, None, None)
         }
         MutationKind::Complete | MutationKind::Reopen => {
             if let Some(requested) = optional_value

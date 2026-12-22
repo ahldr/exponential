@@ -3,6 +3,7 @@ mod boundary;
 mod heading;
 mod metadata;
 mod preserve;
+mod refile_context;
 mod structure;
 
 use std::collections::HashSet;

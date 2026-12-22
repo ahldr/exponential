@@ -167,6 +167,12 @@ pub fn build() -> SchemaDocument {
                 flags: vault_and_today_flags(),
             },
             CommandSpec {
+                name: "refile",
+                summary: "Move a subtree under a headline in the same file with an expected revision",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "reopen",
                 summary: "Reopen a terminal headline with an expected file revision",
                 read_only: false,
