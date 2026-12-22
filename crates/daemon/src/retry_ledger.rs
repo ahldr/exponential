@@ -1,5 +1,5 @@
-use std::fs::{File, OpenOptions};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -7,6 +7,8 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde_json::Value;
 
 use crate::RpcError;
+
+const LEDGER_NAME: &str = "rpc-retries.sqlite";
 
 pub(crate) type Outcome = Result<Value, RpcError>;
 
@@ -19,12 +21,13 @@ pub(crate) enum Claim {
 
 pub(crate) struct RetryLedger {
     connection: Connection,
+    _directory_lock: File,
     pub(crate) scope: String,
 }
 
 impl RetryLedger {
     pub(crate) fn open(directory: &Path, vault: &str) -> io::Result<Self> {
-        let path = directory.join("rpc-retries.sqlite");
+        let path = directory.join(LEDGER_NAME);
         Self::open_inner(&path, directory, vault).map_err(|error| {
             io::Error::other(format!("open retry ledger {}: {error}", path.display()))
         })
@@ -35,16 +38,14 @@ impl RetryLedger {
         directory: &Path,
         vault: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let new = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-        {
-            Ok(_) => true,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => false,
-            Err(error) => return Err(error.into()),
-        };
+        let directory_lock = File::open(directory)?;
+        directory_lock.try_lock().map_err(|error| {
+            io::Error::other(format!(
+                "exclusive retry ledger ownership in {}: {error}",
+                directory.display()
+            ))
+        })?;
+        let new = prepare_database(path, directory)?;
         let connection = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
@@ -72,7 +73,11 @@ impl RetryLedger {
                 io::Error::other(format!("sync directory {}: {error}", ancestor.display()))
             })?;
         }
-        Ok(Self { connection, scope })
+        Ok(Self {
+            connection,
+            _directory_lock: directory_lock,
+            scope,
+        })
     }
 
     pub(crate) fn claim(&self, key: &str, request: &str) -> rusqlite::Result<Claim> {
@@ -121,6 +126,34 @@ impl RetryLedger {
     }
 }
 
+fn prepare_database(path: &Path, directory: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => return Ok(false),
+        Ok(_) => return Err(io::Error::other("retry ledger must be a regular file")),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let sidecar = directory.join(format!("{LEDGER_NAME}{suffix}"));
+        match fs::symlink_metadata(&sidecar) {
+            Ok(_) => {
+                return Err(io::Error::other(format!(
+                    "retry ledger is missing but {} remains",
+                    sidecar.display()
+                )));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    Ok(true)
+}
+
 fn initialize(connection: &Connection, vault: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut random = [0; 16];
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
@@ -146,3 +179,6 @@ fn initialize(connection: &Connection, vault: &str) -> Result<(), Box<dyn std::e
     transaction.commit()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
