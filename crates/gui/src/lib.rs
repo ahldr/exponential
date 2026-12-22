@@ -1926,6 +1926,31 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
+    fn visual_yank_copies_only_the_selected_range() {
+        let mut harness =
+            Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
+        harness.press_key(egui::Key::V);
+        harness.run();
+        harness.press_key(egui::Key::J);
+        harness.run();
+
+        press_modified_key(&mut harness, egui::Key::Y, egui::Modifiers::NONE);
+        harness.step();
+        assert!(
+            harness
+                .output()
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| {
+                    matches!(command, egui::OutputCommand::CopyText(text)
+                if text == "Triage incoming note\nSort capture queue")
+                })
+        );
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+    }
+
+    #[test]
     fn visual_mode_selects_the_inclusive_range_in_query_order() {
         let mut harness =
             Harness::new_state(|ctx, app| app.show(ctx), app_from_org(MULTI_VIEW_FIXTURE));
