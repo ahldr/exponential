@@ -2,6 +2,7 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
+    sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -17,11 +18,14 @@ struct Vault(PathBuf);
 
 impl Vault {
     fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("exp-refile-{}-{nonce}", std::process::id()));
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("exp-refile-{}-{nonce}-{seq}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("vault")).unwrap();
         fs::create_dir(root.join("locks")).unwrap();
@@ -229,6 +233,19 @@ fn refuses_stale_pending_ambiguous_cross_file_and_cyclic_refiles() {
     for parent in ["task", "child"] {
         vault.reject(SIMPLE, &expected, parent, 3, "self or a descendant");
     }
+    let file_node = format!(":PROPERTIES:\n:ID: file-node\n:END:\n{SIMPLE}");
+    let file_rev = revision(&file_node);
+    vault.reject(&file_node, &file_rev, "file-node", 3, "not file nodes");
+    let output = vault
+        .refile("file-node", &file_rev, "destination")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("not file nodes"),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(vault.tasks()).unwrap(), file_node.as_bytes());
     let external_edit = SIMPLE.replace("Move", "Edited elsewhere");
     vault.reject(&external_edit, &expected, "destination", 5, "changed");
     for name in ["move.journal", "move.journal.staging"] {
@@ -253,6 +270,24 @@ fn refuses_stale_pending_ambiguous_cross_file_and_cyclic_refiles() {
         "ambiguous refile ID: child",
     );
     assert_eq!(fs::read_to_string(other_path).unwrap(), duplicate);
+    let conflict_path = vault
+        .0
+        .join("vault/tasks.sync-conflict-20261222-120000-ABCDEFG.org");
+    let conflict = concat!(
+        "* TODO Conflict\n:PROPERTIES:\n:ID: conflict-task\n:END:\n",
+        "* Target\n:PROPERTIES:\n:ID: conflict-dest\n:END:\n",
+    );
+    fs::write(&conflict_path, conflict).unwrap();
+    let output = vault
+        .refile("conflict-task", &revision(conflict), "conflict-dest")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("Syncthing conflict copy"),
+        "{output:?}"
+    );
+    assert_eq!(fs::read_to_string(&conflict_path).unwrap(), conflict);
 }
 
 #[cfg(target_os = "macos")]

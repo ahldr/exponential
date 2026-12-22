@@ -86,10 +86,7 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
     };
-    let loaded = match kind {
-        MutationKind::Refile => LoadedVault::open_for_mutation(&request),
-        _ => LoadedVault::open(&request),
-    }?;
+    let loaded = LoadedVault::open_for_mutation(&request)?;
     let node = loaded.resolve_node(selector)?;
     let id = node
         .id
