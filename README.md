@@ -91,28 +91,51 @@ after changing the backlog to refresh the snapshot. To inspect an Org vault
 instead, run `nix develop -c cargo run -p exponential-gui -- --vault PATH`.
 The preview reads the vault without modifying it.
 
-Click a tab or press `1` (Inbox), `2` (Backlog), `3` (Outline), `4` (List)
-or `5` (Board). Inbox shows `INBOX` tasks; the other views exclude archived
-headlines. Backlog groups tasks by top-level heading, Outline includes file-level
-notes when present (using the relative path when a file has no title), plus
-headline notes and other headlines, List shows tasks, and Board groups tasks
-by workflow state.
+Click a tab, press `Space` + `1`–`5` (`1` Inbox, `2` Backlog, `3` Outline, `4`
+List, `5` Board), or use `gt`/`gT` to cycle views. Inbox shows `INBOX` tasks;
+the other views exclude archived headlines. Backlog groups tasks by top-level
+heading, Outline includes file-level notes when present (using the relative path
+when a file has no title), plus headline notes and other headlines, List shows
+tasks, and Board groups tasks by workflow state.
 
 Scroll with a mouse or trackpad to browse without changing selection.
-Click a row or card to select it in place. `j`/`k` and the up/down arrows
-move the selection, scrolling only when needed to reveal the new target.
-The preview supports navigation only.
+Click a row or card to select it in place. Desktop Vim motions are driven by an
+embedded, memory-only headless Neovim daemon when `nvim` is on `PATH` (with an
+automatic built-in fallback, selectable via `--vim-backend=auto|nvim|builtin` or
+`EXPONENTIAL_VIM_BACKEND`). Bare `1`–`9` act as Vim counts (`5j`, `12G`), `j`/`k`
+and arrows move vertically, `gg`/`G`, `Ctrl-d`/`Ctrl-u` and `H`/`M`/`L` jump
+within views, and `h`/`l` navigate Board columns and Outline hierarchy.
+Scrolling occurs only when needed to reveal a new keyboard target. The preview
+supports navigation only.
 It bundles IBM Plex Sans for proportional text and IBM Plex Mono for metadata;
 the font assets are licensed under the SIL Open Font License.
 
-The mode indicator starts at Normal. `v` enters Visual navigation, `/` opens
-title search, `:` opens commands (`inbox`, `backlog`, `outline`, `list`,
-`board`), and `i` opens
-an unsaved scratch draft. Enter submits search or commands; Escape returns to
-Normal and discards the input. Visual mode selects an inclusive range in the
-current view; move with `j`/`k` or click an endpoint. Press `v` or Escape to
-cancel it. Changing views also cancels the range. Persistent editing is not
-implemented. Shortcuts are suppressed while typing or composing text.
+The mode indicator starts at Normal alongside the active motion engine badge
+(`NVIM` or `BUILTIN`) and any pending key sequence. `v` enters Visual
+navigation (`o` flips the anchor), `/` and `?` open live incremental title
+search (narrowing visible items and highlighting matches as you type, with
+`Up`/`Down` or `Ctrl-j`/`Ctrl-k` to step through matches before pressing Enter,
+`n`/`N` to cycle matches, and Escape to clear the filter), `:` opens commands
+(`inbox`, `backlog`, `outline`, `list`, `board`), and `i` opens an unsaved
+scratch draft. Pressing Escape from Insert enters Draft Normal mode for Vim text
+motions on the draft; a second Escape returns to Normal and discards the draft.
+Enter submits search or commands; Escape while typing search cancels and
+restores the prior selection. Visual mode selects an inclusive range in the
+current view; move with Vim motions or click an endpoint. Press `v` or Escape to
+cancel it. Changing views also cancels the range and active search filter.
+Persistent editing is not implemented. Shortcuts are suppressed while typing or
+composing text.
+
+Further Vim features work on both engines: relative line numbers (`Space n` or
+`:set rnu`/`:set nornu`), `zz`/`zt`/`zb` scroll alignment, `{`/`}` and `[[`/`]]`
+section jumps, marks (`ma`, `'a`) with `Ctrl-o`/`Ctrl-i` jump history, `*`/`#`
+word search with highlighting, `yy`/`Y`/Visual `y` copying titles to the
+clipboard (`Space y` copies the task ID), Which-Key hints for pending prefixes,
+`:42`/`:$` line jumps, `:noh`, `:marks`, `:reg`, `:q` and a key reference on
+`Space ?`, `g?`, `F1` or `:help`. Macros (`qa`…`q`, `@a`) and draft Visual mode, text
+objects and `.` repeat need the Neovim backend. The built-in engine covers the
+navigation subset and is the fallback for browser builds and machines without
+`nvim`.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.
@@ -151,3 +174,4 @@ Use a temporary copy when testing the CLI.
 | [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
 | [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
 | [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |
+| [0013](docs/adr/0013-neovim-motion-daemon.md) | Proposed | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback |
