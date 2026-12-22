@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use crate::links::attachment_links;
 use crate::outline::directive;
 use crate::regions::{Region, regions};
 use crate::{Document, Headline, Text, Workflow, parse};
@@ -423,7 +424,7 @@ fn inline_container(
     destination_workflow: &Workflow<'_>,
 ) -> Result<String, EditError> {
     let title = match doc.titles.as_slice() {
-        [title] if !title.as_str().is_empty() => title.as_str(),
+        [title] if !title.as_str().is_empty() => *title,
         [] => return Err(EditError::Invalid("container file requires #+TITLE")),
         _ => return Err(EditError::Ambiguous("multiple #+TITLE directives")),
     };
@@ -436,13 +437,14 @@ fn inline_container(
 
     if container_dir.is_none()
         && ctx.attach_dir.is_some()
-        && (!doc.preamble.attachments.is_empty()
+        && (attachment_links(title).next().is_some()
+            || !doc.preamble.attachments.is_empty()
             || subtree_needs_attach_dir(doc, 0..doc.headlines.len())?)
     {
         attachment_dir_to_preserve(container_dir, ctx.attach_dir)?;
     }
 
-    let mut out = format!("{} {title}", "*".repeat(dest_level));
+    let mut out = format!("{} {}", "*".repeat(dest_level), title.as_str());
     check_note_workflow(
         Text {
             value: &out,

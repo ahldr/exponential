@@ -351,7 +351,8 @@ pub(super) fn move_properties<'a>(
     {
         props.push(("EXP_ENERGY", energy));
     }
-    if subtree_needs_attach_dir(src_doc, range)?
+    if local_attach_dir(&root.section)?.is_none()
+        && subtree_needs_attach_dir(src_doc, range)?
         && let Some(dir) =
             attachment_dir_to_preserve(inherited_attach_dir(src_doc, root)?, dest_attach_dir)?
     {

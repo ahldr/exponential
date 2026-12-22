@@ -633,3 +633,80 @@ fn moving_an_implicit_attachment_store_cannot_inherit_an_explicit_directory() {
         Err(expected)
     );
 }
+
+#[test]
+fn container_title_attachment_keeps_its_inherited_directory() {
+    let source = "* Plan\n** [[attachment:route.gpx][Run]]\n:PROPERTIES:\n:ID: route\n:END:\n";
+    let target = "* Target\n:PROPERTIES:\n:DIR: target-assets\n:END:\n";
+    let extract = |source: &str| {
+        extract_subtree(
+            source,
+            source,
+            EditTarget::Id("route"),
+            ExtractKind::ContainerFile,
+        )
+        .unwrap()
+        .extracted
+    };
+    let implicit = extract(source);
+    assert_eq!(
+        inline_subtree(
+            target,
+            target,
+            EditTarget::HeadlineAt(0),
+            &implicit,
+            &implicit
+        ),
+        Err(EditError::Unsupported(
+            "destination would override the implicit attachment directory"
+        ))
+    );
+
+    let explicit = extract(&source.replace(
+        "* Plan\n",
+        "* Plan\n:PROPERTIES:\n:DIR: source-assets\n:END:\n",
+    ));
+    let inlined = inline_subtree(
+        target,
+        target,
+        EditTarget::HeadlineAt(0),
+        &explicit,
+        &explicit,
+    )
+    .unwrap();
+    assert_eq!(
+        inlined,
+        format!(
+            "{target}** [[attachment:route.gpx][Run]]\n:PROPERTIES:\n:ID: route\n:DIR: source-assets\n:END:\n"
+        )
+    );
+}
+
+#[test]
+fn moving_an_attachment_free_root_still_checks_directory_properties() {
+    let target = "* Target\n";
+    for properties in [":DIR: one\n:DIR: two\n", ":DIR+: assets\n"] {
+        let source = format!("* Move\n:PROPERTIES:\n:ID: move\n{properties}:END:\n");
+        let err = EditError::Ambiguous("duplicate or additive property");
+        assert_eq!(
+            refile_subtree_to(
+                &source,
+                &source,
+                EditTarget::Id("move"),
+                target,
+                target,
+                EditTarget::HeadlineAt(0)
+            ),
+            Err(err)
+        );
+        assert_eq!(
+            extract_subtree(
+                &source,
+                &source,
+                EditTarget::Id("move"),
+                ExtractKind::ContainerFile
+            ),
+            Err(err)
+        );
+    }
+}
