@@ -17,6 +17,7 @@ Usage:
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+  exp capture [--json | --format human|json] VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
   exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
   exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp complete [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
@@ -46,6 +47,7 @@ pub enum Invocation {
     Diagnose(FilesRequest),
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
+    Capture(Vec<OsString>),
     EditTitle(Vec<OsString>),
     SetRank(Vec<OsString>),
     Complete(Vec<OsString>),
@@ -74,6 +76,7 @@ impl Invocation {
             Self::Diagnose(_) => Some("diagnose"),
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
+            Self::Capture(_) => Some("capture"),
             Self::EditTitle(_) => Some("edit-title"),
             Self::SetRank(_) => Some("set-rank"),
             Self::Complete(_) => Some("complete"),
@@ -168,6 +171,15 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
+        Some("capture") => parse_mutation_command(
+            "capture",
+            5,
+            5,
+            true,
+            &mut iter,
+            format,
+            Invocation::Capture,
+        ),
         Some("edit-title") => parse_mutation_command(
             "edit-title",
             5,

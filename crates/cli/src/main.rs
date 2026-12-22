@@ -1,3 +1,4 @@
+mod capture;
 mod cli;
 mod conflict;
 mod context;
@@ -88,6 +89,10 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
         }
         Invocation::ConflictSources(args) => conflict::show(&args, &mut stdout),
         Invocation::ConflictResolve(args) => conflict::resolve(&args, &mut stdout),
+        Invocation::Capture(args) => {
+            let report = capture::run(&args)?;
+            capture::write_result(&mut stdout, parsed.format, &args[0], &report)
+        }
         Invocation::EditTitle(args) => {
             let report = mutate::run(mutate::MutationKind::EditTitle, &args)?;
             mutate::write_result(&mut stdout, parsed.format, "edit-title", &args[0], &report)

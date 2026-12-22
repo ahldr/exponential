@@ -1,8 +1,14 @@
 # `exp` CLI
 
+<<<<<<< HEAD
 Standalone, offline CLI for inspecting Exponential Org vaults, editing titles
 and ranks, completing or reopening tasks, refiling subtrees within a file, and
 preparing separate conflict resolutions.
+=======
+Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
+tasks, editing titles and ranks, completing or reopening tasks, and preparing
+separate conflict resolutions.
+>>>>>>> b68fe47476699fb9b234e9446edb01881c0034fd
 
 ## Commands
 
@@ -11,6 +17,7 @@ exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+exp capture VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
 exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
 exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
 exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
@@ -41,6 +48,17 @@ read commands build an in-memory index over discovered `.org` files without
 modifying the vault or writing an index file.
 
 ### Single-file mutations
+
+`capture` appends an anonymous `* INBOX TITLE` headline to an existing Org file
+whose workflow declares active `INBOX`, or `* TODO TITLE` when the file uses
+Org's default workflow or declares active `TODO`. It validates the title through
+the shared Core command, checks the complete file revision, and uses the same
+metadata-safe coordinated write as other mutations. `FILE` must be a discovered
+vault-relative Org path. Repeating an identical active capture in the same file
+is a no-op and returns `created: false`. Unsupported workflow declarations,
+stale revisions, pending move journals and unsafe file metadata fail without
+writing. Capture does not assign an ID; edit, move, complete and reopen are not
+implemented by this command.
 
 `edit-title` changes a headline title. The title must be a nonempty, trimmed
 single line without NUL and must not be interpreted as another headline field

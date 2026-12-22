@@ -78,6 +78,12 @@ pub fn build() -> SchemaDocument {
         ],
         commands: vec![
             CommandSpec {
+                name: "capture",
+                summary: "Append an inbox task to an Org file with an expected revision",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
                 name: "complete",
                 summary: "Complete a workflow-bearing headline with an expected file revision",
                 read_only: false,
