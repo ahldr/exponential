@@ -181,7 +181,7 @@ pub fn parse_args(
             "create-task",
             6,
             6,
-            false,
+            true,
             &mut iter,
             format,
             Invocation::CreateTask,

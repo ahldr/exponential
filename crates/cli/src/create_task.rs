@@ -26,13 +26,13 @@ pub struct CreateTaskReport {
 }
 
 pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
+    let vault = Path::new(&args[0]);
+    let lock_dir = Path::new(&args[1]);
     let text = |index: usize| {
         args[index]
             .to_str()
             .ok_or_else(|| CliError::validation("expected UTF-8 argument"))
     };
-    let vault = Path::new(text(0)?);
-    let lock_dir = Path::new(text(1)?);
     let requested_path = text(2)?;
     let expected_token = text(3)?;
     let state_name = text(4)?;
@@ -73,20 +73,21 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
     let source = loaded
         .source(&path)
         .ok_or_else(|| CliError::validation(format!("Org file not found in vault: {path}")))?;
-    if let Some(diagnostic) = diagnose(&[(&path, source)]).first() {
-        return Err(CliError::validation(format!(
-            "cannot create a task in {path}: {}",
-            diagnostic.message
-        )));
-    }
     let revision = FileRevision::from_bytes(source.as_bytes());
     if revision.to_string() != expected_token {
         return Err(CliError::conflict(format!(
             "{path} changed; inspect the source again"
         )));
     }
+    if let Some(diagnostic) = diagnose(&[(&path, source)]).first() {
+        return Err(CliError::validation(format!(
+            "cannot create a task in {path}: {}",
+            diagnostic.message
+        )));
+    }
 
-    let workflow = build_workflow(&parse(source).workflow)?;
+    let before = parse(source);
+    let workflow = build_workflow(&before.workflow)?;
     let state = workflow
         .recognize(state_name)
         .filter(|state| !state.is_terminal())
@@ -125,7 +126,7 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
         return Err(CliError::io("unexpected domain result for task creation"));
     }
 
-    let updated = append_task(source, state_name, title, &id)?;
+    let updated = append_task(source, before.headlines.len(), state_name, title, &id)?;
     let revision = WriteCoordinator::new(canonical_locks)
         .write_checked_with_metadata_guard(
             &canonical_vault.join(relative_path),
@@ -171,31 +172,38 @@ fn build_workflow(workflow: &OrgWorkflow<'_>) -> Result<CoreWorkflow, CliError> 
         .map_err(|error| CliError::validation(format!("invalid workflow declaration: {error:?}")))
 }
 
-fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<String, CliError> {
+fn append_task(
+    source: &str,
+    before_headlines: usize,
+    state: &str,
+    title: &str,
+    id: &str,
+) -> Result<String, CliError> {
+    if source.starts_with('\u{feff}') {
+        return Err(CliError::validation(
+            "cannot create a task in a file with a UTF-8 BOM",
+        ));
+    }
+    if has_lone_cr(source) {
+        return Err(CliError::validation(
+            "cannot create a task in a file with lone CR line endings",
+        ));
+    }
+    if source.lines().any(is_local_variables_line) {
+        return Err(CliError::validation(
+            "cannot create a task in a file with a # Local Variables: footer",
+        ));
+    }
     if title.trim().is_empty()
         || title.trim() != title
         || title.contains(['\r', '\n', '\0'])
         || title.starts_with("* ")
-        || title.starts_with("COMMENT ")
-        || (title.starts_with("[#")
-            && title
-                .as_bytes()
-                .get(2)
-                .is_some_and(|byte| matches!(byte, b'A' | b'B' | b'C'))
-            && title.as_bytes().get(3) == Some(&b']'))
+        || title.split([' ', '\t']).next() == Some("COMMENT")
+        || title.starts_with("[#")
     {
         return Err(CliError::validation("invalid task title"));
     }
-    let eol = if source.contains("\r\n") {
-        if source.replace("\r\n", "").contains('\n') {
-            return Err(CliError::validation(
-                "cannot create a task in a file with mixed line endings",
-            ));
-        }
-        "\r\n"
-    } else {
-        "\n"
-    };
+    let eol = eol_at_eof(source);
     let mut output = source.to_owned();
     if !output.is_empty() && !output.ends_with(eol) {
         output.push_str(eol);
@@ -215,19 +223,57 @@ fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<Strin
     output.push_str(":END:");
     output.push_str(eol);
     let document = parse(&output);
+    if document.headlines.len() != before_headlines + 1 {
+        return Err(CliError::validation(
+            "created task was not parsed as a new headline",
+        ));
+    }
     let Some(created) = document.headlines.last() else {
         return Err(CliError::io("created task missing from parsed source"));
     };
-    if created.keyword.map(|value| value.as_str()) != Some(state)
+    let has_expected_properties = created.section.properties.as_ref().is_some_and(|drawer| {
+        matches!(
+            drawer.entries.as_slice(),
+            [first, second]
+                if first.name.as_str() == "ID"
+                    && first.value.as_str() == id
+                    && second.name.as_str() == "EXP_TYPE"
+                    && second.value.as_str() == "task"
+        )
+    });
+    if created.level != 1
+        || created.keyword.map(|value| value.as_str()) != Some(state)
         || created.title.as_str() != title
         || created.priority.is_some()
         || !created.tags.is_empty()
+        || !has_expected_properties
     {
         return Err(CliError::validation(
             "title would be interpreted as another Org headline field",
         ));
     }
     Ok(output)
+}
+
+fn has_lone_cr(source: &str) -> bool {
+    let bytes = source.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .any(|(index, &byte)| byte == b'\r' && bytes.get(index + 1) != Some(&b'\n'))
+}
+
+fn is_local_variables_line(line: &str) -> bool {
+    let line = line.trim_start_matches([' ', '\t']);
+    let line = line.strip_prefix('#').map_or(line, str::trim_start);
+    line.trim_end().eq_ignore_ascii_case("Local Variables:")
+}
+
+fn eol_at_eof(source: &str) -> &'static str {
+    match source.rfind('\n') {
+        Some(pos) if pos > 0 && source.as_bytes()[pos - 1] == b'\r' => "\r\n",
+        _ => "\n",
+    }
 }
 
 pub fn write_result(
