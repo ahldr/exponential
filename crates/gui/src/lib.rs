@@ -1689,6 +1689,28 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     #[test]
+    fn mode_indicator_tracks_visual_and_command_transitions() {
+        let mut harness = harness();
+        harness.get_by_label("NORMAL");
+
+        harness.press_key(egui::Key::V);
+        harness.run();
+        harness.get_by_label("VISUAL");
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        harness.get_by_label("NORMAL");
+
+        harness.press_key(egui::Key::Colon);
+        harness.run();
+        harness.get_by_label("COMMAND");
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        harness.get_by_label("NORMAL");
+    }
+
+    #[test]
     fn modal_modes_keep_text_out_of_navigation_and_search_visible_tasks() {
         let mut harness = harness();
         harness.press_key(egui::Key::I);

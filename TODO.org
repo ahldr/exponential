@@ -443,7 +443,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff22be7cd54][WEB-4]]
 :ID: 01a28f40-cd26-7769-b37d-4fbb0e9ae262
 :EXP_TYPE: epic
 :END:
-** TODO Implement Normal, Insert, Visual, Search and Command modes with visible mode state
+** DONE Implement Normal, Insert, Visual, Search and Command modes with visible mode state
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbcc5bde410
 :EXP_KEY: VIM-1
