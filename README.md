@@ -149,3 +149,4 @@ Use a temporary copy when testing the CLI.
 | [0008](docs/adr/0008-org-roam-interoperability.md) | Accepted | Interoperate with Org Agenda and Org-roam using native IDs, links and planning |
 | [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
 | [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
+| [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |

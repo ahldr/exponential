@@ -3,7 +3,11 @@
 mod auth;
 mod changes;
 mod frame;
+#[cfg(target_os = "macos")]
+mod mutation;
 mod protocol;
+#[cfg(target_os = "macos")]
+mod retry_ledger;
 mod server;
 mod vault_changes;
 mod web;
@@ -11,6 +15,8 @@ mod web;
 pub use auth::{AuthToken, AuthTokenError};
 pub use changes::ChangeFeed;
 pub use frame::DEFAULT_MAX_FRAME_BYTES;
+#[cfg(target_os = "macos")]
+pub use mutation::VaultMutations;
 pub use protocol::{
     FRAME_TOO_LARGE, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, RESPONSE_TOO_LARGE, RpcError, UNAUTHORIZED,

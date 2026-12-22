@@ -1,0 +1,277 @@
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Mutex;
+
+use exponential_core::{Command, CommandName, NodeId};
+use exponential_index::{VaultConfig, discover_org_files};
+use exponential_org::{
+    Edit, EditError, EditTarget, FileSnapshot, WriteCoordinator, WriteError, count_id_occurrences,
+    edit, is_syncthing_conflict_copy, read_revision,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::changes::{unavailable, validate_label};
+use crate::retry_ledger::{Claim, Outcome, RetryLedger};
+use crate::{ChangeFeed, MethodRegistry, RegistryError, RpcError};
+
+const RETRY_SCOPE: &str = "mutations.retry_scope";
+const EDIT_TITLE: &str = CommandName::EditTitle.as_str();
+const ACTOR: &str = "shared-rpc-credential";
+const REVISION_CONFLICT: i32 = -32003;
+const RETRY_CONFLICT: i32 = -32004;
+const UNCERTAIN_OUTCOME: i32 = -32007;
+
+pub struct VaultMutations {
+    vault: VaultConfig,
+    coordinator: WriteCoordinator,
+    ledger: Mutex<RetryLedger>,
+    scope: String,
+    feed: ChangeFeed,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EditTitleRequest {
+    retry_scope: String,
+    retry_key: String,
+    id: String,
+    expected_revision: String,
+    title: String,
+    actor_label: Option<String>,
+}
+
+enum ApplyError {
+    Rejected(RpcError),
+    Uncertain,
+}
+
+impl From<RpcError> for ApplyError {
+    fn from(error: RpcError) -> Self {
+        Self::Rejected(error)
+    }
+}
+
+impl VaultMutations {
+    pub fn open(vault: &Path, coordination_dir: &Path, feed: ChangeFeed) -> io::Result<Self> {
+        let vault = fs::canonicalize(vault)?;
+        let coordination_dir = fs::canonicalize(coordination_dir)?;
+        let metadata = coordination_dir.metadata()?;
+        if !vault.is_dir()
+            || !metadata.is_dir()
+            || metadata.permissions().mode() & 0o077 != 0
+            || coordination_dir.starts_with(&vault)
+        {
+            return Err(io::Error::other(
+                "expected a vault directory and a private coordination directory outside it",
+            ));
+        }
+        let vault_name = vault
+            .to_str()
+            .ok_or_else(|| io::Error::other("expected a UTF-8 vault path"))?;
+        let ledger = RetryLedger::open(&coordination_dir, vault_name)?;
+        let scope = ledger.scope.clone();
+        Ok(Self {
+            vault: VaultConfig::new(vault),
+            coordinator: WriteCoordinator::new(coordination_dir),
+            ledger: Mutex::new(ledger),
+            scope,
+            feed,
+        })
+    }
+
+    pub fn register(self, registry: &mut MethodRegistry) -> Result<(), RegistryError> {
+        registry.ensure_available(&[RETRY_SCOPE, EDIT_TITLE])?;
+        let scope = self.scope.clone();
+        registry.register(RETRY_SCOPE, move |params| {
+            crate::server::expect_no_params(params)?;
+            Ok(json!({ "retry_scope": scope }))
+        })?;
+        registry.register(EDIT_TITLE, move |params| {
+            let request = serde_json::from_value(params.unwrap_or(Value::Null))
+                .map_err(|_| RpcError::invalid_params("expected title-edit parameters"))?;
+            self.edit_title(request)
+        })
+    }
+
+    fn edit_title(&self, request: EditTitleRequest) -> Outcome {
+        let id = request.validate()?;
+        if request.retry_scope != self.scope {
+            return Err(RpcError::new(
+                RETRY_CONFLICT,
+                "retry scope does not match; inspect the vault before submitting a new mutation",
+            ));
+        }
+        let normalized = serde_json::to_string(&request).map_err(|_| unavailable())?;
+        let claim = self
+            .ledger
+            .lock()
+            .map_err(|_| unavailable())?
+            .claim(&request.retry_key, &normalized)
+            .map_err(|_| unavailable())?;
+        match claim {
+            Claim::Finished(outcome) => return outcome,
+            Claim::DifferentRequest => {
+                return Err(RpcError::new(
+                    RETRY_CONFLICT,
+                    "retry key already used for a different request",
+                ));
+            }
+            Claim::Pending => return Err(uncertain()),
+            Claim::New => {}
+        }
+        #[cfg(test)]
+        tests::interrupt_at("reserved");
+        let outcome = match self.apply_title(&request, &id) {
+            Ok(result) => Ok(result),
+            Err(ApplyError::Rejected(error)) => Err(error),
+            Err(ApplyError::Uncertain) => return Err(uncertain()),
+        };
+        #[cfg(test)]
+        if outcome.is_ok() {
+            tests::interrupt_at("written");
+        }
+        if !self
+            .ledger
+            .lock()
+            .is_ok_and(|ledger| ledger.finish(&request.retry_key, &outcome))
+        {
+            return Err(uncertain());
+        }
+        #[cfg(test)]
+        tests::interrupt_at("finished");
+        outcome
+    }
+
+    fn apply_title(&self, request: &EditTitleRequest, id: &NodeId) -> Result<Value, ApplyError> {
+        let (relative, snapshot) = locate(&self.vault, id)?;
+        let source = std::str::from_utf8(&snapshot.bytes).map_err(|_| unavailable())?;
+        if request.expected_revision != snapshot.revision.to_string() {
+            return Err(conflict("source revision changed; inspect the source again").into());
+        }
+        let updated = edit(
+            source,
+            source,
+            EditTarget::Id(id.as_str()),
+            Edit::Title(&request.title),
+        )
+        .map_err(edit_error)?;
+        let rev = self
+            .coordinator
+            .write_durable_with_metadata_guard(
+                &self.vault.root().join(&relative),
+                snapshot.revision,
+                updated.as_bytes(),
+            )
+            .map_err(write_error)?;
+        let changed = updated != source;
+        if changed {
+            self.feed
+                .publish(
+                    ACTOR,
+                    json!({
+                        "kind": "vault.invalidated", "actor_label": request.actor_label,
+                    }),
+                )
+                .map_err(|_| ApplyError::Uncertain)?;
+        }
+        Ok(json!({
+            "path": relative, "id": id.as_str(), "revision": rev.to_string(), "changed": changed,
+            "actor": ACTOR, "actor_label": request.actor_label,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+impl EditTitleRequest {
+    fn validate(&self) -> Result<NodeId, RpcError> {
+        validate_label(&self.retry_key, "retry_key")?;
+        if let Some(label) = &self.actor_label {
+            validate_label(label, "actor_label")?;
+        }
+        if self.id.len() > 256 || self.expected_revision.len() > 96 || self.title.len() > 4096 {
+            return Err(RpcError::invalid_params(
+                "id, revision or title exceeds byte limit",
+            ));
+        }
+        let id =
+            NodeId::parse(&self.id).map_err(|_| RpcError::invalid_params("expected node ID"))?;
+        Command::EditTitle {
+            target: id.clone().into(),
+            title: self.title.clone(),
+        }
+        .validate()
+        .map_err(|error| RpcError::invalid_params(format!("invalid title: {error:?}")))?;
+        Ok(id)
+    }
+}
+
+fn locate(vault: &VaultConfig, id: &NodeId) -> Result<(String, FileSnapshot), RpcError> {
+    let paths =
+        discover_org_files(vault).map_err(|error| RpcError::new(-32006, error.to_string()))?;
+    let mut matched = None;
+    for relative in paths {
+        let path = vault.root().join(&relative);
+        if !path
+            .parent()
+            .is_some_and(|parent| fs::canonicalize(parent).as_deref().ok() == Some(parent))
+        {
+            return Err(conflict(
+                "vault directory changed; inspect the source again",
+            ));
+        }
+        let snapshot =
+            read_revision(&path).map_err(|error| RpcError::new(-32006, error.to_string()))?;
+        let source = std::str::from_utf8(&snapshot.bytes)
+            .map_err(|_| RpcError::invalid_params(format!("{relative} is not valid UTF-8")))?;
+        match count_id_occurrences(source, id.as_str()) {
+            0 => continue,
+            1 if matched.is_none() && !is_syncthing_conflict_copy(&relative) => {
+                matched = Some((relative, snapshot));
+            }
+            _ => return Err(conflict("duplicate node ID or Syncthing conflict copy")),
+        }
+    }
+    matched.ok_or_else(|| RpcError::invalid_params("node ID not found in vault"))
+}
+
+fn conflict(message: impl Into<String>) -> RpcError {
+    RpcError::new(REVISION_CONFLICT, message)
+}
+
+fn uncertain() -> RpcError {
+    RpcError::new(
+        UNCERTAIN_OUTCOME,
+        "mutation is incomplete or outcome is unknown; inspect the vault, do not resubmit with a new key",
+    )
+}
+
+fn edit_error(error: EditError) -> RpcError {
+    match error {
+        EditError::StaleRevision | EditError::Ambiguous(_) => conflict(error.to_string()),
+        EditError::Unsupported(reason) if reason.contains("merge conflict marker") => {
+            conflict(error.to_string())
+        }
+        EditError::TargetNotFound | EditError::Unsupported(_) | EditError::Invalid(_) => {
+            RpcError::invalid_params(error.to_string())
+        }
+    }
+}
+
+fn write_error(error: WriteError) -> ApplyError {
+    match error {
+        WriteError::StaleRevision { .. }
+        | WriteError::PendingMove { .. }
+        | WriteError::SymlinkRefused { .. }
+        | WriteError::NotRegularFile { .. }
+        | WriteError::InvalidPath { .. } => conflict(error.to_string()).into(),
+        WriteError::UnsupportedMetadata { .. } => {
+            RpcError::invalid_params(error.to_string()).into()
+        }
+        WriteError::Io { .. } => ApplyError::Uncertain,
+    }
+}

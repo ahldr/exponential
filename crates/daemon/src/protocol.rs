@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 
 pub const JSONRPC_VERSION: &str = "2.0";
@@ -59,7 +59,7 @@ pub(crate) enum RpcPayload {
     Error(RpcError),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RpcError {
     pub code: i32,
     pub message: String,
