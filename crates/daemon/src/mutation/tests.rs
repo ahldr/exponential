@@ -1,8 +1,9 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use exponential_index::Index;
@@ -256,6 +257,131 @@ fn noop_edit_emits_no_event_and_validation_error_does_not_consume_key() {
         send(&mut client, rpc("changes.poll", cursor, 5))["result"]["events"],
         json!([])
     );
+}
+
+#[test]
+fn open_requires_private_coordination_outside_vault_and_one_instance() {
+    let vault = Vault::new("open-guards");
+    let org = vault.0.join("org");
+    let feed = || ChangeFeed::new("guard").unwrap();
+
+    let inside = org.join("state");
+    fs::DirBuilder::new().mode(0o700).create(&inside).unwrap();
+    assert!(VaultMutations::open(&org, &inside, feed()).is_err());
+    fs::remove_dir(&inside).unwrap();
+
+    let loose = vault.0.join("loose");
+    fs::DirBuilder::new().mode(0o700).create(&loose).unwrap();
+    fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(VaultMutations::open(&org, &loose, feed()).is_err());
+
+    let active = vault.service();
+    assert!(VaultMutations::open(&org, &vault.0.join("state"), feed()).is_err());
+    drop(active);
+    assert!(VaultMutations::open(&org, &vault.0.join("state"), feed()).is_ok());
+}
+
+#[test]
+fn invalid_parameters_do_not_consume_retry_key() {
+    let vault = Vault::new("validation");
+    let service = vault.service();
+    let invalid = [
+        {
+            let mut request = request(service.scope.clone());
+            request.title = " After ".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.title = "After\0bad".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.actor_label = Some("Alice\nBob".into());
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.expected_revision = "not-a-revision".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.id = " task".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.retry_key = "edit\n1".into();
+            request
+        },
+    ];
+    for request in invalid {
+        assert_eq!(
+            service.edit_title(request).unwrap_err().code,
+            crate::INVALID_PARAMS
+        );
+    }
+    assert_eq!(
+        service.edit_title(request(service.scope.clone())).unwrap()["changed"],
+        true
+    );
+}
+
+#[test]
+fn vault_state_conflicts_return_revision_conflict() {
+    let vault = Vault::new("state-conflict");
+    let service = vault.service();
+
+    let bad_utf8 = vault.0.join("org/bad.org");
+    fs::write(&bad_utf8, [0xff, b'\n']).unwrap();
+    let mut non_utf8 = request(service.scope.clone());
+    non_utf8.retry_key = "non-utf8".into();
+    assert_eq!(
+        service.edit_title(non_utf8).unwrap_err().code,
+        REVISION_CONFLICT
+    );
+    fs::remove_file(bad_utf8).unwrap();
+
+    fs::hard_link(vault.source(), vault.0.join("outside.org")).unwrap();
+    let mut hard_link = request(service.scope.clone());
+    hard_link.retry_key = "hard-link".into();
+    assert_eq!(
+        service.edit_title(hard_link).unwrap_err().code,
+        REVISION_CONFLICT
+    );
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+}
+
+#[test]
+fn concurrent_edits_with_distinct_keys_serialize_under_coordination() {
+    let vault = Vault::new("concurrent");
+    let service = Arc::new(vault.service());
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|index| {
+            let service = Arc::clone(&service);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let mut request = request(service.scope.clone());
+                request.retry_key = format!("concurrent-{index}");
+                request.title = format!("After-{index}");
+                barrier.wait();
+                service.edit_title(request)
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let successes = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    let conflicts = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, Err(error) if error.code == REVISION_CONFLICT))
+        .count();
+    assert_eq!((successes, conflicts), (1, 1));
 }
 
 #[test]

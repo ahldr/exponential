@@ -191,10 +191,14 @@ background watcher or publish changes made outside its reconciliation calls.
 
 On macOS, an embedder can open `VaultMutations` with an existing canonicalizable
 vault directory, a private coordination directory outside the vault (`0700`,
-without shared ACLs), and the same `ChangeFeed` used by its readers. Use the same
-coordination directory as other cooperating writers. The default registry and
-browser preview do not install mutations. This slice does not provide previews,
-durable undo, multi-file operations or transactional batches.
+without shared ACLs), and the same `ChangeFeed` used by its readers. `open`
+rejects group- or world-accessible mode bits on the directory and ledger
+(`0700` and `0600` recommended), requires a regular ledger file, and holds an
+exclusive advisory lock on the coordination directory for the ledger's
+lifetime; the embedder must still exclude shared ACLs. Use the same coordination
+directory as other cooperating writers. The default registry and browser
+preview do not install mutations. This slice does not provide previews, durable
+undo, multi-file operations or transactional batches.
 
 After authentication, call `mutations.retry_scope` without parameters. Retain
 the returned `retry_scope` together with a fresh, unique `retry_key` and your
@@ -208,9 +212,11 @@ can observe the result. For example, with the scope and revision filled in:
 {"jsonrpc":"2.0","method":"node.edit_title","params":{"retry_scope":"<scope>","retry_key":"<unique key>","id":"<Org ID>","expected_revision":"<full revision>","title":"Publish notes","actor_label":"agent-1"},"id":11}
 ```
 
-The key and actor label must be nonblank and at most 128 UTF-8 bytes. The ID,
-revision and title are limited to 256, 96 and 4,096 UTF-8 bytes respectively.
-A successful result contains `path` (relative to the vault), `id`, `revision`,
+The key and actor label must be nonblank, free of control characters, and at
+most 128 UTF-8 bytes. The ID, revision and title are limited to 256, 96 and
+4,096 UTF-8 bytes respectively; IDs and titles must be trimmed and free of
+control characters, and the revision must be the full revision token. A
+successful result contains `path` (relative to the vault), `id`, `revision`,
 `changed`, `actor` (`shared-rpc-credential`) and `actor_label`. The shared
 credential proves authorization, not who made the request. A real change
 publishes a `vault.invalidated` event with the same attribution; a no-op or
@@ -228,13 +234,19 @@ from a replaced ledger's scope returns `-32004`. Parameter and authentication
 errors that occur before key reservation do not consume a key.
 
 Keep the ledger (`rpc-retries.sqlite` and any SQLite side files) private,
-local, owned by one daemon instance at a time, and out of replication. It
-retains request data and receipts without automatic eviction. Do not modify or
-restore an older copy of the ledger.
-Loss of the ledger rejects old scopes instead of making their keys usable
-again. The write relies on local filesystems honoring sync and on vault and
-coordination directory paths remaining stable. Non-cooperating saves can still
-race the final revision check; a receipt is not a lock or a fresh read.
+local and out of replication. The daemon holds an exclusive advisory lock on
+the coordination directory for the ledger's lifetime. Opening the ledger fails
+while another daemon owns that lock. The ledger retains request data and
+receipts without automatic eviction. Do not modify or restore an older copy of
+the ledger.
+
+A missing ledger starts a new scope only when no SQLite side files remain. The
+new ledger rejects requests from the old scope. If the main file is missing and
+a journal, WAL or shared memory file remains, startup fails and leaves the
+remaining files untouched for investigation. The write relies on local
+filesystems honoring sync and on vault and coordination directory paths
+remaining stable. Non-cooperating saves can still race the final revision
+check; a receipt is not a lock or a fresh read.
 
 ## Errors
 

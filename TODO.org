@@ -832,7 +832,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
-** TODO Support change subscriptions, retry keys, batch results and actor attribution
+** DONE Support change subscriptions, retry keys, batch results and actor attribution
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fce7714cad9
 :EXP_KEY: RPC-3
@@ -841,6 +841,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fae29908021][SYNC-1]]
+Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings` and `nix develop -c cargo test --workspace --locked`: change polls cap at three events within 128 retained changes and reject stale, foreign or restarted cursors; batches stay ordered and independent with pre-execution rejection for oversized or unrepresentable responses; retry-keyed title edits hold an exclusive private ledger lock, refuse orphan SQLite side files, reserve normalized keys before writing, replay terminal receipts after restart, reject malformed parameters without consuming keys, preserve external bytes on conflicts and publish attributed invalidations only for real changes.
 ** TODO Coordinate writes from the daemon, direct CLI and desktop client
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcf467d1005

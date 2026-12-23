@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use exponential_core::{Command, CommandName, NodeId};
 use exponential_index::{VaultConfig, discover_org_files};
 use exponential_org::{
-    Edit, EditError, EditTarget, FileSnapshot, WriteCoordinator, WriteError, count_id_occurrences,
+    Edit, EditError, EditTarget, FileRevision, WriteCoordinator, WriteError, count_id_occurrences,
     edit, is_syncthing_conflict_copy, read_revision,
 };
 use serde::{Deserialize, Serialize};
@@ -146,14 +146,13 @@ impl VaultMutations {
     }
 
     fn apply_title(&self, request: &EditTitleRequest, id: &NodeId) -> Result<Value, ApplyError> {
-        let (relative, snapshot) = locate(&self.vault, id)?;
-        let source = std::str::from_utf8(&snapshot.bytes).map_err(|_| unavailable())?;
-        if request.expected_revision != snapshot.revision.to_string() {
+        let (relative, revision, source) = locate(&self.vault, id)?;
+        if request.expected_revision != revision.to_string() {
             return Err(conflict("source revision changed; inspect the source again").into());
         }
         let updated = edit(
-            source,
-            source,
+            &source,
+            &source,
             EditTarget::Id(id.as_str()),
             Edit::Title(&request.title),
         )
@@ -162,7 +161,7 @@ impl VaultMutations {
             .coordinator
             .write_durable_with_metadata_guard(
                 &self.vault.root().join(&relative),
-                snapshot.revision,
+                revision,
                 updated.as_bytes(),
             )
             .map_err(write_error)?;
@@ -189,13 +188,28 @@ mod tests;
 
 impl EditTitleRequest {
     fn validate(&self) -> Result<NodeId, RpcError> {
-        validate_label(&self.retry_key, "retry_key")?;
+        validate_rpc_label(&self.retry_key, "retry_key")?;
         if let Some(label) = &self.actor_label {
-            validate_label(label, "actor_label")?;
+            validate_rpc_label(label, "actor_label")?;
         }
         if self.id.len() > 256 || self.expected_revision.len() > 96 || self.title.len() > 4096 {
             return Err(RpcError::invalid_params(
                 "id, revision or title exceeds byte limit",
+            ));
+        }
+        if self.id.trim() != self.id || contains_control(&self.id) {
+            return Err(RpcError::invalid_params(
+                "id must be trimmed and contain no control characters",
+            ));
+        }
+        if !is_full_revision(&self.expected_revision) {
+            return Err(RpcError::invalid_params(
+                "expected_revision must be a full file revision",
+            ));
+        }
+        if self.title.trim() != self.title || contains_control(&self.title) {
+            return Err(RpcError::invalid_params(
+                "title must be trimmed and contain no control characters",
             ));
         }
         let id =
@@ -210,7 +224,40 @@ impl EditTitleRequest {
     }
 }
 
-fn locate(vault: &VaultConfig, id: &NodeId) -> Result<(String, FileSnapshot), RpcError> {
+fn validate_rpc_label(value: &str, name: &str) -> Result<(), RpcError> {
+    validate_label(value, name)?;
+    if contains_control(value) {
+        return Err(RpcError::invalid_params(format!(
+            "{name} must not contain control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn contains_control(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
+fn is_full_revision(value: &str) -> bool {
+    let Some((hex, rest)) = value.split_once(" (") else {
+        return false;
+    };
+    let Some(bytes) = rest.strip_suffix(" bytes)") else {
+        return false;
+    };
+    let valid_hex = hex.len() == 64
+        && hex
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    let valid_len = !bytes.is_empty()
+        && bytes.bytes().all(|byte| byte.is_ascii_digit())
+        && bytes
+            .parse::<u64>()
+            .is_ok_and(|parsed| parsed.to_string() == bytes);
+    valid_hex && valid_len
+}
+
+fn locate(vault: &VaultConfig, id: &NodeId) -> Result<(String, FileRevision, String), RpcError> {
     let paths =
         discover_org_files(vault).map_err(|error| RpcError::new(-32006, error.to_string()))?;
     let mut matched = None;
@@ -224,19 +271,34 @@ fn locate(vault: &VaultConfig, id: &NodeId) -> Result<(String, FileSnapshot), Rp
                 "vault directory changed; inspect the source again",
             ));
         }
-        let snapshot =
-            read_revision(&path).map_err(|error| RpcError::new(-32006, error.to_string()))?;
-        let source = std::str::from_utf8(&snapshot.bytes)
-            .map_err(|_| RpcError::invalid_params(format!("{relative} is not valid UTF-8")))?;
-        match count_id_occurrences(source, id.as_str()) {
+        let snapshot = read_revision(&path).map_err(|error| match error {
+            WriteError::SymlinkRefused { .. }
+            | WriteError::NotRegularFile { .. }
+            | WriteError::InvalidPath { .. } => conflict("target path is not a regular file"),
+            other => RpcError::new(-32006, other.to_string()),
+        })?;
+        let source = String::from_utf8(snapshot.bytes)
+            .map_err(|_| conflict(format!("{relative} is not valid UTF-8")))?;
+        match count_id_occurrences(&source, id.as_str()) {
             0 => continue,
             1 if matched.is_none() && !is_syncthing_conflict_copy(&relative) => {
-                matched = Some((relative, snapshot));
+                matched = Some((relative, snapshot.revision, source));
             }
             _ => return Err(conflict("duplicate node ID or Syncthing conflict copy")),
         }
     }
     matched.ok_or_else(|| RpcError::invalid_params("node ID not found in vault"))
+}
+
+fn edit_error(error: EditError) -> RpcError {
+    match error {
+        EditError::StaleRevision | EditError::Ambiguous(_) | EditError::Unsupported(_) => {
+            conflict(error.to_string())
+        }
+        EditError::TargetNotFound | EditError::Invalid(_) => {
+            RpcError::invalid_params(error.to_string())
+        }
+    }
 }
 
 fn conflict(message: impl Into<String>) -> RpcError {
@@ -250,28 +312,14 @@ fn uncertain() -> RpcError {
     )
 }
 
-fn edit_error(error: EditError) -> RpcError {
-    match error {
-        EditError::StaleRevision | EditError::Ambiguous(_) => conflict(error.to_string()),
-        EditError::Unsupported(reason) if reason.contains("merge conflict marker") => {
-            conflict(error.to_string())
-        }
-        EditError::TargetNotFound | EditError::Unsupported(_) | EditError::Invalid(_) => {
-            RpcError::invalid_params(error.to_string())
-        }
-    }
-}
-
 fn write_error(error: WriteError) -> ApplyError {
     match error {
         WriteError::StaleRevision { .. }
         | WriteError::PendingMove { .. }
         | WriteError::SymlinkRefused { .. }
         | WriteError::NotRegularFile { .. }
-        | WriteError::InvalidPath { .. } => conflict(error.to_string()).into(),
-        WriteError::UnsupportedMetadata { .. } => {
-            RpcError::invalid_params(error.to_string()).into()
-        }
+        | WriteError::InvalidPath { .. }
+        | WriteError::UnsupportedMetadata { .. } => conflict(error.to_string()).into(),
         WriteError::Io { .. } => ApplyError::Uncertain,
     }
 }

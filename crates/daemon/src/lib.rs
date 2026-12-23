@@ -7,7 +7,7 @@ mod frame;
 #[cfg(target_os = "macos")]
 mod mutation;
 mod protocol;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod retry_ledger;
 mod server;
 mod vault_changes;
