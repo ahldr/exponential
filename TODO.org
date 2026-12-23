@@ -80,7 +80,7 @@ without a database. See [[file:docs/org-schema.md][Org schema v1]].
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa8f36b5966][CLI-2]]
-** TODO Query open work, complete an item, reopen it and inspect the resulting Git diff
+** DONE Query open work, complete an item, reopen it and inspect the resulting Git diff
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8cdc76359c
 :EXP_KEY: FIX-2
@@ -88,6 +88,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa8f36b5966][CLI-2]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8b6913302a][FIX-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
+Verified with the standalone `exp` CLI on a temporary Git-initialized vault copy and external lock directory: `query 'kind:task state:TODO'` returned 69 open tasks in human and JSON output with exit 0; completing with explicit `DONE` and the current revision changed only the headline keyword (`git diff --numstat` 1/1) with exit 0; stale revisions for complete and reopen failed with exit 5 (`conflict`) without writing; reopening with explicit `TODO` restored the original SHA-256 and clean Git status.
 ** TODO Verify that deleting the index and reopening the copy restores the same project
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8d93f5eeea
