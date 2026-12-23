@@ -517,7 +517,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
 :ID: 01a28f40-cd26-7769-b37d-4fc3be50f605
 :EXP_TYPE: epic
 :END:
-** TODO Build inbox, backlog, outline, list and Kanban views on saved queries
+** DONE Build inbox, backlog, outline, list and Kanban views on saved queries
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc46148edf2
 :EXP_KEY: VIEW-1
@@ -526,7 +526,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb75262f48a][GUI-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
-Native interaction remains unverified: an interactive Mac was unavailable.
+Automated Linux interaction and saved-query tests passed; native macOS interaction remains unverified.
 ** TODO Support custom workflow columns, keyboard moves, drag and drop and persistent ordering
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc543fec0ba
