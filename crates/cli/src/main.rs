@@ -119,8 +119,8 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             mutate::write_result(&mut stdout, parsed.format, "refile", &args[0], &report)
         }
         Invocation::Move(args) => {
-            let report = mutate::refile::run_move(&args)?;
-            mutate::refile::write_move_result(&mut stdout, parsed.format, &args[1], &report)
+            let report = mutate::cross_file::run_move(&args)?;
+            mutate::cross_file::write_move_result(&mut stdout, parsed.format, &args[1], &report)
         }
         Invocation::MoveInspect(args) => move_journal::inspect(&args, &mut stdout),
         Invocation::MoveLegacyInspect(args) => move_journal::inspect_legacy(&args, &mut stdout),

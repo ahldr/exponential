@@ -23,7 +23,8 @@ use crate::{
     vault::LoadedVault,
 };
 
-pub(crate) mod refile;
+pub(crate) mod cross_file;
+mod refile;
 
 #[derive(Clone, Copy)]
 pub enum MutationKind {
