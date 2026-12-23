@@ -75,11 +75,14 @@ may not be restored from Org files.
 
 ## Interrupted cross-file moves
 
-The Org library can journal coordinated moves, but the CLI and GUI do **not**
-yet expose move recovery or acknowledgement. If a journal is pending, retain
-the coordination directory and both files; do not delete the journal or use an
-older implementation to handle it. Seek a library-capable operator rather than
-assuming the CLI's conflict commands recover the move.
+The Org library can journal coordinated moves. The CLI exposes recovery and
+reconciliation with the `move-inspect`, `move-recover`, `move-ack` and legacy
+adoption commands; the GUI does not. If a journal is pending, retain the
+coordination directory and both files; do not delete the journal or use an
+older implementation to handle it. Stop writers and sync tools, reconcile
+stale replicas, then follow
+[move journal recovery](../crates/cli/README.md#move-journal-recovery) or
+[ADR 0011](adr/0011-retain-move-journals.md).
 
 For an operator using the library, `pending_move` exposes the recorded paths
 and exact before/after bytes. `recover_move` rolls forward only supported recorded

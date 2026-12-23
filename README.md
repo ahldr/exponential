@@ -80,6 +80,10 @@ For manual conflict resolution, see [the CLI reference](crates/cli/README.md#con
 For replication setup and recovery limitations, see
 [synchronisation and recovery](docs/synchronisation.md).
 
+For working with plain Org files in a cloud or remote checkout, and for using
+the standalone CLI without a local service, see
+[cloud and remote checkouts](docs/cloud-checkouts.md).
+
 The index library provides filesystem reconciliation and a watcher for external
 saves, renames, deletions and checkout changes. Watcher events trigger content
 verification; reported watcher errors and overflow also trigger a full scan.

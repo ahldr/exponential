@@ -3,7 +3,8 @@
 Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
 tasks, creating tasks, editing titles and ranks, completing or reopening tasks,
 moving subtrees within or between files, and preparing separate conflict
-resolutions.
+resolutions. For plain-file and standalone use in a cloud, remote or read-only
+checkout, see [cloud and remote checkouts](../../docs/cloud-checkouts.md).
 
 ## Commands
 

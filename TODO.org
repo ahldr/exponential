@@ -830,7 +830,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
-** TODO Document cloud checkout workflows with plain Org files and with the standalone CLI
+** DONE Document cloud checkout workflows with plain Org files and with the standalone CLI
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd5591696f7
 :EXP_KEY: AI-4
