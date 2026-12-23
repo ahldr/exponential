@@ -486,14 +486,29 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
-** TODO Add i, a, o/O, dd, yy, p, u, Ctrl-r, selection ranges and cancellation
+** TODO Edit selected task titles from Normal mode and persist revision-checked vault writes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbed74bb4e2
 :EXP_KEY: VIM-3
-:EXP_MODEL: openai/gpt-6-luna#high
+:EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Open `--vault PATH` for read/write editing with a device-local coordination
+directory outside the vault (optional `--lock-dir PATH` with a safe default);
+keep bundled snapshots read-only. In Normal mode, `i` starts editing the
+selected headline title at the start and `a` at the end in the IME-safe editor.
+Enter saves from Insert or Draft Normal; Esc from Insert returns to Draft
+Normal for Vim text motions, and Esc from Draft Normal cancels without writing.
+Saving validates through the shared title command, patches the title span,
+writes atomically with metadata-safe revision checks, and refreshes nodes,
+views and selection while restoring keyboard focus. Show clear save, stale
+revision, unsupported-target and read-only errors, and add `:reload` to reload
+external changes. Add headless egui tests against temporary vaults for exact
+byte diffs, repeated saves, stale-conflict refusal and read-only refusal; update
+README and in-app help.
 ** TODO Bind folding, promotion, demotion, reordering and refiling across views
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbfc6bd22a6
@@ -521,6 +536,9 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbfc6bd22a6][VIM-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc04aa4ced8][VIM-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5aceadb9bcf1][VIM-9]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acf74e9fd9a][VIM-10]]
 ** TODO Verify editing and IME input never trigger Normal mode commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc29721adab
@@ -530,6 +548,74 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb809deded4][GUI-3]]
+** TODO Add undo and redo for saved GUI edits with u and Ctrl-r
+:PROPERTIES:
+:ID: 01a2a4fd-7be6-7518-9d77-5acdff801046
+:EXP_KEY: VIM-8
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Track saved GUI edits in a session-local history with exact before/after file
+bytes and revisions. `u` and `Ctrl-r` restore a file only when its current
+revision matches the recorded one, never overwrite external changes, preserve
+selection and the active view, and show a clear stale-history error. Provide
+reusable history helpers for later mutations and add headless tests for
+multi-step undo/redo and external edits.
+** TODO Complete and reopen selected tasks with x and explicit commands
+:PROPERTIES:
+:ID: 01a2a4fd-7be6-7518-9d77-5aceadb9bcf1
+:EXP_KEY: VIM-9
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Toggle the selected workflow-bearing task between declared active and terminal
+states with `x`, and expose `:complete` and `:reopen` for directional actions.
+Resolve custom `#+TODO` workflows, validate through the shared Core lifecycle
+command, refuse repeating tasks and habits on completion, patch only the
+keyword with exact byte preservation, refresh views and selection, and record
+undoable history. Add headless tests for custom states, already-terminal or
+active errors, repeater refusal and stale revision conflicts; document keys in
+README and in-app help.
+** TODO Create managed sibling tasks below or above the selected item with o and O
+:PROPERTIES:
+:ID: 01a2a4fd-7be6-7518-9d77-5acf74e9fd9a
+:EXP_KEY: VIM-10
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+`o` opens a new task editor below the selected headline and `O` above it at
+the same depth, falling back to appending a top-level task when a file node is
+selected. Persist one managed task with a fresh UUIDv7 `ID`, `EXP_TYPE: task`,
+a declared active workflow state suited to the active view, a validated title
+and preserved surrounding bytes, EOL style and indentation. Refuse empty
+titles, malformed or unsupported files, duplicate IDs and stale revisions;
+select the created task, refresh views and record undoable history. Add
+exact-byte tests and update README and in-app help.
+** TODO Delete task subtrees with dd and paste or duplicate them with p
+:PROPERTIES:
+:ID: 01a2a4fd-7be6-7518-9d77-5ad0125ba61a
+:EXP_KEY: VIM-11
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acf74e9fd9a][VIM-10]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+`dd` removes the selected headline subtree only after validating structure and
+IDs. Keep yanked subtrees in memory only; `p` pastes the last yanked subtree
+after or below the selected item with fresh UUIDv7 IDs for every copied node so
+no duplicate IDs or links are created, while `yy` still copies the selected
+title text to the system clipboard. Preserve unrelated bytes and metadata,
+record undoable history with exact before/after bytes, and refuse unsupported
+layouts, duplicate IDs, stale revisions and cross-file placeholders. Add
+headless tests for delete and undo, paste with regenerated IDs and stale
+conflicts; update README and help.
 
 * Project management views
 :PROPERTIES:
