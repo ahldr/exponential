@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Git revision to test
+        description: Git branch, tag, or full commit SHA to test
         required: true
         default: master
 
@@ -24,5 +24,8 @@ jobs:
         run: |
           git rev-parse HEAD
           rustup show active-toolchain
-      - name: Run native file and daemon tests
-        run: cargo test --locked -p exponential-org -p exponential-cli -p exponential-daemon
+      - name: Run native file and CLI tests
+        run: cargo test --locked -p exponential-org -p exponential-cli
+      - name: Run native daemon tests
+        if: always() && !cancelled()
+        run: cargo test --locked -p exponential-daemon
