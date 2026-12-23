@@ -12,6 +12,7 @@ pub enum ExCommand {
     ShowMarks,
     ShowRegisters,
     ToggleHelp,
+    Reload,
     Quit,
     Map { lhs: String, rhs: String },
     Unmap { lhs: String },
@@ -23,6 +24,7 @@ const ALL_COMMANDS: &[&str] = &[
     "outline",
     "list",
     "board",
+    "reload",
     "noh",
     "marks",
     "registers",
@@ -37,7 +39,7 @@ const ALL_COMMANDS: &[&str] = &[
 ];
 
 const TOP_COMMANDS: &[&str] = &[
-    "inbox", "backlog", "outline", "list", "board", "help", "noh", "marks", "quit",
+    "inbox", "backlog", "outline", "list", "board", "reload", "help", "noh", "marks", "quit",
 ];
 
 const SPACE_HINTS: &[(&str, &str)] = &[
@@ -118,6 +120,7 @@ pub fn parse_ex_command(raw: &str) -> Result<ExCommand, String> {
         "marks" => Ok(ExCommand::ShowMarks),
         "reg" | "registers" => Ok(ExCommand::ShowRegisters),
         "h" | "help" => Ok(ExCommand::ToggleHelp),
+        "reload" => Ok(ExCommand::Reload),
         "q" | "quit" | "qa" | "qa!" | "q!" => Ok(ExCommand::Quit),
         _ => Err("Unknown command".to_owned()),
     }
@@ -251,6 +254,8 @@ mod tests {
         assert_eq!(parse_ex_command("registers"), Ok(ExCommand::ShowRegisters));
         assert_eq!(parse_ex_command("h"), Ok(ExCommand::ToggleHelp));
         assert_eq!(parse_ex_command("help"), Ok(ExCommand::ToggleHelp));
+        assert_eq!(parse_ex_command("reload"), Ok(ExCommand::Reload));
+        assert_eq!(parse_ex_command(":reload"), Ok(ExCommand::Reload));
         for quit in ["q", "quit", "qa", "qa!", "q!"] {
             assert_eq!(parse_ex_command(quit), Ok(ExCommand::Quit));
         }
@@ -336,7 +341,8 @@ mod tests {
         assert_eq!(
             complete_ex_command(""),
             vec![
-                "inbox", "backlog", "outline", "list", "board", "help", "noh", "marks", "quit"
+                "inbox", "backlog", "outline", "list", "board", "reload", "help", "noh", "marks",
+                "quit"
             ]
         );
         assert_eq!(complete_ex_command("   "), complete_ex_command(""));
@@ -346,6 +352,7 @@ mod tests {
             vec!["set nornu", "set nu", "set nonu"]
         );
         assert_eq!(complete_ex_command(" :reg "), vec!["registers"]);
+        assert_eq!(complete_ex_command("re"), vec!["reload", "registers"]);
         assert_eq!(complete_ex_command(":ISTER"), vec!["registers"]);
         assert!(complete_ex_command("zzz").is_empty());
     }

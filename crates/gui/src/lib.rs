@@ -1,6 +1,8 @@
 mod search;
 mod source;
 mod theme;
+mod title_edit;
+mod vault;
 mod views;
 mod vim;
 
@@ -14,6 +16,8 @@ use exponential_index::{Index, IndexError};
 
 use crate::search::{escape_vim_smartcase_literal, filter_evaluated_view, highlighted_title_job};
 use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapshot, today_utc};
+use crate::title_edit::TitleEditError;
+use crate::vault::VaultAccess;
 use crate::views::{
     BoardColumn, BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views,
     evaluate_view,
@@ -25,13 +29,16 @@ use crate::vim::{
     which_key_hints,
 };
 
+pub use crate::vault::VaultAccessError;
 pub use crate::vim::{ActiveBackend, EngineError, VimBackendChoice};
 
 const BACKLOG: &str = include_str!("../../../TODO.org");
+const WRITABLE_VAULT_BADGE: &str = "VAULT  ·  READ/WRITE";
 
 #[derive(Debug)]
 pub enum LaunchError {
     Vault(VaultLoadError),
+    VaultAccess(VaultAccessError),
     Index(IndexError),
     VimBackend(EngineError),
     App(eframe::Error),
@@ -41,6 +48,7 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Vault(error) => write!(f, "{error}"),
+            Self::VaultAccess(error) => write!(f, "{error}"),
             Self::Index(error) => write!(f, "{error}"),
             Self::VimBackend(error) => write!(f, "{error}"),
             Self::App(error) => write!(f, "{error}"),
@@ -52,6 +60,7 @@ impl std::error::Error for LaunchError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Vault(error) => Some(error),
+            Self::VaultAccess(error) => Some(error),
             Self::Index(error) => Some(error),
             Self::VimBackend(error) => Some(error),
             Self::App(error) => Some(error),
@@ -62,6 +71,9 @@ impl std::error::Error for LaunchError {
 struct BacklogApp {
     source_title: String,
     source_badge: &'static str,
+    files: BTreeMap<String, String>,
+    vault: Option<VaultAccess>,
+    today: LocalDate,
     nodes: Vec<Node>,
     views: Vec<ViewDefinition>,
     active_view: usize,
@@ -74,6 +86,8 @@ struct BacklogApp {
     command_completion: Option<(String, usize)>,
     key_mappings: BTreeMap<String, String>,
     sync_draft_cursor: bool,
+    pending_save_title: bool,
+    draft_target: Option<String>,
     top_visible_row: usize,
     active_search: Option<(String, SearchDirection)>,
     live_search_query: String,
@@ -101,6 +115,7 @@ impl BacklogApp {
         Self::from_loaded_with_backend(source, today, VimBackendChoice::Builtin)
     }
 
+    #[cfg(test)]
     fn from_loaded_with_backend(
         source: LoadedSource,
         today: LocalDate,
@@ -125,12 +140,42 @@ impl BacklogApp {
         Self::with_views_and_backend(source, views, active_view, today, VimBackendChoice::Builtin)
     }
 
+    #[cfg(test)]
     fn with_views_and_backend(
         source: LoadedSource,
         views: Vec<ViewDefinition>,
         active_view: usize,
         today: LocalDate,
         vim_backend: VimBackendChoice,
+    ) -> Result<Self, LaunchError> {
+        Self::with_views_backend_and_vault(source, views, active_view, today, vim_backend, None)
+    }
+
+    #[cfg(test)]
+    fn open_vault_with_backend(
+        vault_path: &Path,
+        lock_dir: Option<&Path>,
+        today: LocalDate,
+        vim_backend: VimBackendChoice,
+    ) -> Result<Self, LaunchError> {
+        let (source, access) = open_vault_source(vault_path, lock_dir)?;
+        Self::with_views_backend_and_vault(
+            source,
+            built_in_views(),
+            BuiltInView::Backlog.index(),
+            today,
+            vim_backend,
+            Some(access),
+        )
+    }
+
+    fn with_views_backend_and_vault(
+        source: LoadedSource,
+        views: Vec<ViewDefinition>,
+        active_view: usize,
+        today: LocalDate,
+        vim_backend: VimBackendChoice,
+        vault: Option<VaultAccess>,
     ) -> Result<Self, LaunchError> {
         assert!(!views.is_empty(), "BacklogApp requires at least one view");
         let active_view = active_view.min(views.len() - 1);
@@ -159,10 +204,18 @@ impl BacklogApp {
             ViewProjection::from_evaluated(&source.nodes, &evaluated, views[active_view].layout);
         let motion = MotionController::new(vim_backend, projection, initial_selected)
             .map_err(LaunchError::VimBackend)?;
+        let files = source
+            .files
+            .iter()
+            .map(|(path, contents)| (path.clone(), contents.clone()))
+            .collect();
 
         Ok(Self {
             source_title: source.title,
             source_badge: source.badge,
+            files,
+            vault,
+            today,
             nodes: source.nodes,
             views,
             active_view,
@@ -175,6 +228,8 @@ impl BacklogApp {
             command_completion: None,
             key_mappings: BTreeMap::new(),
             sync_draft_cursor: false,
+            pending_save_title: false,
+            draft_target: None,
             top_visible_row: 0,
             active_search: None,
             live_search_query: String::new(),
@@ -203,6 +258,167 @@ impl BacklogApp {
             Some(query.as_str())
         } else {
             self.motion.state().highlight_word.as_deref()
+        }
+    }
+
+    fn clear_title_session(&mut self) {
+        self.draft_target = None;
+        self.focus_input = false;
+        self.sync_draft_cursor = false;
+    }
+
+    fn start_title_edit(&mut self, at_end: bool, ctx: &egui::Context) {
+        self.draft_target = None;
+        let selected = self.selected_id().to_owned();
+        let result = match self.nodes.iter().find(|node| node.id == selected) {
+            None => Err(TitleEditError::NoSelection),
+            Some(_) if self.vault.is_none() => Err(TitleEditError::ReadOnly),
+            Some(node) => {
+                title_edit::editable_headline_id(node, &self.nodes).map(|_| node.title.clone())
+            }
+        };
+        let title = match result {
+            Ok(title) => title,
+            Err(error) => {
+                self.motion.state_mut().message = Some(error.to_string());
+                ctx.request_repaint();
+                return;
+            }
+        };
+        self.draft_target = Some(selected);
+        let outcome = self.motion.begin_title_edit(&title, at_end);
+        if outcome.focus_input {
+            self.focus_input = true;
+            self.sync_draft_cursor = true;
+        }
+        self.command_completion = None;
+        ctx.request_repaint();
+    }
+
+    fn write_title(&mut self, title: &str) -> Result<String, TitleEditError> {
+        if !matches!(self.motion.state().mode, Mode::Insert | Mode::DraftNormal) {
+            return Err(TitleEditError::NoActiveEdit);
+        }
+        let selected = self
+            .draft_target
+            .clone()
+            .ok_or(TitleEditError::NoActiveEdit)?;
+        let (path, updated) = {
+            let access = self.vault.as_ref().ok_or(TitleEditError::ReadOnly)?;
+            let node = self
+                .nodes
+                .iter()
+                .find(|node| node.id == selected)
+                .ok_or(TitleEditError::NoSelection)?;
+            let source = self
+                .files
+                .get(&node.path)
+                .ok_or(TitleEditError::MissingSource)?;
+            let updated = title_edit::write_title(access, node, &self.nodes, source, title)?;
+            (node.path.clone(), updated)
+        };
+        self.files.insert(path.clone(), updated);
+        Ok(path)
+    }
+
+    fn save_current_title(&mut self, ctx: &egui::Context) -> bool {
+        let title = self.motion.state().input.clone();
+        match self.write_title(&title) {
+            Ok(path) => {
+                self.motion.cancel_to_normal();
+                self.clear_title_session();
+                self.pending_save_title = false;
+                self.command_completion = None;
+                let message = match self.refresh_from_files() {
+                    Ok(()) => format!("Saved title in {path}"),
+                    Err(error) => format!(
+                        "Saved title in {path}, but views failed to refresh: {error}; use :reload"
+                    ),
+                };
+                self.motion.state_mut().message = Some(message);
+                surrender_focus(ctx);
+                ctx.request_repaint();
+                true
+            }
+            Err(error) => {
+                self.motion.state_mut().message = Some(error.to_string());
+                ctx.request_repaint();
+                false
+            }
+        }
+    }
+
+    fn refresh_from_files(&mut self) -> Result<(), IndexError> {
+        let source = LoadedSource::from_files(
+            self.source_title.clone(),
+            self.source_badge,
+            self.files
+                .iter()
+                .map(|(path, contents)| (path.clone(), contents.clone()))
+                .collect(),
+        );
+        let index = Index::from_files(
+            source
+                .files
+                .iter()
+                .map(|(path, contents)| (path.as_str(), contents.as_str())),
+        )?;
+        let evaluated_views: Vec<EvaluatedView> = self
+            .views
+            .iter()
+            .map(|view| {
+                let results = index.query(&view.query, self.today)?;
+                Ok(evaluate_view(&source, view, &results))
+            })
+            .collect::<Result<_, IndexError>>()?;
+        let previous_selected = self.motion.state().selected_id.clone();
+        self.nodes = source.nodes;
+        self.evaluated_views = evaluated_views;
+        self.evaluated = self.evaluated_views[self.active_view].clone();
+        self.displayed = match &self.active_search {
+            Some((query, _)) => filter_evaluated_view(&self.evaluated, &self.nodes, query),
+            None => self.evaluated.clone(),
+        };
+        self.live_search_query = match &self.active_search {
+            Some((query, _)) => query.clone(),
+            None => String::new(),
+        };
+        let projection =
+            ViewProjection::from_evaluated(&self.nodes, &self.displayed, self.active_view().layout);
+        let next_selected = previous_selected
+            .filter(|id| self.nodes.iter().any(|node| &node.id == id))
+            .filter(|id| projection.line_of(id).is_some())
+            .or_else(|| projection.id_at(0).map(str::to_owned));
+        let reveal_selection = next_selected.is_some();
+        self.motion.state_mut().selected_id = next_selected;
+        self.motion.sync_filtered_projection(projection, false);
+        if reveal_selection {
+            self.motion.state_mut().reveal_selection = true;
+        }
+        Ok(())
+    }
+
+    fn reload_vault(&mut self) {
+        let Some(access) = self.vault.as_ref() else {
+            self.motion.state_mut().message =
+                Some("Reload unavailable: bundled preview is read-only".to_owned());
+            return;
+        };
+        match load_vault(&access.root) {
+            Ok(source) => {
+                self.files = source
+                    .files
+                    .into_iter()
+                    .collect::<BTreeMap<String, String>>();
+                let message = match self.refresh_from_files() {
+                    Ok(()) => "Reloaded vault from disk".to_owned(),
+                    Err(error) => format!("Reloaded files, but views failed to refresh: {error}"),
+                };
+                self.motion.state_mut().message = Some(message);
+            }
+            Err(error) => {
+                self.motion.state_mut().message = Some(format!("Reload failed: {error}"));
+            }
         }
     }
 
@@ -315,6 +531,10 @@ impl BacklogApp {
                 }
 
                 self.render_mode_bar(ui);
+                if self.pending_save_title {
+                    self.pending_save_title = false;
+                    self.save_current_title(ctx);
+                }
                 self.sync_live_search();
                 let visual_selection = self.motion.visual_selection();
                 let highlight_query = self.active_highlight_query().map(str::to_owned);
@@ -384,6 +604,7 @@ impl BacklogApp {
                     Mode::Insert => {
                         if self.motion.state().input.is_empty() {
                             self.motion.cancel_to_normal();
+                            self.clear_title_session();
                         } else {
                             self.motion.exit_insert_to_draft_normal();
                         }
@@ -391,15 +612,25 @@ impl BacklogApp {
                     Mode::Search(_) => {
                         let restore = self.pre_search_selected.take();
                         self.motion.cancel_to_normal();
+                        self.clear_title_session();
                         self.clear_search_filter(restore);
                     }
                     Mode::Command => {
                         self.command_completion = None;
                         self.motion.cancel_to_normal();
+                        self.clear_title_session();
                     }
                     _ => {}
                 }
                 surrender_focus(ctx);
+                ctx.request_repaint();
+                return;
+            }
+            if mode == Mode::Insert && ctx.input(|input| input.key_pressed(egui::Key::Enter)) {
+                ctx.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                });
+                self.pending_save_title = true;
                 ctx.request_repaint();
                 return;
             }
@@ -460,6 +691,7 @@ impl BacklogApp {
         if ctx.wants_keyboard_input() {
             if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
                 self.motion.cancel_to_normal();
+                self.clear_title_session();
                 surrender_focus(ctx);
                 ctx.request_repaint();
             }
@@ -477,6 +709,36 @@ impl BacklogApp {
                 self.motion.state().mode,
                 &self.motion.state().pending_keys,
             );
+            if self.motion.state().mode == Mode::DraftNormal
+                && self.motion.state().pending_keys.is_empty()
+                && key.as_str() == "<CR>"
+            {
+                self.save_current_title(ctx);
+                break;
+            }
+            if self.motion.state().mode == Mode::Normal && matches!(key.as_str(), "i" | "a") {
+                let pending = self.motion.state().pending_keys.clone();
+                if pending.bytes().all(|byte| byte.is_ascii_digit()) {
+                    if pending.is_empty() {
+                        let at_end = key.as_str() == "a";
+                        self.start_title_edit(at_end, ctx);
+                        if self.motion.state().mode.accepts_text_input() {
+                            break;
+                        }
+                    } else {
+                        self.motion.discard_pending_input();
+                        self.clear_title_session();
+                        let message = if self.vault.is_none() {
+                            TitleEditError::ReadOnly
+                        } else {
+                            TitleEditError::CountedTitleEdit
+                        };
+                        self.motion.state_mut().message = Some(message.to_string());
+                        ctx.request_repaint();
+                    }
+                    continue;
+                }
+            }
             if key.as_str() == "<Esc>"
                 && self.motion.state().mode == Mode::Normal
                 && self.motion.state().pending_keys.is_empty()
@@ -510,6 +772,9 @@ impl BacklogApp {
                 self.sync_draft_cursor = true;
             }
             if outcome.surrender_focus {
+                if self.motion.state().mode == Mode::Normal {
+                    self.clear_title_session();
+                }
                 surrender_focus(ctx);
             }
             for command in outcome.commands {
@@ -518,6 +783,11 @@ impl BacklogApp {
             if self.motion.state().mode.accepts_text_input() {
                 break;
             }
+        }
+        if self.draft_target.is_some()
+            && !matches!(self.motion.state().mode, Mode::Insert | Mode::DraftNormal)
+        {
+            self.clear_title_session();
         }
     }
 
@@ -587,10 +857,12 @@ impl BacklogApp {
                     );
                 }
                 let hint = match mode {
-                    Mode::Insert => "Draft only — not saved",
+                    Mode::Insert => "Title — Enter saves · Esc Draft Normal",
                     Mode::Search(SearchDirection::Forward) => "Search titles",
                     Mode::Search(SearchDirection::Backward) => "Search titles backwards",
-                    Mode::Command => "inbox, backlog, outline, list, board, help, 42, set rnu, q",
+                    Mode::Command => {
+                        "inbox, backlog, outline, list, board, reload, help, 42, set rnu, q"
+                    }
                     _ => unreachable!(),
                 };
                 let output = egui::TextEdit::singleline(&mut self.motion.state_mut().input)
@@ -627,7 +899,7 @@ impl BacklogApp {
                     response.request_focus();
                 }
                 if mode == Mode::Insert {
-                    ui.label("Draft only — not saved");
+                    ui.label("Enter saves · Esc Draft Normal");
                 } else if matches!(mode, Mode::Search(_)) {
                     let matched = self.displayed.item_count();
                     let total = self.evaluated.item_count();
@@ -686,9 +958,11 @@ impl BacklogApp {
                         .color(theme::palette::TEXT_PRIMARY),
                 );
                 ui.label(
-                    RichText::new("Draft Normal — Vim motions (i insert, v visual, Esc discard)")
-                        .text_style(theme::typography::caption())
-                        .color(theme::palette::TEXT_MUTED),
+                    RichText::new(
+                        "Draft Normal — Vim motions (i insert, v visual, Enter save, Esc cancel)",
+                    )
+                    .text_style(theme::typography::caption())
+                    .color(theme::palette::TEXT_MUTED),
                 );
             } else if let Some((query, direction)) = &self.active_search {
                 let prefix = match direction {
@@ -987,6 +1261,9 @@ impl BacklogApp {
                     }
                     Ok(ExCommand::ToggleHelp) => {
                         self.show_help = !self.show_help;
+                    }
+                    Ok(ExCommand::Reload) => {
+                        self.reload_vault();
                     }
                     Ok(ExCommand::Quit) => {
                         self.pending_close = true;
@@ -1517,7 +1794,21 @@ fn status_marker(status: Option<&str>) -> &'static str {
     }
 }
 
-fn run_loaded(source: LoadedSource, vim_backend: VimBackendChoice) -> Result<(), LaunchError> {
+fn open_vault_source(
+    path: &Path,
+    lock_dir: Option<&Path>,
+) -> Result<(LoadedSource, VaultAccess), LaunchError> {
+    let access = vault::open_access(path, lock_dir).map_err(LaunchError::VaultAccess)?;
+    let mut source = load_vault(&access.root).map_err(LaunchError::Vault)?;
+    source.badge = WRITABLE_VAULT_BADGE;
+    Ok((source, access))
+}
+
+fn run_loaded(
+    source: LoadedSource,
+    vim_backend: VimBackendChoice,
+    vault: Option<VaultAccess>,
+) -> Result<(), LaunchError> {
     let window_title = format!("Exponential — {}", source.title);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1527,7 +1818,14 @@ fn run_loaded(source: LoadedSource, vim_backend: VimBackendChoice) -> Result<(),
         ..Default::default()
     };
     let today = today_utc();
-    let app = BacklogApp::from_loaded_with_backend(source, today, vim_backend)?;
+    let app = BacklogApp::with_views_backend_and_vault(
+        source,
+        built_in_views(),
+        BuiltInView::Backlog.index(),
+        today,
+        vim_backend,
+        vault,
+    )?;
     eframe::run_native(
         "Exponential",
         options,
@@ -1544,7 +1842,7 @@ pub fn run() -> Result<(), LaunchError> {
 }
 
 pub fn run_with_backend(vim_backend: VimBackendChoice) -> Result<(), LaunchError> {
-    run_loaded(parse_snapshot(BACKLOG), vim_backend)
+    run_loaded(parse_snapshot(BACKLOG), vim_backend, None)
 }
 
 pub fn run_vault(path: &Path) -> Result<(), LaunchError> {
@@ -1555,8 +1853,16 @@ pub fn run_vault_with_backend(
     path: &Path,
     vim_backend: VimBackendChoice,
 ) -> Result<(), LaunchError> {
-    let source = load_vault(path).map_err(LaunchError::Vault)?;
-    run_loaded(source, vim_backend)
+    run_vault_with_options(path, None, vim_backend)
+}
+
+pub fn run_vault_with_options(
+    path: &Path,
+    lock_dir: Option<&Path>,
+    vim_backend: VimBackendChoice,
+) -> Result<(), LaunchError> {
+    let (source, access) = open_vault_source(path, lock_dir)?;
+    run_loaded(source, vim_backend, Some(access))
 }
 
 #[cfg(test)]
@@ -1823,6 +2129,74 @@ DEADLINE: <2026-12-21 Mon>
         )
     }
 
+    struct TestVault {
+        _root: tempfile::TempDir,
+        vault: std::path::PathBuf,
+        locks: std::path::PathBuf,
+    }
+
+    impl TestVault {
+        fn new(files: &[(&str, &str)]) -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let vault = root.path().join("vault");
+            let locks = root.path().join("locks");
+            std::fs::create_dir_all(&vault).unwrap();
+            std::fs::create_dir_all(&locks).unwrap();
+            for (relative, contents) in files {
+                let path = vault.join(relative);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::write(path, contents).unwrap();
+            }
+            Self {
+                _root: root,
+                vault,
+                locks,
+            }
+        }
+
+        fn path(&self, relative: &str) -> std::path::PathBuf {
+            self.vault.join(relative)
+        }
+
+        fn app_with_backend(&self, backend: VimBackendChoice) -> BacklogApp {
+            BacklogApp::open_vault_with_backend(
+                &self.vault,
+                Some(&self.locks),
+                LocalDate::from_day_number(0),
+                backend,
+            )
+            .unwrap()
+        }
+
+        fn app(&self) -> BacklogApp {
+            self.app_with_backend(VimBackendChoice::Builtin)
+        }
+    }
+
+    fn writable_harness(vault: &TestVault) -> Harness<'static, BacklogApp> {
+        Harness::new_state(
+            |ctx, app| {
+                theme::configure_fonts(ctx);
+                app.show(ctx);
+            },
+            vault.app(),
+        )
+    }
+
+    fn type_text(harness: &mut Harness<'_, BacklogApp>, text: &str) {
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text(text.to_owned()));
+        harness.run();
+    }
+
+    fn assert_no_keyboard_focus(harness: &Harness<'_, BacklogApp>) {
+        assert_eq!(harness.ctx.memory(|memory| memory.focused()), None);
+    }
+
     fn press_modified_key(
         harness: &mut Harness<'_, BacklogApp>,
         key: egui::Key,
@@ -1858,9 +2232,14 @@ DEADLINE: <2026-12-21 Mon>
     }
 
     fn assert_vim_motion_contract(backend: VimBackendChoice) {
+        let vault = TestVault::new(&[("fixture.org", MULTI_VIEW_FIXTURE)]);
+        let original = std::fs::read(vault.path("fixture.org")).unwrap();
         let mut harness = Harness::new_state(
-            |ctx, app| app.show(ctx),
-            app_from_org_with_backend(MULTI_VIEW_FIXTURE, backend),
+            |ctx, app| {
+                theme::configure_fonts(ctx);
+                app.show(ctx);
+            },
+            vault.app_with_backend(backend),
         );
 
         // Numeric count motion: 3j jumps 3 tasks down in Backlog.
@@ -1984,7 +2363,7 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         assert_eq!(harness.state().selected_id(), "task-inbox-1");
 
-        // Modal draft editing: i -> type -> Esc (DraftNormal) -> x -> Esc (Normal).
+        // Modal title editing: i -> type at start -> Esc (DraftNormal) -> x -> Esc (Normal).
         harness.press_key(egui::Key::I);
         harness.run();
         assert_eq!(harness.state().motion.state().mode, Mode::Insert);
@@ -2000,11 +2379,15 @@ DEADLINE: <2026-12-21 Mon>
         harness.run();
         harness.press_key(egui::Key::X);
         harness.run();
-        assert_eq!(harness.state().motion.state().input, "ello world");
+        assert_eq!(
+            harness.state().motion.state().input,
+            "ello worldTriage incoming note"
+        );
         harness.press_key(egui::Key::Escape);
         harness.run();
         assert_eq!(harness.state().motion.state().mode, Mode::Normal);
         assert!(harness.state().motion.state().input.is_empty());
+        assert_eq!(std::fs::read(vault.path("fixture.org")).unwrap(), original);
     }
 
     #[test]
@@ -2108,7 +2491,8 @@ DEADLINE: <2026-12-21 Mon>
 
     #[test]
     fn modal_modes_keep_text_out_of_navigation_and_search_visible_tasks() {
-        let mut harness = harness();
+        let vault = TestVault::new(&[("backlog.org", FIXTURE)]);
+        let mut harness = writable_harness(&vault);
         harness.press_key(egui::Key::I);
         harness.run();
         harness.get_by_label("INSERT");
@@ -2908,5 +3292,643 @@ DEADLINE: <2026-12-21 Mon>
             delta: Vec2::new(0.0, delta_y),
             modifiers: egui::Modifiers::NONE,
         });
+    }
+
+    #[test]
+    fn help_lists_title_editing_and_reload_commands() {
+        let mut harness = harness();
+        harness.press_key(egui::Key::F1);
+        harness.run();
+        harness.get_by_label("Edit selected title from start");
+        harness.get_by_label("Edit selected title from end");
+        harness.get_by_label("Save title from Insert or Draft Normal");
+        harness.get_by_label("Cancel title edit without writing");
+        harness.get_by_label("Reload vault files from disk");
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+    }
+
+    #[test]
+    fn read_only_bundled_preview_refuses_title_edits_and_reload() {
+        let mut harness = harness();
+        assert_eq!(harness.state().selected_id(), "task-first");
+
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().input.is_empty());
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Read-only preview"))
+        );
+        assert_no_keyboard_focus(&harness);
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().input.is_empty());
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Read-only preview"))
+        );
+
+        for key in [egui::Key::I, egui::Key::A] {
+            harness.press_key(egui::Key::Num2);
+            harness.run();
+            harness.press_key(key);
+            harness.run();
+            assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+            assert!(harness.state().motion.state().pending_keys.is_empty());
+            assert!(harness.state().motion.state().input.is_empty());
+            assert!(
+                harness
+                    .state()
+                    .motion
+                    .state()
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("Read-only preview"))
+            );
+        }
+
+        run_command(&mut harness, "reload");
+        assert_eq!(harness.state().selected_id(), "task-first");
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("bundled preview is read-only"))
+        );
+    }
+
+    #[test]
+    fn invalid_and_unsupported_title_targets_report_errors_without_writing() {
+        let source = "\
+:PROPERTIES:
+:ID: file-node
+:EXP_TYPE: project
+:END:
+#+TITLE: Project file
+#+TODO: TODO | DONE
+* TODO No id headline
+* TODO Valid task
+:PROPERTIES:
+:ID: valid-task
+:END:
+* COMMENT Secret comment
+:PROPERTIES:
+:ID: comment-node
+:END:
+";
+        let vault = TestVault::new(&[("project.org", source)]);
+        let mut harness = writable_harness(&vault);
+
+        assert!(harness.state().selected_id().starts_with("source:"));
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("no persistent Org ID"))
+        );
+
+        press_leader_view(&mut harness, egui::Key::Num3);
+        assert_eq!(harness.state().active_view().id, "outline");
+        harness.get_by_label("Project file").click();
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "file-node");
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("not a file node"))
+        );
+
+        harness.get_by_label("Valid task").click();
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "valid-task");
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert_eq!(harness.state().motion.state().input, "Valid task");
+        for _ in 0.."Valid task".len() {
+            harness.press_key(egui::Key::Backspace);
+            harness.run();
+        }
+        assert!(harness.state().motion.state().input.is_empty());
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("must not be empty"))
+        );
+        assert_eq!(
+            std::fs::read(vault.path("project.org")).unwrap(),
+            source.as_bytes()
+        );
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        type_text(&mut harness, " ");
+        assert_eq!(harness.state().motion.state().input, "Valid task ");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("nonempty and trimmed"))
+        );
+        assert_eq!(
+            std::fs::read(vault.path("project.org")).unwrap(),
+            source.as_bytes()
+        );
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        type_text(&mut harness, " :tag:");
+        assert_eq!(harness.state().motion.state().input, "Valid task :tag:");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("another Org headline field"))
+        );
+        assert_eq!(
+            std::fs::read(vault.path("project.org")).unwrap(),
+            source.as_bytes()
+        );
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+
+        harness.press_key(egui::Key::J);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "comment-node");
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("COMMENT subtree"))
+        );
+        assert_eq!(
+            std::fs::read(vault.path("project.org")).unwrap(),
+            source.as_bytes()
+        );
+    }
+
+    #[test]
+    fn stale_external_title_edit_is_refused_and_reload_loads_external_bytes() {
+        let before = "#+TODO: TODO | DONE
+* TODO Original task
+:PROPERTIES:
+:ID: task-one
+:END:
+";
+        let external = "#+TODO: TODO | DONE
+* TODO External task
+:PROPERTIES:
+:ID: task-one
+:END:
+External body
+";
+        let vault = TestVault::new(&[("tasks.org", before)]);
+        let mut harness = writable_harness(&vault);
+
+        harness.press_key(egui::Key::I);
+        harness.run();
+        type_text(&mut harness, "Local ");
+        assert_eq!(harness.state().motion.state().input, "Local Original task");
+        std::fs::write(vault.path("tasks.org"), external).unwrap();
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            external.as_bytes()
+        );
+        let message = harness.state().motion.state().message.clone().unwrap();
+        assert!(message.contains("changed externally"), "{message}");
+        assert!(message.contains("reload"), "{message}");
+
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::DraftNormal);
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+
+        run_command(&mut harness, "reload");
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            external.as_bytes()
+        );
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_eq!(harness.state().selected_id(), "task-one");
+        assert_eq!(
+            harness.state().motion.state().message.as_deref(),
+            Some("Reloaded vault from disk")
+        );
+        assert_no_keyboard_focus(&harness);
+        harness.get_by_label("External task");
+        assert!(harness.query(By::new().label("Original task")).is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn title_edits_patch_only_title_bytes_and_save_from_insert_and_repeatedly() {
+        let before = "#+TODO: TODO | DONE\r\n* TODO Task :tag:\r\n:PROPERTIES:\r\n:ID: task-one\r\n:UNKNOWN: keep\r\n:END:\r\nBody café  \r\n#+begin_src org\r\n* Not headline\r\n#+end_src\r\n";
+        let vault = TestVault::new(&[("tasks.org", before)]);
+        let mut harness = writable_harness(&vault);
+        assert_eq!(harness.state().selected_id(), "task-one");
+
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert_eq!(harness.state().motion.state().draft_cursor, 0);
+        type_text(&mut harness, "Done ");
+        assert_eq!(harness.state().motion.state().input, "Done Task");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_eq!(harness.state().selected_id(), "task-one");
+        assert_eq!(harness.state().active_view().id, "backlog");
+        assert_no_keyboard_focus(&harness);
+        assert_eq!(
+            harness.state().motion.state().message.as_deref(),
+            Some("Saved title in tasks.org")
+        );
+        let after_first = before.replace("Task :tag:", "Done Task :tag:");
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            after_first.as_bytes()
+        );
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert_eq!(
+            harness.state().motion.state().draft_cursor,
+            "Done Task".chars().count()
+        );
+        type_text(&mut harness, "!");
+        assert_eq!(harness.state().motion.state().input, "Done Task!");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_eq!(harness.state().selected_id(), "task-one");
+        assert_no_keyboard_focus(&harness);
+        let after_second = before.replace("Task :tag:", "Done Task! :tag:");
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            after_second.as_bytes()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn draft_normal_enter_saves_and_escape_cancels_without_writing() {
+        let before =
+            "#+TODO: TODO | DONE\n* TODO Second task\n:PROPERTIES:\n:ID: task-second\n:END:\n";
+        let vault = TestVault::new(&[("tasks.org", before)]);
+        let mut harness = writable_harness(&vault);
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        type_text(&mut harness, "xtra");
+        assert_eq!(harness.state().motion.state().input, "Second taskxtra");
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::DraftNormal);
+        harness.press_key(egui::Key::X);
+        harness.run();
+        assert_eq!(harness.state().motion.state().input, "Second taskxtr");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_no_keyboard_focus(&harness);
+        let saved = before.replace("Second task", "Second taskxtr");
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            saved.as_bytes()
+        );
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        type_text(&mut harness, "NOPE");
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::DraftNormal);
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().input.is_empty());
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            saved.as_bytes()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_title_preserves_view_filter_selection_and_normal_focus() {
+        let vault = TestVault::new(&[("backlog.org", FIXTURE)]);
+        let mut harness = writable_harness(&vault);
+        press_leader_view(&mut harness, egui::Key::Num4);
+        assert_eq!(harness.state().active_view().id, "list");
+
+        harness.press_key(egui::Key::Slash);
+        harness.run();
+        type_text(&mut harness, "Second");
+        assert_eq!(harness.state().selected_id(), "task-second");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(
+            harness.state().active_search,
+            Some(("Second".to_owned(), SearchDirection::Forward))
+        );
+
+        harness.press_key(egui::Key::I);
+        harness.run();
+        type_text(&mut harness, "Renamed ");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_eq!(harness.state().active_view().id, "list");
+        assert_eq!(
+            harness.state().active_search,
+            Some(("Second".to_owned(), SearchDirection::Forward))
+        );
+        assert_eq!(harness.state().active_highlight_query(), Some("Second"));
+        assert_eq!(harness.state().displayed.item_count(), 1);
+        assert_eq!(harness.state().selected_id(), "task-second");
+        assert_no_keyboard_focus(&harness);
+        harness.get_by_label("Renamed Second task");
+        assert_eq!(
+            std::fs::read_to_string(vault.path("backlog.org")).unwrap(),
+            FIXTURE.replace("Second task", "Renamed Second task")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn title_edit_saves_on_neovim_when_available() {
+        if !nvim_available() {
+            return;
+        }
+        let before = "#+TODO: TODO | DONE\n* TODO Task\n:PROPERTIES:\n:ID: task-one\n:END:\n";
+        let vault = TestVault::new(&[("tasks.org", before)]);
+        let mut harness = Harness::new_state(
+            |ctx, app| {
+                theme::configure_fonts(ctx);
+                app.show(ctx);
+            },
+            vault.app_with_backend(VimBackendChoice::Nvim),
+        );
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert_eq!(
+            harness.state().motion.state().draft_cursor,
+            "Task".chars().count()
+        );
+        type_text(&mut harness, "!");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_no_keyboard_focus(&harness);
+        let saved = before.replace("Task", "Task!");
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            saved.as_bytes()
+        );
+
+        harness.press_key(egui::Key::Num2);
+        harness.run();
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().pending_keys.is_empty());
+        assert!(harness.state().motion.state().input.is_empty());
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Counts do not apply"))
+        );
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            saved.as_bytes()
+        );
+    }
+
+    #[test]
+    fn cancelled_title_edit_cannot_be_reused_by_counted_insert() {
+        let before = "#+TODO: TODO | DONE\n* TODO Task A\n:PROPERTIES:\n:ID: task-a\n:END:\n";
+        let vault = TestVault::new(&[("tasks.org", before)]);
+        let mut harness = writable_harness(&vault);
+
+        harness.press_key(egui::Key::I);
+        harness.run();
+        type_text(&mut harness, "X ");
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::DraftNormal);
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().draft_target.is_none());
+        let error = harness.state_mut().write_title("X ").unwrap_err();
+        assert!(matches!(error, TitleEditError::NoActiveEdit));
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            before.as_bytes()
+        );
+
+        for key in [egui::Key::I, egui::Key::A] {
+            harness.press_key(egui::Key::Num2);
+            harness.run();
+            assert_eq!(harness.state().motion.state().pending_keys, "2");
+            harness.press_key(key);
+            harness.run();
+            assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+            assert!(harness.state().motion.state().pending_keys.is_empty());
+            assert!(harness.state().motion.state().input.is_empty());
+            assert!(
+                harness
+                    .state()
+                    .motion
+                    .state()
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("Counts do not apply"))
+            );
+        }
+
+        type_text(&mut harness, "X");
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            before.as_bytes()
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn same_frame_text_and_enter_saves_the_complete_title() {
+        let before = "#+TODO: TODO | DONE\n* TODO Task\n:PROPERTIES:\n:ID: task-one\n:END:\n";
+        let vault = TestVault::new(&[("tasks.org", before)]);
+        let mut harness = writable_harness(&vault);
+
+        harness.press_key(egui::Key::A);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Insert);
+        assert_eq!(
+            harness.state().motion.state().draft_cursor,
+            "Task".chars().count()
+        );
+
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text(" edited".into()));
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert_no_keyboard_focus(&harness);
+        harness.get_by_label("Task edited");
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            before.replace("Task", "Task edited").as_bytes()
+        );
+    }
+
+    #[test]
+    fn duplicate_persistent_ids_within_a_file_refuse_title_edits_without_writing() {
+        let source = "#+TODO: TODO | DONE\n* TODO First\n:PROPERTIES:\n:ID: duplicate\n:END:\n* TODO Second\n:PROPERTIES:\n:ID: duplicate\n:END:\n";
+        let vault = TestVault::new(&[("tasks.org", source)]);
+        let mut harness = writable_harness(&vault);
+
+        assert_eq!(harness.state().selected_id(), "duplicate");
+        for key in [egui::Key::I, egui::Key::A] {
+            harness.press_key(key);
+            harness.run();
+            assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+            assert!(harness.state().motion.state().input.is_empty());
+            assert!(harness.state().draft_target.is_none());
+            assert!(
+                harness
+                    .state()
+                    .motion
+                    .state()
+                    .message
+                    .as_deref()
+                    .is_some_and(|message| message.contains("duplicate Org ID duplicate"))
+            );
+        }
+        assert_eq!(
+            std::fs::read(vault.path("tasks.org")).unwrap(),
+            source.as_bytes()
+        );
+    }
+
+    #[test]
+    fn duplicate_persistent_ids_across_files_refuse_title_edits_without_writing() {
+        let first = "#+TODO: TODO | DONE\n* TODO First\n:PROPERTIES:\n:ID: shared\n:END:\n";
+        let second = "#+TODO: TODO | DONE\n* TODO Second\n:PROPERTIES:\n:ID: shared\n:END:\n";
+        let vault = TestVault::new(&[("a.org", first), ("b.org", second)]);
+        let mut harness = writable_harness(&vault);
+
+        assert_eq!(harness.state().selected_id(), "shared");
+        harness.press_key(egui::Key::I);
+        harness.run();
+        assert_eq!(harness.state().motion.state().mode, Mode::Normal);
+        assert!(harness.state().motion.state().input.is_empty());
+        assert!(harness.state().draft_target.is_none());
+        assert!(
+            harness
+                .state()
+                .motion
+                .state()
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("duplicate Org ID shared"))
+        );
+        assert_eq!(
+            std::fs::read(vault.path("a.org")).unwrap(),
+            first.as_bytes()
+        );
+        assert_eq!(
+            std::fs::read(vault.path("b.org")).unwrap(),
+            second.as_bytes()
+        );
     }
 }

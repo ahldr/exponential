@@ -183,6 +183,34 @@ impl BuiltinEngine {
         state.mode = Mode::Insert;
     }
 
+    pub fn discard_pending(&mut self, state: &mut MotionState) {
+        self.clear_pending(state);
+    }
+
+    pub fn begin_title_edit(
+        &mut self,
+        title: &str,
+        at_end: bool,
+        state: &mut MotionState,
+    ) -> EngineOutcome {
+        self.clear_pending(state);
+        state.input.clear();
+        state.input.push_str(title);
+        state.draft_cursor = if at_end {
+            state.input.chars().count()
+        } else {
+            0
+        };
+        state.draft_visual = None;
+        state.visual_anchor_id = None;
+        state.message = None;
+        state.mode = Mode::Insert;
+        EngineOutcome {
+            focus_input: true,
+            ..Default::default()
+        }
+    }
+
     pub fn sync_draft_from_ui(&mut self, text: &str, cursor_char: usize, state: &mut MotionState) {
         if state.input != text {
             state.input.clear();

@@ -11,6 +11,7 @@ enum LaunchAction {
     },
     Vault {
         path: PathBuf,
+        lock_dir: Option<PathBuf>,
         vim_backend: VimBackendChoice,
     },
     Help,
@@ -22,6 +23,7 @@ where
 {
     let mut iter = args.into_iter();
     let mut vault: Option<PathBuf> = None;
+    let mut lock_dir: Option<PathBuf> = None;
     let mut vim_backend: Option<VimBackendChoice> = None;
 
     while let Some(arg) = iter.next() {
@@ -41,6 +43,18 @@ where
                     return Err("empty path after --vault".to_owned());
                 }
                 vault = Some(PathBuf::from(path));
+            }
+            "--lock-dir" => {
+                if lock_dir.is_some() {
+                    return Err("duplicate --lock-dir flag".to_owned());
+                }
+                let Some(path) = iter.next() else {
+                    return Err("missing path after --lock-dir".to_owned());
+                };
+                if path.is_empty() {
+                    return Err("empty path after --lock-dir".to_owned());
+                }
+                lock_dir = Some(PathBuf::from(path));
             }
             "--vim-backend" => {
                 if vim_backend.is_some() {
@@ -66,6 +80,14 @@ where
                         return Err("empty path after --vault=".to_owned());
                     }
                     vault = Some(PathBuf::from(rest));
+                } else if let Some(rest) = text.strip_prefix("--lock-dir=") {
+                    if lock_dir.is_some() {
+                        return Err("duplicate --lock-dir flag".to_owned());
+                    }
+                    if rest.is_empty() {
+                        return Err("empty path after --lock-dir=".to_owned());
+                    }
+                    lock_dir = Some(PathBuf::from(rest));
                 } else if let Some(rest) = text.strip_prefix("--vim-backend=") {
                     if vim_backend.is_some() {
                         return Err("duplicate --vim-backend flag".to_owned());
@@ -86,9 +108,14 @@ where
         },
     };
 
+    if lock_dir.is_some() && vault.is_none() {
+        return Err("--lock-dir requires --vault".to_owned());
+    }
+
     Ok(match vault {
         Some(path) => LaunchAction::Vault {
             path,
+            lock_dir,
             vim_backend: resolved_backend,
         },
         None => LaunchAction::Bundled {
@@ -103,7 +130,7 @@ fn main() -> ExitCode {
         Ok(action) => action,
         Err(error) => {
             eprintln!(
-                "error: {error}\nusage: exponential-gui [--vault PATH] [--vim-backend auto|nvim|builtin]"
+                "error: {error}\nusage: exponential-gui [--vault PATH] [--lock-dir PATH] [--vim-backend auto|nvim|builtin]"
             );
             return ExitCode::from(2);
         }
@@ -111,7 +138,9 @@ fn main() -> ExitCode {
 
     match action {
         LaunchAction::Help => {
-            println!("usage: exponential-gui [--vault PATH] [--vim-backend auto|nvim|builtin]");
+            println!(
+                "usage: exponential-gui [--vault PATH] [--lock-dir PATH] [--vim-backend auto|nvim|builtin]"
+            );
             ExitCode::SUCCESS
         }
         LaunchAction::Bundled { vim_backend } => {
@@ -123,8 +152,12 @@ fn main() -> ExitCode {
                 }
             }
         }
-        LaunchAction::Vault { path, vim_backend } => {
-            match exponential_gui::run_vault_with_backend(&path, vim_backend) {
+        LaunchAction::Vault {
+            path,
+            lock_dir,
+            vim_backend,
+        } => {
+            match exponential_gui::run_vault_with_options(&path, lock_dir.as_deref(), vim_backend) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("error: {error}");
@@ -170,6 +203,7 @@ mod tests {
             ),
             Ok(LaunchAction::Vault {
                 path: PathBuf::from("/tmp/notes"),
+                lock_dir: None,
                 vim_backend: VimBackendChoice::Builtin
             })
         );
@@ -177,6 +211,7 @@ mod tests {
             parse_args(os(&["--vault=/tmp/notes"]), None),
             Ok(LaunchAction::Vault {
                 path: PathBuf::from("/tmp/notes"),
+                lock_dir: None,
                 vim_backend: VimBackendChoice::Auto
             })
         );
@@ -187,5 +222,34 @@ mod tests {
         assert!(parse_args(os(&["--vim-backend=bogus"]), None).is_err());
         assert!(parse_args(os(&["--unknown"]), None).is_err());
         assert!(parse_args(os(&["--vault", "a", "--vault", "b"]), None).is_err());
+        assert_eq!(
+            parse_args(
+                os(&["--vault", "/tmp/notes", "--lock-dir", "/tmp/locks"]),
+                None
+            ),
+            Ok(LaunchAction::Vault {
+                path: PathBuf::from("/tmp/notes"),
+                lock_dir: Some(PathBuf::from("/tmp/locks")),
+                vim_backend: VimBackendChoice::Auto
+            })
+        );
+        assert_eq!(
+            parse_args(os(&["--vault=/tmp/notes", "--lock-dir=/tmp/locks"]), None),
+            Ok(LaunchAction::Vault {
+                path: PathBuf::from("/tmp/notes"),
+                lock_dir: Some(PathBuf::from("/tmp/locks")),
+                vim_backend: VimBackendChoice::Auto
+            })
+        );
+        assert!(parse_args(os(&["--lock-dir"]), None).is_err());
+        assert!(parse_args(os(&["--lock-dir="]), None).is_err());
+        assert!(parse_args(os(&["--lock-dir", "/tmp/locks"]), None).is_err());
+        assert!(
+            parse_args(
+                os(&["--vault", "a", "--lock-dir", "b", "--lock-dir", "c"]),
+                None
+            )
+            .is_err()
+        );
     }
 }

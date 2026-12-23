@@ -176,13 +176,12 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
         ],
     ),
     (
-        "Draft Modal Editing",
+        "Title Editing",
         &[
-            (
-                Navigation(&[("i", "")]),
-                "Open scratch draft in Insert mode",
-            ),
-            (Fixed("i"), "Enter Insert mode in draft"),
+            (Navigation(&[("i", "")]), "Edit selected title from start"),
+            (Navigation(&[("a", "")]), "Edit selected title from end"),
+            (Fixed("i / a"), "Re-enter Insert for title edit"),
+            (Fixed("Enter"), "Save title from Insert or Draft Normal"),
             (Fixed("Esc"), "Switch from Insert to Draft Normal"),
             (
                 Fixed("w / b / 0 / $ / f<c>"),
@@ -197,10 +196,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
                 "Visual select / repeat last edit",
             ),
             (Fixed("u / Ctrl-r"), "Undo / redo draft edit"),
-            (
-                Fixed("Esc (in DRAFT)"),
-                "Discard draft and return to Normal",
-            ),
+            (Fixed("Esc (in DRAFT)"), "Cancel title edit without writing"),
         ],
     ),
     (
@@ -216,6 +212,7 @@ pub const HELP_SECTIONS: &[HelpSection] = &[
                 Fixed(":map x j / :unmap x"),
                 "Remap / remove a navigation key",
             ),
+            (Fixed(":reload"), "Reload vault files from disk"),
             (Fixed(":help"), "Toggle keybinding help"),
             (
                 Navigation(&[("<F1>", ""), ("<Space>", " ?"), ("g", "?")]),

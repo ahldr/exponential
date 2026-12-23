@@ -45,9 +45,11 @@ state**, not a disposable cache. All cooperating local writers for a vault must
 use the same directory; protect it across restarts. It contains advisory locks,
 `move.journal` and possibly `move.journal.staging`; journals contain whole-file
 before and after images. Do not sync it or delete a pending journal to unblock
-writes. The current CLI uses an in-memory index and the GUI is a read-only
-preview; no device-local index location or coordination directory is configured
-by them.
+writes. The current CLI uses an in-memory index; the GUI also builds its views
+in memory and, when opened against a vault, uses a private coordination
+directory outside the vault (`--lock-dir PATH` or a device-local default) for
+revision-checked title edits. The bundled snapshot preview is read-only. No
+persistent index location is configured by either client.
 
 ## Conflicts and file recovery
 

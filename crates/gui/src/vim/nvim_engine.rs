@@ -344,6 +344,17 @@ impl NeovimEngine {
         Ok(())
     }
 
+    pub fn discard_pending(&mut self, state: &mut MotionState) -> Result<(), EngineError> {
+        self.ensure_normal_mode()?;
+        self.rpc
+            .call("nvim_input", vec![Value::from("<Esc>")], RPC_TIMEOUT)?;
+        let _ = self.rpc.call("nvim_get_mode", Vec::new(), RPC_TIMEOUT)?;
+        self.drain_redraw_notifications();
+        self.pending_showcmd.clear();
+        state.pending_keys.clear();
+        Ok(())
+    }
+
     pub fn enter_insert(&mut self, state: &mut MotionState) -> Result<(), EngineError> {
         self.clear_blocking_if_needed()?;
         let clean = sanitize_line(&state.input);

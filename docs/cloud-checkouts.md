@@ -165,7 +165,10 @@ mutation without inspecting the affected files first.
 ### When a local service is needed
 
 Plain files and the standalone CLI need no local service. The native desktop
-preview reads a vault without modifying it and needs no daemon.
+preview needs no daemon: its bundled snapshot is read-only, while
+`--vault PATH` opens a vault read/write for revision-checked title edits using
+a coordination directory outside the vault (`--lock-dir PATH`, or a
+device-local default).
 
 The embeddable loopback TCP and HTTP services described in
 [crates/daemon/README.md](../crates/daemon/README.md) exist for browser and

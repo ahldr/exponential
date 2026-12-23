@@ -10,6 +10,7 @@ use exponential_org::{Document, Headline, PlanningKind, Priority, Section, parse
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     pub id: String,
+    pub persistent_id: Option<String>,
     pub path: String,
     pub byte_start: usize,
     pub title: String,
@@ -35,6 +36,29 @@ pub struct LoadedSource {
     pub file_count: usize,
     pub files: Vec<(String, String)>,
     pub nodes: Vec<Node>,
+}
+
+impl LoadedSource {
+    pub fn from_files(
+        title: String,
+        badge: &'static str,
+        mut files: Vec<(String, String)>,
+    ) -> Self {
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        let file_count = files.len();
+        let nodes = parse_org_files(
+            files
+                .iter()
+                .map(|(path, source)| (path.as_str(), source.as_str())),
+        );
+        Self {
+            title,
+            badge,
+            file_count,
+            files,
+            nodes,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -133,7 +157,7 @@ pub fn load_vault(root: &Path) -> Result<LoadedSource, VaultLoadError> {
 
     Ok(LoadedSource {
         title,
-        badge: "VAULT  ·  READ ONLY",
+        badge: "VAULT",
         file_count,
         files: contents,
         nodes,
@@ -242,8 +266,9 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
             let tags = effective_tags(&document, index, &file_tags);
             let archived = tags.iter().any(|tag| tag == "ARCHIVE");
             let byte_start = headline.source.span().start;
-            let id = property(&headline.section, "ID")
-                .map(str::to_owned)
+            let persistent_id = property(&headline.section, "ID").map(str::to_owned);
+            let id = persistent_id
+                .clone()
                 .unwrap_or_else(|| format!("source:{path}:{byte_start}"));
             let priority = headline
                 .priority
@@ -255,6 +280,7 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
 
             Node {
                 id,
+                persistent_id,
                 path: path.to_owned(),
                 byte_start,
                 title: headline.title.as_str().to_owned(),
@@ -283,6 +309,7 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
             0,
             Node {
                 id: id.to_owned(),
+                persistent_id: Some(id.to_owned()),
                 path: path.to_owned(),
                 byte_start: document.preamble.source.span().start,
                 title: if file_title.is_empty() {

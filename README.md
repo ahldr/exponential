@@ -4,13 +4,14 @@ A single-user, local-first project manager for personal projects and everyday li
 Keep your work in plain Org files. Plan it on a board, edit it in
 Emacs, or give an agent the same files and commands.
 
-**Status:** The macOS preview shows the project backlog. The `exp` CLI
-inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
-`summary`, `context`), captures inbox tasks, creates managed tasks, edits
-titles and ranks, moves subtrees within or between files, and
-completes or reopens tasks with explicit revision checks. The CLI can also
-prepare a separate conflict resolution and manage retained move journals; the
-preview is read-only.
+**Status:** The macOS preview shows the project backlog and edits task titles
+in a vault with revision-checked writes. The `exp` CLI inspects Org vaults
+(`files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`,
+`context`), captures inbox tasks, creates managed tasks, edits titles and
+ranks, moves subtrees within or between files, and completes or reopens tasks
+with explicit revision checks. The CLI can also prepare a separate conflict
+resolution and manage retained move journals. The bundled snapshot preview
+remains read-only.
 
 ## Roadmap
 
@@ -95,10 +96,15 @@ its read-only index rather than running a persistent watcher.
 
 ## macOS GUI preview
 
-`just run` builds the preview with a snapshot of `TODO.org`. Run it again
-after changing the backlog to refresh the snapshot. To inspect an Org vault
-instead, run `nix develop -c cargo run -p exponential-gui -- --vault PATH`.
-The preview reads the vault without modifying it.
+`just run` builds the preview with a snapshot of `TODO.org` and keeps it
+strictly read-only. Run it again after changing the backlog to refresh the
+snapshot. To open an Org vault instead, run
+`nix develop -c cargo run -p exponential-gui -- --vault PATH`. Vault mode is
+read/write and uses a private coordination directory outside the vault for
+locked, metadata-safe revision-checked replacement. Pass `--lock-dir PATH`
+(existing, outside the vault) to choose it explicitly, or omit it to use a
+device-local default under the user state directory (falling back to the
+temporary directory if that state directory is inside the vault).
 
 Click a tab, press `Space` + `1`–`5` (`1` Inbox, `2` Backlog, `3` Outline, `4`
 List, `5` Board), or use `gt`/`gT` to cycle views. Inbox shows `INBOX` tasks;
@@ -120,7 +126,8 @@ automatic built-in fallback, selectable via `--vim-backend=auto|nvim|builtin` or
 and arrows move vertically, `gg`/`G`, `Ctrl-d`/`Ctrl-u` and `H`/`M`/`L` jump
 within views, and `h`/`l` navigate Board columns and Outline hierarchy.
 Scrolling occurs only when needed to reveal a new keyboard target. The preview
-supports navigation only.
+supports navigation and revision-checked title editing when opened against a
+writable vault.
 It bundles IBM Plex Sans for proportional text and IBM Plex Mono for metadata;
 the font assets are licensed under the SIL Open Font License.
 
@@ -130,30 +137,41 @@ navigation (`o` flips the anchor), `/` and `?` open live incremental title
 search (narrowing visible items and highlighting matches as you type, with
 `Up`/`Down` or `Ctrl-j`/`Ctrl-k` to step through matches before pressing Enter,
 `n`/`N` to cycle matches, and Escape to clear the filter), `:` opens commands
-(`inbox`, `backlog`, `outline`, `list`, `board`); type part of a command name
-and press Tab to complete a match; press Tab again to cycle matches. `:map x j`
-remaps a single key for the current session at the start of a navigation
-command, including after a count (`2x` moves down twice). A sequence such as
-`gg` uses its original keys after the first keystroke. `:unmap x` removes the
-mapping. Unmap a key before assigning it again. Keys `1`–`9` start or extend
-counts, and `0` extends an existing count. The key reference shows current
-bindings and supports arrow-key and Page Up / Page Down scrolling. `i` opens
-an unsaved scratch draft. Pressing Escape from Insert enters Draft Normal mode
-for Vim text motions on the draft; a second Escape returns to Normal and
-discards the draft.
+(`inbox`, `backlog`, `outline`, `list`, `board`, `reload`); type part of a
+command name and press Tab to complete a match; press Tab again to cycle
+matches. `:map x j` remaps a single key for the current session at the start
+of a navigation command, including after a count (`2x` moves down twice). A
+sequence such as `gg` uses its original keys after the first keystroke.
+`:unmap x` removes the mapping. Unmap a key before assigning it again. Keys
+`1`–`9` start or extend counts, and `0` extends an existing count. The key
+reference shows current bindings and supports arrow-key and Page Up / Page
+Down scrolling.
+
+In a writable vault, `i` edits the selected headline title from the start and
+`a` from the end in the IME-safe modal editor. Enter saves from Insert or Draft
+Normal through the shared title command, requires a persistent Org ID on a
+headline, patches only the title span, writes atomically with metadata-safe
+revision checks, and refreshes the index, active view, search filter,
+selection and keyboard focus in Normal mode. The bundled preview and other
+read-only states refuse edits with an explicit message. Escape from Insert
+enters Draft Normal for Vim text motions; Enter there also saves, and Escape
+from Draft Normal cancels without writing (empty input can cancel directly
+from Insert). Validation, unsupported-target, stale-revision and read-only
+errors appear in the mode bar without writing; `:reload` discards the local
+snapshot and reloads the vault files from disk. Bundled snapshots cannot
+change files.
 Enter submits search or commands; Escape while typing search cancels and
 restores the prior selection. Visual mode selects an inclusive range in the
 current view; move with Vim motions or click an endpoint. Press `v` or Escape to
 cancel it. Changing views also cancels the range and active search filter.
-Persistent editing is not implemented. Shortcuts are suppressed while typing or
-composing text.
+Shortcuts are suppressed while typing or composing text.
 
 Further Vim features work on both engines: relative line numbers (`Space n` or
 `:set rnu`/`:set nornu`), `zz`/`zt`/`zb` scroll alignment, `{`/`}` and `[[`/`]]`
 section jumps, marks (`ma`, `'a`) with `Ctrl-o`/`Ctrl-i` jump history, `*`/`#`
 word search with highlighting, `yy`/`Y`/Visual `y` copying titles to the
 clipboard (`Space y` copies the task ID), Which-Key hints for pending prefixes,
-`:42`/`:$` line jumps, `:noh`, `:marks`, `:reg`, `:q` and a key reference on
+`:42`/`:$` line jumps, `:noh`, `:marks`, `:reg`, `:reload`, `:q` and a key reference on
 `Space ?`, `g?`, `F1` or `:help`. Macros (`qa`…`q`, `@a`) and draft Visual mode, text
 objects and `.` repeat need the Neovim backend. The built-in engine covers the
 navigation subset and is the fallback for browser builds and machines without

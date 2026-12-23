@@ -383,6 +383,49 @@ impl MotionController {
         }
     }
 
+    pub fn discard_pending_input(&mut self) {
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                if let Err(error) = engine.discard_pending(&mut self.state) {
+                    self.fallback_from_nvim(&error);
+                    if let Backend::Builtin(builtin) = &mut self.backend {
+                        builtin.discard_pending(&mut self.state);
+                    }
+                }
+            }
+            Backend::Builtin(engine) => engine.discard_pending(&mut self.state),
+        }
+    }
+
+    pub fn begin_title_edit(&mut self, title: &str, at_end: bool) -> EngineOutcome {
+        let title = projection::sanitize_line(title);
+        let title = title.as_str();
+        match &mut self.backend {
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Neovim(engine) => {
+                self.state.input.clear();
+                self.state.input.push_str(title);
+                self.state.draft_cursor = if at_end { title.chars().count() } else { 0 };
+                match engine.enter_insert(&mut self.state) {
+                    Ok(()) => EngineOutcome {
+                        focus_input: true,
+                        ..Default::default()
+                    },
+                    Err(error) => {
+                        self.fallback_from_nvim(&error);
+                        if let Backend::Builtin(builtin) = &mut self.backend {
+                            builtin.begin_title_edit(title, at_end, &mut self.state)
+                        } else {
+                            EngineOutcome::default()
+                        }
+                    }
+                }
+            }
+            Backend::Builtin(engine) => engine.begin_title_edit(title, at_end, &mut self.state),
+        }
+    }
+
     pub fn sync_draft_from_ui(&mut self, cursor_char: usize) {
         let text = self.state.input.clone();
         match &mut self.backend {

@@ -487,7 +487,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f92dbef21dd][CORE-4]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
-** TODO Edit selected task titles from Normal mode and persist revision-checked vault writes
+** DONE Edit selected task titles from Normal mode and persist revision-checked vault writes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fbed74bb4e2
 :EXP_KEY: VIM-3
