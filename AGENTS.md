@@ -12,6 +12,10 @@ in `docs/adr/` before changing a boundary.
 - Follow [Org schema v1](docs/org-schema.md) for all managed work. Preserve
   IDs when editing or moving tasks. Give new managed tasks UUIDv7 IDs; use
   ordinary TODO headlines for quick captures. Keep the backlog usable in Emacs.
+- Match Linear's feature bar where it fits one local, offline user:
+  keyboard-first planning, triage, views, search, notes, notifications and
+  personal insights. Exclude its team, hosted-backend, hosted-AI, roles/SSO,
+  billing and executable-plugin features unless a boundary changes.
 - Exercise the real backlog on a temporary copy. Never point a write test at
   the working backlog or a personal vault.
 - For a durable architecture change, add the next numbered ADR under `docs/adr/`

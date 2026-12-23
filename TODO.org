@@ -269,6 +269,15 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :EXP_REQUIRES: corpus
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
+** TODO Support grouped OR/NOT filters and created/completed date filters in saved queries
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14047ca5f32
+:EXP_KEY: IDX-8
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Let saved views match any-of labels or states, exclude matches and select created or completed date windows with round-trip formatting and deterministic sorting.
 
 * Standalone CLI
 :PROPERTIES:
@@ -447,6 +456,15 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff22be7cd54][WEB-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb75262f48a][GUI-2]]
 Exercise the preview against isolated fixtures and run headless tests, Linux
 software-rendered snapshots and a US QWERTY window smoke test in CI.
+** TODO Persist local capture and edit drafts and recover them after restart or crash
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14c22be12db
+:EXP_KEY: GUI-7
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Store unsaved drafts outside the vault with explicit discard, restore them after restart or crash, and never apply a stale draft without a current revision check.
 
 * Vim navigation and command palette
 :PROPERTIES:
@@ -582,6 +600,67 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc543fec0ba][VIEW-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
+** TODO Add per-view display options for grouping, ordering, layout, visible properties and hidden columns
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14118099e66
+:EXP_KEY: VIEW-8
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc543fec0ba][VIEW-2]]
+Persist layout, grouping, ordering, property visibility, empty-group display and hidden-column choices per view while keeping personal overrides device-local; support keyboard open and toggle.
+** TODO Pin favorite tasks, projects, saved views and notes with keyboard quick-open and recent history
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a1427a859ad0
+:EXP_KEY: VIEW-9
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc04aa4ced8][VIM-5]]
+Store favorites, folders and recent items device-locally by stable Org ID, allow reordering and quick-open without a mouse, and never write preference metadata into the vault.
+** TODO Manage labels with inheritance-aware rename, merge and unused-tag cleanup previews
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14348782bc6
+:EXP_KEY: VIEW-10
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Rename or merge tags across files with explicit handling of FILETAGS and ancestor inheritance, preview every affected span, and remove unused tags only after a reversible batch.
+** TODO Open task details in a keyboard-owned peek panel without losing list or board position
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a1441dfa701e
+:EXP_KEY: VIEW-11
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: mac
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
+Open a transient details overlay for the selected item, return focus and selection to the same row or card on close, and route edits through the same revision-checked commands as full task details.
+** TODO Add a triage workflow for inbox tasks with accept, schedule, duplicate and cancel actions
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a1450fbc61c8
+:EXP_KEY: VIEW-12
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc7cdb55a80][VIEW-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Guide INBOX tasks through keyboard triage actions with previews, reversible batch updates and duplicate links; keep triage distinct from general bulk field editing.
+** TODO Show nested child tasks with derived progress and completed or cancelled rollups
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a146c694e7c2
+:EXP_KEY: VIEW-13
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Display child tasks beneath their parents and compute progress from workflow states while excluding cancelled work from delivered totals; completing a parent must never complete its children implicitly.
 
 * Local scripting service
 :PROPERTIES:
@@ -742,6 +821,45 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :EXP_MODEL: openai/gpt-6-luna#high
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
+** TODO Add personal insights for throughput, cycle time, lead time, carryover and estimate accuracy
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14752cf70ce
+:EXP_KEY: PLAN-8
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fdb14b2b58c][PLAN-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
+Derive deterministic period summaries and trends from Org timestamps, workflow logs, CLOCK entries and effort fields, with explicit archived and cancelled inclusion and no remote analytics.
+** TODO Add a ranked Focus view for ready work using priority, dates, energy, capacity and blockers
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a148c62e08d2
+:EXP_KEY: PLAN-9
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fdb14b2b58c][PLAN-4]]
+Rank unblocked active tasks with brief reasons, exclude waiting or dependency-blocked work, and respect available energy and capacity without changing the underlying Org files.
+** TODO Add a local notification center with read history, snooze, quiet hours and per-source controls
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a149bbfb4366
+:EXP_KEY: PLAN-10
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe129a5e28e][RULE-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4feba41c2f16][MAC-1]]
+Keep reminder, rule and conflict-delivery preferences device-local, require explicit opt-in per source, and preserve read, snooze and quiet-hour state without writing notification metadata to Org.
+** TODO Export scheduled work, deadlines and milestones to a local calendar file
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14a917d1505
+:EXP_KEY: PLAN-11
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc934d5fd74][VIEW-6]]
+Generate deterministic iCalendar output from authoritative Org planning dates with explicit local time zone, stable event IDs and recurrence handling; do not add a hosted calendar service.
 
 * Declarative automation
 :PROPERTIES:
@@ -837,6 +955,16 @@ Exercise chipsenkbeil/org-roam.nvim against a temporary vault and independent
 index. Check IDs, aliases and links before and after cross-file moves,
 extraction, inlining and index rebuilds. Document supported behavior and
 limitations without modifying a personal vault.
+** TODO Author and link project briefs, notes and checklists in-app with source-preserving Org edits
+:PROPERTIES:
+:ID: 01a2a4f7-18f0-7798-8c11-a14bd81938ff
+:EXP_KEY: ROAM-7
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Edit Org notes, briefs, tables and checklists through validated span edits that preserve unrelated bytes and stable links, and never execute source blocks or file-local code.
 
 * macOS integration
 :PROPERTIES:
