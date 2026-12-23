@@ -61,13 +61,27 @@ Never count an unmerged PR as a completed prerequisite.
 Remove clean worktrees after their work is integrated or otherwise finished.
 Preserve worktrees containing uncommitted changes or unfinished work.
 
-The coordinator reviews and integrates verified, low-risk work directly on
-`master`, runs checks against the integrated result and pushes it. Open a focused
-PR against `master` when user review is needed, especially for vault writes,
-security boundaries or changes to accepted contracts. Integrate separable
-low-risk changes first; avoid asking for review of unrelated bulk. Include the
-task key, checks, remaining limitations and the decision needed. Notify the
-user when review or a decision is needed. Keep incomplete work open and report
+Every ticket uses a separate engineer and reviewer agent. The engineer
+implements one ticket in an isolated worktree and commits it with the required
+`Task:` trailer. When the engineer finishes, start a reviewer agent for that
+ticket to audit the diff, tests, boundaries and verification evidence. The
+reviewer reports every bug or gap to the engineer through the coordinator; the
+engineer fixes and commits again until the reviewer finds no bugs. Only then
+does the reviewer merge/integrate the verified work to `master` (or open and
+merge the focused PR when user review is required), run checks on the
+integrated result and push it. Then stop both the engineer and the reviewer
+and remove their clean worktrees. Default both roles to
+`opencode-go/deepseek-v4.1-flash` unless the ticket justifies another OpenCode
+model; avoid fast variants unless explicitly requested. Never merge engineer
+work before reviewer approval.
+
+The reviewer integrates verified, low-risk work directly on `master`, runs
+checks against the integrated result and pushes it. Open a focused PR against
+`master` when user review is needed, especially for vault writes, security
+boundaries or changes to accepted contracts. Integrate separable low-risk
+changes first; avoid asking for review of unrelated bulk. Include the task key,
+checks, remaining limitations and the decision needed. Notify the user when
+review or a decision is needed. Keep incomplete work open and report
 unavailable target-platform checks rather than marking it done.
 
 Use concise Conventional Commit messages, compressed to intent, with normal
