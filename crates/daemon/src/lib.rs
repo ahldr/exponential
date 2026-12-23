@@ -1,6 +1,7 @@
 //! Loopback alone does not authenticate callers: a browser can initiate local requests.
 
 mod auth;
+mod browser;
 mod changes;
 mod frame;
 #[cfg(target_os = "macos")]
@@ -13,6 +14,7 @@ mod vault_changes;
 mod web;
 
 pub use auth::{AuthToken, AuthTokenError};
+pub use browser::VaultViews;
 pub use changes::ChangeFeed;
 pub use frame::DEFAULT_MAX_FRAME_BYTES;
 #[cfg(target_os = "macos")]

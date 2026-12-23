@@ -1107,7 +1107,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fefcc2e000e][WEB-1]]
-** TODO Connect browser views to the host vault and show disconnects and stale edits
+** DONE Connect browser views to the host vault and show disconnects and stale edits
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff1d971e23b
 :EXP_KEY: WEB-3

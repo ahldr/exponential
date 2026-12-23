@@ -4,18 +4,42 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Exponential local service</title>
+  <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
   <main>
-    <h1>Exponential local service</h1>
-    <p>This preview checks the local API. Vault views are not connected yet.</p>
-    <label for="token">Web access token</label>
-    <input id="token" type="password" autocomplete="off">
-    <button id="connect" type="button">Check connection</button>
-    <p id="status" role="status">Not connected</p>
-    <h2>Available domain commands</h2>
-    <ul id="commands"></ul>
+    <header>
+      <h1>Exponential local service</h1>
+      <p>Views load from the host vault through this authenticated loopback API. Org text is displayed as data.</p>
+    </header>
+    <section aria-label="Connection">
+      <label for="token">Web access token</label>
+      <input id="token" type="password" autocomplete="off">
+      <button id="connect" type="button">Connect</button>
+      <button id="reload" type="button" disabled>Reload vault</button>
+      <p id="status" role="status">Not connected</p>
+      <p id="stale" role="alert" hidden></p>
+      <p id="vault-label"></p>
+    </section>
+    <section aria-label="Vault views">
+      <div id="tabs" role="tablist" aria-label="Vault views"></div>
+      <h2 id="view-title"></h2>
+      <p id="view-query"></p>
+      <div id="view"></div>
+    </section>
+    <section id="edit-panel" aria-label="Edit title" hidden>
+      <h2>Edit selected title</h2>
+      <p id="selection-label"></p>
+      <label for="edit-title">Title</label>
+      <input id="edit-title" type="text" autocomplete="off">
+      <button id="save-title" type="button">Save title</button>
+      <p id="edit-status" role="status"></p>
+    </section>
+    <section aria-label="Approved domain commands">
+      <h2>Available domain commands</h2>
+      <ul id="commands"></ul>
+    </section>
   </main>
 </body>
 </html>

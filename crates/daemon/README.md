@@ -2,13 +2,42 @@
 
 ## Browser preview
 
-Run `nix develop -c cargo run --locked -p exponential-daemon --example web`.
-Open the printed numeric loopback URL and enter the printed web access token.
-The bundled page checks the API and lists domain command names; it does not
-show the host vault or provide editing. Press Enter in the terminal to stop it.
-The token is displayed in the terminal, not written to the vault or included
+Run `nix develop -c cargo run --locked -p exponential-daemon --example web --
+--vault PATH` (without `--vault`, the current directory is used). Open the
+printed numeric loopback URL and enter the printed web access token. The bundled
+page loads the five built-in views (Inbox, Backlog, Outline, List and Board)
+from the host vault through the authenticated same-origin API. View membership
+comes from the shared query semantics, and Org text is inserted into the DOM
+as text, never innerHTML or executable code. Press Enter in the terminal to stop
+it. The token is displayed in the terminal, not written to the vault or included
 in the URL. Do not share it. The page keeps it in the password field until
-closed or cleared; it is not saved in browser storage.
+closed or cleared; it is not saved in browser storage. Assets are bundled in the
+daemon binary with a strict no-store CSP and no remote resources.
+
+The browser preview is read-only by default. On macOS, pass a private,
+device-local coordination directory outside the vault with `--lock-dir PATH` to
+enable revision-checked title edits through the same `VaultMutations` API as
+other writers. The edit panel is hidden unless the service reports editing
+enabled, provides a retry scope, and the selected node has an Org ID. Edits send
+the exact file revision from the current snapshot through `node.edit_title`
+with a fresh retry key. The ledger and pending move journals still apply as
+described below; choosing another coordination directory bypasses other writers.
+Other mutations, previews, undo and unmanaged nodes without IDs are not
+available from this preview yet.
+
+The page shows connection loss, reconnect attempts and stale state explicitly.
+It keeps the last loaded data and any edit draft visible while disconnected or
+after an external change, marks the data stale, and requires an explicit Reload
+before showing or writing current data again. Automatic reconnect attempts only
+probe `system.ping` and report reachability; they never replace the stale views
+or clear the stale marker. A stale title edit returns conflict `-32003` without
+overwriting the file; a disconnected save is reported as uncertain and is never
+retried automatically. A failed Reload leaves Reload available and keeps the
+last data and draft intact.
+
+Browser asset checks can be run with `node --check crates/daemon/web/app.js` and
+`node --test crates/daemon/web/app.test.js`. The Node tests drive the bundled
+`createApp` client with a minimal DOM/fetch harness without a real browser.
 
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of
@@ -26,8 +55,20 @@ through a proxy or to untrusted local users.
 The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
 return HTTP 204. Authentication is per request, so `auth.authenticate` is not
 available over HTTP. Error envelopes and method registration otherwise match
-the TCP protocol below. Assets are bundled in the daemon binary. The egui
-preview is not bundled or served by this initial service.
+the TCP protocol below. Assets (`/`, `/app.js` and `/app.css`) are bundled in the
+daemon binary. The egui preview is not bundled or served by this initial service.
+
+`VaultViews::open(vault, editing)` registers `vault.snapshot` for embedded
+services. It reads the authoritative Org files on each call and returns the
+built-in view results, node metadata and each file's complete revision. Pass
+`today` (`YYYY-MM-DD`) for deterministic relative-date queries, and
+`known_revision` equal to the previous `snapshot_revision` for a cheap
+`{"unchanged": true, ...}` check. If the files or local date changed, it returns
+a fresh snapshot with a different `snapshot_revision`; clients must present old
+data as stale rather than current. Invalid dates return `-32602`; unreadable,
+non-UTF-8 or unavailable vault state returns `-32006`. `VaultViews` is read-only;
+register `VaultMutations` separately when edits are needed and pass `editing`
+true only when that method is actually registered.
 
 ## Local JSON-RPC protocol
 

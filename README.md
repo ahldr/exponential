@@ -71,7 +71,9 @@ domain command discovery. See [the CLI reference](crates/cli/README.md) for the
 JSON envelope and exit codes.
 
 The embeddable local TCP and browser preview services are described in the
-[JSON-RPC reference](crates/daemon/README.md).
+[JSON-RPC reference](crates/daemon/README.md). The browser preview shows the
+built-in vault views, reports disconnects and stale edits, and supports
+revision-checked title edits when started with a private coordination directory.
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing

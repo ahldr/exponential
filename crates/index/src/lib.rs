@@ -7,6 +7,7 @@ mod query;
 mod schema;
 mod sync;
 mod timestamp;
+pub mod views;
 mod watch;
 
 use std::fmt;

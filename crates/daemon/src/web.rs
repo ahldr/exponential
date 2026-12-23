@@ -131,17 +131,17 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
     }
     let method = request.method();
     let path = request.uri().path();
-    if *method == Method::GET && (path == "/" || path == "/app.js") {
-        let (content_type, body) = if path == "/" {
-            (
+    if *method == Method::GET && (path == "/" || path == "/app.js" || path == "/app.css") {
+        let (content_type, body) = match path {
+            "/" => (
                 "text/html; charset=utf-8",
                 include_str!("../web/index.html"),
-            )
-        } else {
-            (
+            ),
+            "/app.js" => (
                 "text/javascript; charset=utf-8",
                 include_str!("../web/app.js"),
-            )
+            ),
+            _ => ("text/css; charset=utf-8", include_str!("../web/app.css")),
         };
         return (
             [
@@ -151,7 +151,8 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
                 (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"),
             ],
             body,
-        ).into_response();
+        )
+            .into_response();
     }
     if *method != Method::POST || path != "/api" {
         return StatusCode::NOT_FOUND.into_response();
