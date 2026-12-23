@@ -13,6 +13,8 @@ pub enum ExCommand {
     ShowRegisters,
     ToggleHelp,
     Quit,
+    Map { lhs: String, rhs: String },
+    Unmap { lhs: String },
 }
 
 const ALL_COMMANDS: &[&str] = &[
@@ -26,6 +28,8 @@ const ALL_COMMANDS: &[&str] = &[
     "registers",
     "help",
     "quit",
+    "map",
+    "unmap",
     "set rnu",
     "set nornu",
     "set nu",
@@ -61,95 +65,6 @@ const YANK_HINTS: &[(&str, &str)] = &[("y", "Yank title")];
 const DRAFT_OPERATOR_HINTS: &[(&str, &str)] =
     &[("w", "Word"), ("iw", "Inner word"), ("$", "To end")];
 
-pub const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
-    (
-        "Navigation",
-        &[
-            ("j / k / ↑ / ↓", "Move selection down / up"),
-            ("5j / 12G", "Counted motion / jump to line"),
-            ("gg / G", "Jump to first / last item"),
-            ("Ctrl-d / Ctrl-u", "Half-page down / up"),
-            ("Ctrl-f / Ctrl-b", "Full-page down / up"),
-            ("H / M / L", "Viewport top / middle / bottom"),
-            ("h / l", "Move across board columns"),
-            ("{ / } / [[ / ]]", "Previous / next section"),
-            ("zz / zt / zb", "Center / top / bottom scroll"),
-        ],
-    ),
-    (
-        "Views",
-        &[
-            ("Space 1-5", "Switch to view 1..5"),
-            ("gt / gT", "Next / previous view"),
-            ("2gt", "Switch to 2nd view"),
-            (":inbox .. :board", "Switch view by name"),
-        ],
-    ),
-    (
-        "Search & Filter",
-        &[
-            ("/ or ?", "Live filter forward / backward"),
-            ("↑ / ↓ / Ctrl-j / Ctrl-k", "Move selection while filtering"),
-            ("Enter", "Keep filter and return to Normal"),
-            ("n / N", "Next / previous search match"),
-            ("* / #", "Search word under cursor"),
-            ("Esc / :noh", "Clear search filter and highlights"),
-        ],
-    ),
-    (
-        "Visual & Yank",
-        &[
-            ("v / V", "Toggle Visual selection"),
-            ("o", "Swap Visual anchor and cursor"),
-            ("yy / Y", "Yank selected title(s)"),
-            ("Space y", "Yank selected task ID"),
-        ],
-    ),
-    (
-        "Marks, Jumps & Macros",
-        &[
-            ("ma / 'a", "Set / jump to mark a-z"),
-            (
-                "Ctrl-o / Ctrl-i / ''",
-                "Jump list back / forward / previous",
-            ),
-            ("qa .. q", "Record macro into register a-z"),
-            ("@a / @@", "Play macro / repeat last macro"),
-        ],
-    ),
-    (
-        "Draft Modal Editing",
-        &[
-            ("i", "Enter Insert mode in draft"),
-            ("Esc", "Switch from Insert to Draft Normal"),
-            ("w / b / 0 / $ / f<c>", "Word, line, and char motions"),
-            (
-                "dw / ciw / x / ~",
-                "Delete, change, remove char, toggle case",
-            ),
-            (
-                "v (visual) / . (repeat)",
-                "Visual select / repeat last edit",
-            ),
-            ("u / Ctrl-r", "Undo / redo draft edit"),
-            ("Esc (in DRAFT)", "Discard draft and return to Normal"),
-        ],
-    ),
-    (
-        "Ex Commands (:)",
-        &[
-            (":42 / :$", "Jump to line 42 / last line"),
-            (
-                ":set rnu / nornu / nu",
-                "Toggle relative or absolute numbers",
-            ),
-            (":marks / :reg", "Show marks / yank register"),
-            (":help / F1 / Space ?", "Toggle keybinding help"),
-            (":q", "Quit application"),
-        ],
-    ),
-];
-
 pub fn parse_ex_command(raw: &str) -> Result<ExCommand, String> {
     let command = strip_ex_prefix(raw);
     if command.is_empty() {
@@ -170,6 +85,29 @@ pub fn parse_ex_command(raw: &str) -> Result<ExCommand, String> {
         return parse_set_option(rest.trim());
     }
 
+    if let Some(rest) = command.strip_prefix("map ") {
+        let Some((lhs, rhs)) = rest.split_once(char::is_whitespace) else {
+            return Err("Usage: map {key} {key}".to_owned());
+        };
+        let lhs = canonical_mapping_key(lhs.trim())?;
+        let rhs = canonical_mapping_key(rhs.trim())?;
+        if matches!(lhs.as_bytes(), [b'1'..=b'9']) {
+            return Err("Keys 1–9 are reserved for counts".to_owned());
+        }
+        if [lhs.as_str(), rhs.as_str()]
+            .iter()
+            .any(|key| matches!(*key, ":" | "<Esc>"))
+        {
+            return Err("Cannot remap command or cancel keys".to_owned());
+        }
+        return Ok(ExCommand::Map { lhs, rhs });
+    }
+    if let Some(lhs) = command.strip_prefix("unmap ") {
+        let lhs = lhs.trim();
+        let lhs = canonical_mapping_key(lhs.trim())?;
+        return Ok(ExCommand::Unmap { lhs });
+    }
+
     match command {
         "in" | "inbox" => Ok(ExCommand::SelectView(BuiltInView::Inbox.index())),
         "ba" | "backlog" => Ok(ExCommand::SelectView(BuiltInView::Backlog.index())),
@@ -183,6 +121,18 @@ pub fn parse_ex_command(raw: &str) -> Result<ExCommand, String> {
         "q" | "quit" | "qa" | "qa!" | "q!" => Ok(ExCommand::Quit),
         _ => Err("Unknown command".to_owned()),
     }
+}
+
+fn canonical_mapping_key(key: &str) -> Result<String, String> {
+    let canonical = match key {
+        "<lt>" | "<" => "<lt>",
+        "<Esc>" | "<ESC>" => "<Esc>",
+        "<CR>" => "<CR>",
+        "<Space>" => "<Space>",
+        _ if key.chars().count() == 1 && !key.chars().next().unwrap().is_control() => key,
+        _ => return Err("Mappings require one printable key or supported key token".to_owned()),
+    };
+    Ok(canonical.to_owned())
 }
 
 pub fn complete_ex_command(prefix: &str) -> Vec<&'static str> {
@@ -342,6 +292,39 @@ mod tests {
             Err("Unknown option: wrap".to_owned())
         );
         assert_eq!(parse_ex_command("set"), Err("Unknown command".to_owned()));
+        assert_eq!(
+            parse_ex_command("map x j"),
+            Ok(ExCommand::Map {
+                lhs: "x".into(),
+                rhs: "j".into()
+            })
+        );
+        assert_eq!(
+            parse_ex_command("unmap x"),
+            Ok(ExCommand::Unmap { lhs: "x".into() })
+        );
+        assert!(parse_ex_command("map x").is_err());
+        assert!(parse_ex_command("map x two keys").is_err());
+        assert!(parse_ex_command("map x j k").is_err());
+        assert!(parse_ex_command("map : j").is_err());
+        assert!(parse_ex_command("map <Esc> j").is_err());
+        assert!(parse_ex_command("map x :").is_err());
+        assert!(parse_ex_command("map x <Esc>").is_err());
+        assert_eq!(
+            parse_ex_command("map < j").unwrap(),
+            ExCommand::Map {
+                lhs: "<lt>".into(),
+                rhs: "j".into()
+            }
+        );
+        assert_eq!(
+            parse_ex_command("map x <").unwrap(),
+            ExCommand::Map {
+                lhs: "x".into(),
+                rhs: "<lt>".into()
+            }
+        );
+        assert!(parse_ex_command("map xx j").is_err());
         assert_eq!(
             parse_ex_command("nonsense"),
             Err("Unknown command".to_owned())

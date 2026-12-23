@@ -4,7 +4,7 @@ mod theme;
 mod views;
 mod vim;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::Path;
 
@@ -17,10 +17,11 @@ use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapsh
 use crate::views::{
     BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views, evaluate_view,
 };
+use crate::vim::help::{HELP_SECTIONS, display_key, navigation_shortcuts};
 use crate::vim::{
-    ExCommand, HELP_SECTIONS, ImeGate, Mode, MotionController, ScrollAlign, SearchDirection,
-    UiCommand, ViewProjection, ViewportMetrics, complete_ex_command, parse_ex_command,
-    translate_events, which_key_hints,
+    ExCommand, ImeGate, Mode, MotionController, ScrollAlign, SearchDirection, UiCommand,
+    ViewProjection, ViewportMetrics, complete_ex_command, parse_ex_command, translate_events,
+    which_key_hints,
 };
 
 pub use crate::vim::{ActiveBackend, EngineError, VimBackendChoice};
@@ -70,6 +71,7 @@ struct BacklogApp {
     ime: ImeGate,
     focus_input: bool,
     command_completion: Option<(String, usize)>,
+    key_mappings: BTreeMap<String, String>,
     sync_draft_cursor: bool,
     top_visible_row: usize,
     active_search: Option<(String, SearchDirection)>,
@@ -175,6 +177,7 @@ impl BacklogApp {
             ime: ImeGate::new(),
             focus_input: false,
             command_completion: None,
+            key_mappings: BTreeMap::new(),
             sync_draft_cursor: false,
             top_visible_row: 0,
             active_search: None,
@@ -472,6 +475,12 @@ impl BacklogApp {
             ctx.request_repaint();
         }
         for key in keys {
+            let key = remap_key(
+                key,
+                &self.key_mappings,
+                self.motion.state().mode,
+                &self.motion.state().pending_keys,
+            );
             if key.as_str() == "<Esc>"
                 && self.motion.state().mode == Mode::Normal
                 && self.motion.state().pending_keys.is_empty()
@@ -698,7 +707,7 @@ impl BacklogApp {
                         .color(theme::palette::SEARCH_MATCH_FG),
                 );
                 ui.label(
-                    RichText::new("n/N step · Esc clear")
+                    RichText::new(self.search_shortcut_hint())
                         .text_style(theme::typography::caption())
                         .color(theme::palette::TEXT_MUTED),
                 );
@@ -709,7 +718,7 @@ impl BacklogApp {
                         .color(theme::palette::SEARCH_MATCH_FG),
                 );
                 ui.label(
-                    RichText::new("n/N step · Esc clear")
+                    RichText::new(self.search_shortcut_hint())
                         .text_style(theme::typography::caption())
                         .color(theme::palette::TEXT_MUTED),
                 );
@@ -814,6 +823,43 @@ impl BacklogApp {
                 egui::ScrollArea::vertical()
                     .max_height(460.0)
                     .show(ui, |ui| {
+                        if !self.ime.is_active() {
+                            let page = ui.clip_rect().height();
+                            let delta = ui.input_mut(|input| {
+                                let mut pressed =
+                                    |key| i8::from(input.consume_key(egui::Modifiers::NONE, key));
+                                let rows =
+                                    pressed(egui::Key::ArrowUp) - pressed(egui::Key::ArrowDown);
+                                let pages =
+                                    pressed(egui::Key::PageUp) - pressed(egui::Key::PageDown);
+                                f32::from(rows) * 24.0 + f32::from(pages) * page
+                            });
+                            if delta != 0.0 {
+                                ui.scroll_with_delta_animation(
+                                    egui::vec2(0.0, delta),
+                                    egui::style::ScrollAnimation::none(),
+                                );
+                            }
+                        }
+                        if !self.key_mappings.is_empty() {
+                            ui.label(
+                                RichText::new("Custom navigation mappings")
+                                    .text_style(theme::typography::caption())
+                                    .strong()
+                                    .color(theme::palette::ACCENT_FOCUS),
+                            );
+                            for (key, target) in &self.key_mappings {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} → {}",
+                                        display_key(key),
+                                        display_key(target)
+                                    ))
+                                    .text_style(theme::typography::meta()),
+                                );
+                            }
+                            ui.add_space(theme::spacing::SECTION_GAP);
+                        }
                         for (section, entries) in HELP_SECTIONS {
                             ui.label(
                                 RichText::new(*section)
@@ -827,8 +873,11 @@ impl BacklogApp {
                                 .spacing([16.0, 3.0])
                                 .show(ui, |ui| {
                                     for (keys, desc) in *entries {
+                                        let Some(keys) = keys.display(&self.key_mappings) else {
+                                            continue;
+                                        };
                                         ui.label(
-                                            RichText::new(*keys)
+                                            RichText::new(keys)
                                                 .text_style(theme::typography::meta())
                                                 .color(theme::palette::TEXT_PRIMARY),
                                         );
@@ -845,7 +894,7 @@ impl BacklogApp {
                     });
                 ui.separator();
                 ui.label(
-                    RichText::new("Press Esc, q, ? or F1 to close")
+                    RichText::new("↑ ↓ or Page Up / Down to scroll · Esc, q, ? or F1 to close")
                         .text_style(theme::typography::caption())
                         .color(theme::palette::TEXT_MUTED),
                 );
@@ -946,6 +995,24 @@ impl BacklogApp {
                     Ok(ExCommand::Quit) => {
                         self.pending_close = true;
                     }
+                    Ok(ExCommand::Map { lhs, rhs }) => {
+                        self.motion.state_mut().message = Some(
+                            match add_mapping(&mut self.key_mappings, &lhs, &rhs) {
+                                Ok(()) => format!("{lhs} mapped to {rhs}"),
+                                Err(existing) => format!(
+                                    "Mapping conflict: {lhs} already maps to {existing}; use :unmap {lhs} first"
+                                ),
+                            },
+                        );
+                    }
+                    Ok(ExCommand::Unmap { lhs }) => {
+                        let message = if self.key_mappings.remove(&lhs).is_some() {
+                            format!("Removed mapping for {lhs}")
+                        } else {
+                            format!("No mapping for {lhs}")
+                        };
+                        self.motion.state_mut().message = Some(message);
+                    }
                     Err(error) => {
                         self.motion.state_mut().message = Some(error);
                     }
@@ -1031,7 +1098,28 @@ impl BacklogApp {
 
     fn shortcut_legend(&self) -> String {
         let max_view = self.views.len().min(9);
-        format!("SPC 1-{max_view} VIEWS  J/K/H/L MOVE  / SEARCH  : CMD  SPC ? HELP")
+        let view_keys = format!(" 1-{max_view}");
+        [
+            ([("<Space>", view_keys.as_str())].as_slice(), "VIEWS"),
+            (&[("j", ""), ("k", ""), ("h", ""), ("l", "")], "MOVE"),
+            (&[("/", "")], "SEARCH"),
+            (&[(":", "")], "CMD"),
+            (&[("<Space>", " ?")], "HELP"),
+        ]
+        .into_iter()
+        .filter_map(|(sequences, action)| {
+            let keys = navigation_shortcuts(sequences, &self.key_mappings)?;
+            Some(format!("{keys} {action}"))
+        })
+        .collect::<Vec<_>>()
+        .join("  ")
+    }
+
+    fn search_shortcut_hint(&self) -> String {
+        navigation_shortcuts(&[("n", ""), ("N", "")], &self.key_mappings).map_or_else(
+            || "Esc clear".to_owned(),
+            |keys| format!("{keys} step · Esc clear"),
+        )
     }
 
     fn render_body(&self, ui: &mut egui::Ui, state: &mut RenderState<'_>) {
@@ -1307,6 +1395,36 @@ impl BacklogApp {
     }
 }
 
+fn remap_key(
+    key: crate::vim::VimKey,
+    mappings: &BTreeMap<String, String>,
+    mode: Mode,
+    pending_keys: &str,
+) -> crate::vim::VimKey {
+    if !matches!(mode, Mode::Normal | Mode::Visual)
+        || !pending_keys.bytes().all(|byte| byte.is_ascii_digit())
+        || (key.as_str() == "0" && !pending_keys.is_empty())
+    {
+        return key;
+    }
+    match mappings.get(key.as_str()) {
+        Some(mapped) => crate::vim::VimKey::new(mapped),
+        None => key,
+    }
+}
+
+fn add_mapping(
+    mappings: &mut BTreeMap<String, String>,
+    lhs: &str,
+    rhs: &str,
+) -> Result<(), String> {
+    if let Some(existing) = mappings.get(lhs) {
+        return Err(existing.clone());
+    }
+    mappings.insert(lhs.to_owned(), rhs.to_owned());
+    Ok(())
+}
+
 impl eframe::App for BacklogApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.show(ctx);
@@ -1422,6 +1540,169 @@ mod tests {
     mod ui_snapshots;
 
     use super::*;
+
+    #[test]
+    fn remappings_apply_only_at_navigation_command_boundaries() {
+        let mappings = BTreeMap::from([(";".to_owned(), "j".to_owned())]);
+        for mode in [Mode::Normal, Mode::Visual] {
+            assert_eq!(
+                remap_key(vim::VimKey::new(";"), &mappings, mode, "").as_str(),
+                "j"
+            );
+            assert_eq!(
+                remap_key(vim::VimKey::new(";"), &mappings, mode, "2g").as_str(),
+                ";"
+            );
+        }
+        for mode in [
+            Mode::Insert,
+            Mode::Command,
+            Mode::Search(SearchDirection::Forward),
+            Mode::DraftNormal,
+        ] {
+            assert_eq!(
+                remap_key(vim::VimKey::new(";"), &mappings, mode, "").as_str(),
+                ";"
+            );
+        }
+    }
+
+    fn assert_mapping_contract(backend: VimBackendChoice) {
+        let mut harness = Harness::new_state(
+            |ctx, app| app.show(ctx),
+            app_from_org_with_backend(FIXTURE, backend),
+        );
+        run_command(&mut harness, "map x j");
+        run_command(&mut harness, "map x k");
+        harness.get_by_label("Mapping conflict: x already maps to j; use :unmap x first");
+        assert_eq!(harness.state().selected_id(), "task-first");
+
+        harness.press_key(egui::Key::Num2);
+        harness.run();
+        harness.press_key(egui::Key::X);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-second");
+
+        run_command(&mut harness, "unmap x");
+        harness.press_key(egui::Key::X);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-second");
+
+        run_command(&mut harness, "map x g");
+        run_command(&mut harness, "map g k");
+        harness.press_key(egui::Key::X);
+        harness.run();
+        harness.get_by_label("First item");
+        assert_eq!(harness.query_all_by_label("g").count(), 2);
+        assert!(harness.query(By::new().label("x")).is_none());
+        harness.press_key(egui::Key::G);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-first");
+        assert!(harness.query(By::new().label("First item")).is_none());
+
+        run_command(&mut harness, "map 2 j");
+        harness.get_by_label("Keys 1–9 are reserved for counts");
+        run_command(&mut harness, "map 0 j");
+        for (digit, expected) in [
+            (egui::Key::Num2, "task-tenth"),
+            (egui::Key::Num0, "task-ninth"),
+        ] {
+            harness.press_key(egui::Key::Num1);
+            harness.run();
+            harness.press_key(digit);
+            harness.run();
+            press_modified_key(&mut harness, egui::Key::G, egui::Modifiers::SHIFT);
+            harness.run();
+            assert_eq!(harness.state().selected_id(), expected);
+        }
+        harness.press_key(egui::Key::Num0);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-done");
+    }
+
+    #[test]
+    fn counted_mappings_and_literal_continuations_work_on_builtin() {
+        assert_mapping_contract(VimBackendChoice::Builtin);
+    }
+
+    #[test]
+    fn counted_mappings_and_literal_continuations_work_on_neovim_when_available() {
+        if nvim_available() {
+            assert_mapping_contract(VimBackendChoice::Nvim);
+        }
+    }
+
+    #[test]
+    fn key_reference_shows_active_and_displaced_shortcuts() {
+        let mut harness = harness();
+        run_command(&mut harness, "map x j");
+        run_command(&mut harness, "map j k");
+        harness.press_key(egui::Key::F1);
+        harness.run();
+        harness.get_by_label("x / ↓");
+        harness.get_by_label("k / j / ↑");
+        assert!(harness.query(By::new().label("j / ↓")).is_none());
+        let before = harness
+            .get_by_label("Next search match")
+            .bounding_box()
+            .unwrap();
+        harness.press_key(egui::Key::PageDown);
+        harness.run();
+        let after = harness
+            .get_by_label("Next search match")
+            .bounding_box()
+            .unwrap();
+        assert!(after.y0 < before.y0);
+        harness.press_key(egui::Key::Escape);
+        harness.run();
+        assert!(harness.query(By::new().label("x / ↓")).is_none());
+
+        run_command(&mut harness, "unmap x");
+        run_command(&mut harness, "unmap j");
+        run_command(&mut harness, "map x g");
+        run_command(&mut harness, "help");
+        harness.get_by_label("j / ↓");
+        harness.get_by_label("gg / xg");
+    }
+
+    #[test]
+    fn header_and_search_hints_follow_active_bindings() {
+        let mut harness = harness();
+        harness.get_by_label(SHORTCUT_LEGEND);
+        run_command(&mut harness, "map / j");
+        assert!(harness.query(By::new().label_contains(" SEARCH")).is_none());
+        run_command(&mut harness, "map s /");
+        harness.get(By::new().label_contains("  s SEARCH  "));
+
+        run_command(&mut harness, "map n j");
+        run_command(&mut harness, "map x n");
+        harness.press_key(egui::Key::S);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text("task".into()));
+        harness.run();
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+        harness.get_by_label("x / N step · Esc clear");
+        assert_eq!(harness.state().selected_id(), "task-first");
+        harness.press_key(egui::Key::X);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "task-second");
+    }
+
+    fn run_command(harness: &mut Harness<'_, BacklogApp>, command: &str) {
+        harness.press_key(egui::Key::Colon);
+        harness.run();
+        harness
+            .input_mut()
+            .events
+            .push(egui::Event::Text(command.to_owned()));
+        harness.run();
+        harness.press_key(egui::Key::Enter);
+        harness.run();
+    }
     use crate::source::{local_date_from_ymd, parse_org_files};
     use egui::Vec2;
     use egui_kittest::{Harness, kittest::By, kittest::Queryable};
@@ -1429,7 +1710,8 @@ mod tests {
     use exponential_index::Index;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/backlog.org");
-    const SHORTCUT_LEGEND: &str = "SPC 1-5 VIEWS  J/K/H/L MOVE  / SEARCH  : CMD  SPC ? HELP";
+    const SHORTCUT_LEGEND: &str =
+        "Space 1-5 VIEWS  j / k / h / l MOVE  / SEARCH  : CMD  Space ? HELP";
 
     const MULTI_VIEW_FIXTURE: &str = "\
 #+TODO: INBOX TODO NEXT ACTIVE WAITING SOMEDAY | DONE CANCELLED

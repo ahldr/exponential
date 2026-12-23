@@ -120,9 +120,16 @@ search (narrowing visible items and highlighting matches as you type, with
 `Up`/`Down` or `Ctrl-j`/`Ctrl-k` to step through matches before pressing Enter,
 `n`/`N` to cycle matches, and Escape to clear the filter), `:` opens commands
 (`inbox`, `backlog`, `outline`, `list`, `board`); type part of a command name
-and press Tab to complete a match; press Tab again to cycle matches. `i` opens
-an unsaved scratch draft. Pressing Escape from Insert enters Draft Normal mode for Vim text
-motions on the draft; a second Escape returns to Normal and discards the draft.
+and press Tab to complete a match; press Tab again to cycle matches. `:map x j`
+remaps a single key for the current session at the start of a navigation
+command, including after a count (`2x` moves down twice). A sequence such as
+`gg` uses its original keys after the first keystroke. `:unmap x` removes the
+mapping. Unmap a key before assigning it again. Keys `1`–`9` start or extend
+counts, and `0` extends an existing count. The key reference shows current
+bindings and supports arrow-key and Page Up / Page Down scrolling. `i` opens
+an unsaved scratch draft. Pressing Escape from Insert enters Draft Normal mode
+for Vim text motions on the draft; a second Escape returns to Normal and
+discards the draft.
 Enter submits search or commands; Escape while typing search cancels and
 restores the prior selection. Visual mode selects an inclusive range in the
 current view; move with Vim motions or click an endpoint. Press `v` or Escape to

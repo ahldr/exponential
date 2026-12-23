@@ -1,5 +1,6 @@
 pub mod builtin;
 pub mod commands;
+pub mod help;
 pub mod keymap;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod msgpack;
@@ -10,9 +11,7 @@ pub mod nvim_rpc;
 pub mod projection;
 pub mod types;
 
-pub use commands::{
-    ExCommand, HELP_SECTIONS, complete_ex_command, parse_ex_command, which_key_hints,
-};
+pub use commands::{ExCommand, complete_ex_command, parse_ex_command, which_key_hints};
 pub use keymap::{ImeGate, translate_events};
 pub use projection::ViewProjection;
 pub use types::{
