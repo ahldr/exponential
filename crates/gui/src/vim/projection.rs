@@ -23,7 +23,7 @@ impl ColSpan {
 pub enum ProjectionLayout {
     Linear,
     Outline { levels: Vec<usize> },
-    Board { columns: [ColSpan; 4] },
+    Board { columns: Vec<ColSpan> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,12 +55,15 @@ impl ViewProjection {
             },
             (ViewLayout::Board, EvaluatedView::Board(columns)) => {
                 let mut offset = 0usize;
-                let spans = std::array::from_fn(|col_idx| {
-                    let len = columns[col_idx].items.len();
-                    let span = ColSpan { start: offset, len };
-                    offset += len;
-                    span
-                });
+                let spans = columns
+                    .iter()
+                    .map(|column| {
+                        let len = column.items.len();
+                        let span = ColSpan { start: offset, len };
+                        offset += len;
+                        span
+                    })
+                    .collect();
                 ProjectionLayout::Board { columns: spans }
             }
             _ => ProjectionLayout::Linear,
@@ -274,7 +277,7 @@ mod tests {
         let results = index
             .query(&def.query, LocalDate::from_day_number(0))
             .unwrap();
-        let evaluated = evaluate_view(&loaded.nodes, &def, loaded.file_count, &results);
+        let evaluated = evaluate_view(&loaded, &def, &results);
         ViewProjection::from_evaluated(&loaded.nodes, &evaluated, def.layout)
     }
 

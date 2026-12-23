@@ -99,7 +99,12 @@ List, `5` Board), or use `gt`/`gT` to cycle views. Inbox shows `INBOX` tasks;
 the other views exclude archived headlines. Backlog groups tasks by top-level
 heading, Outline includes file-level notes when present (using the relative path
 when a file has no title), plus headline notes and other headlines, List shows
-tasks, and Board groups tasks by workflow state.
+tasks, and Board groups tasks by workflow state. When a `#+TODO` sequence
+introduces a custom keyword, reorders standard keywords or changes which
+keywords are terminal, Board shows the declared keywords as columns, including
+empty states. Across multiple files, Board reads workflows in vault path order
+and adds each keyword the first time it appears. Scroll sideways when the
+columns exceed the window width.
 
 Scroll with a mouse or trackpad to browse without changing selection.
 Click a row or card to select it in place. Desktop Vim motions are driven by an

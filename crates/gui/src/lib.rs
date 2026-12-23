@@ -15,7 +15,8 @@ use exponential_index::{Index, IndexError};
 use crate::search::{escape_vim_smartcase_literal, filter_evaluated_view, highlighted_title_job};
 use crate::source::{LoadedSource, Node, VaultLoadError, load_vault, parse_snapshot, today_utc};
 use crate::views::{
-    BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views, evaluate_view,
+    BoardColumn, BuiltInView, EvaluatedView, ViewDefinition, ViewLayout, built_in_views,
+    evaluate_view,
 };
 use crate::vim::help::{HELP_SECTIONS, display_key, navigation_shortcuts};
 use crate::vim::{
@@ -144,12 +145,7 @@ impl BacklogApp {
             .iter()
             .map(|view| {
                 let results = index.query(&view.query, today)?;
-                Ok(evaluate_view(
-                    &source.nodes,
-                    view,
-                    source.file_count,
-                    &results,
-                ))
+                Ok(evaluate_view(&source, view, &results))
             })
             .collect::<Result<_, IndexError>>()
             .map_err(LaunchError::Index)?;
@@ -1174,32 +1170,61 @@ impl BacklogApp {
                     });
             }
             EvaluatedView::Board(columns) => {
-                ui.columns(columns.len(), |ui_columns| {
-                    for (column_ui, column) in ui_columns.iter_mut().zip(columns.iter()) {
-                        column_ui.label(
-                            RichText::new(column.category)
-                                .text_style(theme::typography::meta())
-                                .strong()
-                                .color(theme::status_color(column.category)),
-                        );
-                        column_ui.label(
-                            RichText::new(format!("{} items", column.items.len()))
-                                .text_style(theme::typography::caption())
-                                .color(theme::palette::TEXT_MUTED),
-                        );
-                        column_ui.add_space(theme::spacing::HEADER_GAP);
-                        column_ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt(("board", &view.id, column.category))
-                            .show(column_ui, |ui| {
-                                for &index in &column.items {
-                                    self.render_row(ui, index, 0, true, state);
-                                }
-                            });
-                    }
-                });
+                const MIN_COLUMN_WIDTH: f32 = 200.0;
+                let count = columns.len() as f32;
+                let width = count * MIN_COLUMN_WIDTH + (count - 1.0) * ui.spacing().item_spacing.x;
+                if width > ui.available_width() {
+                    egui::ScrollArea::horizontal()
+                        .id_salt(("board-columns", &view.id))
+                        .show(ui, |ui| {
+                            ui.set_width(width);
+                            if let Some(target) = self.render_board(ui, columns, state) {
+                                ui.scroll_to_rect(target, None);
+                            }
+                        });
+                } else {
+                    self.render_board(ui, columns, state);
+                }
             }
         }
+    }
+
+    fn render_board(
+        &self,
+        ui: &mut egui::Ui,
+        columns: &[BoardColumn],
+        state: &mut RenderState<'_>,
+    ) -> Option<egui::Rect> {
+        ui.columns(columns.len(), |ui_columns| {
+            let mut target = None;
+            for (column_ui, column) in ui_columns.iter_mut().zip(columns) {
+                column_ui.label(
+                    RichText::new(&column.label)
+                        .text_style(theme::typography::meta())
+                        .strong()
+                        .color(theme::status_color(&column.label)),
+                );
+                column_ui.label(
+                    RichText::new(format!("{} items", column.items.len()))
+                        .text_style(theme::typography::caption())
+                        .color(theme::palette::TEXT_MUTED),
+                );
+                column_ui.add_space(theme::spacing::HEADER_GAP);
+                column_ui.separator();
+                let revealed = *state.reveal_consumed;
+                let scroll = egui::ScrollArea::vertical()
+                    .id_salt(("board", &self.active_view().id, &column.label))
+                    .show(column_ui, |ui| {
+                        for &index in &column.items {
+                            self.render_row(ui, index, 0, true, state);
+                        }
+                    });
+                if !revealed && *state.reveal_consumed {
+                    target = Some(scroll.inner_rect);
+                }
+            }
+            target
+        })
     }
 
     fn render_row(
@@ -2469,6 +2494,48 @@ DEADLINE: <2026-12-21 Mon>
         press_leader_view(&mut harness, egui::Key::Num1);
         assert_eq!(harness.state().active_view().id, "inbox");
         assert_eq!(harness.state().selected_id(), "task-inbox-1");
+    }
+
+    #[test]
+    fn board_navigates_custom_workflow_with_more_than_four_columns() {
+        let org = "\
+#+TODO: TRIAGE(t) READY(r) REVIEW(v) VERIFY(y) | SHIPPED(s!) DROPPED(d)
+* READY First task
+:PROPERTIES:
+:ID: first
+:END:
+* SHIPPED Sent release
+:PROPERTIES:
+:ID: shipped
+:END:
+* DROPPED Retired release
+:PROPERTIES:
+:ID: dropped
+:END:
+";
+        let mut harness = Harness::builder().with_size([1080.0, 620.0]).build_state(
+            |ctx, app| {
+                theme::configure_fonts(ctx);
+                app.show(ctx);
+            },
+            app_from_org(org),
+        );
+        press_leader_view(&mut harness, egui::Key::Num5);
+        let verify = harness.get_by_label("VERIFY").bounding_box().unwrap();
+        let shipped = harness.get_by_label("Sent release").bounding_box().unwrap();
+        assert!(verify.x0 < shipped.x0);
+        assert_eq!(harness.state().selected_id(), "first");
+        harness.press_key(egui::Key::L);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "shipped");
+        harness.press_key(egui::Key::L);
+        harness.run();
+        assert_eq!(harness.state().selected_id(), "dropped");
+        let dropped = harness
+            .get_by_label("Retired release")
+            .bounding_box()
+            .unwrap();
+        assert!(dropped.x1 <= 1080.0, "{dropped:?}");
     }
 
     #[test]

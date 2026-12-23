@@ -81,13 +81,15 @@ pub fn filter_evaluated_view(
                 })
                 .collect(),
         ),
-        EvaluatedView::Board(columns) => EvaluatedView::Board(std::array::from_fn(|idx| {
-            let column = &columns[idx];
-            BoardColumn {
-                category: column.category,
-                items: column.items.iter().copied().filter(matches_node).collect(),
-            }
-        })),
+        EvaluatedView::Board(columns) => EvaluatedView::Board(
+            columns
+                .iter()
+                .map(|column| BoardColumn {
+                    label: column.label.clone(),
+                    items: column.items.iter().copied().filter(matches_node).collect(),
+                })
+                .collect(),
+        ),
     }
 }
 
@@ -211,7 +213,7 @@ mod tests {
         let backlog_res = index
             .query(&backlog_def.query, LocalDate::from_day_number(0))
             .unwrap();
-        let backlog = evaluate_view(&loaded.nodes, &backlog_def, loaded.file_count, &backlog_res);
+        let backlog = evaluate_view(&loaded, &backlog_def, &backlog_res);
         let narrowed = filter_evaluated_view(&backlog, &loaded.nodes, "vim");
         let EvaluatedView::Grouped(sections) = narrowed else {
             panic!("expected grouped backlog");
@@ -224,7 +226,7 @@ mod tests {
         let board_res = index
             .query(&board_def.query, LocalDate::from_day_number(0))
             .unwrap();
-        let board = evaluate_view(&loaded.nodes, &board_def, loaded.file_count, &board_res);
+        let board = evaluate_view(&loaded, &board_def, &board_res);
         let narrowed_board = filter_evaluated_view(&board, &loaded.nodes, "vim");
         let EvaluatedView::Board(columns) = narrowed_board else {
             panic!("expected board");

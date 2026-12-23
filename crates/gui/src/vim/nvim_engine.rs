@@ -1215,7 +1215,7 @@ mod tests {
             return;
         };
         let layout = ProjectionLayout::Board {
-            columns: [
+            columns: vec![
                 ColSpan { start: 0, len: 2 },
                 ColSpan { start: 2, len: 1 },
                 ColSpan { start: 3, len: 0 },

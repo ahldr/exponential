@@ -1,14 +1,25 @@
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use exponential_core::{
     Query, QueryGroupKey, QueryParseError, QuerySort, SortDirection, parse_query,
 };
 use exponential_index::IndexedQueryResults;
+use exponential_org::{Workflow, parse};
 
-use crate::source::Node;
+use crate::source::{LoadedSource, Node};
 
-pub const BOARD_COLUMNS: [&str; 4] = ["TO DO", "IN PROGRESS", "WAITING", "COMPLETE"];
+const BOARD_COLUMNS: [&str; 4] = ["TO DO", "IN PROGRESS", "WAITING", "COMPLETE"];
+const STANDARD_KEYWORDS: [&str; 8] = [
+    "INBOX",
+    "TODO",
+    "NEXT",
+    "ACTIVE",
+    "WAITING",
+    "SOMEDAY",
+    "DONE",
+    "CANCELLED",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewLayout {
@@ -112,7 +123,7 @@ pub struct ViewSection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardColumn {
-    pub category: &'static str,
+    pub label: String,
     pub items: Vec<usize>,
 }
 
@@ -120,7 +131,7 @@ pub struct BoardColumn {
 pub enum EvaluatedView {
     Flat(Vec<usize>),
     Grouped(Vec<ViewSection>),
-    Board([BoardColumn; 4]),
+    Board(Vec<BoardColumn>),
 }
 
 impl EvaluatedView {
@@ -148,11 +159,11 @@ impl EvaluatedView {
 }
 
 pub fn evaluate_view(
-    nodes: &[Node],
+    source: &LoadedSource,
     view: &ViewDefinition,
-    file_count: usize,
     results: &IndexedQueryResults,
 ) -> EvaluatedView {
+    let nodes = &source.nodes;
     let evaluated = map_query_results(nodes, results);
     match view.layout {
         ViewLayout::List => match evaluated {
@@ -187,36 +198,79 @@ pub fn evaluate_view(
         ViewLayout::Outline => {
             let mut items = evaluated.into_flat();
             items.sort_unstable();
-            if file_count > 1 {
+            if source.file_count > 1 {
                 EvaluatedView::Grouped(group_by_key(items, |index| nodes[index].path.as_str()))
             } else {
                 EvaluatedView::Flat(items)
             }
         }
-        ViewLayout::Board => {
-            let items = evaluated.into_flat();
-            let mut columns = BOARD_COLUMNS.map(|category| BoardColumn {
-                category,
-                items: Vec::new(),
-            });
-            for index in items {
-                let category =
-                    board_category(nodes[index].status.as_deref(), nodes[index].is_terminal);
-                if let Some(column) = columns
-                    .iter_mut()
-                    .find(|column| column.category == category)
-                {
-                    column.items.push(index);
-                }
-            }
-            for column in &mut columns {
-                column
-                    .items
-                    .sort_by(|&left, &right| compare_board_rank(&nodes[left], &nodes[right]));
-            }
-            EvaluatedView::Board(columns)
-        }
+        ViewLayout::Board => EvaluatedView::Board(board_columns(source, evaluated.into_flat())),
     }
+}
+
+fn board_columns(source: &LoadedSource, items: Vec<usize>) -> Vec<BoardColumn> {
+    let workflows = board_workflows(source);
+    let custom = workflows.iter().any(|workflow| !is_standard(workflow));
+    let mut labels: Vec<&str> = if custom {
+        let mut seen = HashSet::new();
+        workflows
+            .iter()
+            .flatten()
+            .filter_map(|(keyword, _)| seen.insert(keyword.as_str()).then_some(keyword.as_str()))
+            .collect()
+    } else {
+        BOARD_COLUMNS.to_vec()
+    };
+    let mut items_by_label: HashMap<&str, Vec<usize>> = HashMap::new();
+    for index in items {
+        let node = &source.nodes[index];
+        let label = if custom {
+            node.status.as_deref().unwrap_or("NO STATE")
+        } else {
+            board_category(node.status.as_deref(), node.is_terminal)
+        };
+        items_by_label.entry(label).or_default().push(index);
+    }
+    if items_by_label.contains_key("NO STATE") {
+        labels.push("NO STATE");
+    }
+    labels
+        .into_iter()
+        .map(|label| {
+            let mut items = items_by_label.remove(label).unwrap_or_default();
+            items.sort_by(|&left, &right| {
+                compare_board_rank(&source.nodes[left], &source.nodes[right])
+            });
+            BoardColumn {
+                label: label.to_owned(),
+                items,
+            }
+        })
+        .collect()
+}
+
+fn board_workflows(source: &LoadedSource) -> Vec<Vec<(String, bool)>> {
+    let mut files: Vec<_> = source.files.iter().collect();
+    files.sort_unstable_by_key(|(path, _)| path);
+    files
+        .into_iter()
+        .map(|(_, contents)| match parse(contents).workflow {
+            Workflow::Default => vec![("TODO".to_owned(), false), ("DONE".to_owned(), true)],
+            Workflow::Declared(keywords) => keywords
+                .into_iter()
+                .map(|keyword| (keyword.name.as_str().to_owned(), keyword.terminal))
+                .collect(),
+            Workflow::Unsupported => Vec::new(),
+        })
+        .collect()
+}
+
+fn is_standard(workflow: &[(String, bool)]) -> bool {
+    let mut standard = STANDARD_KEYWORDS.into_iter();
+    workflow.iter().all(|(keyword, terminal)| {
+        *terminal == matches!(keyword.as_str(), "DONE" | "CANCELLED")
+            && standard.any(|standard| standard == keyword)
+    })
 }
 
 fn map_query_results(nodes: &[Node], results: &IndexedQueryResults) -> QueryEvaluation {
@@ -375,7 +429,7 @@ DEADLINE: <2026-12-30 Wed>
         let results = index
             .query(&view.query, local_date_from_ymd(2026, 12, 20).unwrap())
             .unwrap();
-        let evaluated = evaluate_view(&loaded.nodes, &view, loaded.file_count, &results);
+        let evaluated = evaluate_view(&loaded, &view, &results);
         let EvaluatedView::Grouped(sections) = evaluated else {
             panic!("expected grouped results for group:priority");
         };
@@ -442,21 +496,30 @@ DEADLINE: <2026-12-30 Wed>
 ",
             ),
         ];
-        let nodes = parse_org_files(files);
+        let source = LoadedSource {
+            title: "Test".to_owned(),
+            badge: "TEST",
+            file_count: files.len(),
+            files: files
+                .iter()
+                .map(|&(path, contents)| (path.to_owned(), contents.to_owned()))
+                .collect(),
+            nodes: parse_org_files(files),
+        };
         let index = Index::from_files(files).unwrap();
 
         let view = BuiltInView::Board.definition();
         let results = index
             .query(&view.query, LocalDate::from_day_number(0))
             .unwrap();
-        let EvaluatedView::Board(columns) = evaluate_view(&nodes, &view, 2, &results) else {
+        let EvaluatedView::Board(columns) = evaluate_view(&source, &view, &results) else {
             panic!("expected board evaluation");
         };
 
         let todo_ids: Vec<&str> = columns[0]
             .items
             .iter()
-            .map(|&index| nodes[index].id.as_str())
+            .map(|&index| source.nodes[index].id.as_str())
             .collect();
         assert_eq!(
             todo_ids,
