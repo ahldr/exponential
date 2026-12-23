@@ -292,7 +292,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faa75847437][CLI-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa01e16b1ce][IDX-2]]
-** TODO Implement inbox capture, create, edit, move, complete and refile commands
+** DONE Implement inbox capture, create, edit, move, complete and refile commands
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fa9ebe8fcd1
 :EXP_KEY: CLI-3
@@ -304,6 +304,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
+Native macOS file and CLI checks passed in [[https://github.com/ahldr/exponential/actions/runs/51383449991][CI]].
 ** DONE Provide human output, stable JSON, documented exit codes and schema discovery
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4faa75847437
