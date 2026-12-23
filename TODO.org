@@ -270,7 +270,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :EXP_REQUIRES: corpus
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
-** TODO Support grouped OR/NOT filters and created/completed date filters in saved queries
+** TODO Support grouped OR/NOT filters and closed-date windows in saved queries
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a14047ca5f32
 :EXP_KEY: IDX-8
@@ -278,7 +278,26 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
-Let saved views match any-of labels or states, exclude matches and select created or completed date windows with round-trip formatting and deterministic sorting.
+Extend the shared query language beyond AND-combined clauses with a documented,
+backward-compatible syntax for grouped OR/NOT filters, and add relative
+closed-date filters using existing `CLOSED:` planning timestamps in core and the
+index. Keep formatting round-trippable, bare text terms AND-combined with
+filters, deterministic sorting and bounded nesting/input size. Add parser,
+evaluator, index parity, CLI/schema docs and tests. Do not derive creation time
+from opaque IDs or filesystem metadata.
+** TODO Persist explicit creation timestamps and support created-date query filters
+:PROPERTIES:
+:ID: 01a2a527-3b31-7446-b193-bc9751b94337
+:EXP_KEY: IDX-9
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14047ca5f32][IDX-8]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Define how managed Org nodes record a deterministic creation timestamp without
+using opaque IDs, file mtimes or hidden state. Write it through validated
+source-preserving edits, index it, and expose relative `created:` date filters
+in saved queries with round-trip formatting and deterministic sorting.
 
 * Standalone CLI
 :PROPERTIES:
@@ -402,6 +421,51 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fb2803117fd][SYNC-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb2803117fd][SYNC-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
+
+* Frontend direction
+:PROPERTIES:
+:ID: 01a2a52b-72f4-7155-9d24-f89d8c3b7219
+:EXP_TYPE: epic
+:END:
+The egui and Neovim desktop prototype failed manual UX review. Re-decide the
+frontend from first principles before more native UI work; keep backend, CLI
+and local-service work moving.
+** TODO Research benchmark issue-tracker design, UX, UI and features into a frontend guide
+:PROPERTIES:
+:ID: 01a2a52b-fdce-75f4-9c1f-b36142c81995
+:EXP_KEY: FRONT-2
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+Produce a concrete, implementation-guiding design reference for a single-user,
+local-first issue tracker inspired by a modern benchmark product. Cover
+information architecture, entity model and terminology, primary views and
+layouts, visual system (color, type, density, spacing, iconography, focus and
+states), interaction and keyboard-first workflows, command palette, editing and
+detail views, board/list/timeline/calendar behavior, notifications, filters,
+saved views, search, onboarding/empty/error/loading states, accessibility/IME/
+clipboard behavior, and feature inventory with priority for a single local
+user. Include exact specs, dimensions, key maps, state machines and acceptance
+checks usable by an implementation agent; avoid brand names in product-facing
+copy.
+** TODO Evaluate a web-first local frontend and record the direction in a superseding ADR
+:PROPERTIES:
+:ID: 01a2a52b-72f4-7155-9d24-f89e3972889d
+:EXP_KEY: FRONT-1
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a52b-fdce-75f4-9c1f-b36142c81995][FRONT-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+Revisit the frontend after manual review rejected the Vim read/write UX. Compare
+a browser-first local frontend served by the loopback service (one dense,
+keyboard-first project tool reusing the shared vault views and validated
+mutations) against the current egui/winit/Neovim prototype, including
+local-first and offline behavior, single-user boundaries, macOS and Android
+paths, packaging, accessibility, IME, clipboard, performance, security and
+maintenance cost. Deliver a proposed ADR superseding or explicitly revising
+ADR 0004 and ADR 0013, and list which GUI, VIM, VIEW, PLAN, ROAM, MAC, WEB and
+AND backlog tickets to pause, retire or keep. Do not implement frontend
+features in this ticket.
 
 * Desktop prototype
 :PROPERTIES:
