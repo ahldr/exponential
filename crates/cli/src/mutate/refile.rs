@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use exponential_core::{
     Command, DomainNode, DomainState, EntityKind, EntityType, NodeId, NodeRef, Workflow, apply,
@@ -21,7 +21,20 @@ pub(super) fn plan(
             "refile requires both headlines in the same file",
         ));
     }
-    if is_syncthing_conflict_copy(&moving.path) {
+    validate_pair(moving, parent)?;
+    let updated = refile_subtree(
+        source,
+        source,
+        EditTarget::HeadlineAt(moving.byte_start),
+        EditTarget::HeadlineAt(parent.byte_start),
+    )
+    .map_err(|error| CliError::validation(error.to_string()))?;
+    validate_graph(vault, source, moving, parent)?;
+    Ok(updated)
+}
+
+pub(super) fn validate_pair(moving: &IndexedNode, parent: &IndexedNode) -> Result<(), CliError> {
+    if is_syncthing_conflict_copy(&moving.path) || is_syncthing_conflict_copy(&parent.path) {
         return Err(CliError::validation(
             "refile refuses a Syncthing conflict copy",
         ));
@@ -31,7 +44,17 @@ pub(super) fn plan(
             "refile requires two headlines, not file nodes",
         ));
     }
-    let target = node_ref(moving)?;
+    Ok(())
+}
+
+pub(super) fn validate_graph(
+    vault: &LoadedVault,
+    source: &str,
+    moving: &IndexedNode,
+    parent: &IndexedNode,
+) -> Result<String, CliError> {
+    let id = node_id(moving)?;
+    let target = parse_ref(id)?;
     let destination = node_ref(parent)?;
     let doc = parse(source);
     let root = doc
@@ -40,14 +63,6 @@ pub(super) fn plan(
         .find(|headline| headline.source.span().start == moving.byte_start)
         .ok_or_else(|| CliError::io("refile target missing from parsed source"))?;
     let span = root.subtree.span();
-    let updated = refile_subtree(
-        source,
-        source,
-        EditTarget::HeadlineAt(moving.byte_start),
-        EditTarget::HeadlineAt(parent.byte_start),
-    )
-    .map_err(|error| CliError::validation(error.to_string()))?;
-
     let workflow = build_workflow_model(&doc.workflow)?.workflow;
     let all_nodes = vault
         .index()
@@ -59,7 +74,7 @@ pub(super) fn plan(
             node.path == moving.path && node.level > 0 && span.contains(&node.byte_start)
         })
         .chain(std::iter::once(parent));
-    let mut domain = refile_graph(&all_nodes, affected, &workflow)?;
+    let mut domain = refile_graph(vault, &all_nodes, affected)?;
     apply(
         &mut domain,
         &workflow,
@@ -69,13 +84,13 @@ pub(super) fn plan(
         },
     )
     .map_err(|error| CliError::validation(format!("invalid refile: {error:?}")))?;
-    Ok(updated)
+    Ok(id.to_owned())
 }
 
 fn refile_graph<'a>(
+    vault: &LoadedVault,
     all_nodes: &'a [IndexedNode],
     affected: impl Iterator<Item = &'a IndexedNode>,
-    workflow: &Workflow,
 ) -> Result<DomainState, CliError> {
     let mut by_id = HashMap::<&str, Option<&IndexedNode>>::new();
     for node in all_nodes {
@@ -87,6 +102,7 @@ fn refile_graph<'a>(
         }
     }
     let mut visited = HashSet::new();
+    let mut workflows = HashMap::new();
     let mut graph = Vec::new();
     for node in affected {
         let mut current = node.id.as_deref();
@@ -97,6 +113,15 @@ fn refile_graph<'a>(
             let resolved = by_id.get(id).copied().flatten().ok_or_else(|| {
                 CliError::validation(format!("missing or ambiguous refile ID: {id}"))
             })?;
+            let workflow = match workflows.entry(resolved.path.as_str()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let source = vault
+                        .source(&resolved.path)
+                        .ok_or_else(|| CliError::io("refile source missing from vault snapshot"))?;
+                    entry.insert(build_workflow_model(&parse(source).workflow)?.workflow)
+                }
+            };
             graph.push(domain_node(resolved, workflow)?);
             current = resolved.parent_id.as_deref();
         }
@@ -106,11 +131,13 @@ fn refile_graph<'a>(
 }
 
 fn node_ref(node: &IndexedNode) -> Result<NodeRef, CliError> {
-    let id = node
-        .id
+    parse_ref(node_id(node)?)
+}
+
+fn node_id(node: &IndexedNode) -> Result<&str, CliError> {
+    node.id
         .as_deref()
-        .ok_or_else(|| CliError::validation("refile headlines must have IDs"))?;
-    parse_ref(id)
+        .ok_or_else(|| CliError::validation("refile headlines must have IDs"))
 }
 
 fn parse_ref(id: &str) -> Result<NodeRef, CliError> {

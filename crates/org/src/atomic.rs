@@ -267,21 +267,8 @@ impl WriteCoordinator {
                         sync_directory_checked(directory)?;
                     }
                 }
-                let (file, guard) = stage_replacement_contents(parent, path, contents)?;
-                preserve_creation_time(&file, &metadata, path)?;
-                file.set_permissions(metadata.permissions())
-                    .map_err(|error| io_error(path, "set permissions on", error))?;
-                file.sync_all()
-                    .map_err(|error| io_error(path, "sync temporary file", error))?;
-                drop(file);
-                #[cfg(test)]
-                AFTER_STAGING.with(|hook| {
-                    if let Some(hook) = hook.borrow_mut().as_mut() {
-                        hook(path);
-                    }
-                });
-                ensure_simple_macos_metadata(&target, &guard.path, path)?;
-                commit_replacement(guard, &target, path, expected)?;
+                let guard = stage_guarded_replacement(parent, path, contents, &metadata)?;
+                commit_guarded_replacement(guard, &target, path, expected)?;
                 if require_directory_sync {
                     sync_directory_checked(parent)?;
                 } else {
@@ -396,6 +383,100 @@ impl WriteCoordinator {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) struct GuardedMoveReplacement {
+    path: PathBuf,
+    expected: FileRevision,
+    staged: TempFileGuard,
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) enum GuardedMoveReplacement {}
+
+impl GuardedMoveReplacement {
+    pub(crate) fn prepare(
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<Self, WriteError> {
+        #[cfg(target_os = "macos")]
+        {
+            let parent = require_canonical_parent(path)?;
+            let (_, _, metadata) = read_locked_target(path, path, expected)?;
+            let staged = stage_guarded_replacement(parent, path, contents, &metadata)?;
+            ensure_simple_macos_metadata(path, &staged.path, path)?;
+            Ok(Self {
+                path: path.to_path_buf(),
+                expected,
+                staged,
+            })
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (expected, contents);
+            Err(WriteError::UnsupportedMetadata {
+                path: path.to_path_buf(),
+                reason: "metadata-safe replacement is unavailable on this platform",
+            })
+        }
+    }
+
+    pub(crate) fn commit(self) -> Result<(), WriteError> {
+        #[cfg(target_os = "macos")]
+        {
+            require_canonical_parent(&self.path)?;
+            commit_guarded_replacement(self.staged, &self.path, &self.path, self.expected)
+        }
+        #[cfg(not(target_os = "macos"))]
+        match self {}
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn require_canonical_parent(path: &Path) -> Result<&Path, WriteError> {
+    let (parent, _) = split_target(path)?;
+    let resolved = fs::canonicalize(parent).map_err(|error| io_error(parent, "resolve", error))?;
+    if resolved != parent {
+        return Err(WriteError::SymlinkRefused {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(parent)
+}
+
+#[cfg(target_os = "macos")]
+fn stage_guarded_replacement(
+    parent: &Path,
+    display: &Path,
+    contents: &[u8],
+    metadata: &fs::Metadata,
+) -> Result<TempFileGuard, WriteError> {
+    let (file, guard) = stage_replacement_contents(parent, display, contents)?;
+    preserve_creation_time(&file, metadata, display)?;
+    file.set_permissions(metadata.permissions())
+        .map_err(|error| io_error(display, "set permissions on", error))?;
+    file.sync_all()
+        .map_err(|error| io_error(display, "sync temporary file", error))?;
+    Ok(guard)
+}
+
+#[cfg(target_os = "macos")]
+fn commit_guarded_replacement(
+    staged: TempFileGuard,
+    target: &Path,
+    display: &Path,
+    expected: FileRevision,
+) -> Result<(), WriteError> {
+    #[cfg(test)]
+    AFTER_STAGING.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(display);
+        }
+    });
+    ensure_simple_macos_metadata(target, &staged.path, display)?;
+    commit_replacement(staged, target, display, expected)
+}
+
+#[cfg(target_os = "macos")]
 fn preserve_creation_time(
     staged: &File,
     source: &fs::Metadata,
@@ -481,6 +562,17 @@ fn ensure_simple_macos_metadata(
     };
     let source = inspect(target)?;
     let replacement = inspect(staged)?;
+    let created = |metadata: &fs::Metadata| {
+        metadata
+            .created()
+            .map_err(|error| io_error(display, "verify file creation time", error))
+    };
+    if created(&source)? != created(&replacement)? {
+        return Err(WriteError::UnsupportedMetadata {
+            path: display.to_path_buf(),
+            reason: "file creation time would change",
+        });
+    }
     if source.uid() != replacement.uid()
         || source.gid() != replacement.gid()
         || source.mode() != replacement.mode()

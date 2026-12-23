@@ -4,7 +4,7 @@ use super::preserve::{
     apply_properties_at, check_filetags, check_workflow_compatible, effective_attach_dir,
     effective_property, effective_tags, inherited_tags, move_properties, tag_patch_for_move,
 };
-use super::refile_context::check_refile_context;
+use super::refile_context::{check_cross_file_refile_context, check_refile_context};
 use super::{
     EditError, EditTarget, Node, Patch, apply_patches, check_no_id_overlap, check_structure,
     check_subtree_ids, headline_index, line_ending_at, resolve, resolve_headline,
@@ -97,6 +97,32 @@ pub fn refile_subtree_to(
     if source_current != source_expected || dest_current != dest_expected {
         return Err(EditError::StaleRevision);
     }
+    refile_between_documents(source_current, source, dest_current, destination, None)
+}
+
+pub(crate) fn refile_subtree_to_with_context_guard(
+    source_current: &str,
+    source: EditTarget<'_>,
+    dest_current: &str,
+    destination: EditTarget<'_>,
+    same_directory: bool,
+) -> Result<RefileResult, EditError> {
+    refile_between_documents(
+        source_current,
+        source,
+        dest_current,
+        destination,
+        Some(same_directory),
+    )
+}
+
+fn refile_between_documents(
+    source_current: &str,
+    source: EditTarget<'_>,
+    dest_current: &str,
+    destination: EditTarget<'_>,
+    same_directory: Option<bool>,
+) -> Result<RefileResult, EditError> {
     let src_doc = parse(source_current);
     let dest_doc = parse(dest_current);
     check_structure(&src_doc)?;
@@ -114,6 +140,9 @@ pub fn refile_subtree_to(
         &src_doc.headlines[src_idx..src_end],
     )?;
 
+    if let Some(same_directory) = same_directory {
+        check_cross_file_refile_context(&src_doc, src_idx..src_end, &dest_doc, same_directory)?;
+    }
     let dest_node = resolve(&dest_doc, destination)?;
     let (dest_level, dest_end) = match dest_node {
         Node::File(_) => (1, dest_doc.source.value.len()),

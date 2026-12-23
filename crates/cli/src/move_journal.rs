@@ -18,7 +18,7 @@ fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
     Ok(coordinator)
 }
 
-fn move_error(error: MoveError) -> CliError {
+pub(crate) fn move_error(error: MoveError) -> CliError {
     match error {
         MoveError::Conflict { .. }
         | MoveError::Write(WriteError::StaleRevision { .. })

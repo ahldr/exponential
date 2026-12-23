@@ -2,7 +2,8 @@
 
 Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
 tasks, creating tasks, editing titles and ranks, completing or reopening tasks,
-refiling subtrees within a file, and preparing separate conflict resolutions.
+moving subtrees within or between files, and preparing separate conflict
+resolutions.
 
 ## Commands
 
@@ -18,6 +19,7 @@ exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|jso
 exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
 exp reopen VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
 exp refile VAULT LOCK_DIR ID_OR_KEY REVISION PARENT_ID_OR_KEY [--json | --format human|json]
+exp move VAULT LOCK_DIR ID_OR_KEY SOURCE_REV PARENT_ID_OR_KEY DEST_REV [--json | --format human|json]
 exp move-inspect STATE_DIR
 exp move-legacy-inspect STATE_DIR
 exp move-adopt STATE_DIR JOURNAL_REV SOURCE DEST --confirm
@@ -102,8 +104,25 @@ bytes. It refuses to move a subtree when inherited tags (including `ARCHIVE`),
 `EXP_ENERGY` or the attachment directory differ at the old and new parent,
 even if a local property would mask the difference. It rejects `EXP_PARENT`,
 unknown or ambiguous properties in the participating sections, and unsupported
-directives or file-local settings instead of guessing at inheritance. It does
-not move subtrees to another file or to the file root.
+directives or file-local settings instead of guessing at inheritance.
+
+`move` appends a subtree as the last child of a headline in another file. Both
+headlines need unique IDs. Obtain and pass the complete revision of each file.
+The move preserves IDs and `id:` links, adjusts headline depth and carries over
+supported inherited tags, energy and attachment settings. It checks workflow
+compatibility, including note titles that a destination workflow would parse as
+tasks. It refuses conflict copies, file-local settings, unsupported directives
+and `EXP_PARENT` in the moved subtree. Moves refuse to replace an implicit
+attachment store with an inherited explicit directory. Moves between directories
+require an explicit absolute attachment directory for any moved attachment links.
+Relative file and fuzzy links resolve in the destination context.
+
+A successful move reports the source and destination paths and their new
+revisions. The JSON result has `id`, `source_path`, `source_revision`,
+`destination_path`, `destination_revision` and `journal_retained`. The journal
+blocks subsequent writes until explicit acknowledgement, even when both files
+were updated successfully. Run `move-inspect` using the same `LOCK_DIR` to
+inspect a move after success or a write error. See [move journal recovery](#move-journal-recovery).
 
 Single-file mutations validate through shared domain commands and preserve
 unrelated source bytes. Mutations that select an existing node resolve an exact
@@ -179,7 +198,7 @@ The move-journal commands operate on an existing, persistent, private
 coordination directory outside the synced vault. Use the same directory as the
 writer that created the journal. It contains private copies of entire Org files;
 protect it and retain it across process restarts. These commands do not configure
-a directory for other writers. The CLI does not yet initiate vault moves.
+a directory for other writers. Pass the `LOCK_DIR` used for `move` as `STATE_DIR`.
 Before publishing a new move, the current writer establishes a durable
 `move-coordinator` marker; these commands reject directories without a valid
 marker before creating locks or removing staging files. They also preserve the
@@ -196,7 +215,7 @@ that `STATE_DIR` is the original private, device-local coordination directory,
 outside the synced vault; the marker and journal cannot prove its ownership.
 Run `exp move-legacy-inspect STATE_DIR` and review the recorded paths, exact
 images and complete journal revision. This command requires an existing regular
-`move-gate.lock` and a valid published v1 or v2 journal, and creates no files.
+`move-gate.lock` and a valid published journal, and creates no files.
 Then explicitly confirm the exact revision and both complete recorded paths:
 
 ```sh
@@ -225,8 +244,11 @@ match recorded images; it retains the journal even after success. An unexpected
 image is a conflict: preserve the files and journal and reconcile manually.
 If only an unpublished staging file exists, recovery removes it and reports
 that no published journal was recovered. When upgrading a v1 journal, recovery
-also discards any unpublished staging file before publishing the v2 journal;
-inspect and preserve it separately first if needed.
+also discards any unpublished staging file before publishing the v2 journal.
+Inspect and preserve it separately first if needed. Journals from `exp move`
+use v3. Recovery checks metadata again before replacing either file and can
+only perform those replacements on macOS. Keep the current writer available
+until a pending v3 move has been reconciled and acknowledged.
 
 After inspecting and reconciling, stop external editors, sync tools and other
 writers; prevent changes to files, directories, symlinks and mounts throughout

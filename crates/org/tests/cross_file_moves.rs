@@ -580,3 +580,133 @@ fn cross_file_moves_reject_malformed_filetags_and_duplicate_inherited_energy() {
         Err(EditError::Ambiguous("duplicate or additive property"))
     );
 }
+
+#[test]
+fn moving_notes_cannot_turn_title_words_into_workflow_keywords() {
+    let source = "* Plan\n** NEXT Steps\n";
+    let target = "#+TODO: TODO NEXT | DONE\n* Target\n";
+    let heading = EditTarget::HeadlineAt(target.find("* Target").unwrap());
+    let expected =
+        EditError::Unsupported("destination workflow would assign a keyword to a moved note");
+    assert_eq!(
+        refile_subtree_to(
+            source,
+            source,
+            EditTarget::HeadlineAt(0),
+            target,
+            target,
+            heading
+        ),
+        Err(expected)
+    );
+    assert_eq!(
+        inline_subtree(target, target, heading, source, source),
+        Err(expected)
+    );
+
+    let container = ":PROPERTIES:\n:ID: plan\n:END:\n#+TITLE: NEXT Steps\n";
+    assert_eq!(
+        inline_subtree(target, target, heading, container, container),
+        Err(expected)
+    );
+}
+
+#[test]
+fn moving_an_implicit_attachment_store_cannot_inherit_an_explicit_directory() {
+    let source = "* Plan\n** Run\n:PROPERTIES:\n:ID: run\n:END:\n[[attachment:route.gpx]]\n";
+    let target = "* Target\n:PROPERTIES:\n:DIR: assets\n:END:\n";
+    let heading = EditTarget::HeadlineAt(0);
+    let expected =
+        EditError::Unsupported("destination would override the implicit attachment directory");
+    assert_eq!(
+        refile_subtree_to(source, source, heading, target, target, heading),
+        Err(expected)
+    );
+    assert_eq!(
+        inline_subtree(target, target, heading, source, source),
+        Err(expected)
+    );
+
+    let container = ":PROPERTIES:\n:ID: run\n:END:\n#+TITLE: Run\n\n[[attachment:route.gpx]]\n";
+    assert_eq!(
+        inline_subtree(target, target, heading, container, container),
+        Err(expected)
+    );
+}
+
+#[test]
+fn container_title_attachment_keeps_its_inherited_directory() {
+    let source = "* Plan\n** [[attachment:route.gpx][Run]]\n:PROPERTIES:\n:ID: route\n:END:\n";
+    let target = "* Target\n:PROPERTIES:\n:DIR: target-assets\n:END:\n";
+    let extract = |source: &str| {
+        extract_subtree(
+            source,
+            source,
+            EditTarget::Id("route"),
+            ExtractKind::ContainerFile,
+        )
+        .unwrap()
+        .extracted
+    };
+    let implicit = extract(source);
+    assert_eq!(
+        inline_subtree(
+            target,
+            target,
+            EditTarget::HeadlineAt(0),
+            &implicit,
+            &implicit
+        ),
+        Err(EditError::Unsupported(
+            "destination would override the implicit attachment directory"
+        ))
+    );
+
+    let explicit = extract(&source.replace(
+        "* Plan\n",
+        "* Plan\n:PROPERTIES:\n:DIR: source-assets\n:END:\n",
+    ));
+    let inlined = inline_subtree(
+        target,
+        target,
+        EditTarget::HeadlineAt(0),
+        &explicit,
+        &explicit,
+    )
+    .unwrap();
+    assert_eq!(
+        inlined,
+        format!(
+            "{target}** [[attachment:route.gpx][Run]]\n:PROPERTIES:\n:ID: route\n:DIR: source-assets\n:END:\n"
+        )
+    );
+}
+
+#[test]
+fn moving_an_attachment_free_root_still_checks_directory_properties() {
+    let target = "* Target\n";
+    for properties in [":DIR: one\n:DIR: two\n", ":DIR+: assets\n"] {
+        let source = format!("* Move\n:PROPERTIES:\n:ID: move\n{properties}:END:\n");
+        let err = EditError::Ambiguous("duplicate or additive property");
+        assert_eq!(
+            refile_subtree_to(
+                &source,
+                &source,
+                EditTarget::Id("move"),
+                target,
+                target,
+                EditTarget::HeadlineAt(0)
+            ),
+            Err(err)
+        );
+        assert_eq!(
+            extract_subtree(
+                &source,
+                &source,
+                EditTarget::Id("move"),
+                ExtractKind::ContainerFile
+            ),
+            Err(err)
+        );
+    }
+}

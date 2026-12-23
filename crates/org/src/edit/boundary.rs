@@ -1,15 +1,17 @@
 use std::collections::HashSet;
 
+use crate::links::attachment_links;
 use crate::outline::directive;
 use crate::regions::{Region, regions};
 use crate::{Document, Headline, Text, Workflow, parse};
 
 use super::metadata::{insert_into_drawer, property_patch};
 use super::preserve::{
-    apply_properties_at, check_filetags, check_workflow_compatible, dedupe_tags,
-    effective_attach_dir, effective_property, effective_tags, format_tag_group, inherited_tags,
-    local_attach_dir, local_property, missing_inherited_tags, move_properties,
-    subtree_needs_attach_dir, tag_patch_for_inline, tag_patch_for_move, unshadowed_attach_prop,
+    apply_properties_at, attachment_dir_to_preserve, check_filetags, check_note_workflow,
+    check_workflow_compatible, dedupe_tags, effective_attach_dir, effective_property,
+    effective_tags, format_tag_group, inherited_tags, local_attach_dir, local_property,
+    missing_inherited_tags, move_properties, subtree_needs_attach_dir, tag_patch_for_inline,
+    tag_patch_for_move, unshadowed_attach_prop,
 };
 use super::structure::{insert_snippet, level_patches, shift_headlines_in, subtree_end};
 use super::{
@@ -127,7 +129,7 @@ pub fn inline_subtree(
         eol,
     };
     let snippet = if is_container_file(&extracted_doc)? {
-        inline_container(&extracted_doc, dest_level, &ctx)?
+        inline_container(&extracted_doc, dest_level, &ctx, &target_doc.workflow)?
     } else {
         inline_headlines(&extracted_doc, dest_level, &ctx)?
     };
@@ -398,11 +400,10 @@ fn reconcile_inlined_headline(
             .flatten()
             .map(|prop| (prop, local_dir)),
         None => {
-            if let Some(val) = file_attach_dir
-                && ctx.attach_dir != Some(val)
-                && subtree_needs_attach_dir(&parsed, idx..top_end)?
+            if subtree_needs_attach_dir(&parsed, idx..top_end)?
+                && let Some(dir) = attachment_dir_to_preserve(file_attach_dir, ctx.attach_dir)?
             {
-                to_add.push(("DIR", val));
+                to_add.push(("DIR", dir));
             }
             None
         }
@@ -420,9 +421,10 @@ fn inline_container(
     doc: &Document<'_>,
     dest_level: usize,
     ctx: &InlineContext<'_>,
+    destination_workflow: &Workflow<'_>,
 ) -> Result<String, EditError> {
     let title = match doc.titles.as_slice() {
-        [title] if !title.as_str().is_empty() => title.as_str(),
+        [title] if !title.as_str().is_empty() => *title,
         [] => return Err(EditError::Invalid("container file requires #+TITLE")),
         _ => return Err(EditError::Ambiguous("multiple #+TITLE directives")),
     };
@@ -433,7 +435,24 @@ fn inline_container(
         .filter(|dir| ctx.attach_dir == Some(*dir))
         .and_then(|dir| unshadowed_attach_prop(&doc.preamble, dir));
 
-    let mut out = format!("{} {title}", "*".repeat(dest_level));
+    if container_dir.is_none()
+        && ctx.attach_dir.is_some()
+        && (attachment_links(title).next().is_some()
+            || !doc.preamble.attachments.is_empty()
+            || subtree_needs_attach_dir(doc, 0..doc.headlines.len())?)
+    {
+        attachment_dir_to_preserve(container_dir, ctx.attach_dir)?;
+    }
+
+    let mut out = format!("{} {}", "*".repeat(dest_level), title.as_str());
+    check_note_workflow(
+        Text {
+            value: &out,
+            start: 0,
+        },
+        dest_level,
+        destination_workflow,
+    )?;
     let kept_tags = dedupe_tags(
         doc.file_tags
             .iter()

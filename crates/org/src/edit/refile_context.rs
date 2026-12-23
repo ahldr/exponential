@@ -1,4 +1,4 @@
-use std::{collections::HashSet, ops::Range};
+use std::{collections::HashSet, ops::Range, path::Path};
 
 use crate::{
     Document, Headline, Section,
@@ -52,6 +52,31 @@ pub(super) fn check_refile_context(
         return Err(EditError::Unsupported(
             "refile would change inherited attachment directory",
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_cross_file_refile_context(
+    source: &Document<'_>,
+    moving: Range<usize>,
+    destination: &Document<'_>,
+    same_directory: bool,
+) -> Result<(), EditError> {
+    check_directives(source)?;
+    check_directives(destination)?;
+    for headline in &source.headlines[moving] {
+        if local_property(&headline.section, "EXP_PARENT")?.is_some() {
+            return Err(EditError::Unsupported("EXP_PARENT in the moved subtree"));
+        }
+        if !same_directory
+            && !headline.section.attachments.is_empty()
+            && !effective_attach_dir(source, Node::Heading(headline))?
+                .is_some_and(|directory| Path::new(directory).is_absolute())
+        {
+            return Err(EditError::Unsupported(
+                "cannot preserve a relative or implicit attachment directory across directories",
+            ));
+        }
     }
     Ok(())
 }

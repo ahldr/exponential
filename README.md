@@ -7,7 +7,7 @@ Emacs, or give an agent the same files and commands.
 **Status:** The macOS preview shows the project backlog. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`), captures inbox tasks, creates managed tasks, edits
-titles and ranks, refiles subtrees within a file, and
+titles and ranks, moves subtrees within or between files, and
 completes or reopens tasks with explicit revision checks. The CLI can also
 prepare a separate conflict resolution and manage retained move journals; the
 preview is read-only.
@@ -177,3 +177,4 @@ Use a temporary copy when testing the CLI.
 | [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
 | [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |
 | [0013](docs/adr/0013-neovim-motion-daemon.md) | Proposed | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback |
+| [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |

@@ -46,6 +46,16 @@ impl Vault {
         command
     }
 
+    fn move_to(&self, source_rev: &str, parent: &str, destination_rev: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_exp"));
+        command
+            .arg("move")
+            .arg(self.0.join("vault"))
+            .arg(self.0.join("locks"))
+            .args(["task", source_rev, parent, destination_rev, "--json"]);
+        command
+    }
+
     fn reject(&self, before: &str, expected: &str, parent: &str, status: i32, message: &str) {
         fs::write(self.tasks(), before).unwrap();
         let output = self.refile("task", expected, parent).output().unwrap();
@@ -331,4 +341,210 @@ fn metadata_refusal_and_committed_output_failure_are_distinct() {
     assert!(stderr.contains("mutation committed"));
     assert!(stderr.contains(&revision(after)));
     assert!(stderr.contains("inspect before retrying"));
+}
+
+const MOVE_SOURCE: &str = concat!(
+    "#+FILETAGS: :focus:\r\n",
+    "* TODO Move\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\n",
+    "#+BEGIN_SRC text\r\n* Opaque  \r\n#+END_SRC\r\n",
+    "** Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n",
+    "[[id:task][Move]]\r\n",
+    "* Untouched  \r\nOriginal end",
+);
+const MOVE_DESTINATION: &str = concat!(
+    "# destination\r\n",
+    "* Destination\r\n:PROPERTIES:\r\n:ID: parent\r\n:EXP_KEY: DEST\r\n:END:\r\n",
+    "** Existing\r\n",
+);
+
+#[test]
+fn cross_file_move_requires_unique_headlines_and_both_current_revisions() {
+    let vault = Vault::new();
+    let destination = vault.0.join("vault/dest.org");
+    let journal = vault.0.join("locks/move.journal");
+    let staged = journal.with_file_name("move.journal.staging");
+    fs::write(vault.tasks(), MOVE_SOURCE).unwrap();
+    let source_rev = revision(MOVE_SOURCE);
+    let dest_rev = revision(MOVE_DESTINATION);
+    let duplicate = MOVE_DESTINATION.replace(":ID: parent", ":ID: child");
+    let local_settings = format!("# -*- mode: org -*-\r\n{MOVE_DESTINATION}");
+    for (before, src, dest, parent, status, message) in [
+        (
+            MOVE_DESTINATION,
+            "stale",
+            dest_rev.as_str(),
+            "DEST",
+            5,
+            "tasks.org changed",
+        ),
+        (
+            MOVE_DESTINATION,
+            source_rev.as_str(),
+            "stale",
+            "DEST",
+            5,
+            "dest.org changed",
+        ),
+        (
+            MOVE_DESTINATION,
+            source_rev.as_str(),
+            source_rev.as_str(),
+            "child",
+            3,
+            "use refile",
+        ),
+        (
+            duplicate.as_str(),
+            source_rev.as_str(),
+            revision(&duplicate).as_str(),
+            "DEST",
+            3,
+            "ambiguous refile ID: child",
+        ),
+        (
+            local_settings.as_str(),
+            source_rev.as_str(),
+            revision(&local_settings).as_str(),
+            "DEST",
+            3,
+            "file-local settings",
+        ),
+    ] {
+        fs::write(&destination, before).unwrap();
+        let output = vault.move_to(src, parent, dest).output().unwrap();
+        assert_eq!(output.status.code(), Some(status), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(message),
+            "{output:?}"
+        );
+        assert_eq!(fs::read(vault.tasks()).unwrap(), MOVE_SOURCE.as_bytes());
+        assert_eq!(fs::read(&destination).unwrap(), before.as_bytes());
+        assert!(!journal.exists());
+        assert!(!staged.exists());
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn unsupported_metadata_guard_cannot_publish_new_move() {
+    let vault = Vault::new();
+    let destination = vault.0.join("vault/dest.org");
+    let locks = vault.0.join("locks");
+    fs::write(vault.tasks(), MOVE_SOURCE).unwrap();
+    fs::write(&destination, MOVE_DESTINATION).unwrap();
+    let output = vault
+        .move_to(&revision(MOVE_SOURCE), "DEST", &revision(MOVE_DESTINATION))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("metadata-safe replacement"),
+        "{output:?}"
+    );
+    assert_eq!(fs::read(vault.tasks()).unwrap(), MOVE_SOURCE.as_bytes());
+    assert_eq!(fs::read(&destination).unwrap(), MOVE_DESTINATION.as_bytes());
+    assert!(!locks.join("move.journal").exists());
+    assert!(!locks.join("move.journal.staging").exists());
+    assert!(!locks.join("move-coordinator").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cross_file_move_preserves_bytes_and_metadata_and_retains_journal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use exponential_index::Index;
+    use serde_json::Value;
+
+    let vault = Vault::new();
+    let source = vault.tasks();
+    let destination = vault.0.join("vault/dest.org");
+    let locks = vault.0.join("locks");
+    fs::write(&source, MOVE_SOURCE).unwrap();
+    fs::write(&destination, MOVE_DESTINATION).unwrap();
+    let invoke = || vault.move_to(&revision(MOVE_SOURCE), "DEST", &revision(MOVE_DESTINATION));
+    let hard_link = vault.0.join("keep-destination");
+    fs::hard_link(&destination, &hard_link).unwrap();
+    let refused = invoke().output().unwrap();
+    assert_eq!(refused.status.code(), Some(4), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("multiple hard links"));
+    assert_eq!(fs::read(&source).unwrap(), MOVE_SOURCE.as_bytes());
+    assert_eq!(fs::read(&hard_link).unwrap(), MOVE_DESTINATION.as_bytes());
+    assert!(!locks.join("move.journal").exists());
+    fs::remove_file(hard_link).unwrap();
+
+    let paths = [&source, &destination];
+    for (path, mode) in paths.into_iter().zip([0o640, 0o600]) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let metadata = |path| {
+        let m = fs::metadata(path).unwrap();
+        (m.permissions().mode(), m.created().unwrap())
+    };
+    let before = paths.map(metadata);
+    let output = invoke().output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(paths.map(metadata), before);
+    let expected_source = "#+FILETAGS: :focus:\r\n* Untouched  \r\nOriginal end";
+    let expected_destination = format!(
+        "{MOVE_DESTINATION}** TODO Move :focus:\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\n\
+         #+BEGIN_SRC text\r\n* Opaque  \r\n#+END_SRC\r\n\
+         *** Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n[[id:task][Move]]\r\n"
+    );
+    let actual_source = fs::read_to_string(source).unwrap();
+    let actual_destination = fs::read_to_string(destination).unwrap();
+    assert_eq!(actual_source, expected_source);
+    assert_eq!(actual_destination, expected_destination);
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["command"], "move");
+    assert_eq!(
+        report["data"],
+        serde_json::json!({
+            "id": "task",
+            "source_path": "tasks.org",
+            "source_revision": revision(expected_source),
+            "destination_path": "dest.org",
+            "destination_revision": revision(&expected_destination),
+            "journal_retained": true
+        })
+    );
+    assert!(
+        fs::read(locks.join("move.journal"))
+            .unwrap()
+            .starts_with(b"EXPMOVE3")
+    );
+    let index = Index::from_files([
+        ("tasks.org", actual_source.as_str()),
+        ("dest.org", actual_destination.as_str()),
+    ])
+    .unwrap();
+    let moved = index.nodes_by_id("task").unwrap();
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].parent_id.as_deref(), Some("parent"));
+    assert_eq!(moved[0].tags, ["focus"]);
+    let backlinks = index.backlinks("task").unwrap();
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].source_node_id.as_deref(), Some("child"));
+
+    let journal = locks.join("move.journal");
+    let journal_bytes = fs::read(&journal).unwrap();
+    let recovery = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("move-recover")
+        .arg(&locks)
+        .output()
+        .unwrap();
+    assert!(recovery.status.success(), "{recovery:?}");
+    assert_eq!(fs::read(&journal).unwrap(), journal_bytes);
+    let acknowledgement = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("move-ack")
+        .arg(locks)
+        .args([
+            FileRevision::from_bytes(&journal_bytes).to_string(),
+            revision(expected_source),
+            revision(&expected_destination),
+        ])
+        .output()
+        .unwrap();
+    assert!(acknowledgement.status.success(), "{acknowledgement:?}");
+    assert!(!journal.exists());
 }
