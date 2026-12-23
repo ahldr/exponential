@@ -1,0 +1,28 @@
+name: macOS native checks
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Git revision to test
+        required: true
+        default: master
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Report tested revision and toolchain
+        run: |
+          git rev-parse HEAD
+          rustup show active-toolchain
+      - name: Run native file and daemon tests
+        run: cargo test --locked -p exponential-org -p exponential-cli -p exponential-daemon
