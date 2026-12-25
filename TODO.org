@@ -430,7 +430,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 The egui and Neovim desktop prototype failed manual UX review. Re-decide the
 frontend from first principles before more native UI work; keep backend, CLI
 and local-service work moving.
-** TODO Research benchmark issue-tracker design, UX, UI and features into a frontend guide
+** DONE Research benchmark issue-tracker design, UX, UI and features into a frontend guide
 :PROPERTIES:
 :ID: 01a2a52b-fdce-75f4-9c1f-b36142c81995
 :EXP_KEY: FRONT-2
@@ -448,6 +448,7 @@ clipboard behavior, and feature inventory with priority for a single local
 user. Include exact specs, dimensions, key maps, state machines and acceptance
 checks usable by an implementation agent; avoid brand names in product-facing
 copy.
+Verified 2026-12-25: `docs/frontend-design.md` consolidates the guide with research appendices and resolved seams.
 ** TODO Evaluate a web-first local frontend and record the direction in a superseding ADR
 :PROPERTIES:
 :ID: 01a2a52b-72f4-7155-9d24-f89e3972889d
