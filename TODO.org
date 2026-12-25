@@ -682,6 +682,15 @@ layouts, duplicate IDs, stale revisions and cross-file placeholders. Add
 headless tests for delete and undo, paste with regenerated IDs and stale
 conflicts; update README and help.
 
+** TODO Add the web key engine, command registry and keyboard-help parity
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81cb3d76ff5
+:EXP_KEY: VIM-12
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Build the browser key engine and command registry from docs/frontend-design.md: context stack (list/board/detail/peek/palette/editor/modal), single-key/sequence/modifier maps for global/navigation/views/create/edit/status-priority-dates-labels-move/bulk/undo/help, counts/prefix display, remappable bindings with conflict detection, browser-reserved conflict list, generated shortcut help and command-palette integration, disabled/unavailable announcements and IME composition/input suppression. Every key/menu/pointer path dispatches the same named command with explicit target; add DOM-harness unit tests and parity checks against shared command names; no brand shortcuts copied.
+
 * Project management views
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc3be50f605
@@ -813,6 +822,26 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 Display child tasks beneath their parents and compute progress from workflow states while excluding cancelled work from delivered totals; completing a parent must never complete its children implicitly.
 
+** TODO Store portable saved-view definitions as inert Org notes
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f822f86c5a02
+:EXP_KEY: VIEW-14
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14047ca5f32][IDX-8]]
+Define and implement an inert, schema-reviewed Org note representation for shareable saved-view definitions (name, query, grouping, sort, layout/display options) with canonical round-trip formatting and stable identity; plain Org notes remain readable without the app, unknown fields preserved, and device-local overrides stay outside the vault. Add parser/round-trip/migration tests and document format in docs/org-schema.md.
+** TODO Add inert Org template storage and instantiate commands with fresh IDs
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f823fce71555
+:EXP_KEY: VIEW-15
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
+Add inert Org template notes and validation/preview/instantiate commands: templates are never executed or indexed as tasks, instantiation creates fresh UUIDv7 IDs/deep copies for the instance, preserves unrelated bytes, rewrites only explicit internal links per documented policy and leaves template bytes unchanged. Cover task/project/note templates, previews, stale revisions and malformed template refusal; integrate with web picker later.
+
 * Local scripting service
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcbb59f312c
@@ -861,6 +890,19 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 *** TODO Investigate intermittent connection reset in the macOS daemon web test
 The first [[https://github.com/ahldr/exponential/actions/runs/51382818966][macOS run]] failed while reading a rejected request; a later run passed.
+
+** TODO Add web command RPC surface with previews, batch, undo and retry/fencing semantics
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81ba40448e5
+:EXP_KEY: RPC-6
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
+Expose validated shared core/Org commands through the authenticated loopback service per docs/frontend-design.md: preview/per-file byte diff and revision, apply with exact expected revisions, batch with per-item results stopping on stale conflict, undo/redo with before/after revisions, capability gating and retry_scope/retry_key/actor_label/uncertain-outcome semantics. Cover create/capture, title, workflow/complete/reopen, rank/parent/refile, relationships and archive/delete plus property/date/tag/body/checklist command needs; reject unregistered/unsafe methods, protect macOS metadata-safe writer/coordination ledger, keep CLI parity and add security/durability/conflict tests. No optimistic client writes or second vault state.
 
 * Agent access
 :PROPERTIES:
@@ -912,6 +954,17 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd25392c46b][AI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd4c81ad0b0][AI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
+
+** TODO Add a local Git link index and copy-branch helper without hosted integration
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f8215e078799
+:EXP_KEY: AI-6
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
+Split the local-only Git linking subset from AI-3: read local Git branches/commits (no hosted API or network), match conventional task keys/magic words, surface ambiguity diagnostics and a rebuildable disposable link cache, and provide a copy-branch-link helper for agents. Never modify Git history or Org bytes; document limitations and add temp-repo tests.
 
 * Personal planning
 :PROPERTIES:
@@ -1012,6 +1065,16 @@ Keep reminder, rule and conflict-delivery preferences device-local, require expl
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc934d5fd74][VIEW-6]]
 Generate deterministic iCalendar output from authoritative Org planning dates with explicit local time zone, stable event IDs and recurrence handling; do not add a hosted calendar service.
+
+** TODO Add a device-local notification store and browser notification adapter
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f820c2f94ab5
+:EXP_KEY: PLAN-12
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Implement the versioned device-local reminder/notification store and in-app generator from docs/frontend-design.md: records keyed by vault/node ID for deadlines, reminders, snooze/read/dismiss, per-source opt-in, quiet hours and deduplication; browser Notification adapter only while open with permission-denied fallback and redacted payloads. Never write notification metadata to Org; deleting store loses only derived/read state; test DST/quiet-hours/catch-up, stale snapshots and upgrade/migration boundaries. Integrates with PLAN-6/PLAN-10.
 
 * Declarative automation
 :PROPERTIES:
@@ -1198,6 +1261,85 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fbd13aa8d42][VIM-2]]
 :EXP_REQUIRES: browser
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+
+** TODO Add the web document shell, design tokens and component primitives
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f817ee5291b9
+:EXP_KEY: WEB-6
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+Implement the bundled web shell and design-system primitives from docs/frontend-design.md: CSP-safe DOM helpers (text-only vault rendering), dark/light color/typography/spacing/radius/focus/motion tokens, density modes, responsive app shell/sidebar/topbar/view header/filter bar, task row/board card/peek/detail/picker/palette/toast/banner/empty/loading/error primitives and accessible landmark/live-region scaffolding. Bundle fonts/assets locally under existing licenses and strict CSP; add component, contrast/geometry and screenshot/DOM-safety tests.
+** TODO Add paged view/search/detail RPCs and capability handshake to the web service
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81875d093d1
+:EXP_KEY: WEB-7
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+Register bounded authenticated web read methods per docs/frontend-design.md: system.capabilities, paged view.query (summaries/groups/total/touched revisions/known_revision/today), node.detail with body spans/relations/activity evidence, FTS-backed search.query with safe highlight ranges and limits, and read-only diagnostics.list. Enforce loopback/Host/Origin/bearer/no-store boundaries, page/query/depth/response limits, structured error codes, deterministic ordering and query parity with exp incl. custom workflows/archived/duplicate IDs; never return file bodies in view pages and never write vaults. Add temp-vault integration/security tests and docs.
+** TODO Add web performance fixtures, baseline harness and budget checks
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81abc978b83
+:EXP_KEY: WEB-8
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
+Create repeatable local performance fixtures (10,000-task, 1,000-file and mixed/Unicode/CRLF vaults) and measurement harness for the web stack: shell transfer/first paint, view switch, selection/focus latency, scroll frame budget, palette/filter/search timing, RPC latency, mutation/preview/undo, cold index/startup, memory and idle CPU. Record reference machine/toolchain and baseline results; fail clearly on regressions and document how to reproduce; no network or personal vault dependencies.
+** TODO Add a read-only web conflict centre for diagnostics and recovery guidance
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81dd5761c8c
+:EXP_KEY: WEB-10
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fb14f77b944][SYNC-4]]
+Add a web conflict centre route fed by diagnostics.list showing Git conflict markers, Syncthing conflict copies, duplicate IDs/keys, unsupported schema findings and pending move journals with path:line locations and read-only guidance. Never resolve, delete or rewrite files from this route; dedupe attention indicators and provide keyboard navigation/empty/error states; test malformed/non-UTF-8 files and zero-byte changes.
+** TODO Add CSV and Markdown export from web views with injection guards
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81e8426391d
+:EXP_KEY: WEB-11
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
+Implement deterministic web-view export to CSV and Markdown from the displayed (or selected) query results per docs/frontend-design.md: stable column order, UTF-8/CSV escaping and formula-prefix neutralisation, safe Markdown text escaping, explicit download only, warnings that exports leave the protected vault and no vault writes. Add parser round-trip/injection/empty/large-result tests and documentation.
+** TODO Add a PWA shell with static-only service worker and offline-state policy
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f81f5c43732e
+:EXP_KEY: WEB-12
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f817ee5291b9][WEB-6]]
+Add manifest/icon assets and a versioned service worker that caches only static shell assets, never vault content/tokens/search results; show local-service-unavailable and explicit reload states offline, update-prompt on asset version change, and test cache contents/allowlist/no network fetch. Keep the standalone CLI/native paths as offline editors; PWA is optional and must not create a second vault database or offline write queue.
+** TODO Build the S1 read-only web workspace from paged RPCs and web primitives
+:PROPERTIES:
+:ID: 01a2ad66-4430-7088-85a6-fa11a41d9027
+:EXP_KEY: WEB-13
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f817ee5291b9][WEB-6]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
+Implement the S1 read-only daily workspace per docs/frontend-design.md: routes by task ID/key, sidebar and topbar shell, the five built-in views plus detail/peek and search/filter from paged RPCs, keyboard selection/command palette/help, theme/density tokens, stale/disconnect/explicit-reload states and capability-gated affordances. Prove read paths write zero bytes, query parity with exp, no non-loopback requests, DOM/XSS safety, keyboard/accessibility checks and S1 performance budgets; retain existing snapshot fallback behind a capability check until S2 lands.
+** TODO Wire S2 revision-checked task editing into the web workspace
+:PROPERTIES:
+:ID: 01a2ad66-4430-7088-85a6-fa125a7a357f
+:EXP_KEY: WEB-14
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
+Connect capture, title/state/priority/tag/date/effort/parent/rank/body/checklist editing, board keyboard/drag moves, bulk previews, draft recovery and undo/redo to the S2 command RPCs. Keep optimistic UI forbidden: every write shows confirmed revision feedback, preserves drafts on stale conflict, blocks retry on uncertain outcome and never overwrites external changes. Cover the complete keyboard-only workflow, exact byte diffs, multi-tab invalidation, security/error states and S2 acceptance budgets from docs/frontend-design.md.
 
 * Android client
 :PROPERTIES:
