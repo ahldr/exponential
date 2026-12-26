@@ -2,11 +2,14 @@ mod capture;
 mod cli;
 mod conflict;
 mod context;
+mod copy_branch;
 mod create_task;
 mod date;
 mod diagnose;
 mod exit;
 mod files;
+mod git;
+mod git_links;
 mod mcp;
 mod move_journal;
 mod mutate;
@@ -179,6 +182,20 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             match parsed.format {
                 OutputFormat::Human => views::write_human(&mut stdout, &report),
                 OutputFormat::Json => output::write_success(&mut stdout, "views", &report),
+            }
+        }
+        Invocation::GitLinks(request) => {
+            let report = git_links::run_git_links(&request)?;
+            match parsed.format {
+                OutputFormat::Human => git_links::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "git-links", &report),
+            }
+        }
+        Invocation::CopyBranch(request) => {
+            let report = copy_branch::run_copy_branch(&request)?;
+            match parsed.format {
+                OutputFormat::Human => copy_branch::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "copy-branch", &report),
             }
         }
         Invocation::Mcp(_) => unreachable!("MCP server handled before stdout lock"),

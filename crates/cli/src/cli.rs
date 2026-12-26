@@ -3,9 +3,12 @@ use std::{ffi::OsString, path::PathBuf};
 use exponential_core::LocalDate;
 
 use crate::{
+    copy_branch::CopyBranchRequest,
     date,
     exit::CliError,
     files::{self, FilesRequest},
+    git::DEFAULT_MAX_COMMITS,
+    git_links::GitLinksRequest,
     output::OutputFormat,
     read::{ContextRequest, ListRequest, QueryRequest, SearchRequest, ShowRequest},
     summary::SummaryRequest,
@@ -37,6 +40,8 @@ Usage:
   exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp views [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp git-links [--vault PATH] [--exclude PATH]... [--repo PATH] [--cache PATH] [--task ID_OR_KEY] [--max-commits N] [--refresh] [--json | --format human|json]
+  exp copy-branch [--vault PATH] [--exclude PATH]... [--repo PATH] [--slug SLUG] [--json | --format human|json] <ID_OR_KEY>
   exp mcp --vault PATH --lock-dir PATH [--exclude PATH]...
   exp schema [--json | --format human|json]
   exp version [--json | --format human|json]
@@ -71,6 +76,8 @@ pub enum Invocation {
     Summary(SummaryRequest),
     Context(ContextRequest),
     Views(FilesRequest),
+    GitLinks(GitLinksRequest),
+    CopyBranch(CopyBranchRequest),
     Mcp(crate::mcp::Config),
 }
 
@@ -104,6 +111,8 @@ impl Invocation {
             Self::Summary(_) => Some("summary"),
             Self::Context(_) => Some("context"),
             Self::Views(_) => Some("views"),
+            Self::GitLinks(_) => Some("git-links"),
+            Self::CopyBranch(_) => Some("copy-branch"),
             Self::Mcp(_) => Some("mcp"),
         }
     }
@@ -417,6 +426,8 @@ pub fn parse_args(
             format,
             |parsed| Invocation::Views(parsed.files),
         ),
+        Some("git-links") => parse_git_links_args(&mut iter, format),
+        Some("copy-branch") => parse_copy_branch_args(&mut iter, format),
         Some("mcp") => parse_mcp_args(&mut iter, format),
         _ => {
             let unknown = command_arg.to_string_lossy();
@@ -427,6 +438,281 @@ pub fn parse_args(
             })
         }
     }
+}
+
+fn parse_git_links_args(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    mut format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let name = "git-links";
+    let mut vault = None;
+    let mut excludes = Vec::new();
+    let mut repo = None;
+    let mut cache = None;
+    let mut task = None;
+    let mut max_commits = None;
+    let mut refresh = false;
+    while let Some(arg) = iter.next() {
+        let option = arg.to_string_lossy();
+        let fail =
+            |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
+                format: resolve_error_format(format, remaining),
+                command: Some(name),
+                error,
+            };
+        if matches!(option.as_ref(), "--help" | "-h") {
+            return Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: Invocation::Help,
+            });
+        }
+        match try_parse_format_flag(option.as_ref(), iter, &mut format) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => return Err(fail(error, iter.as_slice(), format)),
+        }
+        match option.as_ref() {
+            "--vault" if vault.is_none() => {
+                let path = next_path(iter, "--vault")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                vault = Some(path);
+            }
+            "--vault" => {
+                return Err(fail(
+                    CliError::usage("specify --vault only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            "--exclude" => {
+                let path = next_path(iter, "--exclude")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                let normalized = files::normalize_exclude(path)
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                excludes.push(normalized);
+            }
+            "--repo" if repo.is_none() => {
+                let path = next_path(iter, "--repo")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                repo = Some(path);
+            }
+            "--repo" => {
+                return Err(fail(
+                    CliError::usage("specify --repo only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            "--cache" if cache.is_none() => {
+                let path = next_path(iter, "--cache")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                cache = Some(path);
+            }
+            "--cache" => {
+                return Err(fail(
+                    CliError::usage("specify --cache only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            "--task" if task.is_none() => {
+                let value = next_str(iter, "--task", "an ID or EXP_KEY")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                task = Some(value.to_owned());
+            }
+            "--task" => {
+                return Err(fail(
+                    CliError::usage("specify --task only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            "--max-commits" if max_commits.is_none() => {
+                let value = next_str(iter, "--max-commits", "a positive integer")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                let parsed = value.parse::<usize>().map_err(|_| {
+                    fail(
+                        CliError::validation(format!("invalid max commits {value:?}")),
+                        iter.as_slice(),
+                        format,
+                    )
+                })?;
+                max_commits = Some(parsed);
+            }
+            "--max-commits" => {
+                return Err(fail(
+                    CliError::usage("specify --max-commits only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            "--refresh" if !refresh => refresh = true,
+            "--refresh" => {
+                return Err(fail(
+                    CliError::usage("specify --refresh only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            raw if raw.starts_with('-') => {
+                return Err(fail(
+                    CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            _ => {
+                return Err(fail(
+                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+        }
+    }
+    let mut request = GitLinksRequest::new(FilesRequest {
+        vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+        excludes,
+    });
+    request.repo = repo;
+    request.cache = cache;
+    request.refresh = refresh;
+    request.task = task;
+    request.max_commits = max_commits.unwrap_or(DEFAULT_MAX_COMMITS);
+    Ok(ParsedInvocation {
+        format: format.unwrap_or_default(),
+        invocation: Invocation::GitLinks(request),
+    })
+}
+
+fn parse_copy_branch_args(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    mut format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let name = "copy-branch";
+    let mut vault = None;
+    let mut excludes = Vec::new();
+    let mut repo = None;
+    let mut slug = None;
+    let mut selector = None;
+    let mut options_ended = false;
+    while let Some(arg) = iter.next() {
+        let option = arg.to_string_lossy();
+        let fail =
+            |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
+                format: resolve_error_format(format, remaining),
+                command: Some(name),
+                error,
+            };
+        if !options_ended {
+            if matches!(option.as_ref(), "--help" | "-h") {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
+                });
+            }
+            if option.as_ref() == "--" {
+                options_ended = true;
+                continue;
+            }
+            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return Err(fail(error, iter.as_slice(), format)),
+            }
+            match option.as_ref() {
+                "--vault" if vault.is_none() => {
+                    let path = next_path(iter, "--vault")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    vault = Some(path);
+                    continue;
+                }
+                "--vault" => {
+                    return Err(fail(
+                        CliError::usage("specify --vault only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                "--exclude" => {
+                    let path = next_path(iter, "--exclude")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    let normalized = files::normalize_exclude(path)
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    excludes.push(normalized);
+                    continue;
+                }
+                "--repo" if repo.is_none() => {
+                    let path = next_path(iter, "--repo")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    repo = Some(path);
+                    continue;
+                }
+                "--repo" => {
+                    return Err(fail(
+                        CliError::usage("specify --repo only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                "--slug" if slug.is_none() => {
+                    let value = next_str(iter, "--slug", "a branch slug")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    slug = Some(value.to_owned());
+                    continue;
+                }
+                "--slug" => {
+                    return Err(fail(
+                        CliError::usage("specify --slug only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                raw if raw.starts_with('-') => {
+                    return Err(fail(
+                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let text = arg.to_str().ok_or_else(|| {
+            fail(
+                CliError::usage(format!("non-UTF-8 argument {option:?}")),
+                iter.as_slice(),
+                format,
+            )
+        })?;
+        if selector.is_some() {
+            return Err(fail(
+                CliError::usage(format!("unexpected argument {text:?}\n{USAGE}")),
+                iter.as_slice(),
+                format,
+            ));
+        }
+        selector = Some(text.to_owned());
+    }
+    let Some(selector) = selector else {
+        return Err(ParseFailure {
+            format: format.unwrap_or_default(),
+            command: Some(name),
+            error: CliError::usage(format!("copy-branch requires <ID_OR_KEY>\n{USAGE}")),
+        });
+    };
+    Ok(ParsedInvocation {
+        format: format.unwrap_or_default(),
+        invocation: Invocation::CopyBranch(CopyBranchRequest {
+            files: FilesRequest {
+                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+                excludes,
+            },
+            selector,
+            slug,
+            repo,
+        }),
+    })
 }
 
 fn parse_mcp_args(

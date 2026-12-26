@@ -33,6 +33,8 @@ exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--jso
 exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp views [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp git-links [--vault PATH] [--exclude PATH]... [--repo PATH] [--cache PATH] [--task ID_OR_KEY] [--max-commits N] [--refresh] [--json | --format human|json]
+exp copy-branch [--vault PATH] [--exclude PATH]... [--repo PATH] [--slug SLUG] [--json | --format human|json] <ID_OR_KEY>
 exp mcp [--vault PATH] [--exclude PATH]... --lock-dir PATH
 exp schema [--json | --format human|json]
 exp version [--json | --format human|json]
@@ -319,6 +321,115 @@ The application never acknowledges automatically. See [ADR 0011](../../docs/adr/
   never writes vault bytes or allocates IDs. See the saved view note format in
   [Org schema v1](../../docs/org-schema.md#saved-view-notes).
 
+## Local Git links and branch names
+
+`exp git-links` reads local branches, tags and commits from the vault
+directory or an explicit `--repo PATH` using local read-only `git` commands
+(`rev-parse`, `symbolic-ref`, `for-each-ref`, `worktree` and `log`). `--repo`
+accepts a worktree root, a subdirectory of a worktree, a linked worktree, a
+bare repository or the repository's `.git` directory. Git runs
+with a minimal cleared environment (only the invoking `PATH` is retained):
+inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`,
+`GIT_OBJECT_DIRECTORY`, `GIT_CONFIG_*` and similar variables cannot redirect
+the repository. It also sets `GIT_TERMINAL_PROMPT=0`, `GIT_ALLOW_PROTOCOL=""`,
+`GIT_NO_LAZY_FETCH=1`, `GIT_CONFIG_NOSYSTEM=1`, disables optional locks and
+disables auto maintenance/gc, so it never contacts a network or hosted
+service, never fetches, and never modifies Git refs, history, the index or Org
+files. Remote-tracking refs (`refs/remotes/*`) are ignored; only
+`refs/heads/*`, `refs/tags/*` and `HEAD` are inspected. A missing `git`
+executable fails with exit code `4` (`io_error`), and a directory that is not a
+local repository fails with exit code `3` (`validation_error`). Empty
+repositories and detached `HEAD` are valid: they report `head.unborn` or
+`head.detached` and still scan reachable commits for a detached `HEAD`.
+
+Matching is exact and case-sensitive against vault `EXP_KEY` and native `ID`
+values at ASCII alphanumeric or hyphen segment boundaries. Branch, tag and
+commit subjects and commit bodies are scanned as data; magic words are parsed
+only from commit messages with a bounded tokenizer. Closing words (`fix`,
+`fixes`, `fixed`, `fixing`, `close`, `closes`, `closed`, `closing`, `resolve`,
+`resolves`, `resolved`, `resolving`, `complete`, `completes`, `completed`,
+`completing`, `implement`, `implements`, `implemented`, `implementing`) mark
+`closing`; non-closing words (`ref`, `refs`, `references`, `part of`,
+`contributes to`, `contribute to`, `toward`, `towards`) mark `contributing`;
+`relates to` and `related to` mark `relation`. `skip`/`ignore` exclude that
+token from the commit even if another clause mentions it. Without a magic word
+before a token, `intent` is `null`. A token matching more than one vault node
+produces no link and an `ambiguous_target` diagnostic listing bounded matches;
+a key-shaped token absent from the vault produces `unknown_target`. Common
+non-task uppercase tokens such as `UTF-8` also match the key-shaped pattern and
+appear as `unknown_target`; treat diagnostics as advisory. Non-UTF-8 ref or
+commit text is decoded lossily for display and matching, and reported in
+`scan.non_utf8_refs`/`scan.non_utf8_commits`. Control characters in commit
+subjects, including the subjects shown on branch and tag links, are replaced
+with spaces; in commit bodies, line breaks are preserved as `\n` and other
+control characters become spaces before bounded scanning and caching, so
+commit text cannot inject terminal/control output or expand the cache with JSON
+escapes.
+
+`--task ID_OR_KEY` adds a `lookup` block with status `matched`, `ambiguous` or
+`missing` and limits `links` to one selected node. Unknown selectors and
+duplicate selectors return exit code `0` with `missing_target` or
+`ambiguous_target` diagnostics rather than failing the command.
+
+Limits: at most 2,000 refs, 500 commits by default (configurable with
+`--max-commits N`, `1`–`2000`), 512 subject characters, 8,192 message bytes per
+commit, 16 MiB local `git log` output, 500 links, 500 diagnostics, 50 matches
+per ambiguity diagnostic, 200 token occurrences per text and 96 bytes per
+candidate token. Ref listing requests one entry beyond the 2,000-ref bound;
+exceeding it keeps the first 2,000 refs in deterministic order, sets
+`scan.refs_truncated` and `scan.truncated`, and prints the truncation notice in
+human output. Commit scanning and history traversal use only those retained
+refs plus `HEAD`, so refs beyond the bound contribute neither branch/tag links
+nor commit links and later moves of hidden refs cannot stale a cache built
+from the retained subset. Commit limits similarly set
+`scan.history_truncated` and `scan.truncated`; output caps set
+`scan.truncated`. The JSON report contains `repository`, optional `lookup`,
+`cache`, `count`, `links` and `diagnostics` plus `scan` counters; each link
+carries `kind` (`branch`, `tag`, `commit`), `reference`, full and short commit
+SHAs, timestamp, subject, matched `token`, optional `intent`,
+`confidence: "exact"` and the target path, line, ID, key and title. Human
+output lists links as `kind reference short_commit -> key title (path:line)`
+and diagnostics with indented match lines.
+
+`--cache PATH` optionally persists a disposable JSON cache outside the vault
+and the resolved repository (symlink, directory, non-regular-file and
+containment checks reject unsafe paths with exit code `3`). Containment is
+checked against the canonical vault root and against the actual Git worktree
+top-level, git directory, common git directory and all worktrees reported for
+the repository, including subdirectory `--repo` paths, vaults nested inside a
+parent Git repository, bare repositories and linked worktrees. The file has
+`schema_version: 1`, `kind: "git-link-cache"`, the canonical `repo` path, a
+fingerprint over the scanned refs, `HEAD`, truncation flag and commit limit,
+and the bounded scanned `commits` plus truncation/non-UTF-8 counters. Missing,
+corrupt, wrong-version or stale caches
+(or `--refresh`) rebuild from local Git and replace the file; matching caches
+report `cache.mode: "hit"`. The same 16 MiB bound is enforced on both read and
+write: if the encoded cache would exceed it, no cache is written and the
+report uses `cache.mode: "omitted"` with `reason: "oversize"` while the current
+command still succeeds from the fresh scan. The cache is derived and never
+authoritative: links are always recomputed against current Org files, deleting
+the file loses nothing, and it must not be copied into the vault, Git or
+another machine. Without `--cache`, `cache.mode` is `"disabled"` and no file
+is written.
+
+`exp copy-branch ID_OR_KEY` resolves one unique vault node and prints a
+conventional `<EXP_KEY>-<slug>` branch name (falling back to the node `ID`
+when no `EXP_KEY` exists). The default slug lowercases ASCII title words and
+joins them with hyphens, bounded to 48 bytes; `--slug SLUG` accepts a trimmed
+1–64 byte ASCII alphanumeric, `.`, `_` or `-` component without `..` or
+`@{`. It prints only the branch name in human output and a structured report
+in JSON. Unknown or ambiguous selectors, unsafe keys/slugs and invalid branch
+names fail with exit code `3` (`validation_error`). Pass `--repo PATH` to check
+local branches read-only: an existing exact `refs/heads/<branch>` fails with
+exit code `5` (`conflict`) and lists the conflicting name; nested branches
+that merely share the prefix (for example `refs/heads/<branch>/sub`) are not
+reported as conflicts. The command never
+creates, checks out or deletes branches and never modifies the clipboard,
+vault or repository; callers copy or apply the printed name themselves. Both
+commands are also exposed to local agents as the read-only MCP tools
+`git_links` and `copy_branch`; MCP `git_links` scans without a persistent
+cache.
+
 ## Local MCP adapter
 
 `exp mcp` serves the Model Context Protocol over stdin/stdout as one
@@ -343,10 +454,11 @@ already have executed. The server does not retry requests or send
 notifications.
 
 `tools/list` exposes the read-only tools `files`, `diagnose`, `file_revision`,
-`list`, `show`, `search`, `query`, `summary` and `context`, the `retry_scope`
-tool, and the mutation tools `capture`, `create_task`, `edit_title`,
-`set_rank`, `complete`, `reopen`, `refile` and `move`. Read tools share the
-CLI's query, index, Org diagnostic and bounded context semantics. Vault text is
+`list`, `show`, `search`, `query`, `summary`, `context`, `git_links` and
+`copy_branch`, the `retry_scope` tool, and the mutation tools `capture`,
+`create_task`, `edit_title`, `set_rank`, `complete`, `reopen`, `refile` and
+`move`. Read tools share the CLI's query, index, Org diagnostic, bounded
+context, local Git link and branch-name semantics. Vault text is
 returned as data and is never evaluated or executed. Successful tool results
 contain `content` text and matching `structuredContent`; execution failures
 set `isError: true` with `structuredContent.error` containing `code`, `message`

@@ -108,6 +108,27 @@ pub fn build() -> SchemaDocument {
                 flags: vault_flags(),
             },
             CommandSpec {
+                name: "copy-branch",
+                summary: "Suggest a local branch name for a task without changing Git or Org",
+                read_only: true,
+                flags: {
+                    let mut flags = vault_flags();
+                    flags.push(FlagSpec {
+                        name: "--repo",
+                        value: Some("PATH"),
+                        repeatable: false,
+                        description: "Local Git repository used only to reject an existing branch",
+                    });
+                    flags.push(FlagSpec {
+                        name: "--slug",
+                        value: Some("SLUG"),
+                        repeatable: false,
+                        description: "Explicit branch slug instead of one derived from the task title",
+                    });
+                    flags
+                },
+            },
+            CommandSpec {
                 name: "create-task",
                 summary: "Create a managed task in an existing Org file",
                 read_only: false,
@@ -130,6 +151,45 @@ pub fn build() -> SchemaDocument {
                 summary: "List Org files in a vault without modifying files",
                 read_only: true,
                 flags: vault_flags(),
+            },
+            CommandSpec {
+                name: "git-links",
+                summary: "Derive read-only local Git branch and commit links from exact vault keys and IDs",
+                read_only: true,
+                flags: {
+                    let mut flags = vault_flags();
+                    flags.push(FlagSpec {
+                        name: "--repo",
+                        value: Some("PATH"),
+                        repeatable: false,
+                        description: "Local Git repository to read instead of the vault directory",
+                    });
+                    flags.push(FlagSpec {
+                        name: "--cache",
+                        value: Some("PATH"),
+                        repeatable: false,
+                        description: "Disposable versioned link cache file outside the vault and repository",
+                    });
+                    flags.push(FlagSpec {
+                        name: "--task",
+                        value: Some("ID_OR_KEY"),
+                        repeatable: false,
+                        description: "Limit results to one exact node selector and report lookup diagnostics",
+                    });
+                    flags.push(FlagSpec {
+                        name: "--max-commits",
+                        value: Some("N"),
+                        repeatable: false,
+                        description: "Maximum local commits to scan (1–2000; default 500)",
+                    });
+                    flags.push(FlagSpec {
+                        name: "--refresh",
+                        value: None,
+                        repeatable: false,
+                        description: "Ignore an existing cache and rebuild it from local Git",
+                    });
+                    flags
+                },
             },
             CommandSpec {
                 name: "list",

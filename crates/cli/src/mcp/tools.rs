@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use exponential_org::{WriteError, read_revision};
 use exponential_retry::Claim;
@@ -8,8 +8,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{RpcError, Server};
+use crate::copy_branch::{CopyBranchRequest, run_copy_branch};
 use crate::exit::{CliError, ExitStatus};
 use crate::files;
+use crate::git::DEFAULT_MAX_COMMITS;
+use crate::git::MAX_COMMITS_LIMIT;
+use crate::git_links::{GitLinksRequest, run_git_links};
 use crate::read::{
     ContextRequest, ListRequest, QueryRequest, SearchRequest, ShowRequest, run_context, run_list,
     run_query, run_search, run_show,
@@ -126,6 +130,8 @@ pub(super) fn call(server: &mut Server, name: &str, arguments: Value) -> Result<
         "query" => run_query_tool(server, parse_args(name, arguments)?),
         "summary" => run_summary_tool(server, parse_args(name, arguments)?),
         "context" => run_context_tool(server, parse_args(name, arguments)?),
+        "git_links" => run_git_links_tool(server, parse_args(name, arguments)?),
+        "copy_branch" => run_copy_branch_tool(server, parse_args(name, arguments)?),
         "retry_scope" => {
             let _: EmptyArgs = parse_args(name, arguments)?;
             Ok(success_tool_result(json!({
@@ -271,6 +277,76 @@ fn run_query_tool(server: &Server, args: QueryArgs) -> Result<Value, RpcError> {
         query: args.query,
         today,
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GitLinksArgs {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    task: Option<String>,
+    #[serde(default)]
+    max_commits: Option<u64>,
+}
+
+fn validate_optional_local_path(value: Option<&str>, name: &str) -> Result<(), String> {
+    if let Some(value) = value {
+        validate_bounded_text(value, name, 1024)?;
+        if value.chars().any(char::is_control) {
+            return Err(format!("{name} must not contain control characters"));
+        }
+    }
+    Ok(())
+}
+
+fn run_git_links_tool(server: &Server, args: GitLinksArgs) -> Result<Value, RpcError> {
+    if let Some(task) = &args.task {
+        validate_selector_field(task, "task").map_err(RpcError::invalid_params)?;
+    }
+    validate_optional_local_path(args.repo.as_deref(), "repo").map_err(RpcError::invalid_params)?;
+    let max_commits = match args.max_commits {
+        Some(value) if (1..=MAX_COMMITS_LIMIT as u64).contains(&value) => value as usize,
+        Some(_) => {
+            return Err(RpcError::invalid_params(format!(
+                "max_commits must be between 1 and {MAX_COMMITS_LIMIT}"
+            )));
+        }
+        None => DEFAULT_MAX_COMMITS,
+    };
+    let mut request = GitLinksRequest::new(server.files.clone());
+    request.repo = args.repo.map(PathBuf::from);
+    request.task = args.task;
+    request.max_commits = max_commits;
+    read_result(to_value(run_git_links(&request)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyBranchArgs {
+    selector: String,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+fn run_copy_branch_tool(server: &Server, args: CopyBranchArgs) -> Result<Value, RpcError> {
+    validate_selector_field(&args.selector, "selector").map_err(RpcError::invalid_params)?;
+    if let Some(slug) = &args.slug {
+        validate_bounded_text(slug, "slug", 64).map_err(RpcError::invalid_params)?;
+        if slug.trim() != slug {
+            return Err(RpcError::invalid_params("slug must be trimmed"));
+        }
+    }
+    validate_optional_local_path(args.repo.as_deref(), "repo").map_err(RpcError::invalid_params)?;
+    let report = run_copy_branch(&CopyBranchRequest {
+        files: server.files.clone(),
+        selector: args.selector,
+        slug: args.slug,
+        repo: args.repo.map(PathBuf::from),
+    });
+    read_result(to_value(report))
 }
 
 #[derive(Deserialize)]

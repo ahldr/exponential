@@ -186,6 +186,52 @@ pub(super) fn tools() -> Vec<Value> {
             &["selector"],
         ),
         read_tool(
+            "git_links",
+            "Derive read-only local Git branch and commit links from exact vault keys and IDs, with ambiguity and unknown-target diagnostics. Never contacts a network or modifies Git history or Org files.",
+            fields(vec![
+                (
+                    "repo",
+                    bounded_string(
+                        "Optional local Git repository path (default: the vault directory); never fetched or modified",
+                        1024,
+                    ),
+                ),
+                ("task", node_selector()),
+                (
+                    "max_commits",
+                    json!({
+                        "type": "integer",
+                        "description": "Maximum local commits to scan (1–2000; default 500)",
+                        "minimum": 1,
+                        "maximum": 2000
+                    }),
+                ),
+            ]),
+            &[],
+        ),
+        read_tool(
+            "copy_branch",
+            "Suggest a conventional <key>-<slug> local branch name for one task without writing Git refs or Org bytes. Reports validation or existing local branch conflicts.",
+            fields(vec![
+                ("selector", node_selector()),
+                (
+                    "slug",
+                    bounded_string(
+                        "Optional safe branch slug; defaults to a normalized form of the task title",
+                        64,
+                    ),
+                ),
+                (
+                    "repo",
+                    bounded_string(
+                        "Optional local Git repository path checked read-only for an existing branch name",
+                        1024,
+                    ),
+                ),
+            ]),
+            &["selector"],
+        ),
+        read_tool(
             "retry_scope",
             "Return the retry scope bound to this server's coordination ledger. Keep it with each mutation retry key.",
             fields(vec![]),

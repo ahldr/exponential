@@ -1015,7 +1015,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fd25392c46b][AI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 Keep adapted: verify through the CLI and local MCP adapter that an agent can triage, split, complete and undo work; 'claim' means setting explicit state/actor attribution, not assignment. Check attributable diffs, conflict refusal and undo restoration on temporary vaults; no hosted agent or team role.
 
-** TODO Add a local Git link index and copy-branch helper without hosted integration
+** DONE Add a local Git link index and copy-branch helper without hosted integration
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f8215e078799
 :EXP_KEY: AI-6
@@ -1025,6 +1025,7 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Split the local-only Git linking subset from AI-3: read local Git branches/commits (no hosted API or network), match conventional task keys/magic words, surface ambiguity diagnostics and a rebuildable disposable link cache, and provide a copy-branch-link helper for agents. Never modify Git history or Org bytes; document limitations and add temp-repo tests.
+Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings` and `nix develop -c cargo test --workspace --locked`: `exp git-links` reads local branches, tags and commits with sanitized read-only git commands (minimal cleared environment, protocol/lazy-fetch disabled, no auto maintenance), scans commits only from retained refs plus HEAD so hidden refs beyond 2,000 can neither contribute links nor stale a truncated cache, matches exact vault EXP_KEY/ID tokens with bounded magic-word classification and ambiguity/unknown/missing lookup diagnostics, sanitizes control characters in commit and branch/tag-link subjects, accepts `.git` directories, worktrees and bare repositories as `--repo`, persists a versioned disposable cache outside the canonical vault and resolved Git worktree/git/common dirs with the same 16 MiB read/write bound and omitted-on-oversize reporting, and rebuilds missing/invalid/stale/deleted/refreshed caches; `exp copy-branch` prints validated `<key>-<slug>` names with exact-ref existing-branch conflict refusal and `.git` repository support; both are exposed as read-only MCP tools `git_links` and `copy_branch`; temporary-repository tests cover matching, magic words, ambiguity, empty/detached repos, non-UTF-8 text, inherited Git env redirection, missing git, nested/subdirectory/bare/worktree/.git cache containment, 2,000+ ref truncation, hidden-ref cache stability, branch/tag control-subject sanitization, high-expansion and oversize cache bounds, branch validation/conflict, remote-ref exclusion and zero vault/Git mutation; no hosted API, network transport, clipboard write, Git history change or Org byte change is added, and remote-tracking refs, non-UTF-8 text and key-shaped unknown tokens remain documented limitations.
 
 * Personal planning
 :PROPERTIES:

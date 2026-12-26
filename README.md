@@ -11,8 +11,9 @@ inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`, `views`), captures inbox tasks, creates managed tasks,
 edits titles and ranks, moves subtrees within or between files, and
 completes or reopens tasks with explicit revision checks, prepares separate
-conflict resolutions, manages retained move journals, and serves local MCP over
-stdio (`mcp`). The existing browser preview serves the built-in views from the
+conflict resolutions, manages retained move journals, derives read-only local
+Git links and branch-name suggestions (`git-links`, `copy-branch`), and serves
+local MCP over stdio (`mcp`). The existing browser preview serves the built-in views from the
 local service; the full web shell, paged reads and editing are tracked by
 `WEB-6`–`WEB-14`, `RPC-6` and `VIM-12`.
 
@@ -79,6 +80,14 @@ JSON envelope and exit codes.
 For local agents, `exp mcp --vault PATH --lock-dir PATH` serves the shared
 queries and validated mutations over stdio MCP without a network listener or
 daemon; see [the CLI reference](crates/cli/README.md#local-mcp-adapter).
+
+`exp git-links --vault PATH --repo PATH` derives read-only local Git branch,
+tag and commit links by exact `EXP_KEY` or native `ID` without network access,
+writing Git history or changing Org bytes. It reports ambiguous, unknown and
+missing targets, and can persist a disposable versioned cache outside the
+vault and resolved repository tree/Git directories with `--cache PATH`. `exp copy-branch --vault PATH ID_OR_KEY`
+prints a conventional `<key>-<slug>` branch name for a task; see the
+[Git link reference](crates/cli/README.md#local-git-links-and-branch-names).
 
 The embeddable local TCP and browser preview services are described in the
 [JSON-RPC reference](crates/daemon/README.md). The browser preview is the
