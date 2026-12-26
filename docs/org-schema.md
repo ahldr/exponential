@@ -161,18 +161,24 @@ changes ranks; refiling changes hierarchy. Never use a rank as an identity.
 
 Core queries are reusable typed values evaluated against caller-provided nodes
 and local `today`; they do not load or persist saved queries. Filters combine
-with AND. Missing state, tags, priority or planning dates do not match a
-positive filter. Relative date windows are inclusive, exclude today for
-before/after windows, and use widened day arithmetic at `LocalDate` limits.
-Date-time planning values are compared by their local calendar date.
+with AND by default and support explicit grouped `All`, `Any` and `Not`
+expressions. Missing state, tags, priority, kind or planning dates do not match
+a positive filter; `NOT` inverts the inner match, including missing values.
+Relative date windows are inclusive, exclude today for before/after windows,
+and use widened day arithmetic at `LocalDate` limits. `scheduled:` and
+`deadline:` compare active planning timestamps; `closed:` compares the inactive
+`CLOSED:` timestamp. Date-time planning values are compared by their local
+calendar date. Creation-time filters are not derived from opaque IDs or
+filesystem metadata.
 
 When configured, grouping uses entity kind, workflow keyword or priority;
-missing group values form their own group. Evaluation returns groups instead
-of a flat result, with each group retaining the query's sort order. Without a
-group, evaluation returns a flat list. Sort keys are title, state, priority or
-deadline. Missing sort values remain last in either direction, and equal keys
-break ties by stable node reference. Callers supply archived status because
-archive state belongs to their indexed records.
+missing group values, including unrecognized entity kinds, form their own
+group. Evaluation returns groups instead of a flat result, with each group
+retaining the query's sort order. Without a group, evaluation returns a flat
+list. Sort keys are title, state, priority or deadline. Missing sort values
+remain last in either direction, and equal keys break ties by stable node
+reference. Callers supply archived status because archive state belongs to
+their indexed records.
 
 ### Query language syntax
 
@@ -182,32 +188,48 @@ separated by whitespace:
 
 - Free-text search: bare words or double-quoted phrases (`"..."`, supporting
   `\"` and `\\` escapes). Multiple terms combine with AND over indexed title,
-  body, tags and `EXP_KEY`. Quote literal text containing whitespace, quotes,
-  backslashes or `:`. Empty or whitespace-only queries match all nodes sorted
-  by ascending title.
-- Filters (AND-combined):
+  body, tags and `EXP_KEY`, and combine with all filters using AND. Quote
+  literal text containing whitespace, quotes, backslashes or `:`. Empty or
+  whitespace-only queries match all nodes sorted by ascending title.
+- Filters (AND-combined at top level):
   - `kind:<area|goal|project|epic|milestone|task|note>`
   - `state:<KEYWORD>` (case-sensitive workflow keyword)
   - `tag:<tag>` (case-sensitive; repeatable and AND-combined)
   - `priority:<A|B|C>`
-  - `scheduled:<today|+Nd|-Nd>` and `deadline:<today|+Nd|-Nd>`
+  - `scheduled:<today|+Nd|-Nd>`, `deadline:<today|+Nd|-Nd>` and
+    `closed:<today|+Nd|-Nd>` (inclusive relative windows over existing
+    `CLOSED:` planning timestamps; no `created:` filter)
   - `archived:<true|false>`
+- Grouped filter expressions: `filter:(<expr>)`. An expression combines the
+  same filter clauses with implicit AND, `AND`, `OR`, prefix `NOT` and
+  parentheses; precedence is `NOT`, then `AND`, then `OR`. For example,
+  `filter:(closed:-7d OR state:ACTIVE) tag:work` and
+  `filter:(NOT (kind:task OR kind:note))`. At least one filter clause is
+  required inside each group; `group:`, `sort:` and nested `filter:` are not
+  allowed there. Multiple `filter:` groups and ordinary filters combine with
+  AND. Repeated single-valued clauses are allowed inside an expression (for
+  example `state:TODO OR state:ACTIVE`).
 - Grouping: `group:<kind|state|priority>` (at most one).
 - Sorting: `sort:[+|-]<title|state|priority|deadline>` (at most one; defaults
   to ascending `title`; `-` selects descending).
 
 Clause keys are lowercase. Clause values may be double-quoted when they contain
-whitespace, quotes or backslashes. Unknown keys, empty values, invalid values,
-malformed quotes and duplicate single-valued clauses (all except `tag:`) fail
-with byte-offset diagnostics. Canonical formatting writes text terms first,
-then filters, `group:` and non-default `sort:` (without `+`), so formatted
-queries round-trip identically.
+whitespace, quotes or backslashes; values containing filter group delimiters
+`(` or `)` must be quoted inside a filter expression. Unknown keys, empty
+values, invalid values, malformed quotes and duplicate single-valued top-level
+clauses (all except `tag:` and `filter:`) fail with byte-offset diagnostics.
+Queries are limited to 8192 bytes, and filter expression nesting (parentheses
+and `NOT`) is limited to 16 levels. Canonical formatting writes text terms
+first, then filters in input order, `group:` and non-default `sort:` (without
+`+`); group expressions use minimal parentheses and uppercase `AND`, `OR` and
+`NOT`, so formatted queries round-trip identically.
 
-In the SQLite index, active Org timestamps (`<YYYY-MM-DD ...>`) map to
-proleptic Gregorian day numbers (`1970-01-01 = 0`), optional `HH:MM` times are
-preserved as local wall time, and nodes with the effective `ARCHIVE` tag are
-treated as archived. Nodes with unrecognized `EXP_TYPE` values do not match
-positive `kind:` filters.
+In the SQLite index, active Org timestamps (`<YYYY-MM-DD ...>`) and inactive
+`CLOSED:` timestamps (`[YYYY-MM-DD ...]`) map to proleptic Gregorian day
+numbers (`1970-01-01 = 0`), optional `HH:MM` times are preserved as local wall
+time, and nodes with the effective `ARCHIVE` tag are treated as archived.
+Nodes with unrecognized `EXP_TYPE` values do not match positive `kind:` filters
+and group as missing when grouping by kind.
 
 ## Declarative automation rules
 

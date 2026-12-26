@@ -39,21 +39,21 @@ const VAULT_ORG: &str = "\
 #+TODO: TODO ACTIVE | DONE
 
 * TODO [#A] Ship parser :work:rust:
-SCHEDULED: <2026-12-17 Thu> DEADLINE: <2026-12-19 Sat>
+SCHEDULED: <2026-12-17 Thu> DEADLINE: <2026-12-19 Sat> CLOSED: [2026-12-19 Sat]
 :PROPERTIES:
 :ID: task-today
 :END:
 Notes about solar panels and indexes.
 
 * ACTIVE [#B] Timed deadline :work:
-DEADLINE: <2026-12-22 Tue 09:30>
+DEADLINE: <2026-12-22 Tue 09:30> CLOSED: [2026-12-17 Thu]
 :PROPERTIES:
 :ID: task-soon
 :END:
 Notes about solar panels.
 
 * TODO Later deadline :work:
-SCHEDULED: <2026-12-19 Sat 14:00> DEADLINE: <2026-12-29 Tue>
+SCHEDULED: <2026-12-19 Sat 14:00> DEADLINE: <2026-12-29 Tue> CLOSED: [2026-12-25 Fri]
 :PROPERTIES:
 :ID: task-later
 :END:
@@ -112,12 +112,61 @@ fn filters_sort_and_relative_dates_match_core_semantics_across_file_and_memory_i
             "kind:task archived:false sort:-deadline",
             vec!["task-later", "task-soon", "task-today", "task-unscheduled"],
         ),
+        ("closed:today", vec!["task-today"]),
+        ("closed:-7d", vec!["task-soon"]),
+        ("closed:+7d", vec!["task-later"]),
+        (
+            "filter:(closed:today OR closed:-7d) archived:false",
+            vec!["task-today", "task-soon"],
+        ),
+        (
+            "kind:task archived:false filter:(state:TODO OR state:ACTIVE)",
+            vec!["task-later", "task-unscheduled", "task-today", "task-soon"],
+        ),
+        (
+            "kind:task archived:false filter:(NOT state:TODO)",
+            vec!["task-soon"],
+        ),
     ] {
         let file_res = file_index.query_str(query, today).unwrap();
         let mem_res = mem_index.query_str(query, today).unwrap();
         assert_eq!(file_res, mem_res, "query: {query}");
         assert_eq!(ids_of(file_res.flat().unwrap()), expected, "query: {query}");
     }
+}
+
+#[test]
+fn grouped_filters_preserve_group_order_and_unknown_kind_semantics() {
+    let index = Index::from_files([("vault.org", VAULT_ORG)]).unwrap();
+    let today = local_date_from_ymd(2026, 12, 19).unwrap();
+
+    let groups = index
+        .query_str(
+            "kind:task archived:false filter:(state:TODO OR state:ACTIVE) group:state sort:-title",
+            today,
+        )
+        .unwrap()
+        .groups()
+        .unwrap();
+    assert_eq!(
+        ids_of(groups[&QueryGroupKey::State("TODO".into())].clone()),
+        vec!["task-today", "task-unscheduled", "task-later"]
+    );
+    assert_eq!(
+        ids_of(groups[&QueryGroupKey::State("ACTIVE".into())].clone()),
+        vec!["task-soon"]
+    );
+    assert_eq!(groups.len(), 2);
+
+    let unknown = index
+        .query_str(
+            "archived:false filter:(kind:note OR kind:project) sort:title",
+            today,
+        )
+        .unwrap()
+        .flat()
+        .unwrap();
+    assert_eq!(ids_of(unknown), vec!["proj-query", "note-solar"]);
 }
 
 #[test]

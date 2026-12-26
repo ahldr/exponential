@@ -1,9 +1,16 @@
+mod filter;
+
 use std::fmt;
 use std::str::FromStr;
 
-use crate::{
-    EntityKind, QueryFilter, QueryGroup, QuerySort, RelativeDate, SavedQuery, SortDirection,
+use crate::{QueryFilter, QueryGroup, QuerySort, RelativeDate, SavedQuery, SortDirection};
+use filter::{
+    is_filter_key, parse_filter_clause, parse_filter_group, write_filter_clause,
+    write_filter_expression,
 };
+
+pub const MAX_QUERY_BYTES: usize = 8192;
+pub const MAX_FILTER_NESTING: usize = 16;
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Query {
@@ -46,6 +53,15 @@ pub enum QueryParseErrorKind {
     UnknownClause { key: String },
     InvalidValue { key: String, value: String },
     DuplicateClause { key: String },
+    QueryTooLong { max_bytes: usize },
+    ExpectedFilterGroup,
+    EmptyFilterGroup,
+    UnclosedFilterGroup,
+    FilterNestingTooDeep { limit: usize },
+    ExpectedFilterClause,
+    MissingFilterOperand,
+    UnsupportedFilterClause { key: String },
+    UnexpectedFilterGroupSuffix,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -87,6 +103,36 @@ impl fmt::Display for QueryParseError {
             QueryParseErrorKind::DuplicateClause { key } => {
                 write!(f, "duplicate clause '{key}:' at byte {start}")
             }
+            QueryParseErrorKind::QueryTooLong { max_bytes } => {
+                write!(f, "query exceeds {max_bytes}-byte limit at byte {start}")
+            }
+            QueryParseErrorKind::ExpectedFilterGroup => {
+                write!(f, "expected '(' to start filter group at byte {start}")
+            }
+            QueryParseErrorKind::EmptyFilterGroup => {
+                write!(f, "empty filter group at byte {start}")
+            }
+            QueryParseErrorKind::UnclosedFilterGroup => {
+                write!(f, "unclosed filter group at byte {start}")
+            }
+            QueryParseErrorKind::FilterNestingTooDeep { limit } => {
+                write!(f, "filter nesting exceeds limit of {limit} at byte {start}")
+            }
+            QueryParseErrorKind::ExpectedFilterClause => {
+                write!(f, "expected filter clause 'key:value' at byte {start}")
+            }
+            QueryParseErrorKind::MissingFilterOperand => {
+                write!(f, "missing filter operand at byte {start}")
+            }
+            QueryParseErrorKind::UnsupportedFilterClause { key } => {
+                write!(
+                    f,
+                    "clause '{key}:' is not allowed inside a filter group at byte {start}"
+                )
+            }
+            QueryParseErrorKind::UnexpectedFilterGroupSuffix => {
+                write!(f, "unexpected text after filter group at byte {start}")
+            }
         }
     }
 }
@@ -94,6 +140,17 @@ impl fmt::Display for QueryParseError {
 impl std::error::Error for QueryParseError {}
 
 pub fn parse_query(input: &str) -> Result<Query, QueryParseError> {
+    if input.len() > MAX_QUERY_BYTES {
+        return Err(QueryParseError {
+            span: QuerySpan {
+                start: MAX_QUERY_BYTES,
+                end: input.len(),
+            },
+            kind: QueryParseErrorKind::QueryTooLong {
+                max_bytes: MAX_QUERY_BYTES,
+            },
+        });
+    }
     let mut parser = Parser::default();
     let mut cursor = 0;
 
@@ -150,6 +207,22 @@ pub fn parse_query(input: &str) -> Result<Query, QueryParseError> {
                     return Err(QueryParseError { span, kind });
                 }
 
+                if key == "filter" {
+                    if !input[val_start..].starts_with('(') {
+                        return Err(QueryParseError {
+                            span: QuerySpan {
+                                start: val_start,
+                                end: token_end(input, val_start),
+                            },
+                            kind: QueryParseErrorKind::ExpectedFilterGroup,
+                        });
+                    }
+                    let (filter, next_pos) = parse_filter_group(input, val_start)?;
+                    parser.push_filter(filter);
+                    cursor = next_pos;
+                    continue;
+                }
+
                 let (value, val_span, next_pos) = if input[val_start..].starts_with('"') {
                     parse_quoted(input, val_start)?
                 } else {
@@ -204,6 +277,7 @@ struct SeenClauses {
     priority: bool,
     scheduled: bool,
     deadline: bool,
+    closed: bool,
     archived: bool,
     group: bool,
     sort: bool,
@@ -216,6 +290,10 @@ struct Parser {
 }
 
 impl Parser {
+    fn push_filter(&mut self, filter: QueryFilter) {
+        self.query.saved.filters.push(filter);
+    }
+
     fn apply_clause(
         &mut self,
         key: &str,
@@ -257,60 +335,6 @@ impl Parser {
         }
 
         match key {
-            "kind" => {
-                if std::mem::replace(&mut self.seen.kind, true) {
-                    return Err(duplicate(key));
-                }
-                let kind = EntityKind::parse(&value).ok_or_else(|| invalid(key, value))?;
-                self.query.saved.filters.push(QueryFilter::Kind(kind));
-            }
-            "state" => {
-                if std::mem::replace(&mut self.seen.state, true) {
-                    return Err(duplicate(key));
-                }
-                self.query.saved.filters.push(QueryFilter::State(value));
-            }
-            "tag" => {
-                self.query.saved.filters.push(QueryFilter::HasTag(value));
-            }
-            "priority" => {
-                if std::mem::replace(&mut self.seen.priority, true) {
-                    return Err(duplicate(key));
-                }
-                let priority = parse_priority(&value).ok_or_else(|| invalid(key, value))?;
-                self.query
-                    .saved
-                    .filters
-                    .push(QueryFilter::Priority(priority));
-            }
-            "scheduled" => {
-                if std::mem::replace(&mut self.seen.scheduled, true) {
-                    return Err(duplicate(key));
-                }
-                let date = parse_relative_date(&value).ok_or_else(|| invalid(key, value))?;
-                self.query.saved.filters.push(QueryFilter::Scheduled(date));
-            }
-            "deadline" => {
-                if std::mem::replace(&mut self.seen.deadline, true) {
-                    return Err(duplicate(key));
-                }
-                let date = parse_relative_date(&value).ok_or_else(|| invalid(key, value))?;
-                self.query.saved.filters.push(QueryFilter::Deadline(date));
-            }
-            "archived" => {
-                if std::mem::replace(&mut self.seen.archived, true) {
-                    return Err(duplicate(key));
-                }
-                let archived = match value.as_str() {
-                    "true" => true,
-                    "false" => false,
-                    _ => return Err(invalid(key, value)),
-                };
-                self.query
-                    .saved
-                    .filters
-                    .push(QueryFilter::Archived(archived));
-            }
             "group" => {
                 if std::mem::replace(&mut self.seen.group, true) {
                     return Err(duplicate(key));
@@ -331,6 +355,26 @@ impl Parser {
                 self.query.saved.sort = sort;
                 self.query.saved.direction = direction;
             }
+            "filter" => unreachable!("filter groups are parsed separately"),
+            _ if is_filter_key(key) => {
+                if key != "tag" {
+                    let seen = match key {
+                        "kind" => &mut self.seen.kind,
+                        "state" => &mut self.seen.state,
+                        "priority" => &mut self.seen.priority,
+                        "scheduled" => &mut self.seen.scheduled,
+                        "deadline" => &mut self.seen.deadline,
+                        "closed" => &mut self.seen.closed,
+                        "archived" => &mut self.seen.archived,
+                        _ => unreachable!("is_filter_key covered filter clauses"),
+                    };
+                    if std::mem::replace(seen, true) {
+                        return Err(duplicate(key));
+                    }
+                }
+                let filter = parse_filter_clause(key, value, token_span, val_span)?;
+                self.query.saved.filters.push(filter);
+            }
             _ => unreachable!("is_known_key covered all clauses"),
         }
 
@@ -339,18 +383,7 @@ impl Parser {
 }
 
 fn is_known_key(key: &str) -> bool {
-    matches!(
-        key,
-        "kind"
-            | "state"
-            | "tag"
-            | "priority"
-            | "scheduled"
-            | "deadline"
-            | "archived"
-            | "group"
-            | "sort"
-    )
+    is_filter_key(key) || matches!(key, "group" | "sort" | "filter")
 }
 
 fn find_delim(slice: &str, stop_chars: &[char]) -> Option<(usize, char)> {
@@ -362,13 +395,21 @@ fn find_delim(slice: &str, stop_chars: &[char]) -> Option<(usize, char)> {
     None
 }
 
-fn token_end(input: &str, start: usize) -> usize {
+pub(super) fn token_end(input: &str, start: usize) -> usize {
     input[start..]
         .find(char::is_whitespace)
         .map_or(input.len(), |rel| start + rel)
 }
 
 fn parse_quoted(input: &str, start: usize) -> Result<(String, QuerySpan, usize), QueryParseError> {
+    parse_quoted_with_close(input, start, false)
+}
+
+pub(super) fn parse_quoted_with_close(
+    input: &str,
+    start: usize,
+    allow_closing_paren: bool,
+) -> Result<(String, QuerySpan, usize), QueryParseError> {
     let mut value = String::new();
     let mut chars = input[start + 1..].char_indices();
 
@@ -377,7 +418,10 @@ fn parse_quoted(input: &str, start: usize) -> Result<(String, QuerySpan, usize),
         match ch {
             '"' => {
                 let end = abs + 1;
-                if end < input.len() && !input[end..].starts_with(char::is_whitespace) {
+                if end < input.len()
+                    && !input[end..].starts_with(char::is_whitespace)
+                    && !(allow_closing_paren && input[end..].starts_with(')'))
+                {
                     return Err(QueryParseError {
                         span: QuerySpan {
                             start: end,
@@ -422,36 +466,6 @@ fn parse_quoted(input: &str, start: usize) -> Result<(String, QuerySpan, usize),
     })
 }
 
-fn parse_priority(value: &str) -> Option<char> {
-    match value {
-        "A" => Some('A'),
-        "B" => Some('B'),
-        "C" => Some('C'),
-        _ => None,
-    }
-}
-
-fn parse_relative_date(value: &str) -> Option<RelativeDate> {
-    if value == "today" {
-        return Some(RelativeDate::Today);
-    }
-    let (after_today, rest) = if let Some(rest) = value.strip_prefix('+') {
-        (true, rest)
-    } else {
-        (false, value.strip_prefix('-')?)
-    };
-    let digits = rest.strip_suffix('d')?;
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let days = digits.parse::<u32>().ok()?;
-    Some(if after_today {
-        RelativeDate::AfterToday { days }
-    } else {
-        RelativeDate::BeforeToday { days }
-    })
-}
-
 fn parse_sort(value: &str) -> Option<(QuerySort, SortDirection)> {
     let (direction, field) = if let Some(field) = value.strip_prefix('-') {
         (SortDirection::Descending, field)
@@ -475,7 +489,7 @@ impl fmt::Display for Query {
         let mut needs_space = false;
         for term in &self.text {
             write_sep(f, &mut needs_space)?;
-            write_atom(f, term, true)?;
+            write_atom(f, term, true, false)?;
         }
         write_saved(&self.saved, f, &mut needs_space)
     }
@@ -495,26 +509,15 @@ fn write_saved(
 ) -> fmt::Result {
     for filter in &saved.filters {
         write_sep(f, needs_space)?;
-        match filter {
-            QueryFilter::Kind(kind) => write!(f, "kind:{}", kind.as_str())?,
-            QueryFilter::State(state) => {
-                f.write_str("state:")?;
-                write_atom(f, state, false)?;
-            }
-            QueryFilter::HasTag(tag) => {
-                f.write_str("tag:")?;
-                write_atom(f, tag, false)?;
-            }
-            QueryFilter::Priority(priority) => write!(f, "priority:{priority}")?,
-            QueryFilter::Scheduled(date) => {
-                f.write_str("scheduled:")?;
-                write_relative_date(f, *date)?;
-            }
-            QueryFilter::Deadline(date) => {
-                f.write_str("deadline:")?;
-                write_relative_date(f, *date)?;
-            }
-            QueryFilter::Archived(archived) => write!(f, "archived:{archived}")?,
+        if matches!(
+            filter,
+            QueryFilter::All(_) | QueryFilter::Any(_) | QueryFilter::Not(_)
+        ) {
+            f.write_str("filter:(")?;
+            write_filter_expression(f, filter)?;
+            f.write_str(")")?;
+        } else {
+            write_filter_clause(f, filter, false)?;
         }
     }
     if let Some(group) = saved.group {
@@ -551,11 +554,20 @@ fn write_sep(f: &mut fmt::Formatter<'_>, needs_space: &mut bool) -> fmt::Result 
     Ok(())
 }
 
-fn write_atom(f: &mut fmt::Formatter<'_>, value: &str, quote_colon: bool) -> fmt::Result {
+pub(super) fn write_atom(
+    f: &mut fmt::Formatter<'_>,
+    value: &str,
+    quote_colon: bool,
+    quote_group_delimiters: bool,
+) -> fmt::Result {
     let needs_quotes = value.is_empty()
-        || value
-            .chars()
-            .any(|ch| ch.is_whitespace() || ch == '"' || ch == '\\' || (quote_colon && ch == ':'));
+        || value.chars().any(|ch| {
+            ch.is_whitespace()
+                || ch == '"'
+                || ch == '\\'
+                || (quote_colon && ch == ':')
+                || (quote_group_delimiters && (ch == '(' || ch == ')'))
+        });
     if !needs_quotes {
         return f.write_str(value);
     }
@@ -570,7 +582,7 @@ fn write_atom(f: &mut fmt::Formatter<'_>, value: &str, quote_colon: bool) -> fmt
     f.write_str("\"")
 }
 
-fn write_relative_date(f: &mut fmt::Formatter<'_>, date: RelativeDate) -> fmt::Result {
+pub(super) fn write_relative_date(f: &mut fmt::Formatter<'_>, date: RelativeDate) -> fmt::Result {
     match date {
         RelativeDate::Today => f.write_str("today"),
         RelativeDate::BeforeToday { days } => write!(f, "-{days}d"),
@@ -581,6 +593,7 @@ fn write_relative_date(f: &mut fmt::Formatter<'_>, date: RelativeDate) -> fmt::R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::EntityKind;
 
     #[test]
     fn empty_input_parses_to_default_query_and_formats_empty() {
@@ -766,5 +779,243 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(parse_query(input), Err(expected), "input: {input}");
         }
+    }
+
+    #[test]
+    fn parses_grouped_filters_closed_windows_and_round_trips_canonically() {
+        let input = r#"quantum filter:(state:TODO OR state:ACTIVE) filter:(NOT (kind:task OR kind:note) tag:"deep focus") closed:-7d group:state sort:-deadline"#;
+        let query = parse_query(input).unwrap();
+        assert_eq!(query.text, ["quantum"]);
+        assert_eq!(
+            query.saved.filters,
+            vec![
+                QueryFilter::Any(vec![
+                    QueryFilter::State("TODO".into()),
+                    QueryFilter::State("ACTIVE".into()),
+                ]),
+                QueryFilter::All(vec![
+                    QueryFilter::Not(Box::new(QueryFilter::Any(vec![
+                        QueryFilter::Kind(EntityKind::Task),
+                        QueryFilter::Kind(EntityKind::Note),
+                    ]))),
+                    QueryFilter::HasTag("deep focus".into()),
+                ]),
+                QueryFilter::Closed(RelativeDate::BeforeToday { days: 7 }),
+            ]
+        );
+        assert_eq!(
+            query.to_string(),
+            r#"quantum filter:(state:TODO OR state:ACTIVE) filter:(NOT (kind:task OR kind:note) tag:"deep focus") closed:-7d group:state sort:-deadline"#
+        );
+        assert_eq!(parse_query(&query.to_string()).unwrap(), query);
+    }
+
+    #[test]
+    fn normalizes_filter_groups_precedence_and_parentheses() {
+        let query = parse_query(
+            "filter:(((state:TODO AND state:ACTIVE))) filter:(tag:a AND NOT archived:true) filter:(kind:task tag:x OR kind:note)",
+        )
+        .unwrap();
+        assert_eq!(
+            query.saved.filters,
+            vec![
+                QueryFilter::All(vec![
+                    QueryFilter::State("TODO".into()),
+                    QueryFilter::State("ACTIVE".into()),
+                ]),
+                QueryFilter::All(vec![
+                    QueryFilter::HasTag("a".into()),
+                    QueryFilter::Not(Box::new(QueryFilter::Archived(true))),
+                ]),
+                QueryFilter::Any(vec![
+                    QueryFilter::All(vec![
+                        QueryFilter::Kind(EntityKind::Task),
+                        QueryFilter::HasTag("x".into()),
+                    ]),
+                    QueryFilter::Kind(EntityKind::Note),
+                ]),
+            ]
+        );
+        assert_eq!(
+            query.to_string(),
+            "filter:(state:TODO state:ACTIVE) filter:(tag:a NOT archived:true) filter:(kind:task tag:x OR kind:note)"
+        );
+        assert_eq!(parse_query(&query.to_string()).unwrap(), query);
+    }
+
+    #[test]
+    fn keeps_free_text_terms_backward_compatible_with_grouped_filters() {
+        let query = parse_query("OR NOT (bar) filter:(tag:\"x)y\" OR closed:today)").unwrap();
+        assert_eq!(query.text, ["OR", "NOT", "(bar)"]);
+        assert_eq!(
+            query.saved.filters,
+            vec![QueryFilter::Any(vec![
+                QueryFilter::HasTag("x)y".into()),
+                QueryFilter::Closed(RelativeDate::Today),
+            ])]
+        );
+        assert_eq!(
+            query.to_string(),
+            r#"OR NOT (bar) filter:(tag:"x)y" OR closed:today)"#
+        );
+        assert_eq!(parse_query(&query.to_string()).unwrap(), query);
+    }
+
+    #[test]
+    fn parses_closed_clause_and_rejects_duplicate_top_level_windows() {
+        let query = parse_query("closed:+3d").unwrap();
+        assert_eq!(
+            query.saved.filters,
+            vec![QueryFilter::Closed(RelativeDate::AfterToday { days: 3 })]
+        );
+        assert_eq!(query.to_string(), "closed:+3d");
+        assert_eq!(
+            parse_query("closed:today closed:+1d"),
+            Err(QueryParseError {
+                span: QuerySpan { start: 13, end: 23 },
+                kind: QueryParseErrorKind::DuplicateClause {
+                    key: "closed".into(),
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_grouped_filters_with_byte_spans() {
+        let cases = [
+            (
+                "filter:()",
+                QueryParseError {
+                    span: QuerySpan { start: 7, end: 9 },
+                    kind: QueryParseErrorKind::EmptyFilterGroup,
+                },
+            ),
+            (
+                "filter:(state:TODO",
+                QueryParseError {
+                    span: QuerySpan { start: 7, end: 18 },
+                    kind: QueryParseErrorKind::UnclosedFilterGroup,
+                },
+            ),
+            (
+                "filter:(state:TODO OR)",
+                QueryParseError {
+                    span: QuerySpan { start: 19, end: 21 },
+                    kind: QueryParseErrorKind::MissingFilterOperand,
+                },
+            ),
+            (
+                "filter:(NOT)",
+                QueryParseError {
+                    span: QuerySpan { start: 8, end: 11 },
+                    kind: QueryParseErrorKind::MissingFilterOperand,
+                },
+            ),
+            (
+                "filter:(state:TODO tag:)",
+                QueryParseError {
+                    span: QuerySpan { start: 19, end: 23 },
+                    kind: QueryParseErrorKind::EmptyValue { key: "tag".into() },
+                },
+            ),
+            (
+                "filter:(state:TODO foo)",
+                QueryParseError {
+                    span: QuerySpan { start: 19, end: 22 },
+                    kind: QueryParseErrorKind::ExpectedFilterClause,
+                },
+            ),
+            (
+                "filter:(group:state)",
+                QueryParseError {
+                    span: QuerySpan { start: 8, end: 19 },
+                    kind: QueryParseErrorKind::UnsupportedFilterClause {
+                        key: "group".into(),
+                    },
+                },
+            ),
+            (
+                "filter:(bogus:x)",
+                QueryParseError {
+                    span: QuerySpan { start: 8, end: 15 },
+                    kind: QueryParseErrorKind::UnknownClause {
+                        key: "bogus".into(),
+                    },
+                },
+            ),
+            (
+                "filter:(state:TODO)tail",
+                QueryParseError {
+                    span: QuerySpan { start: 19, end: 23 },
+                    kind: QueryParseErrorKind::UnexpectedFilterGroupSuffix,
+                },
+            ),
+            (
+                "filter:state:TODO",
+                QueryParseError {
+                    span: QuerySpan { start: 7, end: 17 },
+                    kind: QueryParseErrorKind::ExpectedFilterGroup,
+                },
+            ),
+            (
+                "filter:(tag:\"unclosed)",
+                QueryParseError {
+                    span: QuerySpan { start: 12, end: 22 },
+                    kind: QueryParseErrorKind::UnclosedQuote,
+                },
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(parse_query(input), Err(expected), "input: {input}");
+        }
+    }
+
+    #[test]
+    fn enforces_query_size_and_nesting_limits() {
+        let too_long = "a".repeat(MAX_QUERY_BYTES + 1);
+        assert_eq!(
+            parse_query(&too_long),
+            Err(QueryParseError {
+                span: QuerySpan {
+                    start: MAX_QUERY_BYTES,
+                    end: too_long.len(),
+                },
+                kind: QueryParseErrorKind::QueryTooLong {
+                    max_bytes: MAX_QUERY_BYTES,
+                },
+            })
+        );
+
+        let nested = format!(
+            "filter:({}state:TODO{})",
+            "(".repeat(MAX_FILTER_NESTING + 1),
+            ")".repeat(MAX_FILTER_NESTING + 1)
+        );
+        assert!(matches!(
+            parse_query(&nested),
+            Err(QueryParseError {
+                kind: QueryParseErrorKind::FilterNestingTooDeep { limit },
+                ..
+            }) if limit == MAX_FILTER_NESTING
+        ));
+
+        let negated = format!(
+            "filter:({}state:TODO)",
+            "NOT ".repeat(MAX_FILTER_NESTING + 1)
+        );
+        assert!(matches!(
+            parse_query(&negated),
+            Err(QueryParseError {
+                kind: QueryParseErrorKind::FilterNestingTooDeep { limit },
+                ..
+            }) if limit == MAX_FILTER_NESTING
+        ));
+
+        let at_limit = format!(
+            "filter:({}state:TODO{})",
+            "(".repeat(MAX_FILTER_NESTING - 1),
+            ")".repeat(MAX_FILTER_NESTING - 1)
+        );
+        assert_eq!(parse_query(&at_limit).unwrap().to_string(), "state:TODO");
     }
 }

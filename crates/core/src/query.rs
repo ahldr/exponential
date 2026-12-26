@@ -5,12 +5,13 @@ use std::collections::BTreeMap;
 pub struct QueryItem {
     pub id: NodeRef,
     pub title: String,
-    pub kind: EntityKind,
+    pub kind: Option<EntityKind>,
     pub state: Option<WorkflowState>,
     pub priority: Option<char>,
     pub tags: Vec<String>,
     pub scheduled: Option<PlanningTime>,
     pub deadline: Option<PlanningTime>,
+    pub closed: Option<PlanningTime>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,13 +40,17 @@ pub enum QueryFilter {
     Priority(char),
     Scheduled(RelativeDate),
     Deadline(RelativeDate),
+    Closed(RelativeDate),
     Archived(bool),
+    All(Vec<QueryFilter>),
+    Any(Vec<QueryFilter>),
+    Not(Box<QueryFilter>),
 }
 
 impl QueryFilter {
     pub fn matches(&self, item: &QueryItem, archived: bool, today: LocalDate) -> bool {
         match self {
-            Self::Kind(kind) => item.kind == *kind,
+            Self::Kind(kind) => item.kind == Some(*kind),
             Self::State(state) => item.state.as_ref().is_some_and(|s| s.keyword() == state),
             Self::HasTag(tag) => item.tags.iter().any(|value| value == tag),
             Self::Priority(priority) => item.priority == Some(*priority),
@@ -57,7 +62,18 @@ impl QueryFilter {
                 .deadline
                 .map(planning_date)
                 .is_some_and(|date| range.matches(date, today)),
+            Self::Closed(range) => item
+                .closed
+                .map(planning_date)
+                .is_some_and(|date| range.matches(date, today)),
             Self::Archived(value) => archived == *value,
+            Self::All(filters) => filters
+                .iter()
+                .all(|filter| filter.matches(item, archived, today)),
+            Self::Any(filters) => filters
+                .iter()
+                .any(|filter| filter.matches(item, archived, today)),
+            Self::Not(filter) => !filter.matches(item, archived, today),
         }
     }
 }
@@ -165,7 +181,10 @@ impl SavedQuery {
                 let mut groups = BTreeMap::new();
                 for item in results {
                     let key = match group {
-                        QueryGroup::Kind => QueryGroupKey::Kind(item.kind),
+                        QueryGroup::Kind => item
+                            .kind
+                            .map(QueryGroupKey::Kind)
+                            .unwrap_or(QueryGroupKey::Missing),
                         QueryGroup::State => item
                             .state
                             .as_ref()
@@ -234,12 +253,13 @@ mod tests {
         QueryItem {
             id: crate::NodeId::parse(id).unwrap().into(),
             title: id.into(),
-            kind: EntityKind::Task,
+            kind: Some(EntityKind::Task),
             state,
             priority: None,
             tags: vec!["work".into()],
             scheduled: None,
             deadline,
+            closed: None,
         }
     }
 
@@ -265,6 +285,68 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn grouped_filters_and_closed_windows_follow_boolean_and_missing_value_semantics() {
+        let workflow = Workflow::new(WorkflowDeclaration::standard()).unwrap();
+        let today = LocalDate::from_day_number(100);
+        let date = |day| Some(PlanningTime::Date(LocalDate::from_day_number(day)));
+        let mut a = item("a", workflow.recognize("TODO"), None);
+        a.kind = Some(EntityKind::Task);
+        a.closed = date(100);
+        let mut b = item("b", None, None);
+        b.kind = None;
+        b.priority = Some('A');
+        b.closed = date(98);
+        let mut c = item("c", workflow.recognize("ACTIVE"), None);
+        c.kind = Some(EntityKind::Note);
+        c.tags.clear();
+        let items = [a, b, c];
+        let titles = |filter: QueryFilter| {
+            SavedQuery {
+                filters: vec![filter],
+                ..SavedQuery::default()
+            }
+            .evaluate(&items, |_| false, today)
+            .flat()
+            .unwrap()
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            titles(QueryFilter::Any(vec![
+                QueryFilter::State("TODO".into()),
+                QueryFilter::Priority('A'),
+            ])),
+            ["a", "b"]
+        );
+        assert_eq!(
+            titles(QueryFilter::Not(Box::new(QueryFilter::State(
+                "TODO".into()
+            )))),
+            ["b", "c"]
+        );
+        assert_eq!(titles(QueryFilter::Closed(RelativeDate::Today)), ["a"]);
+        assert_eq!(
+            titles(QueryFilter::Closed(RelativeDate::BeforeToday { days: 2 })),
+            ["b"]
+        );
+        assert_eq!(
+            titles(QueryFilter::Not(Box::new(QueryFilter::Closed(
+                RelativeDate::Today
+            )))),
+            ["b", "c"]
+        );
+        assert_eq!(titles(QueryFilter::Kind(EntityKind::Note)), ["c"]);
+        assert_eq!(
+            titles(QueryFilter::Not(Box::new(QueryFilter::Kind(
+                EntityKind::Task
+            )))),
+            ["b", "c"]
         );
     }
 
@@ -359,6 +441,34 @@ mod tests {
                 .map(|item| item.title.as_str())
                 .collect::<Vec<_>>(),
             ["c", "b"]
+        );
+    }
+
+    #[test]
+    fn grouping_by_kind_places_unknown_kinds_in_missing() {
+        let mut items = [item("known", None, None), item("unknown", None, None)];
+        items[0].kind = Some(EntityKind::Task);
+        items[1].kind = None;
+        let groups = SavedQuery {
+            group: Some(QueryGroup::Kind),
+            ..SavedQuery::default()
+        }
+        .evaluate(&items, |_| false, LocalDate::from_day_number(0))
+        .groups()
+        .unwrap();
+        assert_eq!(
+            groups[&QueryGroupKey::Kind(EntityKind::Task)]
+                .iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            ["known"]
+        );
+        assert_eq!(
+            groups[&QueryGroupKey::Missing]
+                .iter()
+                .map(|item| item.title.as_str())
+                .collect::<Vec<_>>(),
+            ["unknown"]
         );
     }
 }

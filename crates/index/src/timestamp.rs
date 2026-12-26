@@ -16,8 +16,16 @@ pub fn local_date_from_ymd(year: i32, month: u8, day: u8) -> Option<LocalDate> {
 }
 
 pub(crate) fn parse_org_timestamp(raw: &str) -> Option<PlanningTime> {
-    let rest = raw.trim().strip_prefix('<')?;
-    let end = rest.find('>')?;
+    parse_timestamp(raw, '<', '>')
+}
+
+pub(crate) fn parse_closed_timestamp(raw: &str) -> Option<PlanningTime> {
+    parse_timestamp(raw, '[', ']')
+}
+
+fn parse_timestamp(raw: &str, open: char, close: char) -> Option<PlanningTime> {
+    let rest = raw.trim().strip_prefix(open)?;
+    let end = rest.find(close)?;
     let inner = &rest[..end];
     if inner.len() < 10 {
         return None;
@@ -146,5 +154,23 @@ mod tests {
         assert_eq!(parse_org_timestamp("[2026-12-24 Thu]"), None);
         assert_eq!(parse_org_timestamp("<2026-12-24 Thu 24:00>"), None);
         assert_eq!(parse_org_timestamp("<2026-12-24Thu>"), None);
+    }
+
+    #[test]
+    fn parses_inactive_closed_timestamps() {
+        let date = local_date_from_ymd(2026, 12, 24).unwrap();
+        assert_eq!(
+            parse_closed_timestamp("[2026-12-24 Thu]"),
+            Some(PlanningTime::Date(date))
+        );
+        assert_eq!(
+            parse_closed_timestamp("[2026-12-24 Thu 09:30]"),
+            Some(PlanningTime::DateTime(LocalDateTime {
+                date,
+                time: LocalTime::from_minutes(9 * 60 + 30).unwrap(),
+            }))
+        );
+        assert_eq!(parse_closed_timestamp("<2026-12-24 Thu>"), None);
+        assert_eq!(parse_closed_timestamp("[2026-02-29]"), None);
     }
 }

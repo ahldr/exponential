@@ -657,6 +657,101 @@ DEADLINE: <2026-12-28 Mon>
 }
 
 #[test]
+fn query_supports_grouped_filters_closed_windows_and_clear_diagnostics() {
+    let vault = TempVault::new("query-grouped");
+    vault.write(
+        "tasks.org",
+        "\
+#+TODO: TODO ACTIVE | DONE
+
+* TODO Alpha :work:
+CLOSED: [2026-12-19 Sat]
+:PROPERTIES:
+:ID: alpha
+:END:
+
+* ACTIVE Beta :work:
+CLOSED: [2026-12-17 Thu]
+:PROPERTIES:
+:ID: beta
+:END:
+
+* DONE Gamma :home:
+CLOSED: [2026-12-25 Fri]
+:PROPERTIES:
+:ID: gamma
+:END:
+",
+    );
+
+    let grouped = exp()
+        .args([
+            "query",
+            "filter:(closed:today OR state:ACTIVE) archived:false sort:title",
+            "--today",
+            "2026-12-19",
+            "--vault",
+        ])
+        .arg(&vault.0)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(grouped.status.code(), Some(0));
+    assert!(grouped.stderr.is_empty());
+    let payload = parse_json(&grouped.stdout);
+    assert_eq!(payload["data"]["count"], 2);
+    assert_eq!(payload["data"]["nodes"][0]["title"], "Alpha");
+    assert_eq!(payload["data"]["nodes"][1]["title"], "Beta");
+
+    for (query, title) in [
+        ("closed:-7d", "Beta"),
+        ("closed:+7d", "Gamma"),
+        ("filter:(NOT closed:today) archived:false tag:work", "Beta"),
+    ] {
+        let output = exp()
+            .args(["query", query, "--today", "2026-12-19", "--vault"])
+            .arg(&vault.0)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "query: {query}");
+        let payload = parse_json(&output.stdout);
+        assert_eq!(payload["data"]["count"], 1, "query: {query}");
+        assert_eq!(
+            payload["data"]["nodes"][0]["title"], title,
+            "query: {query}"
+        );
+    }
+
+    for (query, expected_message) in [
+        ("filter:(state:TODO OR)", "missing filter operand"),
+        ("filter:(group:state)", "not allowed inside a filter group"),
+        ("filter:state:TODO", "expected '('"),
+        ("filter:(state:TODO", "unclosed filter group"),
+    ] {
+        let output = exp()
+            .args(["query", query, "--vault"])
+            .arg(&vault.0)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3), "query: {query}");
+        assert!(output.stderr.is_empty(), "query: {query}");
+        let payload = parse_json(&output.stdout);
+        assert_eq!(
+            payload["error"]["code"], "validation_error",
+            "query: {query}"
+        );
+        assert_eq!(payload["error"]["exit_code"], 3, "query: {query}");
+        let message = payload["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(expected_message),
+            "query: {query}, message: {message}"
+        );
+    }
+}
+
+#[test]
 fn summary_and_context_work_across_files_and_backlog_copy_without_modifying_vault() {
     let vault = TempVault::new("summary-context");
     vault.write(

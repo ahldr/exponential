@@ -583,7 +583,7 @@ mod tests {
             item: QueryItem {
                 id: node("task-1"),
                 title: "Ship release".into(),
-                kind: EntityKind::Task,
+                kind: Some(EntityKind::Task),
                 state: workflow.recognize("DONE"),
                 priority: Some('A'),
                 tags: vec!["release".into(), "backend".into()],
@@ -593,6 +593,7 @@ mod tests {
                 deadline: Some(PlanningTime::Date(LocalDate::from_day_number(
                     DAY_2026_12_21,
                 ))),
+                closed: None,
             },
             parent: Some(node("epic-1")),
             archived: false,

@@ -270,7 +270,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :EXP_REQUIRES: corpus
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
-** TODO Support grouped OR/NOT filters and closed-date windows in saved queries
+** DONE Support grouped OR/NOT filters and closed-date windows in saved queries
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a14047ca5f32
 :EXP_KEY: IDX-8
@@ -285,6 +285,7 @@ index. Keep formatting round-trippable, bare text terms AND-combined with
 filters, deterministic sorting and bounded nesting/input size. Add parser,
 evaluator, index parity, CLI/schema docs and tests. Do not derive creation time
 from opaque IDs or filesystem metadata.
+Verified with core parser/evaluator tests, file-backed and in-memory SQLite index parity tests, and temporary-vault CLI JSON query/error diagnostics for grouped `OR`/`NOT` and `closed:` windows; `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked` passed.
 ** TODO Persist explicit creation timestamps and support created-date query filters
 :PROPERTIES:
 :ID: 01a2a527-3b31-7446-b193-bc9751b94337

@@ -27,7 +27,10 @@ pub use query::{
     QueryFilter, QueryGroup, QueryGroupKey, QueryItem, QueryResults, QuerySort, RelativeDate,
     SavedQuery, SortDirection,
 };
-pub use query_lang::{Query, QueryParseError, QueryParseErrorKind, QuerySpan, parse_query};
+pub use query_lang::{
+    MAX_FILTER_NESTING, MAX_QUERY_BYTES, Query, QueryParseError, QueryParseErrorKind, QuerySpan,
+    parse_query,
+};
 pub use recurrence::{
     CompletionLogEntry, HabitError, HabitEvaluation, HabitSpec, HabitStatus, RepeatCompletion,
     RepeatError, RepeatInterval, RepeatUnit, Repeater, RepeaterError, RepeaterKind, RepeatingTask,

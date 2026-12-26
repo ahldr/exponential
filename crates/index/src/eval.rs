@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 
 use exponential_core::{
-    EntityKind, LocalDate, NodeRef, ProvisionalId, Query, QueryFilter, QueryGroupKey, QueryItem,
-    QueryResults, Workflow, WorkflowDeclaration, WorkflowState,
+    EntityKind, LocalDate, NodeRef, ProvisionalId, Query, QueryGroupKey, QueryItem, QueryResults,
+    Workflow, WorkflowDeclaration, WorkflowState,
 };
 use rusqlite::Connection;
 
-use crate::timestamp::parse_org_timestamp;
+use crate::timestamp::{parse_closed_timestamp, parse_org_timestamp};
 use crate::{IndexError, IndexedNode, query};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -60,25 +60,11 @@ pub(crate) fn run(
             ))
     });
 
-    let has_kind_filter = query_spec
-        .saved
-        .filters
-        .iter()
-        .any(|filter| matches!(filter, QueryFilter::Kind(_)));
     let mut state_cache = HashMap::new();
     let mut items = Vec::with_capacity(candidates.len());
     let mut index_by_ref = HashMap::with_capacity(candidates.len());
 
     for (idx, node) in candidates.iter().enumerate() {
-        let parsed_kind = EntityKind::parse(&node.kind);
-        if has_kind_filter && parsed_kind.is_none() {
-            continue;
-        }
-        let kind = parsed_kind.unwrap_or(if node.keyword.is_some() {
-            EntityKind::Task
-        } else {
-            EntityKind::Note
-        });
         let state = node.keyword.as_deref().and_then(|keyword| {
             workflow_state(keyword, node.is_terminal.unwrap_or(false), &mut state_cache)
         });
@@ -87,12 +73,13 @@ pub(crate) fn run(
         items.push(QueryItem {
             id,
             title: node.title.clone(),
-            kind,
+            kind: EntityKind::parse(&node.kind),
             state,
             priority: node.priority,
             tags: node.tags.clone(),
             scheduled: node.scheduled.as_deref().and_then(parse_org_timestamp),
             deadline: node.deadline.as_deref().and_then(parse_org_timestamp),
+            closed: node.closed.as_deref().and_then(parse_closed_timestamp),
         });
     }
 
