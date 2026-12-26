@@ -1469,6 +1469,15 @@ Implement the S1 read-only daily workspace per docs/frontend-design.md: routes b
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
 Connect capture, title/state/priority/tag/date/effort/parent/rank/body/checklist editing, board keyboard/drag moves, bulk previews, draft recovery and undo/redo to the S2 command RPCs. Keep optimistic UI forbidden: every write shows confirmed revision feedback, preserves drafts on stale conflict, blocks retry on uncertain outcome and never overwrites external changes. Cover the complete keyboard-only workflow, exact byte diffs, multi-tab invalidation, security/error states and S2 acceptance budgets from docs/frontend-design.md.
+** TODO Reuse derived vault reads and indexes to meet web RPC performance budgets
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f819364afc6b
+:EXP_KEY: WEB-9
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81abc978b83][WEB-8]]
+WEB-8 integrated budgets exposed per-request vault re-indexing in WEB-7: view.query, node.detail and search.query miss their latency targets. Reuse/refresh a bounded derived read index or snapshot cache across RPC requests with correct invalidation on external revision changes, watcher events, file deletes/renames and vault switches, while preserving exact parity, known_revision/today semantics, memory bounds, no stale responses and zero writes. Re-run the WEB-8 harness to prove view page <=100 ms p95, node detail <=20 ms p95, search page <=150 ms p95, cold startup/index budgets and idle CPU on reference fixtures; add cache/invalidation/security/concurrency tests and update docs/baseline.
 
 * Android client
 :PROPERTIES:
