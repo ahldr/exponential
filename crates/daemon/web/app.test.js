@@ -167,6 +167,9 @@ class FakeDocument {
       ["drawer-scrim", "div", { hidden: true }],
       ["new-task", "button", { disabled: true }],
       ["new-task-reason", "span", {}],
+      ["export-csv", "button", { disabled: true }],
+      ["export-markdown", "button", { disabled: true }],
+      ["announcer", "p", {}],
     ]) {
       const element = new FakeElement(tag, id);
       Object.assign(element, initial);
@@ -420,6 +423,8 @@ function setup(snapshot, overrides = {}) {
       return { callback };
     },
     now: () => new Date(2026, 11, 23, 12, 0, 0),
+    ...(overrides.download ? { download: overrides.download } : {}),
+    ...(overrides.confirm ? { confirm: overrides.confirm } : {}),
   });
   return { doc, server, app, win };
 }
@@ -1203,4 +1208,145 @@ test("PWA availability and app connection checks share state without fighting ov
   assert.equal(harness.doc.byId("connection-gate").hidden, true);
   assert.equal(harness.doc.byId("stale").hidden, false);
   controller.stop();
+});
+
+test("web view export downloads CSV and Markdown only after explicit confirmation", async () => {
+  const downloads = [];
+  const confirmations = [];
+  const harness = setup(makeSnapshot(), {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+    confirm(message) {
+      confirmations.push(message);
+      return true;
+    },
+  });
+  assert.equal(harness.doc.byId("export-csv").disabled, true);
+  assert.equal(harness.doc.byId("export-markdown").disabled, true);
+  await connect(harness);
+  assert.equal(harness.doc.byId("export-csv").disabled, false);
+  assert.equal(harness.doc.byId("export-markdown").disabled, false);
+  assert.match(harness.doc.byId("export-csv").getAttribute("title"), /leave the protected vault/);
+
+  const callsBefore = harness.server.state.calls.length;
+  await harness.doc.byId("export-csv").click();
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0], /Exports leave the protected vault/);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-inbox-2026-12-23.csv");
+  assert.equal(downloads[0].mimeType, "text/csv;charset=utf-8");
+  assert.equal(downloads[0].text.split("\r\n")[0], [
+    "id", "key", "type", "title", "state", "priority", "tags", "effort",
+    "scheduled", "deadline", "closed", "created", "parent_id", "project_id",
+    "relations", "file_path", "archived",
+  ].join(","));
+  assert.ok(downloads[0].text.includes("Alpha"));
+  assert.ok(!downloads[0].text.includes("Scratch"));
+  assert.ok(!downloads[0].text.includes("secret-token"));
+  assert.match(harness.doc.byId("announcer").textContent, /Exported 1 item as CSV/);
+  assert.match(harness.doc.byId("announcer").textContent, /Exports leave the protected vault/);
+  assert.equal(harness.server.state.calls.length, callsBefore);
+
+  await harness.doc.byId("export-markdown").click();
+  assert.equal(confirmations.length, 2);
+  assert.equal(downloads.length, 2);
+  assert.equal(downloads[1].filename, "exponential-inbox-2026-12-23.md");
+  assert.equal(downloads[1].mimeType, "text/markdown;charset=utf-8");
+  assert.ok(downloads[1].text.startsWith("## Alpha (T-1)"));
+  assert.ok(!downloads[1].text.includes("Scratch"));
+  assert.equal(harness.server.state.calls.length, callsBefore);
+  assert.equal(harness.server.state.calls.filter((call) => call.request.method === "node.edit_title").length, 0);
+});
+
+test("web view export respects selection, cancellation and empty views", async () => {
+  const downloads = [];
+  let allow = false;
+  const harness = setup(makeSnapshot(), {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+    confirm: () => allow,
+  });
+  await connect(harness);
+  await harness.doc.byId("export-csv").click();
+  assert.equal(downloads.length, 0);
+  assert.equal(harness.doc.byId("announcer").textContent, "Export cancelled.");
+
+  allow = true;
+  await harness.app.executeCommand("selection.toggle", { kind: "view" }, { source: "key", args: { count: 1 } });
+  assert.deepEqual(harness.app.state.selectedKeys, ["task-1"]);
+  const selected = await harness.app.executeCommand(
+    "view.exportMarkdown",
+    { kind: "view", viewId: "outline" },
+    { source: "key" }
+  );
+  assert.ok(selected);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-inbox-2026-12-23-selected.md");
+  assert.ok(downloads[0].text.startsWith("## Alpha (T-1)"));
+  assert.ok(!downloads[0].text.includes("Scratch"));
+
+  const emptySnapshot = makeSnapshot();
+  emptySnapshot.views = [
+    { id: "empty", label: "Empty", query: "archived:false", layout: "list", sections: [{ label: null, items: [] }] },
+  ];
+  const empty = setup(emptySnapshot, {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+    confirm: () => true,
+  });
+  await connect(empty);
+  assert.equal(empty.doc.byId("export-csv").disabled, true);
+  assert.match(empty.doc.byId("export-csv").getAttribute("title"), /No items/i);
+  const result = await empty.app.executeCommand(
+    "view.exportCsv",
+    { kind: "view", viewId: "empty" },
+    { source: "key" }
+  );
+  assert.equal(result, null);
+  assert.equal(downloads.length, 1);
+  assert.match(empty.doc.byId("announcer").textContent, /No items to export/);
+});
+
+test("web view export fails closed when confirmation is unavailable", async () => {
+  const downloads = [];
+  const harness = setup(makeSnapshot(), {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+  });
+  await connect(harness);
+  await harness.doc.byId("export-csv").click();
+  assert.equal(downloads.length, 0);
+  assert.match(harness.doc.byId("announcer").textContent, /confirmation is unavailable/);
+});
+
+test("web view export reports download failure without throwing", async () => {
+  const failing = setup(makeSnapshot(), {
+    download: () => false,
+    confirm: () => true,
+  });
+  await connect(failing);
+  await failing.doc.byId("export-csv").click();
+  assert.equal(failing.doc.byId("announcer").textContent, "Export could not start a download.");
+
+  const missingSelection = setup(makeSnapshot(), {
+    download: () => true,
+    confirm: () => true,
+  });
+  await connect(missingSelection);
+  missingSelection.app.state.selectedKeys = ["missing-id"];
+  const result = await missingSelection.app.executeCommand(
+    "view.exportCsv",
+    { kind: "view", viewId: "inbox" },
+    { source: "key" }
+  );
+  assert.equal(result, null);
+  assert.match(missingSelection.doc.byId("announcer").textContent, /No selected items match/);
 });

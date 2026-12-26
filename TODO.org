@@ -1439,7 +1439,7 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb14f77b944][SYNC-4]]
 Add a web conflict centre route fed by diagnostics.list showing Git conflict markers, Syncthing conflict copies, duplicate IDs/keys, unsupported schema findings and pending move journals with path:line locations and read-only guidance. Never resolve, delete or rewrite files from this route; dedupe attention indicators and provide keyboard navigation/empty/error states; test malformed/non-UTF-8 files and zero-byte changes.
-** TODO Add CSV and Markdown export from web views with injection guards
+** DONE Add CSV and Markdown export from web views with injection guards
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f81e8426391d
 :EXP_KEY: WEB-11
@@ -1448,6 +1448,7 @@ Add a web conflict centre route fed by diagnostics.list showing Git conflict mar
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
 Implement deterministic web-view export to CSV and Markdown from the displayed (or selected) query results per docs/frontend-design.md: stable column order, UTF-8/CSV escaping and formula-prefix neutralisation, safe Markdown text escaping, explicit download only, warnings that exports leave the protected vault and no vault writes. Add parser round-trip/injection/empty/large-result tests and documentation.
+Verified 2026-12-26: added browser-local `crates/daemon/web/export.js` (bundled `/export.js`) with 17 stable CSV columns (RFC 4180 CRLF, UTF-8/BOM option, quote/newline/tab/control/lone-surrogate handling, default formula-prefix neutralisation, space-joined tags and `type:target` relations), deterministic Markdown (escaped inline text/links/HTML including GFM autolink dots/colons/@, inert fenced bodies, relations/children lists, default no file paths), row/byte/cell caps, shared displayed grouping/selection helper and Blob download adapter; wired view header CSV/Markdown buttons with `view.exportCsv`/`view.exportMarkdown` commands, `:export csv|markdown`, fail-closed explicit protected-vault confirmation warning, selection scope, empty/disabled states and zero RPC/vault writes; documented in `docs/web-export.md`, `crates/daemon/README.md` and `README.md`. Node checks and full web tests (including strict CSV round-trip/formula/control-quote, GFM autolink, Markdown/limit/view/selection/download and app confirmation/selection/empty/no-confirm/failure tests) pass; `cargo fmt --all -- --check`, workspace Clippy `-D warnings`, and `cargo test --workspace --locked` (including `web_assets` `/export.js` serving) pass. No server export RPC was added; native browser save dialogs/screen-reader download behavior remain unverified platform checks.
 ** DONE Add a PWA shell with static-only service worker and offline-state policy
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f81f5c43732e

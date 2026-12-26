@@ -954,6 +954,20 @@
         requiresDirtyView: true,
         paletteSection: "View",
       }),
+      makeCommand("view.exportCsv", "Export view as CSV", "Views", {
+        bindings: [],
+        aliases: ["export csv", "download csv", "spreadsheet"],
+        capability: "exportCsv",
+        requiresView: true,
+        paletteSection: "View",
+      }),
+      makeCommand("view.exportMarkdown", "Export view as Markdown", "Views", {
+        bindings: [],
+        aliases: ["export markdown", "export md", "download markdown"],
+        capability: "exportMarkdown",
+        requiresView: true,
+        paletteSection: "View",
+      }),
       makeCommand("peek.toggle", "Toggle Peek", "Views", {
         bindings: [
           binding("Space", "view"),
@@ -1400,6 +1414,16 @@
     }
     if (name === "query") {
       return { kind: "command", commandId: "view.query", args: { query: rest } };
+    }
+    if (name === "export") {
+      const format = rest.toLowerCase();
+      if (format === "csv") {
+        return { kind: "command", commandId: "view.exportCsv" };
+      }
+      if (format === "markdown" || format === "md") {
+        return { kind: "command", commandId: "view.exportMarkdown" };
+      }
+      return { kind: "error", error: "Use :export csv or :export markdown." };
     }
     if (name === "map") {
       return parseMapCommand(rest);

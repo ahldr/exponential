@@ -191,7 +191,11 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     "href=\"/app.css\"",
     "src=\"/boot.js\"",
     "src=\"/dom.js\"",
+    "src=\"/export.js\"",
     "src=\"/app.js\"",
+    "id=\"export-csv\"",
+    "id=\"export-markdown\"",
+    "id=\"export-warning\"",
   ];
   for (const expected of required) assert.ok(html.includes(expected), `missing ${expected}`);
   assert.ok(html.indexOf("id=\"personal\"") < 0);
@@ -359,6 +363,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "views.js",
     "surfaces.js",
     "dom.js",
+    "export.js",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");

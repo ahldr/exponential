@@ -43,6 +43,8 @@ function allCapabilities(overrides = {}) {
     "archive",
     "links",
     "relate",
+    "exportCsv",
+    "exportMarkdown",
     "move",
     "rank",
     "fold",
@@ -725,6 +727,19 @@ test("session map commands, single-key rejection and keymap export/import valida
     commandId: "view.query",
     args: { query: "state:INBOX" },
   });
+  assert.deepEqual(Commands.parseCommandLine(":export csv"), {
+    kind: "command",
+    commandId: "view.exportCsv",
+  });
+  assert.deepEqual(Commands.parseCommandLine(":export markdown"), {
+    kind: "command",
+    commandId: "view.exportMarkdown",
+  });
+  assert.deepEqual(Commands.parseCommandLine(":export md"), {
+    kind: "command",
+    commandId: "view.exportMarkdown",
+  });
+  assert.match(Commands.parseCommandLine(":export pdf").error, /Use :export csv or :export markdown/);
   assert.equal(Commands.parseCommandLine(":unknown").kind, "error");
 
   keymap.setSingleKeyNavigation(false);

@@ -22,6 +22,7 @@
   <script src="/help.js" defer></script>
   <script src="/pwa-policy.js" defer></script>
   <script src="/pwa.js" defer></script>
+  <script src="/export.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -306,12 +307,21 @@
                 <button id="peek-toggle" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Toggle detail panel" aria-expanded="false" title="Peek is not available until detail reads are wired" disabled>
                   <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-panel-right"/></svg>
                 </button>
+                <button id="export-csv" class="exp-btn exp-btn-ghost exp-toolbar-btn" type="button" aria-label="Export view as CSV" aria-describedby="export-warning" title="Export view or selected items as CSV; exports leave the protected vault" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-file"/></svg>
+                  <span class="exp-toolbar-label">CSV</span>
+                </button>
+                <button id="export-markdown" class="exp-btn exp-btn-ghost exp-toolbar-btn" type="button" aria-label="Export view as Markdown" aria-describedby="export-warning" title="Export view or selected items as Markdown; exports leave the protected vault" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-copy"/></svg>
+                  <span class="exp-toolbar-label">Markdown</span>
+                </button>
               </div>
             </header>
 
             <div id="filter-bar" class="exp-filter-bar" role="region" aria-label="Active filters" hidden></div>
 
             <p id="view-query" class="exp-view-query"></p>
+            <p id="export-warning" class="exp-visually-hidden">Exports leave the protected vault. Downloaded files are no longer protected by the vault, and exporting does not change vault files.</p>
             <p id="mode-indicator" class="exp-mode-indicator" aria-live="off">NORMAL</p>
 
             <div id="view" class="exp-view" aria-live="off"></div>

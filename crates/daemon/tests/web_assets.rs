@@ -129,7 +129,12 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/dom.js\"",
         "src=\"/pwa-policy.js\"",
         "src=\"/pwa.js\"",
+        "src=\"/export.js\"",
         "src=\"/app.js\"",
+        "id=\"export-csv\"",
+        "id=\"export-markdown\"",
+        "id=\"export-warning\"",
+        "Exports leave the protected vault",
         "href=\"/app.css\"",
         "name=\"theme-color\"",
         "rel=\"manifest\" href=\"/manifest.webmanifest\"",
@@ -303,6 +308,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/dom.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
         ("/pwa.js", "text/javascript"),
+        ("/export.js", "text/javascript"),
         ("/app.js", "text/javascript"),
     ] {
         let (headers, body) = get(addr, path);

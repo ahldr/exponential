@@ -91,7 +91,9 @@ prints a conventional `<key>-<slug>` branch name for a task; see the
 [Git link reference](crates/cli/README.md#local-git-links-and-branch-names).
 
 The embeddable local TCP and browser preview services are described in the
-[JSON-RPC reference](crates/daemon/README.md). The browser preview is the
+[JSON-RPC reference](crates/daemon/README.md). Web view CSV and Markdown export
+is browser-local, confirmed with a protected-vault warning and documented in
+[web view export](docs/web-export.md). The browser preview is the
 starting point for the web-first local frontend ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)).
 It shows the built-in vault views, reports disconnects and stale edits, and
 supports revision-checked title edits when started with a private coordination

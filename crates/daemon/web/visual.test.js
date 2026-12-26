@@ -22,6 +22,7 @@ const STATIC_TYPES = {
   "/views.js": ["views.js", "text/javascript; charset=utf-8"],
   "/surfaces.js": ["surfaces.js", "text/javascript; charset=utf-8"],
   "/dom.js": ["dom.js", "text/javascript; charset=utf-8"],
+  "/export.js": ["export.js", "text/javascript; charset=utf-8"],
   "/commands.js": ["commands.js", "text/javascript; charset=utf-8"],
   "/keys.js": ["keys.js", "text/javascript; charset=utf-8"],
   "/palette.js": ["palette.js", "text/javascript; charset=utf-8"],

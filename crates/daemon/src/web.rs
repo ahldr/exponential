@@ -381,6 +381,11 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/dom.js"),
     },
     StaticAsset {
+        path: "/export.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../web/export.js"),
+    },
+    StaticAsset {
         path: "/app.css",
         content_type: "text/css; charset=utf-8",
         body: include_bytes!("../web/app.css"),

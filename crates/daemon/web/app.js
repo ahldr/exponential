@@ -13,12 +13,14 @@ const Modules =
         keys: require("./keys.js"),
         palette: require("./palette.js"),
         help: require("./help.js"),
+        exportModule: require("./export.js"),
       }
     : {
         commands: globalThis.ExponentialCommands,
         keys: globalThis.ExponentialKeys,
         palette: globalThis.ExponentialPalette,
         help: globalThis.ExponentialHelp,
+        exportModule: globalThis.ExponentialExport,
       };
 
 function createApp(options) {
@@ -28,6 +30,15 @@ function createApp(options) {
   const schedule =
     options.schedule || ((callback, milliseconds) => setInterval(callback, milliseconds));
   const now = options.now || (() => new Date());
+  const confirmExport = typeof options.confirm === "function" ? options.confirm : null;
+  const downloadExport =
+    options.download ||
+    ((payload) =>
+      Boolean(
+        Modules.exportModule &&
+          typeof Modules.exportModule.downloadTextFile === "function" &&
+          Modules.exportModule.downloadTextFile(payload, { window: win, document: doc })
+      ));
 
   const tokenInput = doc.querySelector("#token");
   const connectButton = doc.querySelector("#connect");
@@ -68,6 +79,8 @@ function createApp(options) {
   const helpSearch = doc.querySelector("#help-search");
   const helpContent = doc.querySelector("#help-content");
   const helpClose = doc.querySelector("#help-close");
+  const exportCsvButton = doc.querySelector("#export-csv");
+  const exportMarkdownButton = doc.querySelector("#export-markdown");
 
   const state = {
     snapshot: null,
@@ -341,6 +354,55 @@ function createApp(options) {
     }
   }
 
+  function exportSource() {
+    const active = activeViewEntry();
+    if (!Modules.exportModule || !state.snapshot || !active) {
+      return { active: active || null, displayed: [], nodes: [], scope: "view" };
+    }
+    const source = Modules.exportModule.nodesForDisplayedView(
+      state.snapshot,
+      active.id,
+      state.selectedKeys,
+      itemId
+    );
+    return { active, ...source };
+  }
+
+  function requestExportConfirmation(message) {
+    if (confirmExport) {
+      try {
+        return { confirmed: Boolean(confirmExport(message)), unavailable: false };
+      } catch (error) {
+        return { confirmed: false, unavailable: true };
+      }
+    }
+    if (win && typeof win.confirm === "function") {
+      try {
+        return { confirmed: Boolean(win.confirm(message)), unavailable: false };
+      } catch (error) {
+        return { confirmed: false, unavailable: true };
+      }
+    }
+    return { confirmed: false, unavailable: true };
+  }
+
+  function updateExportControls() {
+    const source = exportSource();
+    let reason = "";
+    if (!Modules.exportModule) reason = "Export module is not available";
+    else if (!state.snapshot) reason = "Connect to the vault before exporting";
+    else if (!source.active) reason = "No view is loaded to export";
+    else if (source.displayed.length === 0) reason = "No items in this view to export";
+    else if (source.nodes.length === 0) reason = "No selected items match this view to export";
+    const enabled = !reason && source.nodes.length > 0;
+    const title = reason || "Export view or selected items; exports leave the protected vault";
+    for (const button of [exportCsvButton, exportMarkdownButton]) {
+      if (!button) continue;
+      button.disabled = !enabled;
+      button.setAttribute("title", title);
+    }
+  }
+
   function updateShellControls() {
     if (connectionGate) {
       connectionGate.hidden = Boolean(state.snapshot) || state.serviceUnavailable;
@@ -362,6 +424,7 @@ function createApp(options) {
       newTaskButton.setAttribute("title", reason);
       if (newTaskReason) newTaskReason.textContent = reason;
     }
+    updateExportControls();
   }
 
   function renderConnectionChrome() {
@@ -644,6 +707,7 @@ function createApp(options) {
   function renderView() {
     state.nodeButtons = new Map();
     view.replaceChildren();
+    updateExportControls();
     if (!state.snapshot) {
       viewTitle.textContent = "";
       viewQuery.textContent = "";
@@ -660,6 +724,7 @@ function createApp(options) {
       return;
     }
     state.activeView = active.id;
+    updateExportControls();
     viewTitle.textContent = active.label;
     viewQuery.textContent = `Query: ${active.query}`;
     const totalItems = active.sections.reduce(
@@ -996,6 +1061,8 @@ function createApp(options) {
       bodyEdit: false,
       peek: false,
       detail: false,
+      exportCsv: Boolean(Modules.exportModule),
+      exportMarkdown: Boolean(Modules.exportModule),
     };
   }
 
@@ -1893,6 +1960,69 @@ function createApp(options) {
     return { kind: "error", error: "Unsupported command." };
   }
 
+  function executeExport(format) {
+    const exporter = Modules.exportModule;
+    if (!exporter) {
+      announce("Export is not available.");
+      return null;
+    }
+    const source = exportSource();
+    if (!source.active) {
+      announce("No view is loaded to export.");
+      return null;
+    }
+    if (source.displayed.length === 0) {
+      announce("No items to export from this view.");
+      return null;
+    }
+    if (source.nodes.length === 0) {
+      announce("No selected items match this view to export.");
+      return null;
+    }
+    const label = format === "markdown" ? "Markdown" : "CSV";
+    const noun = source.nodes.length === 1 ? "item" : "items";
+    const confirmMessage = `${exporter.EXPORT_WARNING} Export ${source.nodes.length} ${noun} as ${label}?`;
+    const confirmation = requestExportConfirmation(confirmMessage);
+    if (!confirmation.confirmed) {
+      announce(
+        confirmation.unavailable
+          ? "Export cancelled: confirmation is unavailable; no download started."
+          : "Export cancelled."
+      );
+      return null;
+    }
+    let result;
+    try {
+      result = exporter.createExport(source.nodes, {
+        format,
+        viewId: source.active.id,
+        today: state.snapshot ? state.snapshot.today : undefined,
+        scope: source.scope,
+      });
+    } catch (error) {
+      announce(`Export failed: ${error && error.message ? error.message : "invalid export request"}.`);
+      return null;
+    }
+    if (!result || !result.text) {
+      announce("Nothing to export.");
+      return null;
+    }
+    const started = downloadExport(result);
+    if (started === false) {
+      announce("Export could not start a download.");
+      return null;
+    }
+    const truncated = result.truncated
+      ? " The export was truncated at the configured limit."
+      : "";
+    const skipped =
+      result.skipped > 0 ? ` Skipped ${result.skipped} unsupported entries.` : "";
+    announce(
+      `Exported ${result.rowCount} ${result.rowCount === 1 ? "item" : "items"} as ${label} (${result.filename}). ${exporter.EXPORT_WARNING}${truncated}${skipped}`
+    );
+    return result;
+  }
+
   function executeCommand(commandId, target, options) {
     const config = options || {};
     const command = registry ? registry.get(commandId) : null;
@@ -2030,6 +2160,10 @@ function createApp(options) {
         if (!focusNodeByKey(keyArg)) focusActiveOrView();
         return;
       }
+      case "view.exportCsv":
+        return executeExport("csv");
+      case "view.exportMarkdown":
+        return executeExport("markdown");
       case "view.select": {
         const viewId =
           (config.args && config.args.viewId) ||
@@ -2397,6 +2531,23 @@ function createApp(options) {
       action: "commit",
     })
   );
+  for (const [button, commandId] of [
+    [exportCsvButton, "view.exportCsv"],
+    [exportMarkdownButton, "view.exportMarkdown"],
+  ]) {
+    if (!button || typeof button.addEventListener !== "function") continue;
+    button.addEventListener("click", () => {
+      const target = {
+        kind: "view",
+        viewId: state.activeView,
+        ids: state.selectedKeys.slice(),
+        selectedIds: state.selectedKeys.slice(),
+        activeId: state.selectedKey ? state.selectedKey : null,
+        count: Math.max(1, state.selectedKeys.length),
+      };
+      dispatchPointerCommand(commandId, target, {});
+    });
+  }
   if (sidebarToggle && appShell) {
     sidebarToggle.addEventListener("click", () => {
       if (state.compact) {

@@ -95,6 +95,18 @@ described below; choosing another coordination directory bypasses other writers.
 Other mutations, previews, undo and unmanaged nodes without IDs are not
 available from this preview yet.
 
+The view header also exposes explicit **CSV** (`#export-csv`) and **Markdown**
+(`#export-markdown`) export buttons for the displayed view or current selection,
+backed by the browser-local `export.js` module and named commands
+`view.exportCsv`/`view.exportMarkdown` (plus `:export csv`,
+`:export markdown`/`:export md`). Each export asks for confirmation with a
+warning that exports leave the protected vault, generates deterministic
+UTF-8/RFC 4180 CSV with formula-prefix neutralisation or escaped inert Markdown,
+and starts one explicit download. Export sends no RPC, writes no vault or
+coordination bytes, never includes the token or device-local state, and bounds
+rows/bytes/cell size. Columns, escaping, Markdown layout, limits and remaining
+limitations are documented in [`docs/web-export.md`](../../docs/web-export.md).
+
 The page shows connection loss, reconnect attempts and stale state explicitly.
 It keeps the last loaded data and any edit draft visible while disconnected or
 after an external change, marks the data stale, and requires an explicit Reload
@@ -107,10 +119,14 @@ last data and draft intact.
 
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
-`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`,
+`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`, `export.js`,
 `pwa-policy.js`, `pwa.js`, `sw.js`) and `node --test` on
-`crates/daemon/web/app.test.js`, `crates/daemon/web/components.test.js`,
-`crates/daemon/web/pwa.test.js` and `crates/daemon/web/visual.test.js`.
+`crates/daemon/web/app.test.js`, `crates/daemon/web/export.test.js`,
+`crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js` and
+`crates/daemon/web/visual.test.js`. The export tests cover strict CSV
+round-trips, formula-injection payloads, Markdown escaping/inert bodies, limits,
+displayed/selection ordering and the explicit download adapter; see
+[`docs/web-export.md`](../../docs/web-export.md).
 The Node rules/component tests drive `createApp` and the DOM primitives with
 minimal DOM/fetch harnesses, checking shell states, keyboard/focus behavior,
 DOM safety, design tokens, contrast and geometry. `pwa.test.js` inspects the
@@ -155,8 +171,8 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
-Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js` and the shell
-modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`,
+Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/export.js` and the
+shell modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/` and the local fonts) are bundled in the
 daemon binary. The egui preview is not bundled or served by this initial

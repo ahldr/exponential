@@ -23,6 +23,7 @@
     "/views.js",
     "/surfaces.js",
     "/dom.js",
+    "/export.js",
     "/commands.js",
     "/keys.js",
     "/palette.js",
