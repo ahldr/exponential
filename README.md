@@ -10,11 +10,11 @@ macOS preview is a retired prototype kept for reference. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`), captures inbox tasks, creates managed tasks, edits
 titles and ranks, moves subtrees within or between files, and
-completes or reopens tasks with explicit revision checks. The CLI can also
-prepare a separate conflict resolution and manage retained move journals.
-The existing browser preview serves the built-in views from the local service;
-the full web shell, paged reads and editing are tracked by `WEB-6`–`WEB-14`,
-`RPC-6` and `VIM-12`.
+completes or reopens tasks with explicit revision checks, prepares separate
+conflict resolutions, manages retained move journals, and serves local MCP over
+stdio (`mcp`). The existing browser preview serves the built-in views from the
+local service; the full web shell, paged reads and editing are tracked by
+`WEB-6`–`WEB-14`, `RPC-6` and `VIM-12`.
 
 ## Roadmap
 
@@ -75,6 +75,10 @@ If `--vault` is omitted, the current directory is the vault. Pass `--json` or
 `--format json` for structured JSON output and run `exp schema` for CLI and
 domain command discovery. See [the CLI reference](crates/cli/README.md) for the
 JSON envelope and exit codes.
+
+For local agents, `exp mcp --vault PATH --lock-dir PATH` serves the shared
+queries and validated mutations over stdio MCP without a network listener or
+daemon; see [the CLI reference](crates/cli/README.md#local-mcp-adapter).
 
 The embeddable local TCP and browser preview services are described in the
 [JSON-RPC reference](crates/daemon/README.md). The browser preview is the

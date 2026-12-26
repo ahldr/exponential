@@ -2,8 +2,8 @@
 
 Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
 tasks, creating tasks, editing titles and ranks, completing or reopening tasks,
-moving subtrees within or between files, and preparing separate conflict
-resolutions. For plain-file and standalone use in a cloud, remote or read-only
+moving subtrees within or between files, preparing separate conflict
+resolutions, and serving local MCP over stdio. For plain-file and standalone use in a cloud, remote or read-only
 checkout, see [cloud and remote checkouts](../../docs/cloud-checkouts.md).
 
 ## Commands
@@ -32,6 +32,7 @@ exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|js
 exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp mcp [--vault PATH] [--exclude PATH]... --lock-dir PATH
 exp schema [--json | --format human|json]
 exp version [--json | --format human|json]
 exp --version [--json | --format human|json]
@@ -124,6 +125,14 @@ revisions. The JSON result has `id`, `source_path`, `source_revision`,
 blocks subsequent writes until explicit acknowledgement, even when both files
 were updated successfully. Run `move-inspect` using the same `LOCK_DIR` to
 inspect a move after success or a write error. See [move journal recovery](#move-journal-recovery).
+Pre-write rejections such as stale revisions, pending move journals and
+validation errors remain terminal conflicts or errors without partial moves.
+Once the move journal is published or a file replacement may have started, any
+later failure (including conflict, stale revision, symlink, metadata, path or
+I/O errors) is an uncertain outcome and exits with code 4. Inspect and reconcile
+both files and the retained journal with `move-inspect` and `move-recover`,
+then acknowledge explicitly before starting a new mutation; do not treat such a
+failure as proof that nothing was written.
 
 Single-file mutations validate through shared domain commands and preserve
 unrelated source bytes. Mutations that select an existing node resolve an exact
@@ -299,12 +308,82 @@ The application never acknowledges automatically. See [ADR 0011](../../docs/adr/
   inspect the source for their complete values. Lists retain their ordinary
   deterministic order, except recent activity is sorted newest first.
 
+## Local MCP adapter
+
+`exp mcp` serves the Model Context Protocol over stdin/stdout as one
+newline-delimited JSON-RPC 2.0 message per frame. It opens no network listener
+and needs no daemon, account or hosted backend. `--vault` defaults to the
+current directory and is resolved to its canonical path at startup, so a
+symlinked vault path is accepted for reads, `file_revision` and mutations
+consistently. `--exclude` applies to discovery and read tools.
+`--lock-dir` is required and must already be an existing private coordination
+directory outside the vault, with the same exclusive ownership and permission
+rules as other coordinated writers. `mcp` rejects `--json` and `--format`. The
+process exits on end of input; startup and transport failures use the CLI exit
+codes above.
+
+The adapter implements `initialize` (supporting protocol versions `2025-11-25`,
+`2025-06-18`, `2025-03-26` and `2024-11-05`), `notifications/initialized`,
+`notifications/cancelled`, `ping`, `tools/list` and `tools/call`. Batch arrays
+are rejected. Request frames are limited to 65,536 bytes and responses to
+1,048,576 bytes. An oversized request returns error `-32002`; a result that
+cannot fit is replaced by error `-32008` for the same request ID and may
+already have executed. The server does not retry requests or send
+notifications.
+
+`tools/list` exposes the read-only tools `files`, `diagnose`, `file_revision`,
+`list`, `show`, `search`, `query`, `summary` and `context`, the `retry_scope`
+tool, and the mutation tools `capture`, `create_task`, `edit_title`,
+`set_rank`, `complete`, `reopen`, `refile` and `move`. Read tools share the
+CLI's query, index, Org diagnostic and bounded context semantics. Vault text is
+returned as data and is never evaluated or executed. Successful tool results
+contain `content` text and matching `structuredContent`; execution failures
+set `isError: true` with `structuredContent.error` containing `code`, `message`
+and `exit_code`. Malformed JSON-RPC, unknown tools and invalid tool parameters
+(including invalid read or mutation argument shapes, bounds, dates, selectors,
+paths, revisions, titles and states) return JSON-RPC errors (`-32700`,
+`-32600`, `-32601`, `-32602`) before executing a tool or reserving a retry key.
+
+Mutation tools call the same validated domain and Org operations as the
+corresponding CLI commands, use coordinated writes with `--lock-dir`, and
+require an explicit file path or node selector (`ID` or `EXP_KEY`) plus
+complete `expected_revision` tokens from `file_revision` (both
+`source_revision` and `destination_revision` for `move`). Mutations resolve
+selectors across the whole vault; `--exclude` does not hide files from target
+resolution. Successful mutation results include `actor: "mcp-stdio"` and the
+optional self-reported `actor_label`; this attribution is not authentication.
+
+Call `retry_scope` to obtain the scope bound to the coordination ledger, then
+supply it with a fresh unique `retry_key` and the original parameters for each
+mutation. A scope mismatch, or reuse of a key with different parameters, returns
+`retry_conflict` without writing. Repeating the identical scope, key and
+parameters returns the recorded terminal success or error result without
+touching Org files, including after a server restart or later external file
+edits. An interrupted or unconfirmed mutation remains pending and returns
+`uncertain_outcome`; inspect and reconcile the vault before submitting a new
+intent with a new key. Parameter validation happens before a key is reserved.
+A `move` that fails after its journal publication or after a replacement may
+have occurred leaves its key pending and returns `uncertain_outcome`; only
+pre-write rejections such as stale revisions or pending move journals are
+recorded as terminal `conflict` results. The ledger (`rpc-retries.sqlite`)
+lives only in the coordination directory, holds private request data and
+receipts, and must stay local and private. Do not restore an old copy, and do
+not share a coordination directory with another active server.
+
+Mutation limitations match the CLI: metadata-safe replacement is currently
+macOS-only, and `move` retains a move journal that blocks later writes until
+reconciled and acknowledged with the CLI `move-*` commands using the same
+coordination directory. This adapter does not expose conflict resolution,
+move-journal recovery, archive/delete, previews, undo, batches or change feeds.
+When a mutation outcome is uncertain, stop and inspect files before retrying.
+
 ## Output formats
 
 - `human` (default): concise terminal output on `stdout` (`exp files` prints
   one vault-relative path per line); errors print `exp: <message>` to `stderr`.
 - `json`: single-line UTF-8 JSON envelope on `stdout` for both successes and
-  errors, leaving `stderr` empty when `stdout` is writable.
+  errors, leaving `stderr` empty when `stdout` is writable. `mcp` uses the
+  stdio JSON-RPC protocol above instead of these output formats.
 
 ### JSON envelope (`schema_version: 1`)
 

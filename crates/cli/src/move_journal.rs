@@ -19,14 +19,22 @@ fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
 }
 
 pub(crate) fn move_error(error: MoveError) -> CliError {
+    let message = error.to_string();
+    if error.outcome_uncertain() {
+        return CliError::uncertain(message);
+    }
     match error {
         MoveError::Conflict { .. }
         | MoveError::Write(WriteError::StaleRevision { .. })
-        | MoveError::Write(WriteError::PendingMove { .. }) => CliError::conflict(error.to_string()),
+        | MoveError::Write(WriteError::PendingMove { .. }) => CliError::conflict(message),
         MoveError::Edit(_) | MoveError::InvalidInput(_) | MoveError::InvalidJournal => {
-            CliError::validation(error.to_string())
+            CliError::validation(message)
         }
-        _ => CliError::io(error.to_string()),
+        MoveError::Write(WriteError::Io { .. }) | MoveError::Io { .. } => {
+            CliError::uncertain(message)
+        }
+        MoveError::Uncertain(_) => CliError::uncertain(message),
+        _ => CliError::io(message),
     }
 }
 
@@ -173,6 +181,27 @@ pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), Cli
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn classifies_uncertain_move_failures_and_pre_write_conflicts() {
+        let uncertain = move_error(MoveError::Uncertain(Box::new(MoveError::Conflict {
+            path: std::path::PathBuf::from("destination.org"),
+        })));
+        assert_eq!(uncertain.status(), crate::exit::ExitStatus::Io);
+        assert!(uncertain.outcome_uncertain());
+
+        let conflict = move_error(MoveError::Conflict {
+            path: std::path::PathBuf::from("destination.org"),
+        });
+        assert_eq!(conflict.status(), crate::exit::ExitStatus::Conflict);
+        assert!(!conflict.outcome_uncertain());
+
+        let pending = move_error(MoveError::Write(WriteError::PendingMove {
+            path: std::path::PathBuf::from("move.journal"),
+        }));
+        assert_eq!(pending.status(), crate::exit::ExitStatus::Conflict);
+        assert!(!pending.outcome_uncertain());
+    }
 
     #[test]
     fn keeps_symlink_components_in_coordinator_path() {

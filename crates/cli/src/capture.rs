@@ -158,6 +158,7 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
             WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
                 CliError::conflict(error.to_string())
             }
+            WriteError::Io { .. } => CliError::uncertain(error.to_string()),
             _ => CliError::io(error.to_string()),
         })?;
     Ok(CaptureReport {

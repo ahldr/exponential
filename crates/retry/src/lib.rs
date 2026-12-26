@@ -4,30 +4,29 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, params};
-use serde_json::Value;
-
-use crate::RpcError;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 const LEDGER_NAME: &str = "rpc-retries.sqlite";
 const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
 
-pub(crate) type Outcome = Result<Value, RpcError>;
-
-pub(crate) enum Claim {
+/// Durable retry state. `T` is the adapter's recorded outcome type.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Claim<T> {
     New,
     Pending,
-    Finished(Outcome),
+    Finished(T),
     DifferentRequest,
 }
 
-pub(crate) struct RetryLedger {
+pub struct RetryLedger {
     connection: Connection,
     _directory_lock: File,
-    pub(crate) scope: String,
+    pub scope: String,
 }
 
 impl RetryLedger {
-    pub(crate) fn open(directory: &Path, vault: &str) -> io::Result<Self> {
+    pub fn open(directory: &Path, vault: &str) -> io::Result<Self> {
         let path = directory.join(LEDGER_NAME);
         Self::open_inner(&path, directory, vault).map_err(|error| {
             io::Error::other(format!("open retry ledger {}: {error}", path.display()))
@@ -68,7 +67,11 @@ impl RetryLedger {
         })
     }
 
-    pub(crate) fn claim(&self, key: &str, request: &str) -> rusqlite::Result<Claim> {
+    pub fn claim<T: DeserializeOwned>(
+        &self,
+        key: &str,
+        request: &str,
+    ) -> rusqlite::Result<Claim<T>> {
         // An autocommitted insert must precede any attempt to write Org.
         let inserted = self.connection.execute(
             "INSERT INTO attempt (key, request) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
@@ -100,7 +103,7 @@ impl RetryLedger {
         )
     }
 
-    pub(crate) fn finish(&self, key: &str, outcome: &Outcome) -> bool {
+    pub fn finish<T: Serialize>(&self, key: &str, outcome: &T) -> bool {
         let Ok(outcome) = serde_json::to_string(outcome) else {
             return false;
         };

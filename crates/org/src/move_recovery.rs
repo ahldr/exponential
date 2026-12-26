@@ -105,6 +105,21 @@ pub enum MoveError {
     },
     InvalidJournal,
     InvalidInput(&'static str),
+    /// The move may already have published its journal or replaced files.
+    Uncertain(Box<MoveError>),
+}
+
+impl MoveError {
+    pub fn outcome_uncertain(&self) -> bool {
+        matches!(self, Self::Uncertain(_))
+    }
+
+    fn after_publication(self) -> Self {
+        match self {
+            Self::Uncertain(_) => self,
+            other => Self::Uncertain(Box::new(other)),
+        }
+    }
 }
 
 impl fmt::Display for MoveError {
@@ -126,11 +141,19 @@ impl fmt::Display for MoveError {
                 f.write_str("invalid move journal; retain it and resolve manually")
             }
             Self::InvalidInput(message) => f.write_str(message),
+            Self::Uncertain(error) => error.fmt(f),
         }
     }
 }
 
-impl std::error::Error for MoveError {}
+impl std::error::Error for MoveError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Uncertain(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
 impl From<WriteError> for MoveError {
     fn from(value: WriteError) -> Self {
         Self::Write(value)
@@ -492,9 +515,10 @@ impl WriteCoordinator {
         persist_journal_with_format(&journal_path, &journal, format)?;
         let prepared = match prepared {
             Some(prepared) => prepared,
-            None => PreparedMove::new(&journal, format)?,
+            None => PreparedMove::new(&journal, format).map_err(MoveError::after_publication)?,
         };
         self.finish_move(&journal, prepared)
+            .map_err(MoveError::after_publication)
     }
 
     pub fn recover_move(&self) -> Result<bool, MoveError> {
@@ -543,7 +567,9 @@ impl WriteCoordinator {
             }
             MoveFormat::Retained => {}
         }
-        self.finish_move(&journal, PreparedMove::new(&journal, format)?)?;
+        let prepared = PreparedMove::new(&journal, format)?;
+        self.finish_move(&journal, prepared)
+            .map_err(MoveError::after_publication)?;
         Ok(MoveRecovery::JournalReplayed)
     }
 
@@ -883,9 +909,10 @@ fn persist_journal_with_format(
     drop(file);
     checkpoint(Stage::Staged)?;
     fs::rename(&staging, path).map_err(|source| io_error(path, "publish move journal", source))?;
-    checkpoint(Stage::Published)?;
-    sync_directory(dir)?;
-    checkpoint(Stage::JournalSynced)
+    checkpoint(Stage::Published).map_err(MoveError::after_publication)?;
+    sync_directory(dir).map_err(MoveError::after_publication)?;
+    checkpoint(Stage::JournalSynced).map_err(MoveError::after_publication)?;
+    Ok(())
 }
 
 impl MoveJournal {
@@ -1258,7 +1285,12 @@ mod tests {
                 },
             );
             INTERRUPT_AT.set(None);
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.outcome_uncertain(),
+                stage != Stage::Staged,
+                "stage {stage:?}: {error}"
+            );
             assert!(fixture.coordinator.recover_move().unwrap());
             if stage == Stage::Staged {
                 fixture.assert_original();
@@ -1373,7 +1405,10 @@ mod tests {
             };
             crate::atomic::AFTER_STAGING.with(|hook| *hook.borrow_mut() = None);
             assert!(called.get());
-            assert!(matches!(result, Err(MoveError::Conflict { .. })));
+            assert!(matches!(
+                result,
+                Err(MoveError::Uncertain(error)) if matches!(*error, MoveError::Conflict { .. })
+            ));
             assert_eq!(fs::read(&fixture.journal.source).unwrap(), SOURCE_NEW);
             assert_eq!(
                 fs::read(&fixture.journal.destination).unwrap(),
@@ -1904,7 +1939,8 @@ mod tests {
         crate::atomic::AFTER_STAGING.with(|hook| *hook.borrow_mut() = None);
         assert!(matches!(
             result,
-            Err(MoveError::Write(WriteError::StaleRevision { .. }))
+            Err(MoveError::Uncertain(error))
+                if matches!(*error, MoveError::Write(WriteError::StaleRevision { .. }))
         ));
         assert_eq!(fs::read(&fixture.journal.source).unwrap(), edited_source);
         assert_eq!(fs::read(&fixture.journal.destination).unwrap(), DEST_NEW);
@@ -1978,8 +2014,9 @@ mod tests {
     fn stale_move_and_deleted_recovery_target_preserve_remaining_data() {
         let fixture = Fixture::new();
         fs::write(&fixture.journal.source, b"external source").unwrap();
-        assert!(matches!(
-            fixture.coordinator.move_subtree_checked(
+        let stale = fixture
+            .coordinator
+            .move_subtree_checked(
                 MoveEndpoint {
                     path: &fixture.journal.source,
                     revision: FileRevision::from_bytes(SOURCE_OLD),
@@ -1990,8 +2027,12 @@ mod tests {
                     revision: FileRevision::from_bytes(DEST_OLD),
                     target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
                 },
-            ),
-            Err(MoveError::Write(WriteError::StaleRevision { .. }))
+            )
+            .unwrap_err();
+        assert!(!stale.outcome_uncertain());
+        assert!(matches!(
+            stale,
+            MoveError::Write(WriteError::StaleRevision { .. })
         ));
         assert_eq!(
             fs::read(&fixture.journal.source).unwrap(),
@@ -2007,6 +2048,46 @@ mod tests {
         assert_eq!(fs::read(&fixture.journal.source).unwrap(), SOURCE_OLD);
         assert!(fixture.coordinator.journal_path().exists());
         assert!(!fixture.journal.destination.exists());
+    }
+
+    #[test]
+    fn pending_move_and_pre_write_conflicts_remain_terminal() {
+        let fixture = Fixture::new();
+        fixture
+            .coordinator
+            .move_subtree_checked(
+                MoveEndpoint {
+                    path: &fixture.journal.source,
+                    revision: FileRevision::from_bytes(SOURCE_OLD),
+                    target: EditTarget::Id("move-id"),
+                },
+                MoveEndpoint {
+                    path: &fixture.journal.destination,
+                    revision: FileRevision::from_bytes(DEST_OLD),
+                    target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+                },
+            )
+            .unwrap();
+        let updated = MoveEndpoint {
+            path: &fixture.journal.source,
+            revision: FileRevision::from_bytes(SOURCE_NEW),
+            target: EditTarget::Id("move-id"),
+        };
+        let destination = MoveEndpoint {
+            path: &fixture.journal.destination,
+            revision: FileRevision::from_bytes(DEST_NEW),
+            target: EditTarget::HeadlineAt(b"# destination\r\n".len()),
+        };
+        let pending = fixture
+            .coordinator
+            .move_subtree_checked(updated, destination)
+            .unwrap_err();
+        assert!(matches!(
+            pending,
+            MoveError::Write(WriteError::PendingMove { .. })
+        ));
+        assert!(!pending.outcome_uncertain());
+        fixture.assert_moved();
     }
 
     #[test]

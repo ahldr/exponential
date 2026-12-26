@@ -964,7 +964,7 @@ Expose validated shared core/Org commands through the authenticated loopback ser
 :ID: 01a28f40-cd26-7769-b37d-4fd134b0ee57
 :EXP_TYPE: epic
 :END:
-** TODO Expose queries and validated mutations through a local MCP adapter
+** DONE Expose queries and validated mutations through a local MCP adapter
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd25392c46b
 :EXP_KEY: AI-1
@@ -975,6 +975,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa29e3efe64][IDX-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Keep adapted: provide a local MCP adapter over the same validated commands and bounded context; stdio or loopback only, no hosted server, OAuth, connectors or team scopes. Preserve actor attribution, preview/revision checks and deterministic tests.
+Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings`, `nix develop -c cargo test --workspace --locked` and a temporary-vault `exp mcp` smoke: `exp mcp --vault PATH --lock-dir PATH` serves newline-delimited JSON-RPC 2.0 over stdio with shared read tools (`files`, `diagnose`, `file_revision`, `list`, `show`, `search`, `query`, `summary`, `context`), retry scope and validated mutation tools (`capture`, `create_task`, `edit_title`, `set_rank`, `complete`, `reopen`, `refile`, `move`) through shared core/Org/index commands, revision checks, metadata-safe coordinated writes and the shared private retry ledger. Request frames are capped at 65,536 bytes and responses at 1,048,576 bytes; matching retries replay recorded outcomes across restarts, uncertain outcomes including partially applied moves are never replayed, invalid read parameters return -32602, and symlinked vault paths resolve canonically for reads and mutations; no network listener, hosted backend or vault-text execution is added; move-journal recovery remains CLI-only.
 ** DONE Build bounded context from project goals, parents, blockers, links and recent activity
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd3f680c35d

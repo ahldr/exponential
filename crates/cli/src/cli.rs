@@ -36,6 +36,7 @@ Usage:
   exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp mcp --vault PATH --lock-dir PATH [--exclude PATH]...
   exp schema [--json | --format human|json]
   exp version [--json | --format human|json]
   exp --version [--json | --format human|json]";
@@ -68,6 +69,7 @@ pub enum Invocation {
     Query(QueryRequest),
     Summary(SummaryRequest),
     Context(ContextRequest),
+    Mcp(crate::mcp::Config),
 }
 
 impl Invocation {
@@ -99,6 +101,7 @@ impl Invocation {
             Self::Query(_) => Some("query"),
             Self::Summary(_) => Some("summary"),
             Self::Context(_) => Some("context"),
+            Self::Mcp(_) => Some("mcp"),
         }
     }
 }
@@ -401,6 +404,7 @@ pub fn parse_args(
                 })
             },
         ),
+        Some("mcp") => parse_mcp_args(&mut iter, format),
         _ => {
             let unknown = command_arg.to_string_lossy();
             Err(ParseFailure {
@@ -410,6 +414,96 @@ pub fn parse_args(
             })
         }
     }
+}
+
+fn parse_mcp_args(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let fail = |error: CliError, remaining: &[OsString]| ParseFailure {
+        format: resolve_error_format(format, remaining),
+        command: Some("mcp"),
+        error,
+    };
+    if format.is_some() {
+        return Err(fail(
+            CliError::usage(
+                "mcp uses the stdio JSON-RPC protocol and does not accept --json or --format",
+            ),
+            iter.as_slice(),
+        ));
+    }
+    let mut vault = None;
+    let mut excludes = Vec::new();
+    let mut lock_dir = None;
+    while let Some(arg) = iter.next() {
+        let option = arg.to_string_lossy();
+        if matches!(option.as_ref(), "--help" | "-h") {
+            return Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: Invocation::Help,
+            });
+        }
+        match option.as_ref() {
+            "--vault" if vault.is_none() => {
+                let path =
+                    next_path(iter, "--vault").map_err(|error| fail(error, iter.as_slice()))?;
+                vault = Some(path);
+            }
+            "--vault" => {
+                return Err(fail(
+                    CliError::usage("specify --vault only once"),
+                    iter.as_slice(),
+                ));
+            }
+            "--lock-dir" if lock_dir.is_none() => {
+                let path =
+                    next_path(iter, "--lock-dir").map_err(|error| fail(error, iter.as_slice()))?;
+                lock_dir = Some(path);
+            }
+            "--lock-dir" => {
+                return Err(fail(
+                    CliError::usage("specify --lock-dir only once"),
+                    iter.as_slice(),
+                ));
+            }
+            "--exclude" => {
+                let path =
+                    next_path(iter, "--exclude").map_err(|error| fail(error, iter.as_slice()))?;
+                let normalized =
+                    files::normalize_exclude(path).map_err(|error| fail(error, iter.as_slice()))?;
+                excludes.push(normalized);
+            }
+            raw if raw.starts_with('-') => {
+                return Err(fail(
+                    CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                    iter.as_slice(),
+                ));
+            }
+            _ => {
+                return Err(fail(
+                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
+                    iter.as_slice(),
+                ));
+            }
+        }
+    }
+    let Some(lock_dir) = lock_dir else {
+        return Err(fail(
+            CliError::usage(format!("mcp requires --lock-dir PATH\n{USAGE}")),
+            &[],
+        ));
+    };
+    Ok(ParsedInvocation {
+        format: OutputFormat::Human,
+        invocation: Invocation::Mcp(crate::mcp::Config {
+            files: FilesRequest {
+                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+                excludes,
+            },
+            lock_dir,
+        }),
+    })
 }
 
 fn parse_mutation_command(

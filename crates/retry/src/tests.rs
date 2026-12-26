@@ -2,9 +2,11 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
+
+type Outcome = Result<Value, String>;
 
 struct StateDir(PathBuf);
 
@@ -56,24 +58,30 @@ fn restart_preserves_pending_keys_and_finished_receipts() {
     let state = StateDir::new("restart");
     let ledger = state.open().unwrap();
     let scope = ledger.scope.clone();
-    assert!(matches!(ledger.claim("edit-1", "title: A"), Ok(Claim::New)));
-    assert!(matches!(ledger.claim("edit-2", "title: B"), Ok(Claim::New)));
-    let receipt = Ok(json!({ "title": "B" }));
+    assert!(matches!(
+        ledger.claim::<Outcome>("edit-1", "title: A"),
+        Ok(Claim::New)
+    ));
+    assert!(matches!(
+        ledger.claim::<Outcome>("edit-2", "title: B"),
+        Ok(Claim::New)
+    ));
+    let receipt: Outcome = Ok(json!({ "title": "B" }));
     assert!(ledger.finish("edit-2", &receipt));
     drop(ledger);
 
     let reopened = state.open().unwrap();
     assert_eq!(reopened.scope, scope);
     assert!(matches!(
-        reopened.claim("edit-1", "title: A"),
+        reopened.claim::<Outcome>("edit-1", "title: A"),
         Ok(Claim::Pending)
     ));
     assert!(matches!(
-        reopened.claim("edit-1", "title: B"),
+        reopened.claim::<Outcome>("edit-1", "title: B"),
         Ok(Claim::DifferentRequest)
     ));
     assert!(matches!(
-        reopened.claim("edit-2", "title: B"),
+        reopened.claim::<Outcome>("edit-2", "title: B"),
         Ok(Claim::Finished(outcome)) if outcome == receipt
     ));
 }

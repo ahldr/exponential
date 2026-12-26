@@ -7,6 +7,7 @@ mod date;
 mod diagnose;
 mod exit;
 mod files;
+mod mcp;
 mod move_journal;
 mod mutate;
 mod output;
@@ -51,6 +52,9 @@ fn main() -> ExitCode {
 }
 
 fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
+    if let Invocation::Mcp(config) = parsed.invocation {
+        return mcp::run(config);
+    }
     let mut stdout = io::stdout().lock();
     match parsed.invocation {
         Invocation::Help => writeln!(stdout, "{USAGE}")
@@ -169,6 +173,7 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
                 OutputFormat::Json => output::write_success(&mut stdout, "context", &report),
             }
         }
+        Invocation::Mcp(_) => unreachable!("MCP server handled before stdout lock"),
     }
 }
 

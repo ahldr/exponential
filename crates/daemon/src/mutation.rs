@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::changes::{unavailable, validate_label};
-use crate::retry_ledger::{Claim, Outcome, RetryLedger};
 use crate::{ChangeFeed, MethodRegistry, RegistryError, RpcError};
+use exponential_retry::{Claim, RetryLedger};
 
 const RETRY_SCOPE: &str = "mutations.retry_scope";
 const EDIT_TITLE: &str = CommandName::EditTitle.as_str();
 const ACTOR: &str = "shared-rpc-credential";
+
+type Outcome = Result<Value, RpcError>;
 const REVISION_CONFLICT: i32 = -32003;
 const RETRY_CONFLICT: i32 = -32004;
 const UNCERTAIN_OUTCOME: i32 = -32007;
@@ -105,7 +107,7 @@ impl VaultMutations {
             ));
         }
         let normalized = serde_json::to_string(&request).map_err(|_| unavailable())?;
-        let claim = self
+        let claim: Claim<Outcome> = self
             .ledger
             .lock()
             .map_err(|_| unavailable())?

@@ -36,7 +36,11 @@ a working backlog or personal vault.
 daemon, account, network connection or persistent database. Run `exp --help`
 for usage and `exp schema --json` for CLI and shared domain command discovery;
 the [CLI reference](../crates/cli/README.md) describes arguments and
-per-command rules.
+per-command rules. For local agents, `exp mcp --vault PATH --lock-dir PATH`
+adapts the shared reads and validated mutations over stdio MCP without a
+network listener or daemon; it still needs an existing private coordination
+directory outside the vault for its retry ledger and coordinated writes, and
+rejects format flags.
 
 ### Select a vault and files
 
@@ -105,9 +109,12 @@ identical active inbox item in the same file is a no-op that returns
 
 A write can succeed before its result is reported. If output fails after a
 mutation, the command exits with code `4` and reports the committed path or
-paths (and the retained journal for a move) on `stderr`. Some invalid output
-descriptors can be ignored by standard Rust output; if no result arrives,
-inspect the affected files even when the exit status is zero.
+paths (and the retained journal for a move) on `stderr`. A `move` failure after
+journal publication or a possible replacement also exits with code `4` as an
+uncertain outcome rather than a terminal conflict; inspect and reconcile both
+files and the retained journal before retrying. Some invalid output descriptors
+can be ignored by standard Rust output; if no result arrives, inspect the
+affected files even when the exit status is zero.
 
 ### Concurrent edits, sync and conflicts
 
@@ -146,7 +153,8 @@ single-line UTF-8 JSON envelope on `stdout` with `schema_version: 1`,
 and `message`. JSON errors use the process exit status and leave `stderr`
 empty when `stdout` is writable; human-mode errors print `exp: <message>` to
 `stderr`. `conflict-sources`, `conflict-resolve` and the `move-*` journal
-commands are human-only and reject format flags. Place `--json` before the
+commands are human-only and reject format flags. `mcp` uses stdio JSON-RPC and
+also rejects format flags. Place `--json` before the
 first positional argument or after the last, or use `--` before a positional
 value, as described in the CLI reference.
 
@@ -175,6 +183,7 @@ token and registered methods, keeps credentials out of the vault, and
 authenticates each connection or request. The bundled browser preview is
 read-only and requires the printed token; optional retry-keyed title editing
 is installed only by an embedder on macOS with a private coordination
-directory and retry ledger. MCP integration is not yet implemented.
-A browser frontend therefore needs its local service, while a checkout, script
-or agent using plain files or `exp` does not.
+directory and retry ledger. `exp mcp` uses only stdio and a private
+coordination directory, not the TCP or HTTP service. A browser frontend
+therefore needs its local service, while a checkout, script or agent using
+plain files, `exp` or `exp mcp` does not.

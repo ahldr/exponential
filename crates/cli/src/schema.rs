@@ -138,6 +138,21 @@ pub fn build() -> SchemaDocument {
                 flags: vault_and_today_flags(),
             },
             CommandSpec {
+                name: "mcp",
+                summary: "Serve local MCP over stdin/stdout for shared vault queries and validated mutations",
+                read_only: false,
+                flags: {
+                    let mut flags = vault_flags();
+                    flags.push(FlagSpec {
+                        name: "--lock-dir",
+                        value: Some("PATH"),
+                        repeatable: false,
+                        description: "Existing private coordination directory outside the vault for retry keys and writes",
+                    });
+                    flags
+                },
+            },
+            CommandSpec {
                 name: "move",
                 summary: "Move a subtree to a headline in another file with both expected revisions",
                 read_only: false,

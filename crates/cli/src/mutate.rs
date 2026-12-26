@@ -175,6 +175,7 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
             WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
                 CliError::conflict(error.to_string())
             }
+            WriteError::Io { .. } => CliError::uncertain(error.to_string()),
             _ => CliError::io(error.to_string()),
         })?;
     Ok(MutationReport {

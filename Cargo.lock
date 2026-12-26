@@ -1147,6 +1147,7 @@ dependencies = [
  "exponential-core",
  "exponential-index",
  "exponential-org",
+ "exponential-retry",
  "serde",
  "serde_json",
  "sha2",
@@ -1165,8 +1166,8 @@ dependencies = [
  "exponential-core",
  "exponential-index",
  "exponential-org",
+ "exponential-retry",
  "getrandom 0.4.4",
- "rusqlite",
  "serde",
  "serde_json",
  "tokio",
@@ -1202,6 +1203,16 @@ dependencies = [
  "exacl",
  "rustix 1.1.6",
  "sha2",
+]
+
+[[package]]
+name = "exponential-retry"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

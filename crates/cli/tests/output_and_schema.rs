@@ -156,6 +156,7 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "edit-title",
             "files",
             "list",
+            "mcp",
             "move",
             "move-ack",
             "move-adopt",

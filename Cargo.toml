@@ -6,6 +6,7 @@ members = [
     "crates/gui",
     "crates/index",
     "crates/org",
+    "crates/retry",
 ]
 resolver = "3"
 

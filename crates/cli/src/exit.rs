@@ -55,6 +55,7 @@ pub struct CliError {
     status: ExitStatus,
     message: String,
     stderr_only: bool,
+    outcome_uncertain: bool,
 }
 
 impl CliError {
@@ -63,6 +64,7 @@ impl CliError {
             status: ExitStatus::Usage,
             message: message.into(),
             stderr_only: false,
+            outcome_uncertain: false,
         }
     }
 
@@ -71,6 +73,7 @@ impl CliError {
             status: ExitStatus::Validation,
             message: message.into(),
             stderr_only: false,
+            outcome_uncertain: false,
         }
     }
 
@@ -79,6 +82,7 @@ impl CliError {
             status: ExitStatus::Io,
             message: message.into(),
             stderr_only: false,
+            outcome_uncertain: false,
         }
     }
 
@@ -87,6 +91,16 @@ impl CliError {
             status: ExitStatus::Conflict,
             message: message.into(),
             stderr_only: false,
+            outcome_uncertain: false,
+        }
+    }
+
+    pub fn uncertain(message: impl Into<String>) -> Self {
+        Self {
+            status: ExitStatus::Io,
+            message: message.into(),
+            stderr_only: false,
+            outcome_uncertain: true,
         }
     }
 
@@ -95,7 +109,12 @@ impl CliError {
             status: ExitStatus::Io,
             message: message.into(),
             stderr_only: true,
+            outcome_uncertain: true,
         }
+    }
+
+    pub const fn outcome_uncertain(&self) -> bool {
+        self.outcome_uncertain
     }
 
     pub const fn stderr_only(&self) -> bool {
