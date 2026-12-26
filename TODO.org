@@ -1390,7 +1390,7 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 Run the web app with internet access disabled and confirm zero non-loopback requests, no remote assets or fonts, no second vault replica, no vault data or tokens in browser storage/service-worker cache, and explicit offline service-unavailable state.
 
-** TODO Add the web document shell, design tokens and component primitives
+** DONE Add the web document shell, design tokens and component primitives
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f817ee5291b9
 :EXP_KEY: WEB-6
@@ -1399,6 +1399,7 @@ Run the web app with internet access disabled and confirm zero non-loopback requ
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 Implement the bundled web shell and design-system primitives from docs/frontend-design.md: CSP-safe DOM helpers (text-only vault rendering), dark/light color/typography/spacing/radius/focus/motion tokens, density modes, responsive app shell/sidebar/topbar/view header/filter bar, task row/board card/peek/detail/picker/palette/toast/banner/empty/loading/error primitives and accessible landmark/live-region scaffolding. Bundle fonts/assets locally under existing licenses and strict CSP; add component, contrast/geometry and screenshot/DOM-safety tests.
+Verified 2026-12-26: bundled shell (`index.html`, `app.css`, split `safe-dom`/`dates`/`signals`/`controls`/`views`/`surfaces`/`dom` modules, `boot.js`, local IBM Plex Sans/Mono WOFF2 400/500/600 under OFL 6.4.1) serves strict CSP/no-store with icon sprite, landmarks, live regions and local provider; shell fixes cover stale-data preservation, native focusable rows and roving tabs, URL/attribute safety, selection/stale data-kind states, responsive drawer focus/persistence and disabled unreleased controls; Node app/component/contrast/geometry/DOM-safety tests, headless Chrome screenshot/geometry tests (1440x900, dense, light, 1024 board, 1100 detail, compact 768, mobile 390/320, 2x DPR) and Rust web asset/route tests pass. Manual IME, clipboard, screen-reader and non-Chrome browser checks remain unverified.
 ** DONE Add paged view/search/detail RPCs and capability handshake to the web service
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f81875d093d1

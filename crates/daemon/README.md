@@ -12,7 +12,20 @@ as text, never innerHTML or executable code. Press Enter in the terminal to stop
 it. The token is displayed in the terminal, not written to the vault or included
 in the URL. Do not share it. The page keeps it in the password field until
 closed or cleared; it is not saved in browser storage. Assets are bundled in the
-daemon binary with a strict no-store CSP and no remote resources.
+daemon binary with a strict no-store CSP and no remote resources. The shell
+loads local IBM Plex Sans/Mono WOFF2 fonts (weights 400/500/600 from
+`@ibm/plex` 6.4.1, under the bundled SIL Open Font License and notice in
+`/fonts/`), applies dark/light and comfortable/dense preference tokens before
+first paint from device-local preferences, and exposes reusable CSP-safe DOM
+primitives split by responsibility (`safe-dom`, `dates`, `signals`, `controls`,
+`views`, `surfaces`, with `/dom.js` as the combined facade) for task rows, board
+columns, detail/peek, pickers, command palette, toasts, banners and state
+surfaces. Row selection uses native focusable buttons with `peek-current`/
+`checked`/`visual` row states; tab strips use roving tabindex with arrow keys;
+the responsive sidebar drawer manages scrim, focus trap, Escape close, focus
+restore and per-vault device-local collapsed preference. Shell buttons whose
+feature is not wired yet stay disabled with an explicit reason. Vault text is
+always rendered through text nodes and allowlisted links, never markup.
 
 The browser preview is read-only by default. On macOS, pass a private,
 device-local coordination directory outside the vault with `--lock-dir PATH` to
@@ -35,9 +48,20 @@ overwriting the file; a disconnected save is reported as uncertain and is never
 retried automatically. A failed Reload leaves Reload available and keeps the
 last data and draft intact.
 
-Browser asset checks can be run with `node --check crates/daemon/web/app.js` and
-`node --test crates/daemon/web/app.test.js`. The Node tests drive the bundled
-`createApp` client with a minimal DOM/fetch harness without a real browser.
+Browser asset checks can be run with `node --check` on each script under
+`crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
+`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`) and
+`node --test` on `crates/daemon/web/app.test.js`,
+`crates/daemon/web/components.test.js` and `crates/daemon/web/visual.test.js`.
+The Node rules/component tests drive `createApp` and the DOM primitives with
+minimal DOM/fetch harnesses, checking shell states, keyboard/focus behavior,
+DOM safety, design tokens, contrast and geometry. The visual suite requires a
+local Chrome/Chromium binary (set `CHROME_PATH` if it is not in a standard
+location); it uses headless Chrome DevTools Protocol and a local fixture server
+to capture deterministic screenshots and measure geometry at desktop, dense,
+light, compact, mobile and 2x DPR viewports. `cargo test -p exponential-daemon
+--test web_assets --locked` verifies the served shell, CSP headers, WOFF2
+fonts/license/notice and route boundaries.
 
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of

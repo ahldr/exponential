@@ -20,6 +20,7 @@ class FakeElement {
     this.attributes = new Map();
     this.children = [];
     this.listeners = new Map();
+    this.ownerDocument = null;
     this.classList = {
       add: (...classes) => {
         const current = this.className ? this.className.split(" ") : [];
@@ -30,6 +31,31 @@ class FakeElement {
       },
       contains: (name) => this.className.split(" ").includes(name),
     };
+  }
+
+  focus() {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
+
+  dispatchEvent(type, extra = {}) {
+    const event = {
+      type,
+      target: this,
+      key: "",
+      shiftKey: false,
+      isComposing: false,
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.stopped = true;
+      },
+      ...extra,
+    };
+    for (const listener of this.listeners.get(type) || []) listener(event);
+    return event;
   }
 
   set innerHTML(value) {
@@ -81,6 +107,9 @@ class FakeElement {
 class FakeDocument {
   constructor() {
     this.elements = new Map();
+    this.activeElement = null;
+    this.body = new FakeElement("body");
+    this.body.ownerDocument = this;
     for (const [id, tag, initial] of [
       ["token", "input", { value: "" }],
       ["connect", "button", {}],
@@ -98,11 +127,26 @@ class FakeDocument {
       ["save-title", "button", {}],
       ["edit-status", "p", {}],
       ["commands", "ul", {}],
+      ["app-shell", "div", {}],
+      ["connection-pill", "div", {}],
+      ["connection-gate", "section", { hidden: false }],
+      ["sidebar", "nav", {}],
+      ["sidebar-toggle", "button", {}],
+      ["drawer-scrim", "div", { hidden: true }],
+      ["new-task", "button", { disabled: true }],
+      ["new-task-reason", "span", {}],
     ]) {
       const element = new FakeElement(tag, id);
       Object.assign(element, initial);
+      element.ownerDocument = this;
       this.elements.set(id, element);
     }
+    const sidebar = this.elements.get("sidebar");
+    const firstLink = new FakeElement("a", "sidebar-first");
+    const lastLink = new FakeElement("a", "sidebar-last");
+    firstLink.ownerDocument = this;
+    lastLink.ownerDocument = this;
+    sidebar.append(firstLink, lastLink);
   }
 
   querySelector(selector) {
@@ -111,7 +155,9 @@ class FakeDocument {
   }
 
   createElement(tagName) {
-    return new FakeElement(tagName);
+    const element = new FakeElement(tagName);
+    element.ownerDocument = this;
+    return element;
   }
 
   byId(id) {
@@ -319,20 +365,23 @@ function changedSnapshot() {
   return snapshot;
 }
 
-function setup(snapshot) {
+function setup(snapshot, overrides = {}) {
   const doc = new FakeDocument();
   const server = createServer(snapshot);
   let retryCounter = 0;
-  const app = createApp({
-    document: doc,
-    window: {
-      crypto: {
-        randomUUID: () => {
-          retryCounter += 1;
-          return `retry-${retryCounter}`;
-        },
+  const windowOverrides = overrides.window || {};
+  const win = {
+    crypto: {
+      randomUUID: () => {
+        retryCounter += 1;
+        return `retry-${retryCounter}`;
       },
     },
+    ...windowOverrides,
+  };
+  const app = createApp({
+    document: doc,
+    window: win,
     fetch: server.fetch,
     schedule: (callback, milliseconds) => {
       assert.equal(milliseconds, RECONNECT_INTERVAL_MS);
@@ -600,4 +649,245 @@ test("empty views render an explicit empty state", async () => {
   assert.ok(allText(doc.byId("view")).includes("TO DO"));
   assert.ok(allText(doc.byId("view")).includes("COMPLETE"));
   assert.equal(byClass(doc.byId("view"), "column").length, 2);
+});
+
+function memoryStorage(initial = {}) {
+  const data = new Map(Object.entries(initial));
+  return {
+    data,
+    getItem(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    setItem(key, value) {
+      data.set(key, String(value));
+    },
+  };
+}
+
+test("connection gate stays hidden once a snapshot exists through disconnect and failed reload", async () => {
+  const harness = setup(makeSnapshot({ editing: true }));
+  await connect(harness);
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, true);
+
+  await selectView(harness.doc, "Outline");
+  await byClass(harness.doc.byId("view"), "node")[0].click();
+  harness.doc.byId("edit-title").value = "Unsaved draft";
+  harness.server.state.snapshot = changedSnapshot();
+  harness.server.failNext("vault.snapshot", "offline");
+  await harness.app.checkConnection();
+
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  const stale = harness.doc.byId("stale");
+  assert.equal(stale.hidden, false);
+  assert.equal(stale.getAttribute("data-kind"), "stale");
+  assert.ok(stale.textContent.includes("last loaded vault data"));
+  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
+  assert.equal(harness.doc.byId("edit-panel").hidden, false);
+  assert.equal(harness.doc.byId("edit-title").value, "Unsaved draft");
+  assert.equal(harness.doc.byId("edit-title").disabled, true);
+  assert.equal(harness.doc.byId("save-title").disabled, true);
+
+  harness.server.failNext("vault.snapshot", "still offline");
+  await harness.doc.byId("reload").click();
+
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(stale.hidden, false);
+  assert.equal(stale.getAttribute("data-kind"), "stale");
+  assert.ok(stale.textContent.includes("Reload failed"));
+  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
+  assert.equal(harness.doc.byId("edit-panel").hidden, false);
+  assert.equal(harness.doc.byId("edit-title").value, "Unsaved draft");
+  assert.equal(harness.doc.byId("reload").disabled, false);
+});
+
+test("tabs use roving tabindex with arrow, Home and End keys", async () => {
+  const harness = setup(makeSnapshot());
+  await connect(harness);
+  const tabs = harness.doc.byId("tabs");
+  assert.equal(tabs.children.length, 3);
+  assert.equal(tabs.children[0].getAttribute("tabindex"), "0");
+  assert.equal(tabs.children[1].getAttribute("tabindex"), "-1");
+  tabs.children[0].focus();
+  assert.equal(harness.doc.activeElement, tabs.children[0]);
+
+  const right = tabs.children[0].dispatchEvent("keydown", { key: "ArrowRight" });
+  assert.equal(right.defaultPrevented, true);
+  assert.equal(harness.app.state.activeView, "outline");
+  assert.equal(tabs.children[1].getAttribute("aria-selected"), "true");
+  assert.equal(tabs.children[1].getAttribute("tabindex"), "0");
+  assert.equal(tabs.children[0].getAttribute("tabindex"), "-1");
+  assert.equal(harness.doc.activeElement, tabs.children[1]);
+
+  tabs.children[1].dispatchEvent("keydown", { key: "End" });
+  assert.equal(harness.app.state.activeView, "board");
+  assert.equal(tabs.children[2].getAttribute("aria-selected"), "true");
+  assert.equal(harness.doc.activeElement, tabs.children[2]);
+
+  tabs.children[2].dispatchEvent("keydown", { key: "ArrowRight" });
+  assert.equal(harness.app.state.activeView, "inbox");
+  assert.equal(tabs.children[0].getAttribute("aria-selected"), "true");
+  assert.equal(harness.doc.activeElement, tabs.children[0]);
+
+  tabs.children[0].dispatchEvent("keydown", { key: "ArrowLeft" });
+  assert.equal(harness.app.state.activeView, "board");
+  tabs.children[2].dispatchEvent("keydown", { key: "Home" });
+  assert.equal(harness.app.state.activeView, "inbox");
+});
+
+test("list and board rows are native focusable buttons with wired selection states", async () => {
+  const harness = setup(makeSnapshot({ editing: true }));
+  await connect(harness);
+  await selectView(harness.doc, "Outline");
+  let view = harness.doc.byId("view");
+  const list = byClass(view, "exp-group-list")[0];
+  assert.equal(list.getAttribute("role"), "list");
+  let rows = byClass(view, "exp-row");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].getAttribute("role"), "listitem");
+  let open = byClass(view, "exp-row-open")[0];
+  assert.equal(open.tagName, "BUTTON");
+  assert.equal(open.getAttribute("type"), "button");
+  assert.equal(open.getAttribute("tabindex"), null);
+  assert.equal(open.getAttribute("aria-pressed"), "false");
+  assert.equal(rows[0].getAttribute("data-state"), "rest");
+  assert.equal(byClass(rows[0], "exp-row-checkbox")[0].getAttribute("aria-checked"), "false");
+
+  await open.click();
+  view = harness.doc.byId("view");
+  rows = byClass(view, "exp-row");
+  open = byClass(view, "exp-row-open")[0];
+  assert.equal(open.getAttribute("aria-pressed"), "true");
+  assert.equal(rows[0].getAttribute("data-state"), "peek-current");
+  assert.equal(byClass(rows[0], "exp-row-checkbox")[0].getAttribute("aria-checked"), "true");
+
+  await selectView(harness.doc, "Board");
+  view = harness.doc.byId("view");
+  const wrappers = byClass(view, "exp-card-wrap");
+  assert.equal(wrappers[0].getAttribute("role"), "listitem");
+  const cards = byClass(view, "exp-board-card");
+  assert.equal(cards[0].tagName, "BUTTON");
+  assert.equal(cards[0].getAttribute("type"), "button");
+  assert.equal(cards[0].getAttribute("data-state"), "peek-current");
+  assert.equal(byClass(wrappers[0], "exp-card-checkbox")[0].getAttribute("aria-checked"), "true");
+});
+
+test("compact drawer uses state-driven aria-expanded, scrim, focus trap and Escape restore", async () => {
+  let compact = true;
+  const listeners = [];
+  const storage = memoryStorage();
+  const windowMock = {
+    localStorage: storage,
+    matchMedia: () => ({
+      get matches() {
+        return compact;
+      },
+      addEventListener(type, listener) {
+        if (type === "change") listeners.push(listener);
+      },
+    }),
+  };
+  const harness = setup(makeSnapshot({ editing: true }), { window: windowMock });
+  const shell = harness.doc.byId("app-shell");
+  const toggle = harness.doc.byId("sidebar-toggle");
+  const scrim = harness.doc.byId("drawer-scrim");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("aria-label"), "Open sidebar");
+  assert.equal(shell.getAttribute("data-drawer"), "closed");
+  assert.equal(scrim.hidden, true);
+  await connect(harness);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+
+  await toggle.click();
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  assert.equal(toggle.getAttribute("aria-label"), "Close sidebar");
+  assert.equal(shell.getAttribute("data-drawer"), "open");
+  assert.equal(scrim.hidden, false);
+  const sidebar = harness.doc.byId("sidebar");
+  assert.equal(harness.doc.activeElement, sidebar.children[0]);
+
+  harness.doc.activeElement = sidebar.children[sidebar.children.length - 1];
+  const wrapped = sidebar.dispatchEvent("keydown", { key: "Tab", shiftKey: false });
+  assert.equal(wrapped.defaultPrevented, true);
+  assert.equal(harness.doc.activeElement, sidebar.children[0]);
+  const reverse = sidebar.dispatchEvent("keydown", { key: "Tab", shiftKey: true });
+  assert.equal(reverse.defaultPrevented, true);
+  assert.equal(harness.doc.activeElement, sidebar.children[sidebar.children.length - 1]);
+
+  const escaped = sidebar.dispatchEvent("keydown", { key: "Escape" });
+  assert.equal(escaped.defaultPrevented, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(shell.getAttribute("data-drawer"), "closed");
+  assert.equal(scrim.hidden, true);
+  assert.equal(harness.doc.activeElement, toggle);
+
+  await toggle.click();
+  assert.equal(shell.getAttribute("data-drawer"), "open");
+  await scrim.click();
+  assert.equal(shell.getAttribute("data-drawer"), "closed");
+  assert.equal(harness.doc.activeElement, toggle);
+
+  await toggle.click();
+  compact = false;
+  for (const listener of listeners) listener({ matches: false });
+  assert.equal(harness.app.state.compact, false);
+  assert.equal(harness.app.state.drawerOpen, false);
+  assert.equal(shell.getAttribute("data-drawer"), "closed");
+  assert.equal(scrim.hidden, true);
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+});
+
+test("desktop sidebar collapse persists per vault identity", async () => {
+  const storage = memoryStorage();
+  const first = setup(makeSnapshot({ editing: true }), { window: { localStorage: storage } });
+  await connect(first);
+  const shell = first.doc.byId("app-shell");
+  const toggle = first.doc.byId("sidebar-toggle");
+  assert.equal(shell.getAttribute("data-sidebar"), "expanded");
+  assert.equal(toggle.getAttribute("aria-expanded"), "true");
+  await toggle.click();
+  assert.equal(shell.getAttribute("data-sidebar"), "collapsed");
+  assert.equal(toggle.getAttribute("aria-expanded"), "false");
+  assert.equal(toggle.getAttribute("aria-label"), "Expand sidebar");
+  assert.deepEqual(
+    JSON.parse(storage.getItem("exponential.web.sidebar.TestVault")),
+    { collapsed: true }
+  );
+
+  const second = setup(makeSnapshot({ editing: true }), { window: { localStorage: storage } });
+  await connect(second);
+  assert.equal(second.doc.byId("app-shell").getAttribute("data-sidebar"), "collapsed");
+  assert.equal(second.doc.byId("sidebar-toggle").getAttribute("aria-expanded"), "false");
+  assert.equal(second.doc.byId("sidebar-toggle").getAttribute("aria-label"), "Expand sidebar");
+  await second.doc.byId("sidebar-toggle").click();
+  assert.deepEqual(
+    JSON.parse(storage.getItem("exponential.web.sidebar.TestVault")),
+    { collapsed: false }
+  );
+
+  const otherVault = makeSnapshot({ editing: true, vault: "OtherVault" });
+  const third = setup(otherVault, { window: { localStorage: storage } });
+  await connect(third);
+  assert.equal(third.doc.byId("app-shell").getAttribute("data-sidebar"), "expanded");
+});
+
+test("mutation shell controls stay disabled with accurate reasons", async () => {
+  const readOnly = setup(makeSnapshot({ editing: false }));
+  await connect(readOnly);
+  const readOnlyButton = readOnly.doc.byId("new-task");
+  assert.equal(readOnlyButton.disabled, true);
+  assert.match(readOnlyButton.getAttribute("title"), /read-only/i);
+  assert.match(readOnly.doc.byId("new-task-reason").textContent, /read-only/i);
+
+  const editable = setup(makeSnapshot({ editing: true }));
+  await connect(editable);
+  const editableButton = editable.doc.byId("new-task");
+  assert.equal(editableButton.disabled, true);
+  assert.match(editableButton.getAttribute("title"), /composer is not available/i);
+  assert.match(editable.doc.byId("new-task-reason").textContent, /composer is not available/i);
+
+  editable.server.state.snapshot = changedSnapshot();
+  await editable.app.checkConnection();
+  assert.equal(editable.doc.byId("stale").getAttribute("data-kind"), "stale");
+  assert.match(editable.doc.byId("new-task").getAttribute("title"), /Reload the stale view/i);
 });

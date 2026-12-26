@@ -1,0 +1,1050 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { test } = require("node:test");
+
+const dom = require("./dom.js");
+
+class FakeElement {
+  constructor(tagName) {
+    this.tagName = tagName.toUpperCase();
+    this.id = "";
+    this.className = "";
+    this.textContent = "";
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.type = "";
+    this.attributes = new Map();
+    this.children = [];
+    this.listeners = new Map();
+    const element = this;
+    this.classList = {
+      add(...classes) {
+        const current = element.className ? element.className.split(/\s+/) : [];
+        for (const name of classes) if (name && !current.includes(name)) current.push(name);
+        element.className = current.join(" ");
+      },
+      remove(...classes) {
+        element.className = element.className
+          .split(/\s+/)
+          .filter((name) => name && !classes.includes(name))
+          .join(" ");
+      },
+      contains(name) {
+        return element.className.split(/\s+/).includes(name);
+      },
+    };
+  }
+
+  set innerHTML(value) {
+    throw new Error(`innerHTML is forbidden: ${value}`);
+  }
+  get innerHTML() {
+    throw new Error("innerHTML is forbidden");
+  }
+  set outerHTML(value) {
+    throw new Error(`outerHTML is forbidden: ${value}`);
+  }
+  set style(value) {
+    throw new Error(`inline style is forbidden: ${value}`);
+  }
+  insertAdjacentHTML() {
+    throw new Error("insertAdjacentHTML is forbidden");
+  }
+
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "class") this.className = text;
+    if (name === "id") this.id = text;
+    if (name === "value") this.value = text;
+    if (name === "hidden") this.hidden = true;
+    if (name === "disabled") this.disabled = true;
+  }
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name === "hidden") this.hidden = false;
+    if (name === "disabled") this.disabled = false;
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node === null || node === undefined) continue;
+      this.children.push(typeof node === "string" ? node : node);
+    }
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+  addEventListener(type, listener) {
+    const listeners = this.listeners.get(type) || [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+  async click(event) {
+    const payload = event || {
+      type: "click",
+      target: this,
+      stopped: false,
+      stopPropagation() {
+        this.stopped = true;
+      },
+    };
+    for (const listener of this.listeners.get("click") || []) await listener(payload);
+  }
+}
+
+class FakeDocument {
+  constructor() {
+    this.elements = new Map();
+    for (const id of ["live-polite", "live-assertive"]) {
+      const element = new FakeElement("div");
+      element.id = id;
+      this.elements.set(id, element);
+    }
+  }
+  createElement(tag) {
+    return new FakeElement(tag);
+  }
+  createElementNS(namespace, tag) {
+    const element = new FakeElement(tag);
+    element.namespace = namespace;
+    return element;
+  }
+  querySelector(selector) {
+    if (!selector.startsWith("#")) return null;
+    return this.elements.get(selector.slice(1)) || null;
+  }
+}
+
+function makeDoc() {
+  return new FakeDocument();
+}
+
+function walk(node, predicate, found = []) {
+  if (!node || typeof node !== "object") return found;
+  if (predicate(node)) found.push(node);
+  for (const child of node.children || []) walk(child, predicate, found);
+  return found;
+}
+
+function byClass(node, className) {
+  return walk(node, (element) => (element.className || "").split(/\s+/).includes(className));
+}
+
+function byTag(node, tagName) {
+  return walk(node, (element) => element.tagName === tagName.toUpperCase());
+}
+
+function text(node) {
+  if (typeof node === "string") return node;
+  let result = node.textContent || "";
+  for (const child of node.children || []) result += text(child);
+  return result;
+}
+
+function attr(node, name) {
+  return node.attributes.has(name) ? node.attributes.get(name) : null;
+}
+
+function attrNames(node) {
+  return walk(node, () => true).flatMap((element) => Array.from(element.attributes.keys()));
+}
+
+/* Static shell, DOM safety and asset boundary */
+
+test("static shell exposes landmarks, regions, local assets and no inline script or style", () => {
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const required = [
+    "<!doctype html>",
+    "lang=\"en\"",
+    "class=\"exp-skip-link\"",
+    "href=\"#main-content\"",
+    "<header class=\"exp-topbar\" role=\"banner\"",
+    "<nav id=\"sidebar\" class=\"exp-sidebar\" aria-label=\"Primary\"",
+    "<main id=\"main-content\" class=\"exp-main\"",
+    "id=\"view-header\"",
+    "id=\"filter-bar\"",
+    "id=\"tabs\" class=\"exp-tabs\" role=\"tablist\"",
+    "id=\"peek-region\"",
+    "id=\"palette-root\"",
+    "id=\"modal-root\"",
+    "id=\"toast-viewport\" class=\"exp-toast-viewport\" role=\"region\"",
+    "id=\"banner-region\"",
+    "id=\"live-polite\" class=\"exp-visually-hidden\" role=\"status\" aria-live=\"polite\"",
+    "id=\"live-assertive\" class=\"exp-visually-hidden\" role=\"alert\" aria-live=\"assertive\"",
+    "id=\"token\"",
+    "id=\"connect\"",
+    "id=\"status\"",
+    "id=\"stale\"",
+    "id=\"reload\"",
+    "id=\"view\"",
+    "id=\"edit-panel\"",
+    "id=\"edit-title\"",
+    "id=\"save-title\"",
+    "href=\"/app.css\"",
+    "src=\"/boot.js\"",
+    "src=\"/dom.js\"",
+    "src=\"/app.js\"",
+  ];
+  for (const expected of required) assert.ok(html.includes(expected), `missing ${expected}`);
+  assert.ok(html.indexOf("id=\"personal\"") < 0);
+  const personal = html.indexOf("Personal");
+  const favorites = html.indexOf("Favorites");
+  const workspace = html.indexOf("Workspace");
+  const scopes = html.indexOf("Scopes");
+  assert.ok(personal > 0 && personal < favorites && favorites < workspace && workspace < scopes);
+  assert.ok(html.includes("New task") && html.includes("My work") && html.includes("Projects"));
+  assert.ok(html.includes("Settings") && html.includes("Help"));
+  assert.equal(html.includes("float:"), false);
+  assert.equal(html.includes("style="), false);
+  assert.equal(/<style\b/i.test(html), false);
+  assert.equal(/<script(?![^>]*\bsrc=)/i.test(html), false);
+  assert.equal(/\son[a-z]+\s*=/i.test(html), false);
+  assert.equal(html.includes("http://"), false);
+  assert.equal(html.includes("https://"), false);
+  assert.ok(html.includes("name=\"viewport\""));
+  assert.equal(html.includes("maximum-scale"), false);
+  assert.match(html, /<p id="stale"[^>]*data-kind="stale"/);
+  assert.match(html, /<button id="sidebar-toggle"[^>]*aria-expanded="false"/);
+  for (const [id, reasonPattern] of [
+    ["search-trigger", /search query API/],
+    ["help-trigger", /not available/i],
+    ["favorite-view", /not available/i],
+    ["view-overflow", /not available/i],
+    ["filter-toggle", /not available/i],
+    ["display-toggle", /not available/i],
+    ["layout-list", /view queries/i],
+    ["layout-board", /view queries/i],
+    ["view-search", /paged queries/i],
+    ["save-view", /not available/i],
+    ["peek-toggle", /detail reads/i],
+    ["new-task", /composer/i],
+  ]) {
+    const match = html.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`));
+    assert.ok(match, `missing button ${id}`);
+    assert.match(match[0], /\bdisabled\b/, `${id} must be disabled`);
+    const title = match[0].match(/title="([^"]+)"/);
+    assert.ok(title, `${id} missing reason title`);
+    assert.match(title[1], reasonPattern, `${id} title reason`);
+  }
+
+  for (const id of ["i-mark", "i-plus", "i-search", "i-help", "i-refresh", "i-filter", "i-sliders", "i-sort", "i-command"]) {
+    assert.ok(html.includes(`id="${id}"`), `missing symbol ${id}`);
+  }
+});
+
+test("DOM helpers render vault text as text and reject unsafe markup, links and inline styles", async () => {
+  const doc = makeDoc();
+  const hostile = `<img src=x onerror="boom()"><script>alert(1)</script>`;
+  const row = dom.taskRow(doc, {
+    id: "task-1",
+    title: hostile,
+    keyword: "ACTIVE",
+    priority: "A",
+    tags: ["ops", "<b>x</b>", "third"],
+    deadline: "2026-12-31",
+    blocked: true,
+    subtaskProgress: { completed: 2, total: 4 },
+  }, { rowId: "row-1" });
+  assert.equal(byTag(row, "img").length, 0);
+  assert.equal(byTag(row, "script").length, 0);
+  assert.ok(text(row).includes(hostile));
+  assert.ok(byClass(row, "exp-row-title")[0].textContent === hostile);
+  for (const name of attrNames(row)) {
+    assert.equal(/^on/i.test(name), false, `event handler attribute leaked: ${name}`);
+    assert.notEqual(name, "style");
+  }
+
+  const card = dom.boardCard(doc, { id: "task-2", title: hostile, keyword: "TODO", priority: "B", tags: ["a", "b", "c"] });
+  assert.equal(byTag(card, "img").length, 0);
+  assert.equal(byTag(card, "script").length, 0);
+  assert.ok(text(card).includes(hostile));
+
+  const peek = dom.peekPanel(doc, {
+    id: "peek-1",
+    title: hostile,
+    key: "CORE-1",
+    state: { keyword: "ACTIVE" },
+    description: [{ text: hostile }, { unsupported: true, text: "<b>raw block</b>" }],
+    properties: [{ label: "Priority", value: "High" }],
+    relations: [{ label: "Blocked by", value: hostile }],
+    activity: [{ when: "2026-12-23 12:00", text: hostile }],
+  });
+  assert.equal(byTag(peek, "img").length, 0);
+  assert.equal(byTag(peek, "script").length, 0);
+  assert.ok(text(peek).includes(hostile));
+
+  const detail = dom.detailPage(doc, {
+    title: hostile,
+    state: "ACTIVE",
+    description: [{ unsupported: true, text: hostile }],
+    activity: [{ when: "not recorded", text: hostile }],
+  });
+  assert.equal(byTag(detail, "img").length, 0);
+  assert.equal(byTag(detail, "script").length, 0);
+  assert.ok(text(detail).includes(hostile));
+  assert.ok(text(detail).includes("Unsupported Org block shown as source"));
+
+  assert.equal(dom.safeHref("javascript:alert(1)"), null);
+  assert.equal(dom.safeHref("data:text/html,boom"), null);
+  assert.equal(dom.safeHref("file:///etc/passwd"), null);
+  assert.equal(dom.safeHref("vbscript:msgbox(1)"), null);
+  assert.equal(dom.safeHref("//evil.example/x"), null);
+  assert.equal(dom.safeHref("\\\\evil.example/x"), null);
+  assert.equal(dom.safeHref("/\\evil.example/x"), null);
+  assert.equal(dom.safeHref("\\/evil.example/x"), null);
+  assert.equal(dom.safeHref("/%5cevil.example/x"), null);
+  assert.equal(dom.safeHref("/tasks/../secret"), null);
+  assert.equal(dom.safeHref("http:evil.example"), null);
+  assert.equal(dom.safeHref("/tasks/123"), "/tasks/123");
+  assert.equal(dom.safeHref("notes/guide.org"), "notes/guide.org");
+  assert.equal(dom.safeHref("https://example.invalid/x"), "https://example.invalid/x");
+  assert.equal(dom.safeHref("mailto:user@example.invalid"), "mailto:user@example.invalid");
+  const blocked = dom.link(doc, { href: "javascript:alert(1)", text: "unsafe" });
+  assert.equal(blocked.tagName, "SPAN");
+  assert.equal(attr(blocked, "href"), null);
+  for (const unsafe of ["\\\\evil.example/x", "/\\evil.example/x", "\\/evil.example/x"]) {
+    const blockedExternal = dom.link(doc, { href: unsafe, text: "unsafe" });
+    assert.equal(blockedExternal.tagName, "SPAN");
+    assert.equal(attr(blockedExternal, "href"), null);
+  }
+  const external = dom.link(doc, { href: "https://example.invalid/x", text: "docs" });
+  assert.equal(external.tagName, "A");
+  assert.equal(attr(external, "rel"), "noopener noreferrer");
+  assert.equal(attr(external, "target"), "_blank");
+  const mail = dom.link(doc, { href: "mailto:user@example.invalid", text: "mail" });
+  assert.equal(attr(mail, "rel"), "noopener noreferrer");
+  assert.equal(attr(mail, "target"), "_blank");
+  const internal = dom.link(doc, { href: "/my-work", text: "mine" });
+  assert.equal(attr(internal, "rel"), null);
+  assert.equal(attr(internal, "target"), null);
+
+  assert.throws(() => dom.h(doc, "div", { style: "color:red" }), /inline styles/);
+  assert.throws(() => dom.h(doc, "div", { onclick: "alert(1)" }), /event handler/);
+  assert.throws(() => dom.h(doc, "div", { onmouseover: () => {} }), /event handler/);
+  assert.throws(() => dom.h(doc, "img", { src: "https://example.invalid/x.png" }), /resource URL/);
+  assert.throws(() => dom.h(doc, "img", { src: "javascript:alert(1)" }), /resource URL/);
+  assert.throws(() => dom.h(doc, "button", { formaction: "https://example.invalid/post" }), /resource URL/);
+  assert.throws(() => dom.h(doc, "iframe", { srcdoc: "<p>x</p>" }), /forbidden URL-bearing/);
+  assert.throws(() => dom.h(doc, "img", { srcset: "/a.png 1x" }), /forbidden URL-bearing/);
+  assert.throws(() => dom.h(doc, "div", { on: { click: "alert(1)" } }), /must be a function/);
+  const localImage = dom.h(doc, "img", { src: "/images/logo.png", alt: "logo" });
+  assert.equal(attr(localImage, "src"), "/images/logo.png");
+  let clicked = 0;
+  const mapped = dom.h(doc, "button", { type: "button", on: { click: () => (clicked += 1) } });
+  await mapped.click();
+  assert.equal(clicked, 1);
+});
+
+test("all bundled scripts and styles avoid forbidden DOM sinks and remote references", () => {
+  const files = [
+    "app.js",
+    "boot.js",
+    "safe-dom.js",
+    "dates.js",
+    "signals.js",
+    "controls.js",
+    "views.js",
+    "surfaces.js",
+    "dom.js",
+  ];
+  for (const file of files) {
+    const source = fs.readFileSync(path.join(__dirname, file), "utf8");
+    for (const forbidden of [
+      "innerHTML",
+      "outerHTML",
+      "insertAdjacentHTML",
+      "document.write",
+      "eval(",
+      "new Function",
+      "http://",
+      "https://",
+    ]) {
+      assert.equal(source.includes(forbidden), false, `${file} contains ${forbidden}`);
+    }
+  }
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.equal(/url\(\s*["']?https?:/i.test(css), false);
+  assert.equal(css.includes("@import"), false);
+  assert.equal(css.includes("backdrop-filter"), false);
+  const remoteGradients = css.match(/linear-gradient/gi) || [];
+  assert.equal(remoteGradients.length, 0);
+});
+
+/* Component primitives */
+
+test("task row uses native focusable buttons with selection states and overflow", async () => {
+  const doc = makeDoc();
+  let opened = 0;
+  let toggled = null;
+  let peeked = 0;
+  const row = dom.taskRow(
+    doc,
+    {
+      id: "task-1",
+      key: "CORE-12",
+      title: "Draft launch note",
+      keyword: "ACTIVE",
+      priority: "B",
+      tags: ["writing", "docs", "ops"],
+      project: "Launch",
+      deadline: "2026-12-31",
+      scheduled: "2026-12-28",
+      blocked: true,
+      subtaskProgress: { completed: 2, total: 4 },
+      selected: true,
+      rowState: "peek-current",
+    },
+    {
+      rowId: "row-1",
+      onOpen: () => {
+        opened += 1;
+      },
+      onToggleSelect: (item) => {
+        toggled = item;
+      },
+      onPeek: () => {
+        peeked += 1;
+      },
+      onOverflow: () => {},
+    }
+  );
+  assert.equal(row.tagName, "DIV");
+  assert.equal(attr(row, "role"), "listitem");
+  assert.equal(attr(row, "tabindex"), null);
+  assert.equal(attr(row, "data-state"), "peek-current");
+  assert.equal(attr(row, "data-id"), "task-1");
+  assert.equal(byTag(row, "button").length, 4);
+  const open = byClass(row, "exp-row-open")[0];
+  assert.equal(open.tagName, "BUTTON");
+  assert.equal(attr(open, "type"), "button");
+  assert.equal(attr(open, "tabindex"), null);
+  assert.equal(attr(open, "aria-pressed"), "true");
+  assert.match(attr(open, "aria-label"), /Draft launch note/);
+  assert.match(attr(open, "aria-label"), /ACTIVE/);
+  assert.match(attr(open, "aria-label"), /Medium priority/);
+  assert.match(attr(open, "aria-label"), /Blocked/);
+  const glyph = byClass(open, "exp-status-glyph")[0];
+  assert.equal(attr(glyph, "role"), "img");
+  assert.equal(attr(glyph, "aria-label"), "State: ACTIVE");
+  assert.equal(attr(glyph, "data-kind"), "started");
+  const priority = byClass(open, "exp-priority-glyph")[0];
+  assert.equal(attr(priority, "aria-label"), "Priority: Medium");
+  assert.equal(attr(priority, "data-level"), "medium");
+  const tags = byClass(open, "exp-label");
+  assert.equal(tags.length, 2);
+  assert.ok(text(open).includes("+1"));
+  assert.ok(text(open).includes("Blocked"));
+  const progress = byClass(open, "exp-progress-ring")[0];
+  assert.equal(attr(progress, "role"), "progressbar");
+  assert.equal(attr(progress, "aria-valuenow"), "2");
+  assert.equal(attr(progress, "aria-valuemax"), "4");
+  const hideAttrs = walk(open, (element) => attr(element, "data-hide") !== null).map((element) => attr(element, "data-hide"));
+  for (const hide of ["labels", "project", "date", "subtasks"]) assert.ok(hideAttrs.includes(hide));
+  const checkbox = byClass(row, "exp-row-checkbox")[0];
+  assert.equal(checkbox.tagName, "BUTTON");
+  assert.equal(attr(checkbox, "role"), "checkbox");
+  assert.equal(attr(checkbox, "aria-checked"), "true");
+  assert.equal(attr(checkbox, "aria-label"), "Select Draft launch note");
+  await checkbox.click();
+  assert.equal(toggled.id, "task-1");
+  assert.equal(opened, 0);
+  await open.click();
+  assert.equal(opened, 1);
+  const peekButton = byClass(row, "exp-row-peek")[0];
+  assert.equal(peekButton.tagName, "BUTTON");
+  await peekButton.click();
+  assert.equal(peeked, 1);
+  assert.equal(opened, 1);
+
+  const blank = dom.taskRow(doc, { id: "task-2", title: "", keyword: "TODO" });
+  const blankOpen = byClass(blank, "exp-row-open")[0];
+  assert.equal(byClass(blank, "exp-row-title")[0].textContent, "Untitled task");
+  assert.ok(byClass(blank, "exp-row-title")[0].className.includes("is-blank"));
+  assert.equal(attr(blankOpen, "aria-pressed"), "false");
+  assert.equal(attr(blank, "data-state"), "rest");
+});
+
+test("board column and card primitives expose labels, drop states and empty placeholders", async () => {
+  const doc = makeDoc();
+  let opened = null;
+  const card = dom.boardCard(
+    doc,
+    {
+      id: "card-1",
+      key: "CORE-12",
+      title: "Draft launch note",
+      keyword: "ACTIVE",
+      priority: "A",
+      tags: ["writing", "ops", "extra"],
+      deadline: "2026-12-31",
+      effort: "0:45",
+      energy: "High",
+      blocked: true,
+      subtaskProgress: { completed: 1, total: 3 },
+      selected: true,
+      dragging: true,
+      slotHeight: "88",
+    },
+    { onOpen: (item) => (opened = item) }
+  );
+  assert.equal(attr(card, "role"), "listitem");
+  assert.equal(byClass(card, "exp-card").length, 1);
+  const button = byClass(card, "exp-board-card")[0];
+  assert.equal(button.tagName, "BUTTON");
+  assert.equal(attr(button, "type"), "button");
+  assert.equal(attr(button, "data-dragging"), "true");
+  assert.match(attr(button, "aria-label"), /High priority/);
+  assert.ok(text(card).includes("Blocked"));
+  assert.ok(text(card).includes("1/3"));
+  assert.ok(text(card).includes("+1"));
+  assert.equal(byTag(card, "img").length, 0);
+  await button.click();
+  assert.equal(opened.id, "card-1");
+
+  const column = dom.boardColumn(doc, {
+    label: "ACTIVE",
+    count: 1,
+    items: [{ id: "card-1", title: "Draft launch note", keyword: "ACTIVE", priority: "A" }],
+    onAdd: () => {},
+    onOverflow: () => {},
+    dropTarget: true,
+  });
+  assert.equal(column.tagName, "SECTION");
+  assert.equal(attr(column, "role"), "region");
+  assert.equal(attr(column, "aria-label"), "ACTIVE · 1 task");
+  assert.equal(attr(column, "data-drop-target"), "true");
+  assert.ok(text(column).includes("ACTIVE"));
+  assert.ok(byClass(column, "exp-drop-indicator")[0].hidden);
+
+  const empty = dom.boardColumn(doc, { label: "DONE", count: 0, items: [] });
+  assert.ok(text(empty).includes("No tasks"));
+  assert.equal(byClass(empty, "exp-board-empty").length, 1);
+  assert.equal(attr(empty, "aria-label"), "DONE · 0 tasks");
+});
+
+test("peek and detail expose modal semantics, clamp controls, links and fixed property order", () => {
+  const doc = makeDoc();
+  const props = [{ label: "Priority", value: "High", trigger: dom.button(doc, { label: "High" }) }];
+  const peek = dom.peekPanel(doc, {
+    id: "peek-a",
+    title: "Draft launch note",
+    key: "CORE-12",
+    state: { keyword: "ACTIVE" },
+    description: "Long description",
+    properties: props,
+    clamped: true,
+    onToggleClamp: () => {},
+    onClose: () => {},
+    stackDepth: 2,
+    subtasks: [1, 2, 3, 4, 5, 6, 7].map((index) => ({ id: `s-${index}`, title: `Subtask ${index}`, keyword: "TODO" })),
+    activity: [1, 2, 3, 4].map((index) => ({ when: `2026-12-2${index}`, text: `Event ${index}` })),
+  });
+  assert.equal(peek.tagName, "SECTION");
+  assert.equal(attr(peek, "role"), "complementary");
+  assert.equal(attr(peek, "aria-modal"), "false");
+  assert.match(attr(peek, "aria-label"), /Peek: Draft launch note/);
+  assert.equal(byClass(peek, "exp-peek-resize")[0].tagName, "DIV");
+  assert.equal(attr(byClass(peek, "exp-peek-resize")[0], "role"), "separator");
+  assert.equal(byClass(peek, "exp-peek-close")[0].tagName, "BUTTON");
+  assert.equal(attr(byClass(peek, "exp-peek-close")[0], "aria-label"), "Close peek");
+  assert.ok(byClass(peek, "exp-peek-open").length === 1);
+  assert.ok(byClass(peek, "exp-peek-description").length === 1);
+  assert.ok(text(peek).includes("2 more"));
+  assert.ok(text(peek).includes("Event 3"));
+  assert.equal(text(peek).includes("Event 1"), false);
+
+  const modal = dom.peekPanel(doc, {
+    id: "peek-b",
+    title: "Draft launch note",
+    state: "ACTIVE",
+    modal: true,
+  });
+  assert.equal(attr(modal, "role"), "dialog");
+  assert.equal(attr(modal, "aria-modal"), "true");
+  assert.equal(attr(modal, "aria-labelledby"), "peek-b-title");
+  assert.equal(byTag(modal, "h2")[0].id, "peek-b-title");
+
+  const detail = dom.detailPage(doc, {
+    key: "CORE-12",
+    title: "Draft launch note",
+    state: "ACTIVE",
+    priority: "High",
+    tags: ["ops", "docs"],
+    description: [
+      "First paragraph",
+      { unsupported: true, text: "* raw :block:" },
+      { checklist: [{ text: "Ship", checked: true }, { text: "Write", checked: false }] },
+    ],
+    subtasks: [{ title: "Subtask", keyword: "TODO" }],
+    relations: [{ label: "Blocked by", items: [{ title: "Prerequisite" }] }],
+    activity: [{ when: "2026-12-23 12:00", text: "Created" }],
+  });
+  const labels = byClass(detail, "exp-property-label").map((element) => element.textContent);
+  assert.deepEqual(labels, dom.DETAIL_PROPERTY_ORDER);
+  assert.equal(labels[0], "State");
+  assert.equal(labels.at(-1), "Source & timestamps");
+  assert.ok(text(detail).includes("Unsupported Org block shown as source"));
+  assert.ok(text(detail).includes("Cycle not configured"));
+  assert.ok(text(detail).includes("No deadline"));
+  assert.ok(text(detail).includes("not recorded"));
+  assert.ok(byClass(detail, "exp-property-trigger").some((element) => element.disabled));
+  assert.equal(text(detail).toLowerCase().includes("assignee"), false);
+  assert.equal(text(detail).toLowerCase().includes("reaction"), false);
+  assert.equal(text(detail).toLowerCase().includes("comment"), false);
+  const emptyDescription = dom.detailPage(doc, { title: "Empty" });
+  assert.ok(text(emptyDescription).includes("Add a description…"));
+});
+
+test("pickers, date picker and command palette provide combobox/listbox semantics", () => {
+  const doc = makeDoc();
+  const picker = dom.picker(doc, {
+    id: "status-picker",
+    label: "Status",
+    searchable: true,
+    activeId: "ACTIVE",
+    width: 280,
+    options: [
+      { id: "INBOX", label: "INBOX", glyph: "INBOX" },
+      { id: "ACTIVE", label: "ACTIVE", selected: true, glyph: "ACTIVE" },
+      { id: "WAITING", label: "WAITING", description: "Waiting", glyph: "WAITING", disabled: true, reason: "Unsupported workflow" },
+      { id: "CYCLE", label: "Cycle", disabled: true, reason: "Cycle not configured" },
+    ],
+    footerHint: "↑↓ move · ↵ select · Esc close",
+  });
+  assert.ok(byClass(picker, "exp-scrim").length === 1);
+  const listbox = byClass(picker, "exp-picker-list")[0];
+  assert.equal(attr(listbox, "role"), "listbox");
+  const input = byClass(picker, "exp-picker-search")[0];
+  assert.equal(attr(input, "role"), "combobox");
+  assert.equal(attr(input, "aria-expanded"), "true");
+  assert.equal(attr(input, "aria-controls"), listbox.id);
+  const options = byClass(picker, "exp-picker-option");
+  assert.equal(options.length, 4);
+  assert.equal(attr(options[1], "aria-selected"), "true");
+  assert.equal(attr(options[1], "data-active"), "true");
+  assert.equal(attr(options[2], "aria-disabled"), "true");
+  assert.ok(text(options[2]).includes("Unsupported workflow"));
+  assert.ok(text(options[3]).includes("Cycle not configured"));
+  assert.equal(byClass(picker, "exp-picker-option-check").length, 1);
+  assert.ok(text(picker).includes("↑↓ move · ↵ select · Esc close"));
+
+  assert.deepEqual(dom.parseDateQuickValue("today", "2026-12-23"), { ok: true, value: "2026-12-23" });
+  assert.deepEqual(dom.parseDateQuickValue("tomorrow", "2026-12-23"), { ok: true, value: "2026-12-24" });
+  assert.deepEqual(dom.parseDateQuickValue("+3d", "2026-12-23"), { ok: true, value: "2026-12-26" });
+  assert.deepEqual(dom.parseDateQuickValue("fri", "2026-12-23"), { ok: true, value: "2026-12-25" });
+  assert.deepEqual(dom.parseDateQuickValue("2026-02-28", "2026-12-23"), { ok: true, value: "2026-02-28" });
+  assert.equal(dom.parseDateQuickValue("2026-02-30", "2026-12-23").ok, false);
+  assert.equal(dom.parseDateQuickValue("someday", "2026-12-23").ok, false);
+
+  const date = dom.datePicker(doc, {
+    id: "deadline-picker",
+    label: "Deadline",
+    value: "2026-12-24",
+    today: "2026-12-23",
+    error: "Enter YYYY-MM-DD, today, tomorrow, +Nd or a weekday.",
+  });
+  const error = byClass(date, "exp-field-error")[0];
+  assert.equal(attr(error, "role"), "alert");
+  assert.equal(attr(byClass(date, "exp-input")[0], "aria-invalid"), "true");
+  assert.ok(byClass(date, "exp-calendar-day").some((cell) => attr(cell, "data-today") === "true"));
+  assert.ok(byClass(date, "exp-calendar-day").some((cell) => attr(cell, "aria-selected") === "true"));
+  assert.ok(text(date).includes("Today") && text(date).includes("Tomorrow") && text(date).includes("Clear"));
+
+  const palette = dom.commandPalette(doc, {
+    id: "palette",
+    query: "bo",
+    prefix: ">",
+    activeId: "cmd-board",
+    sections: [
+      {
+        label: "Actions",
+        items: [
+          { id: "cmd-board", title: "Switch to board layout", icon: "board", keys: ["⌘", "B"] },
+          { id: "cmd-save", title: "Save view", disabled: true, reason: "Vault is read-only", keys: ["⌥", "V"] },
+        ],
+      },
+    ],
+  });
+  const dialog = byClass(palette, "exp-palette")[0];
+  assert.equal(attr(dialog, "role"), "dialog");
+  assert.equal(attr(dialog, "aria-modal"), "true");
+  const combobox = byClass(palette, "exp-palette-input")[0];
+  assert.equal(attr(combobox, "role"), "combobox");
+  assert.equal(attr(combobox, "aria-expanded"), "true");
+  assert.equal(attr(combobox, "aria-controls"), "palette-list");
+  assert.equal(attr(combobox, "aria-activedescendant"), "cmd-board");
+  assert.equal(combobox.value, "bo");
+  const rows = byClass(palette, "exp-palette-item");
+  assert.equal(rows.length, 2);
+  assert.equal(attr(rows[0], "data-active"), "true");
+  assert.equal(attr(rows[1], "aria-disabled"), "true");
+  assert.ok(text(rows[1]).includes("Vault is read-only"));
+  assert.ok(byClass(palette, "exp-kbd").length >= 6);
+  assert.ok(text(palette).includes("Navigate") && text(palette).includes("Close") && text(palette).includes("Tab"));
+
+  const emptyPalette = dom.commandPalette(doc, {
+    id: "empty-palette",
+    query: "zzz",
+    sections: [{ label: "Actions", items: [] }],
+  });
+  assert.ok(text(emptyPalette).includes("No commands match “zzz”"));
+  const longQuery = dom.commandPalette(doc, {
+    id: "long-palette",
+    query: "x".repeat(200),
+    sections: [],
+  });
+  assert.equal(byClass(longQuery, "exp-palette-input")[0].value.length, 120);
+});
+
+test("toasts, banners, states, progress and live regions keep documented semantics", () => {
+  const doc = makeDoc();
+  const success = dom.toast(doc, { id: "t1", kind: "success", title: "Saved", body: "Title updated", actionLabel: "Undo" });
+  assert.equal(attr(success, "role"), "status");
+  assert.equal(attr(success, "aria-live"), "polite");
+  assert.equal(byClass(success, "exp-toast-action").length, 1);
+  assert.equal(attr(byClass(success, "exp-toast-close")[0], "aria-label"), "Dismiss notification");
+  const danger = dom.toast(doc, { id: "t2", kind: "danger", title: "Save refused" });
+  assert.equal(attr(danger, "role"), "alert");
+  assert.equal(attr(danger, "aria-live"), "assertive");
+
+  const stale = dom.banner(doc, { kind: "stale", title: "Vault changed on disk.", body: "Reload before editing.", actionLabel: "Reload" });
+  assert.equal(attr(stale, "role"), "alert");
+  assert.equal(attr(stale, "tabindex"), "-1");
+  assert.equal(attr(stale, "data-kind"), "stale");
+  assert.ok(text(stale).includes("Reload before editing."));
+  const info = dom.banner(doc, { kind: "info", body: "Vault is read-only. Browsing and search work; edits are disabled." });
+  assert.equal(attr(info, "role"), "status");
+
+  const empty = dom.emptyState(doc, { onAction: () => {} });
+  assert.equal(attr(empty, "role"), "status");
+  assert.ok(text(empty).includes("No tasks yet"));
+  assert.ok(text(empty).includes("Capture a task with c or create one here."));
+  assert.ok(text(empty).includes("New task"));
+  const filtered = dom.emptyState(doc, { kind: "filtered" });
+  assert.ok(text(filtered).includes("No tasks match these filters"));
+  assert.ok(text(filtered).includes("Remove a filter or clear the search to see more work."));
+  assert.ok(text(filtered).includes("Clear filters"));
+
+  const loading = dom.loadingState(doc, { rows: 3 });
+  assert.equal(attr(loading, "role"), "status");
+  assert.equal(attr(loading, "aria-live"), "polite");
+  assert.equal(byClass(loading, "exp-skeleton-row").length, 3);
+  assert.ok(text(loading).includes("Loading vault…"));
+  assert.equal(byClass(loading, "exp-skeleton-list")[0].attributes.get("aria-hidden"), "true");
+
+  const error = dom.errorState(doc, {
+    reason: "The index is stale",
+    details: "index-error: rebuild required",
+    onRetry: () => {},
+  });
+  assert.equal(attr(error, "role"), "alert");
+  assert.ok(text(error).includes("Could not load this view"));
+  assert.ok(text(error).includes("The index is stale. The vault files were not changed."));
+  assert.ok(text(error).includes("Retry"));
+  assert.ok(text(error).includes("Details"));
+  assert.ok(text(error).includes("index-error: rebuild required"));
+
+  const bar = dom.progressBar(doc, { completed: 2, total: 4, label: "Sub-tasks" });
+  assert.equal(attr(bar, "role"), "progressbar");
+  assert.equal(attr(bar, "aria-valuemin"), "0");
+  assert.equal(attr(bar, "aria-valuemax"), "4");
+  assert.equal(attr(bar, "aria-valuenow"), "2");
+  assert.equal(attr(bar, "aria-label"), "Sub-tasks");
+  assert.ok(text(bar).includes("2/4"));
+  const ring = dom.progressRing(doc, { completed: 4, total: 4 });
+  assert.equal(attr(ring, "role"), "progressbar");
+  assert.equal(attr(ring, "data-complete"), "true");
+  assert.ok(text(ring).includes("4/4"));
+
+  assert.equal(dom.countBadge(doc, 1200).textContent, "999+");
+  assert.ok(text(dom.urgencyBadge(doc, "overdue")).includes("Overdue"));
+  assert.ok(text(dom.urgencyBadge(doc, "due-today")).includes("Due today"));
+  assert.ok(text(dom.urgencyBadge(doc, "blocked")).includes("Blocked"));
+  assert.ok(text(dom.urgencyBadge(doc, "waiting")).includes("Waiting"));
+  assert.ok(text(dom.urgencyBadge(doc, "due-soon")).includes("Due soon"));
+  assert.equal(dom.tagColor("ops"), dom.tagColor("ops"));
+  for (const tag of ["ops", "docs", "bug", "writing", "home", "health", "rose", "violet"]) {
+    assert.ok(dom.LABEL_COLORS.includes(dom.tagColor(tag)));
+  }
+  for (const keyword of ["INBOX", "TODO", "NEXT", "ACTIVE", "WAITING", "SOMEDAY", "DONE", "CANCELLED"]) {
+    const glyph = dom.statusGlyph(doc, keyword);
+    assert.equal(attr(glyph, "role"), "img");
+    assert.match(attr(glyph, "aria-label"), new RegExp("^State: " + keyword + "$"));
+  }
+  assert.equal(dom.normalizeState({ keyword: "CUSTOM", isTerminal: true }).kind, "canceled");
+  assert.equal(dom.normalizeState({ keyword: "CUSTOM", isTerminal: false }).kind, "unstarted");
+  assert.equal(dom.normalizePriority("B").label, "Medium");
+  assert.equal(dom.normalizePriority("Urgent").label, "No priority");
+
+  assert.equal(dom.announce(doc, "Selection cleared.", { assertive: false }).textContent, "Selection cleared.");
+  assert.equal(doc.querySelector("#live-assertive").textContent, "Selection cleared.".replace("Selection cleared.", ""));
+  assert.equal(dom.announce(doc, "Vault changed on disk.", { assertive: true }).textContent, "Vault changed on disk.");
+  assert.equal(doc.querySelector("#live-assertive").textContent, "Vault changed on disk.");
+
+  const group = dom.groupHeader(doc, { label: "ACTIVE", count: 8, status: "ACTIVE", collapsed: false });
+  assert.equal(attr(byClass(group, "exp-group-header-title")[0], "aria-expanded"), "true");
+  const collapsed = dom.groupHeader(doc, { label: "DONE", count: 2, collapsed: true });
+  assert.equal(attr(byClass(collapsed, "exp-group-header-title")[0], "aria-expanded"), "false");
+});
+
+/* Tokens, contrast, geometry and design tokens */
+
+function block(css, selector) {
+  const start = css.indexOf(selector + " {");
+  assert.ok(start >= 0, `missing selector ${selector}`);
+  const open = css.indexOf("{", start);
+  const close = css.indexOf("\n}", open);
+  assert.ok(close > open, `unterminated block ${selector}`);
+  return css.slice(open + 1, close);
+}
+
+function tokens(blockText) {
+  const map = new Map();
+  const pattern = /--([a-z0-9-]+)\s*:\s*([^;]+);/gi;
+  let match;
+  while ((match = pattern.exec(blockText))) map.set(match[1], match[2].trim());
+  return map;
+}
+
+function rgb(hex) {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  assert.ok(match, `expected 6-digit hex color, got ${hex}`);
+  const value = Number.parseInt(match[1], 16);
+  return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+function luminance(hex) {
+  const channels = rgb(hex).map((channel) => {
+    const normalized = channel / 255;
+    return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function contrast(a, b) {
+  const first = luminance(a);
+  const second = luminance(b);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
+test("design tokens define dark, light and dense values with AA contrast minima", () => {
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  const dark = tokens(block(css, ":root"));
+  const light = tokens(block(css, ":root[data-theme=\"light\"]"));
+  const dense = tokens(block(css, ":root[data-density=\"dense\"]"));
+  assert.ok(dark.size > 110);
+  assert.ok(light.size > 80);
+
+  for (const key of [
+    "text-primary",
+    "text-secondary",
+    "text-tertiary",
+    "accent",
+    "focus",
+    "danger",
+    "status-triage",
+    "status-completed",
+    "priority-high",
+    "border-control",
+    "label-fg",
+  ]) {
+    assert.ok(dark.has(key), `dark missing --${key}`);
+    assert.ok(light.has(key), `light missing --${key}`);
+  }
+
+  const surfaces = ["bg-canvas", "bg-surface-1", "bg-surface-2", "bg-hover", "bg-selected", "bg-visual"];
+  for (const [name, table, minimums] of [
+    ["dark", dark, { "text-primary": 4.5, "text-secondary": 4.5, "text-tertiary": 4.5, accent: 3, focus: 3 }],
+    ["light", light, { "text-primary": 4.5, "text-secondary": 4.5, "text-tertiary": 4.5, accent: 3, focus: 3 }],
+  ]) {
+    for (const surface of surfaces) {
+      const background = table.get(surface);
+      for (const [foreground, minimum] of Object.entries(minimums)) {
+        const ratio = contrast(table.get(foreground), background);
+        assert.ok(
+          ratio >= minimum,
+          `${name} --${foreground} on --${surface} contrast ${ratio.toFixed(2)} < ${minimum}`
+        );
+      }
+    }
+    assert.ok(contrast("#FFFFFF", table.get("accent-solid")) >= 4.5, `${name} white on accent-solid`);
+    assert.ok(contrast("#FFFFFF", table.get("danger-solid")) >= 4.5, `${name} white on danger-solid`);
+    assert.ok(contrast(table.get("border-control"), table.get("bg-canvas")) >= 3, `${name} control border`);
+    for (const status of [
+      "status-triage",
+      "status-backlog",
+      "status-unstarted",
+      "status-started",
+      "status-waiting",
+      "status-completed",
+      "status-canceled",
+      "priority-none",
+      "priority-low",
+      "priority-medium",
+      "priority-high",
+    ]) {
+      assert.ok(contrast(table.get(status), table.get("bg-surface-1")) >= 3, `${name} --${status}`);
+    }
+    for (const label of ["slate", "blue", "cyan", "green", "amber", "orange", "rose", "violet"]) {
+      assert.ok(
+        contrast(table.get("label-fg"), table.get(`label-${label}-bg`)) >= 4.5,
+        `${name} label ${label}`
+      );
+    }
+  }
+  assert.ok(contrast(dark.get("danger"), dark.get("bg-surface-2")) >= 4.5);
+  assert.ok(contrast(light.get("danger"), light.get("bg-surface-2")) >= 4.5);
+
+  const expected = {
+    "topbar-h": "48px",
+    "sidebar-w": "232px",
+    "sidebar-collapsed-w": "48px",
+    "sidebar-item-h": "32px",
+    "view-header-h": "48px",
+    "filterbar-h": "40px",
+    "group-header-h": "38px",
+    "row-h": "40px",
+    "detail-header-h": "44px",
+    "peek-w": "560px",
+    "content-max": "1480px",
+    "view-pad-x": "16px",
+    "list-pad-x": "8px",
+    "detail-max-w": "1120px",
+    "detail-props-w": "300px",
+    "detail-gap": "32px",
+    "detail-left-max-w": "760px",
+    "board-col-w": "276px",
+    "board-gap": "12px",
+    "card-gap": "8px",
+    "card-pad": "12px",
+    "card-min-h": "88px",
+    "col-h": "36px",
+    "control-sm": "24px",
+    "control-md": "28px",
+    "control-lg": "32px",
+    "hit-min": "24px",
+    "touch-min": "44px",
+    "drawer-w": "232px",
+    "palette-w": "640px",
+    "toast-w": "360px",
+    "inbox-list-w": "360px",
+    "modal-w-s": "400px",
+    "modal-w-m": "520px",
+    "modal-w-l": "640px",
+    "modal-w-xl": "760px",
+    "scrollbar-w": "10px",
+    "radius-xs": "4px",
+    "radius-sm": "6px",
+    "radius-md": "8px",
+    "radius-lg": "10px",
+    "radius-xl": "12px",
+    "radius-full": "9999px",
+    "dur-1": "80ms",
+    "dur-2": "120ms",
+    "dur-3": "180ms",
+    "dur-4": "240ms",
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    assert.equal(dark.get(key), value, `comfortable --${key}`);
+  }
+  const expectedDense = {
+    "topbar-h": "44px",
+    "sidebar-item-h": "28px",
+    "view-header-h": "44px",
+    "filterbar-h": "36px",
+    "group-header-h": "32px",
+    "row-h": "32px",
+    "detail-header-h": "40px",
+    "board-col-w": "252px",
+    "board-gap": "10px",
+    "card-gap": "6px",
+    "card-pad": "8px 10px",
+    "card-min-h": "72px",
+    "col-h": "32px",
+    "control-sm": "22px",
+    "control-md": "24px",
+    "control-lg": "28px",
+    "inbox-list-w": "320px",
+    "scrollbar-w": "8px",
+  };
+  for (const [key, value] of Object.entries(expectedDense)) {
+    assert.equal(dense.get(key), value, `dense --${key}`);
+  }
+  for (const token of [
+    "--space-0", "--space-0-5", "--space-1", "--space-1-5", "--space-2", "--space-2-5",
+    "--space-3", "--space-3-5", "--space-4", "--space-5", "--space-6", "--space-7",
+    "--space-8", "--space-10", "--space-12", "--space-14", "--space-16", "--space-20", "--space-24",
+  ]) {
+    assert.ok(css.includes(token + ":"), `missing ${token}`);
+  }
+
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  assert.ok(html.includes("data-theme=\"dark\""));
+  assert.ok(html.includes("data-density=\"comfortable\""));
+  assert.ok(css.includes("color-scheme: dark"));
+  assert.ok(css.includes("color-scheme: light"));
+  assert.ok(css.includes("@media (prefers-reduced-motion: reduce)"));
+  assert.ok(css.includes("@media (forced-colors: active)"));
+  assert.ok(css.includes("@media (prefers-contrast: more)"));
+  assert.ok(css.includes("@media (pointer: coarse)"));
+  assert.ok(css.includes("max-width: 1199px"));
+  assert.ok(css.includes("max-width: 1023px"));
+  assert.ok(css.includes("max-width: 719px"));
+  assert.ok(css.includes("top: var(--view-header-h)"));
+  assert.ok(css.includes("overflow-y: auto"));
+  assert.ok(css.includes("scroll-snap-type"));
+  for (const selector of [
+    ".exp-skip-link",
+    ".exp-visually-hidden",
+    ".exp-topbar",
+    ".exp-sidebar",
+    ".exp-nav-item",
+    ".exp-view-header",
+    ".exp-filter-bar",
+    ".exp-filter-chip",
+    ".exp-tab",
+    ".exp-drawer-scrim",
+    ".exp-group-header",
+    ".exp-task-row",
+    ".exp-row-open",
+    ".exp-board-column",
+    ".exp-board-card",
+    ".exp-peek",
+    ".exp-detail",
+    ".exp-detail-grid",
+    ".exp-picker",
+    ".exp-palette",
+    ".exp-modal",
+    ".exp-toast",
+    ".exp-banner",
+    ".exp-empty-state",
+    ".exp-loading-state",
+    ".exp-error-state",
+    ".exp-status-glyph",
+    ".exp-priority-glyph",
+    ".exp-label",
+    ".exp-progress",
+    ".exp-kbd",
+    ":focus-visible",
+  ]) {
+    assert.ok(css.includes(selector), `stylesheet missing ${selector}`);
+  }
+  assert.ok(css.includes("animation-duration: 0.01ms !important"));
+  assert.ok(css.includes("font-variant-numeric: tabular-nums"));
+  assert.ok(css.includes("--font-sans: \"IBM Plex Sans\""));
+  assert.ok(css.includes("--font-mono: \"IBM Plex Mono\""));
+  assert.equal((css.match(/@font-face/g) || []).length, 6);
+  for (const weight of ["400", "500", "600"]) {
+    assert.ok(css.includes(`font-weight: ${weight};`), `missing weight ${weight}`);
+  }
+  assert.equal(css.includes(".ttf"), false);
+  assert.ok(css.includes(".exp-banner[data-kind=\"stale\"]"));
+});

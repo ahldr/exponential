@@ -1,45 +1,338 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-density="comfortable">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Exponential local service</title>
+  <script src="/boot.js"></script>
   <link rel="stylesheet" href="/app.css">
+  <script src="/safe-dom.js" defer></script>
+  <script src="/dates.js" defer></script>
+  <script src="/signals.js" defer></script>
+  <script src="/controls.js" defer></script>
+  <script src="/views.js" defer></script>
+  <script src="/surfaces.js" defer></script>
+  <script src="/dom.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>Exponential local service</h1>
-      <p>Views load from the host vault through this authenticated loopback API. Org text is displayed as data.</p>
+  <svg class="exp-sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-mark" viewBox="0 0 24 24">
+      <rect x="0.5" y="0.5" width="23" height="23" rx="6" fill="var(--bg-surface-1)" stroke="var(--border-strong)"/>
+      <rect x="6" y="14" width="3" height="5" rx="1.5" fill="#7AA2FF"/>
+      <rect x="10.5" y="11" width="3" height="8" rx="1.5" fill="#98B9FF"/>
+      <rect x="15" y="7" width="3" height="12" rx="1.5" fill="#D6E4FF"/>
+      <circle cx="18" cy="4.25" r="1.25" fill="#EEF2F8"/>
+    </symbol>
+    <symbol id="i-plus" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3.5v9M3.5 8h9"/></symbol>
+    <symbol id="i-search" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="7" r="4"/><path d="m10.2 10.2 2.8 2.8"/></symbol>
+    <symbol id="i-help" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.5 6.2a1.6 1.6 0 1 1 2.6 1.3c-.7.5-1.1.9-1.1 1.7"/><path d="M8 11.7h.01"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 3v3h-3"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5h3l1 1.5h3l1-1.5h3"/><path d="m3.5 3.5-1 6v3h11v-3l-1-6z"/></symbol>
+    <symbol id="i-my-work" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2.5 5 5-5 5-5-5z"/><path d="m5.8 8 1.5 1.5 3-3"/></symbol>
+    <symbol id="i-triage" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/><path d="M10 4.5 7.5 7.5 5.5 6"/></symbol>
+    <symbol id="i-views" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M3 8h10M3 12h6"/></symbol>
+    <symbol id="i-project" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2.5 5 2.8v5.4L8 13.5l-5-2.8V5.3z"/><path d="M3 5.3 8 8l5-2.7M8 8v5.5"/></symbol>
+    <symbol id="i-goal" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="9" r="4"/><circle cx="8" cy="9" r="1"/><path d="M8 5V2.5M8 2.5h3"/></symbol>
+    <symbol id="i-cycle" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 0 1-8.5 3.6"/><path d="M3 8a5 5 0 0 1 8.5-3.6"/><path d="M11.5 2v2.5H9M4.5 14v-2.5H7"/></symbol>
+    <symbol id="i-roadmap" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4h11M4.5 8h9M6.5 12h7"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="11" height="10" rx="2"/><path d="M2.5 6.5h11M5 2.5v2M11 2.5v2"/></symbol>
+    <symbol id="i-note" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3M6 8.5h4M6 11h3"/></symbol>
+    <symbol id="i-favorite" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m8 2.5 1.7 3.4 3.8.6-2.8 2.7.7 3.8L8 11.2 4.6 13l.7-3.8L2.5 6.5l3.8-.6z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="3" rx="1"/><path d="M3.5 6v6.5h9V6M6.5 8.5h3"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M12.2 3.8l-1 1M4.8 11.2l-1 1"/></symbol>
+    <symbol id="i-chevron-up" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10 4-4 4 4"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m10 4-4 4 4 4"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 4 4 4-4 4"/></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8H3M7 4 3 8l4 4"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8h10M9 4l4 4-4 4"/></symbol>
+    <symbol id="i-more-horizontal" viewBox="0 0 16 16" fill="currentColor"><circle cx="3.5" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="12.5" cy="8" r="1.3"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11l-4.2 5v4l-2.6-1.5v-2.5z"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h10M3 8h10M3 12h10"/><circle cx="6" cy="4" r="1.3" fill="var(--bg-canvas)"/><circle cx="10" cy="8" r="1.3" fill="var(--bg-canvas)"/><circle cx="7" cy="12" r="1.3" fill="var(--bg-canvas)"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3v10M5 13l-2-2M5 3l2 2M10 5h4M10 8h3M10 11h2"/></symbol>
+    <symbol id="i-list" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><circle cx="2.5" cy="4" r="0.8" fill="currentColor"/><circle cx="2.5" cy="8" r="0.8" fill="currentColor"/><circle cx="2.5" cy="12" r="0.8" fill="currentColor"/></symbol>
+    <symbol id="i-board" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="4" height="10" rx="1"/><rect x="9.5" y="3" width="4" height="6" rx="1"/></symbol>
+    <symbol id="i-panel-left" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M6 3v10"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M10 3v10"/></symbol>
+    <symbol id="i-save-view" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h8v11l-4-2.5-4 2.5z"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 4 8 8M12 4l-8 8"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7"/></symbol>
+    <symbol id="i-drag-grip" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="4" r="1"/><circle cx="11" cy="4" r="1"/><circle cx="5" cy="8" r="1"/><circle cx="11" cy="8" r="1"/><circle cx="5" cy="12" r="1"/><circle cx="11" cy="12" r="1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></symbol>
+    <symbol id="i-link" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 9.5 9.5 6.5"/><path d="M5.5 7 4 8.5a2.5 2.5 0 0 0 3.5 3.5L9 10.5M10.5 9 12 7.5A2.5 2.5 0 0 0 8.5 4L7 5.5"/></symbol>
+    <symbol id="i-external-link" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3.5h3.5V7M12.5 3.5 7.5 8.5M11 9.5v3h-8v-8h3"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m10.5 4-5.2 5.2a1.8 1.8 0 0 0 2.5 2.5l5.5-5.5a3 3 0 0 0-4.2-4.2L3.5 7.6a4.2 4.2 0 0 0 6 6L13 10"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13.5v-11M4 3.5h7l-1.5 3L11 9.5H4"/></symbol>
+    <symbol id="i-alert-triangle" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.8 13.5 12h-11z"/><path d="M8 6.5v2.7M8 11h.01"/></symbol>
+    <symbol id="i-alert-circle" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 11h.01"/></symbol>
+    <symbol id="i-info" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3M8 5.2h.01"/></symbol>
+    <symbol id="i-ban" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="m4 4 8 8"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="7.5" height="8" rx="1.5"/><path d="M10.5 5.5v-1a1.5 1.5 0 0 0-1.5-1.5H4.5A1.5 1.5 0 0 0 3 4.5V9a1.5 1.5 0 0 0 1.5 1.5h1"/></symbol>
+    <symbol id="i-edit-pencil" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3 13 1-3 6.5-6.5 2 2L6 12z"/><path d="m9.5 4.5 2 2"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M4.5 4.5l.5 8h6l.5-8M6.5 7v3M9.5 7v3"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h6a3.5 3.5 0 0 1 0 7H6"/><path d="M5.5 3.5 3 6l2.5 2.5"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6H7a3.5 3.5 0 0 0 0 7h3"/><path d="M10.5 3.5 13 6l-2.5 2.5"/></symbol>
+    <symbol id="i-command" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6V4a2 2 0 1 0-2 2h2zm0 0h4m-4 0v4m4-4V4a2 2 0 1 1 2 2h-2zm0 0v4m0 0h2a2 2 0 1 1-2 2v-2zm0 0H6m0 0v2a2 2 0 1 1-2-2h2z"/></symbol>
+    <symbol id="i-keyboard" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="8" rx="1.5"/><path d="M4.5 6.5h.01M7 6.5h.01M9.5 6.5h.01M11.5 6.5h.01M5 9.5h6"/></symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.5a8 8 0 0 1 11 0M4.5 9a5 5 0 0 1 7 0M6.5 11.2a2.2 2.2 0 0 1 3 0"/><path d="m3 3 10 10"/></symbol>
+    <symbol id="i-stale" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/><path d="M13 3v3h-3"/></symbol>
+    <symbol id="i-unfold" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4-4 4 4M4 10l4 4 4-4"/></symbol>
+    <symbol id="i-fold" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4M4 3h8M4 13h8"/></symbol>
+    <symbol id="i-file" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h5l3 3v8H4z"/><path d="M9 2.5v3h3"/></symbol>
+    <symbol id="i-number" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 5 13M11 3l-1 10M3 6h10M2.5 10h10"/></symbol>
+    <symbol id="i-save" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h8l2 2v9H3z"/><path d="M5 2.5v3.5h5V2.5M5 13.5V9h6v4.5"/></symbol>
+    <symbol id="glyph-triage" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/><path d="M10.5 4.5 8 7.5 6 5.8"/></symbol>
+    <symbol id="glyph-backlog" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25" stroke-dasharray="1.6 2.1"/></symbol>
+    <symbol id="glyph-unstarted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/></symbol>
+    <symbol id="glyph-next" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="glyph-started" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="glyph-waiting" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/><path d="M8 2.75a5.25 5.25 0 0 1 0 10.5z" fill="currentColor" stroke="none"/><path d="M6.3 5.8v4.4M9.7 5.8v4.4" stroke="var(--bg-canvas)" stroke-width="1.5"/></symbol>
+    <symbol id="glyph-completed" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25" fill="currentColor" stroke="none"/><path d="m5.2 8.2 1.9 1.9 3.7-4" stroke="var(--status-on-glyph)"/></symbol>
+    <symbol id="glyph-canceled" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.25"/><path d="m5.8 5.8 4.4 4.4M10.2 5.8l-4.4 4.4"/></symbol>
+    <symbol id="glyph-priority-none" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 8h8"/></symbol>
+    <symbol id="glyph-priority-low" viewBox="0 0 16 16" fill="currentColor"><rect x="7" y="10" width="2" height="4" rx="1"/></symbol>
+    <symbol id="glyph-priority-medium" viewBox="0 0 16 16" fill="currentColor"><rect x="5.5" y="9" width="2" height="5" rx="1"/><rect x="8.5" y="7" width="2" height="7" rx="1"/></symbol>
+    <symbol id="glyph-priority-high" viewBox="0 0 16 16" fill="currentColor"><rect x="4.5" y="10" width="2" height="4" rx="1"/><rect x="7" y="7" width="2" height="7" rx="1"/><rect x="9.5" y="4" width="2" height="10" rx="1"/></symbol>
+  </svg>
+
+  <a class="exp-skip-link" href="#main-content">Skip to main content</a>
+
+  <div id="app-shell" class="exp-shell" data-sidebar="expanded" data-drawer="closed" data-connection="connecting">
+    <header class="exp-topbar" role="banner">
+      <div class="exp-topbar-left">
+        <button id="sidebar-toggle" class="exp-icon-btn exp-topbar-toggle" type="button" aria-label="Open sidebar" aria-controls="sidebar" aria-expanded="false" title="Open sidebar">
+          <svg class="exp-icon exp-icon-16" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-panel-left"/></svg>
+        </button>
+        <a class="exp-brand" href="/" aria-label="Exponential home">
+          <svg class="exp-icon exp-icon-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="20" height="20"><use href="#i-mark"/></svg>
+          <span class="exp-brand-name">Exponential</span>
+        </a>
+        <span id="vault-label" class="exp-vault-label"></span>
+      </div>
+      <button id="search-trigger" class="exp-search-trigger" type="button" aria-label="Search tasks, projects, notes" aria-haspopup="dialog" disabled title="Global search requires the search query API">
+        <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="14" height="14"><use href="#i-search"/></svg>
+        <span class="exp-search-placeholder">Search tasks, projects, notes…</span>
+        <kbd class="exp-kbd" aria-hidden="true">/</kbd>
+      </button>
+      <div class="exp-topbar-right">
+        <div id="connection-pill" class="exp-connection-pill" data-state="connecting">
+          <span class="exp-connection-dot" aria-hidden="true"></span>
+          <p id="status" class="exp-connection-label" role="status">Not connected</p>
+        </div>
+        <button id="reload" class="exp-icon-btn" type="button" aria-label="Reload vault" title="Reload vault" disabled>
+          <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-refresh"/></svg>
+        </button>
+        <button id="help-trigger" class="exp-icon-btn" type="button" aria-label="Keyboard help" aria-haspopup="dialog" title="Keyboard help is not available yet" disabled>
+          <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-help"/></svg>
+        </button>
+      </div>
     </header>
-    <section aria-label="Connection">
-      <label for="token">Web access token</label>
-      <input id="token" type="password" autocomplete="off">
-      <button id="connect" type="button">Connect</button>
-      <button id="reload" type="button" disabled>Reload vault</button>
-      <p id="status" role="status">Not connected</p>
-      <p id="stale" role="alert" hidden></p>
-      <p id="vault-label"></p>
+
+    <section id="connection-gate" class="exp-gate" aria-labelledby="connection-gate-title">
+      <div class="exp-gate-panel">
+        <svg class="exp-icon exp-gate-mark" aria-hidden="true" focusable="false" viewBox="0 0 24 24" width="32" height="32"><use href="#i-mark"/></svg>
+        <h1 id="connection-gate-title" class="exp-gate-title">Exponential local service</h1>
+        <p class="exp-gate-body">Enter the session token printed by the local service. It stays in memory for this tab.</p>
+        <div class="exp-field">
+          <label for="token" class="exp-field-label">Web access token</label>
+          <input id="token" class="exp-input exp-mono" type="password" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="exp-form-actions">
+          <button id="connect" class="exp-btn exp-btn-primary" type="button">Connect</button>
+        </div>
+      </div>
     </section>
-    <section aria-label="Vault views">
-      <div id="tabs" role="tablist" aria-label="Vault views"></div>
-      <h2 id="view-title"></h2>
-      <p id="view-query"></p>
-      <div id="view"></div>
-    </section>
-    <section id="edit-panel" aria-label="Edit title" hidden>
-      <h2>Edit selected title</h2>
-      <p id="selection-label"></p>
-      <label for="edit-title">Title</label>
-      <input id="edit-title" type="text" autocomplete="off">
-      <button id="save-title" type="button">Save title</button>
-      <p id="edit-status" role="status"></p>
-    </section>
-    <section aria-label="Approved domain commands">
-      <h2>Available domain commands</h2>
-      <ul id="commands"></ul>
-    </section>
-  </main>
+
+    <div id="drawer-scrim" class="exp-drawer-scrim" hidden aria-hidden="true"></div>
+
+    <div class="exp-body">
+      <nav id="sidebar" class="exp-sidebar" aria-label="Primary">
+        <div class="exp-sidebar-scroll">
+          <div class="exp-sidebar-section" aria-label="Primary actions">
+            <button id="new-task" class="exp-btn exp-btn-primary exp-sidebar-primary" type="button" disabled title="Task composer is not available in this preview yet" aria-describedby="new-task-reason">
+              <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-plus"/></svg>
+              <span class="exp-btn-label">New task</span>
+              <kbd class="exp-kbd exp-btn-hint" aria-hidden="true">c</kbd>
+            </button>
+            <span id="new-task-reason" class="exp-visually-hidden">Task composer is not available in this preview yet</span>
+            <a class="exp-nav-item" href="/search" aria-label="Search">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-search"/></svg>
+              <span class="exp-nav-label">Search</span>
+            </a>
+          </div>
+
+          <section class="exp-sidebar-section" aria-labelledby="sidebar-personal-label">
+            <h2 id="sidebar-personal-label" class="exp-overline exp-sidebar-heading">Personal</h2>
+            <a class="exp-nav-item" href="/triage" aria-label="Triage">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-triage"/></svg>
+              <span class="exp-nav-label">Triage</span>
+            </a>
+            <a class="exp-nav-item" href="/my-work" aria-label="My work">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-my-work"/></svg>
+              <span class="exp-nav-label">My work</span>
+            </a>
+            <a class="exp-nav-item" href="/inbox" aria-label="Inbox">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-inbox"/></svg>
+              <span class="exp-nav-label">Inbox</span>
+            </a>
+          </section>
+
+          <section class="exp-sidebar-section" id="favorites-section" aria-labelledby="sidebar-favorites-label" hidden>
+            <h2 id="sidebar-favorites-label" class="exp-overline exp-sidebar-heading">Favorites</h2>
+          </section>
+
+          <section class="exp-sidebar-section" aria-labelledby="sidebar-workspace-label">
+            <h2 id="sidebar-workspace-label" class="exp-overline exp-sidebar-heading">Workspace</h2>
+            <a class="exp-nav-item" href="/projects" aria-label="Projects">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-project"/></svg>
+              <span class="exp-nav-label">Projects</span>
+            </a>
+            <a class="exp-nav-item" href="/goals" aria-label="Goals">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-goal"/></svg>
+              <span class="exp-nav-label">Goals</span>
+            </a>
+            <a class="exp-nav-item" href="/views" aria-label="Views">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-views"/></svg>
+              <span class="exp-nav-label">Views</span>
+            </a>
+            <a class="exp-nav-item" href="/cycles" aria-label="Cycles">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-cycle"/></svg>
+              <span class="exp-nav-label">Cycles</span>
+            </a>
+            <a class="exp-nav-item" href="/roadmap" aria-label="Roadmap">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-roadmap"/></svg>
+              <span class="exp-nav-label">Roadmap</span>
+            </a>
+            <a class="exp-nav-item" href="/calendar" aria-label="Calendar">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-calendar"/></svg>
+              <span class="exp-nav-label">Calendar</span>
+            </a>
+            <a class="exp-nav-item" href="/notes" aria-label="Notes">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-note"/></svg>
+              <span class="exp-nav-label">Notes</span>
+            </a>
+            <a class="exp-nav-item" href="/archive" aria-label="Archive">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-archive"/></svg>
+              <span class="exp-nav-label">Archive</span>
+            </a>
+          </section>
+
+          <section class="exp-sidebar-section" aria-labelledby="sidebar-scopes-label">
+            <h2 id="sidebar-scopes-label" class="exp-overline exp-sidebar-heading">Scopes</h2>
+            <a class="exp-nav-item" href="/areas" aria-label="Areas">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-flag"/></svg>
+              <span class="exp-nav-label">Areas</span>
+            </a>
+            <a class="exp-nav-item" href="/tags" aria-label="Tags">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-views"/></svg>
+              <span class="exp-nav-label">Tags</span>
+            </a>
+          </section>
+
+          <section class="exp-sidebar-section exp-sidebar-commands" aria-label="Approved domain commands">
+            <h2 class="exp-overline exp-sidebar-heading">Approved domain commands</h2>
+            <ul id="commands" class="exp-command-list"></ul>
+          </section>
+        </div>
+        <div class="exp-sidebar-footer">
+          <a class="exp-nav-item" href="/help" aria-label="Help">
+            <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-help"/></svg>
+            <span class="exp-nav-label">Help</span>
+          </a>
+          <a class="exp-nav-item" href="/settings" aria-label="Settings">
+            <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-settings"/></svg>
+            <span class="exp-nav-label">Settings</span>
+          </a>
+        </div>
+      </nav>
+
+      <div class="exp-workspace">
+        <div id="banner-region" class="exp-banner-region" aria-label="Status banners">
+          <p id="stale" class="exp-banner exp-banner-warning" role="alert" data-kind="stale" tabindex="-1" hidden></p>
+        </div>
+
+        <main id="main-content" class="exp-main" tabindex="-1">
+          <div class="exp-view-shell">
+            <header id="view-header" class="exp-view-header" aria-label="View header">
+              <div class="exp-view-title-group">
+                <svg class="exp-icon exp-view-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-list"/></svg>
+                <h2 id="view-title" class="exp-view-title"></h2>
+                <span id="view-count" class="exp-view-count" aria-hidden="true"></span>
+                <button id="favorite-view" class="exp-icon-btn exp-icon-btn-24" type="button" aria-label="Favorite view" aria-pressed="false" title="Favorites are not available yet" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-favorite"/></svg>
+                </button>
+                <button id="view-overflow" class="exp-icon-btn exp-icon-btn-24" type="button" aria-label="View actions" aria-haspopup="menu" title="View actions are not available yet" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-more-horizontal"/></svg>
+                </button>
+              </div>
+
+              <div id="tabs" class="exp-tabs" role="tablist" aria-label="Vault views"></div>
+
+              <div class="exp-view-toolbar" role="toolbar" aria-label="View controls">
+                <button id="filter-toggle" class="exp-btn exp-btn-ghost exp-toolbar-btn" type="button" aria-label="Filter" aria-expanded="false" title="Filter builder is not available yet" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-filter"/></svg>
+                  <span class="exp-toolbar-label">Filter</span>
+                </button>
+                <button id="display-toggle" class="exp-btn exp-btn-ghost exp-toolbar-btn" type="button" aria-label="Display options" aria-haspopup="dialog" title="Display options are not available yet" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-sliders"/></svg>
+                  <span class="exp-toolbar-label">Display</span>
+                  <svg class="exp-icon exp-icon-12" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="12" height="12"><use href="#i-chevron-down"/></svg>
+                </button>
+                <div class="exp-segmented" role="group" aria-label="Layout">
+                  <button id="layout-list" class="exp-segment" type="button" aria-label="List layout" aria-pressed="true" title="Layout switching requires view queries" disabled>
+                    <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-list"/></svg>
+                  </button>
+                  <button id="layout-board" class="exp-segment" type="button" aria-label="Board layout" aria-pressed="false" title="Layout switching requires view queries" disabled>
+                    <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-board"/></svg>
+                  </button>
+                </div>
+                <button id="view-search" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Search this view" title="In-view search requires paged queries" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-search"/></svg>
+                </button>
+                <button id="save-view" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Save view" title="Saving views is not available yet" disabled hidden>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-save-view"/></svg>
+                </button>
+                <button id="peek-toggle" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Toggle detail panel" aria-expanded="false" title="Peek is not available until detail reads are wired" disabled>
+                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-panel-right"/></svg>
+                </button>
+              </div>
+            </header>
+
+            <div id="filter-bar" class="exp-filter-bar" role="region" aria-label="Active filters" hidden></div>
+
+            <p id="view-query" class="exp-view-query"></p>
+
+            <div id="view" class="exp-view" aria-live="off"></div>
+
+            <section id="edit-panel" class="exp-detail exp-edit-panel" aria-label="Edit title" hidden>
+              <header class="exp-detail-header">
+                <h2 class="exp-detail-heading">Edit selected title</h2>
+                <p id="selection-label" class="exp-detail-meta"></p>
+              </header>
+              <div class="exp-detail-body">
+                <div class="exp-field">
+                  <label for="edit-title" class="exp-field-label">Title</label>
+                  <input id="edit-title" class="exp-input" type="text" autocomplete="off" aria-describedby="edit-status">
+                  <p id="edit-status" class="exp-field-hint" role="status"></p>
+                </div>
+                <div class="exp-form-actions">
+                  <button id="save-title" class="exp-btn exp-btn-primary" type="button" disabled>Save title</button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <div id="peek-region" class="exp-peek-region" aria-live="off"></div>
+    <div id="palette-root" class="exp-palette-root"></div>
+    <div id="modal-root" class="exp-modal-root"></div>
+    <div id="toast-viewport" class="exp-toast-viewport" role="region" aria-label="Notifications"></div>
+    <div id="live-polite" class="exp-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="live-assertive" class="exp-visually-hidden" role="alert" aria-live="assertive" aria-atomic="true"></div>
+  </div>
 </body>
 </html>

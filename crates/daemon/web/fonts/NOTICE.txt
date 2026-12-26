@@ -1,0 +1,17 @@
+Bundled fonts
+=============
+
+IBM Plex Sans and IBM Plex Mono, WOFF2 complete fonts from the
+@ibm/plex 6.4.1 package (IBM Corp.), licensed under the SIL Open Font
+License, Version 1.1 (see OFL.txt).
+
+Bundled weights:
+- IBMPlexSans-Regular.woff2   (weight 400)
+- IBMPlexSans-Medium.woff2    (weight 500)
+- IBMPlexSans-SemiBold.woff2  (weight 600)
+- IBMPlexMono-Regular.woff2   (weight 400)
+- IBMPlexMono-Medium.woff2    (weight 500)
+- IBMPlexMono-SemiBold.woff2  (weight 600)
+
+These files are served only from the local loopback origin; no remote
+fonts or CDN requests are used.

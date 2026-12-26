@@ -1,5 +1,8 @@
 "use strict";
 
+const ExpDom =
+  typeof module !== "undefined" && module.exports ? require("./dom.js") : window.ExpDom;
+
 const RECONNECT_INTERVAL_MS = 3000;
 
 function createApp(options) {
@@ -26,6 +29,14 @@ function createApp(options) {
   const saveButton = doc.querySelector("#save-title");
   const editStatus = doc.querySelector("#edit-status");
   const commandsList = doc.querySelector("#commands");
+  const appShell = doc.querySelector("#app-shell");
+  const connectionPill = doc.querySelector("#connection-pill");
+  const sidebarToggle = doc.querySelector("#sidebar-toggle");
+  const newTaskButton = doc.querySelector("#new-task");
+  const connectionGate = doc.querySelector("#connection-gate");
+  const sidebar = doc.querySelector("#sidebar");
+  const drawerScrim = doc.querySelector("#drawer-scrim");
+  const newTaskReason = doc.querySelector("#new-task-reason");
 
   const state = {
     snapshot: null,
@@ -39,6 +50,11 @@ function createApp(options) {
     retryScope: null,
     editNotice: "",
     nextId: 1,
+    compact: false,
+    drawerOpen: false,
+    drawerOpener: null,
+    sidebarCollapsed: false,
+    sidebarVaultKey: null,
   };
 
   class RpcFailure extends Error {
@@ -110,15 +126,219 @@ function createApp(options) {
     return payload.result;
   }
 
+  function storage() {
+    try {
+      return win.localStorage || null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function sidebarStorageKey(vault) {
+    return "exponential.web.sidebar." + encodeURIComponent(String(vault || "default"));
+  }
+
+  function loadSidebarPreference(vault) {
+    if (!vault) return;
+    const key = sidebarStorageKey(vault);
+    if (state.sidebarVaultKey === key) return;
+    state.sidebarVaultKey = key;
+    const store = storage();
+    if (!store) return;
+    try {
+      const raw = store.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && typeof parsed.collapsed === "boolean") {
+          state.sidebarCollapsed = parsed.collapsed;
+        }
+      }
+    } catch (error) {
+      state.sidebarCollapsed = false;
+    }
+  }
+
+  function persistSidebarPreference() {
+    if (!state.sidebarVaultKey) return;
+    const store = storage();
+    if (!store) return;
+    try {
+      store.setItem(
+        state.sidebarVaultKey,
+        JSON.stringify({ collapsed: Boolean(state.sidebarCollapsed) })
+      );
+    } catch (error) {
+      // Device-local preference persistence is best effort.
+    }
+  }
+
+  function detectCompactLayout() {
+    if (win.matchMedia && typeof win.matchMedia === "function") {
+      const query = win.matchMedia("(max-width: 1023px)");
+      state.compact = Boolean(query && query.matches);
+    } else if (typeof win.innerWidth === "number") {
+      state.compact = win.innerWidth < 1024;
+    } else {
+      state.compact = false;
+    }
+    return state.compact;
+  }
+
+  function applySidebarState() {
+    if (!appShell) return;
+    detectCompactLayout();
+    const drawerVisible = state.compact && state.drawerOpen;
+    appShell.setAttribute("data-sidebar", state.compact ? "expanded" : state.sidebarCollapsed ? "collapsed" : "expanded");
+    appShell.setAttribute("data-drawer", drawerVisible ? "open" : "closed");
+    if (sidebarToggle) {
+      sidebarToggle.setAttribute(
+        "aria-expanded",
+        String(state.compact ? drawerVisible : !state.sidebarCollapsed)
+      );
+      const label = state.compact
+        ? drawerVisible
+          ? "Close sidebar"
+          : "Open sidebar"
+        : state.sidebarCollapsed
+          ? "Expand sidebar"
+          : "Collapse sidebar";
+      sidebarToggle.setAttribute("aria-label", label);
+      sidebarToggle.setAttribute("title", label);
+    }
+    if (drawerScrim) drawerScrim.hidden = !drawerVisible;
+  }
+
+  function focusElement(node) {
+    if (node && typeof node.focus === "function") node.focus();
+  }
+
+  function focusableElements(container) {
+    if (!container) return [];
+    if (typeof container.querySelectorAll === "function") {
+      return Array.from(
+        container.querySelectorAll(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+    }
+    const found = [];
+    const visit = (node) => {
+      if (!node || typeof node !== "object") return;
+      const tag = String(node.tagName || "").toLowerCase();
+      if (
+        ["a", "button", "input", "select", "textarea"].includes(tag) &&
+        !node.disabled &&
+        !node.hidden
+      ) {
+        found.push(node);
+      }
+      for (const child of node.children || []) visit(child);
+    };
+    visit(container);
+    return found;
+  }
+
+  function openDrawer() {
+    if (!state.compact || state.drawerOpen) return;
+    state.drawerOpener =
+      doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : sidebarToggle;
+    state.drawerOpen = true;
+    applySidebarState();
+    const focusables = focusableElements(sidebar);
+    focusElement(focusables[0] || sidebarToggle);
+  }
+
+  function closeDrawer(restoreFocus) {
+    if (!state.drawerOpen) return;
+    const opener = state.drawerOpener || sidebarToggle;
+    state.drawerOpen = false;
+    state.drawerOpener = null;
+    applySidebarState();
+    if (restoreFocus !== false) focusElement(opener);
+  }
+
+  function trapDrawerFocus(event) {
+    if (!state.compact || !state.drawerOpen || !sidebar) return;
+    if (event.key === "Escape") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      closeDrawer(true);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = focusableElements(sidebar);
+    if (items.length === 0) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      focusElement(sidebarToggle);
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (event.shiftKey && doc.activeElement === first) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      focusElement(last);
+    } else if (!event.shiftKey && doc.activeElement === last) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      focusElement(first);
+    } else if (!items.includes(doc.activeElement)) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      focusElement(event.shiftKey ? last : first);
+    }
+  }
+
+  function updateShellControls() {
+    if (connectionGate) connectionGate.hidden = Boolean(state.snapshot);
+    if (newTaskButton) {
+      newTaskButton.disabled = true;
+      let reason = "Task composer is not available in this preview yet";
+      if (!state.snapshot) {
+        reason = "Connect to the vault before creating tasks";
+      } else if (!state.snapshot.editing) {
+        reason = "Vault is read-only; creating tasks is disabled";
+      } else if (state.stale) {
+        reason = "Reload the stale view before editing";
+      } else if (!state.connected) {
+        reason = "Reconnect and reload before editing";
+      }
+      newTaskButton.setAttribute("title", reason);
+      if (newTaskReason) newTaskReason.textContent = reason;
+    }
+  }
+
   function setStatus(text) {
     statusLine.textContent = text;
+    const lower = text.toLowerCase();
+    const connectionState =
+      lower.startsWith("disconnected") || lower.startsWith("offline")
+        ? "offline"
+        : lower.startsWith("connecting") || lower.startsWith("reloading") || lower.startsWith("reconnecting")
+          ? "connecting"
+          : state.stale
+            ? "stale"
+            : state.connected
+              ? "connected"
+              : "connecting";
+    if (connectionPill) connectionPill.setAttribute("data-state", connectionState);
+    if (appShell) appShell.setAttribute("data-connection", connectionState);
+    updateShellControls();
   }
 
   function setStale(message) {
     state.stale = Boolean(message);
     staleLine.textContent = message || "";
     staleLine.hidden = !message;
+    staleLine.className = "exp-banner exp-banner-warning";
+    staleLine.setAttribute("data-kind", "stale");
+    staleLine.setAttribute("role", "alert");
+    staleLine.setAttribute("tabindex", "-1");
+    if (connectionPill) {
+      connectionPill.setAttribute("data-state", message ? "stale" : state.connected ? "connected" : "connecting");
+    }
+    if (appShell) {
+      appShell.setAttribute("data-connection", message ? "stale" : state.connected ? "connected" : "connecting");
+    }
     if (message && state.snapshot) reloadButton.disabled = false;
+    updateShellControls();
     updateEditPanel();
   }
 
@@ -129,18 +349,49 @@ function createApp(options) {
     }
   }
 
+  function focusSelectedTab() {
+    const selected = Array.from(tabs.children || []).find(
+      (node) => node.getAttribute && node.getAttribute("aria-selected") === "true"
+    );
+    focusElement(selected);
+  }
+
   function renderTabs() {
     tabs.replaceChildren();
     if (!state.snapshot) return;
-    for (const entry of state.snapshot.views) {
-      const button = element("button", "tab", entry.label);
+    const views = state.snapshot.views;
+    for (let index = 0; index < views.length; index += 1) {
+      const entry = views[index];
+      const selected = entry.id === state.activeView;
+      const button = element("button", "tab exp-tab", entry.label);
       button.type = "button";
       button.setAttribute("role", "tab");
-      button.setAttribute("aria-selected", String(entry.id === state.activeView));
+      button.setAttribute("aria-selected", String(selected));
+      button.setAttribute("aria-controls", "view");
+      button.setAttribute("tabindex", selected ? "0" : "-1");
       button.addEventListener("click", () => {
         state.activeView = entry.id;
         renderTabs();
         renderView();
+      });
+      button.addEventListener("keydown", (event) => {
+        let nextIndex = null;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+          nextIndex = (index + 1) % views.length;
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+          nextIndex = (index - 1 + views.length) % views.length;
+        } else if (event.key === "Home") {
+          nextIndex = 0;
+        } else if (event.key === "End") {
+          nextIndex = views.length - 1;
+        }
+        if (nextIndex === null) return;
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (typeof event.stopPropagation === "function") event.stopPropagation();
+        state.activeView = views[nextIndex].id;
+        renderTabs();
+        renderView();
+        focusSelectedTab();
       });
       tabs.append(button);
     }
@@ -162,40 +413,92 @@ function createApp(options) {
     return parts.join(" · ");
   }
 
-  function renderNode(node, layout) {
-    const key = nodeKey(node);
-    const button = element("button", "node");
-    button.type = "button";
-    button.setAttribute("aria-pressed", String(key === state.selectedKey));
-    if (layout === "outline") {
-      const level = Math.min(Math.max(node.level, 1), 6);
-      button.classList.add(`level-${level}`);
-    }
-    const title = element("span", "node-title", node.title || node.path || "(untitled)");
-    const meta = element("span", "node-meta", metadataText(node));
-    button.append(title, meta);
-    button.addEventListener("click", () => {
-      state.selectedKey = key;
-      state.editNotice = "";
-      editTitle.value = node.title;
-      renderView();
-      updateEditPanel();
-    });
-    return button;
+  function selectNode(node) {
+    state.selectedKey = nodeKey(node);
+    state.editNotice = "";
+    editTitle.value = node.title;
+    renderView();
+    updateEditPanel();
   }
 
-  function renderSection(section, layout) {
-    const wrapper = element("section", layout === "board" ? "column" : "section");
-    if (section.label !== null && section.label !== undefined) {
-      wrapper.append(
-        element("h3", layout === "board" ? "column-title" : "section-title", section.label)
-      );
+  function taskModel(node, selected) {
+    return {
+      id: node.id,
+      key: node.exp_key,
+      title: node.title || node.path || "",
+      keyword: node.keyword || node.kind || "",
+      isTerminal: Boolean(node.is_terminal),
+      priority: node.priority,
+      tags: Array.isArray(node.tags) ? node.tags : [],
+      project: node.epic || "",
+      deadline: node.deadline || "",
+      scheduled: node.scheduled || "",
+      energy: node.energy || "",
+      blocked: Boolean(node.blocked),
+      selected: Boolean(selected),
+      rowState: selected ? "peek-current" : "rest",
+    };
+  }
+
+  function renderNode(node, layout) {
+    const key = nodeKey(node);
+    const selected = key === state.selectedKey;
+    const row = ExpDom.taskRow(
+      doc,
+      taskModel(node, selected),
+      {
+        legacyPressed: true,
+        rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+        onOpen: () => selectNode(node),
+        onToggleSelect: () => selectNode(node),
+      }
+    );
+    if (layout === "outline") {
+      const level = Math.min(Math.max(node.level, 1), 6);
+      row.classList.add(`level-${level}`);
     }
-    const list = element("div", "nodes");
+    row.setAttribute("title", metadataText(node));
+    return row;
+  }
+
+  function renderSection(section, layout, activeLabel) {
+    const nodes = [];
     for (const index of section.items) {
       const node = state.snapshot.nodes[index];
-      if (node) list.append(renderNode(node, layout));
+      if (node) nodes.push(node);
     }
+    if (layout === "board") {
+      return ExpDom.boardColumn(
+        doc,
+        {
+          label: section.label === null || section.label === undefined ? "Tasks" : section.label,
+          count: nodes.length,
+          emptyText: "No tasks",
+          renderItem: (model, itemIndex) => {
+            const node = nodes[itemIndex] || nodes[0];
+            return ExpDom.boardCard(doc, model, {
+              onOpen: node ? () => selectNode(node) : undefined,
+              onToggleSelect: node ? () => selectNode(node) : undefined,
+            });
+          },
+          items: nodes.map((node) => taskModel(node, nodeKey(node) === state.selectedKey)),
+        }
+      );
+    }
+    const wrapper = element("section", "exp-group");
+    if (section.label !== null && section.label !== undefined) {
+      wrapper.append(
+        ExpDom.groupHeader(doc, { label: section.label, count: nodes.length })
+      );
+    }
+    const list = element("div", "nodes exp-group-list");
+    list.setAttribute("role", "list");
+    if (section.label !== null && section.label !== undefined) {
+      list.setAttribute("aria-label", String(section.label));
+    } else if (activeLabel) {
+      list.setAttribute("aria-label", String(activeLabel));
+    }
+    for (const node of nodes) list.append(renderNode(node, layout));
     wrapper.append(list);
     return wrapper;
   }
@@ -223,19 +526,29 @@ function createApp(options) {
       0
     );
     if (active.sections.length === 0 || (active.layout !== "board" && totalItems === 0)) {
-      view.append(element("p", "empty-state", "No matching items."));
+      view.setAttribute("role", "region");
+      view.append(
+        ExpDom.emptyState(doc, {
+          title: "No matching items.",
+          body: "No tasks match the current view or filter.",
+          actionLabel: null,
+        })
+      );
       return;
     }
     if (active.layout === "board") {
-      const board = element("div", "board");
+      view.setAttribute("role", "region");
+      const board = element("div", "board exp-board");
+      board.setAttribute("aria-label", active.label);
       for (const section of active.sections) {
-        board.append(renderSection(section, active.layout));
+        board.append(renderSection(section, active.layout, active.label));
       }
       view.append(board);
       return;
     }
+    view.setAttribute("role", "region");
     for (const section of active.sections) {
-      view.append(renderSection(section, active.layout));
+      view.append(renderSection(section, active.layout, active.label));
     }
   }
 
@@ -300,6 +613,9 @@ function createApp(options) {
       snapshot.editing ? "" : " · read-only"
     }`;
     reloadButton.disabled = false;
+    loadSidebarPreference(snapshot.vault);
+    applySidebarState();
+    updateShellControls();
     renderTabs();
     renderView();
     updateEditPanel();
@@ -490,6 +806,46 @@ function createApp(options) {
   connectButton.addEventListener("click", connectToVault);
   reloadButton.addEventListener("click", reloadVault);
   saveButton.addEventListener("click", saveTitle);
+  if (sidebarToggle && appShell) {
+    sidebarToggle.addEventListener("click", () => {
+      if (state.compact) {
+        if (state.drawerOpen) closeDrawer(true);
+        else openDrawer();
+        return;
+      }
+      state.sidebarCollapsed = !state.sidebarCollapsed;
+      persistSidebarPreference();
+      applySidebarState();
+    });
+  }
+  if (sidebar) {
+    sidebar.addEventListener("keydown", trapDrawerFocus);
+  }
+  if (drawerScrim) {
+    drawerScrim.addEventListener("click", () => closeDrawer(true));
+  }
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.compact && state.drawerOpen) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        closeDrawer(true);
+      }
+    });
+  }
+  if (win.matchMedia && typeof win.matchMedia === "function") {
+    const query = win.matchMedia("(max-width: 1023px)");
+    if (query && typeof query.addEventListener === "function") {
+      query.addEventListener("change", () => {
+        if (!detectCompactLayout() && state.drawerOpen) {
+          state.drawerOpen = false;
+          state.drawerOpener = null;
+        }
+        applySidebarState();
+      });
+    }
+  }
+  applySidebarState();
+  updateShellControls();
   schedule(checkConnection, RECONNECT_INTERVAL_MS);
 
   return {

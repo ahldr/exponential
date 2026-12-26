@@ -1,0 +1,448 @@
+"use strict";
+
+(async function renderVisualFixture() {
+  try {
+  const doc = document;
+  const ExpDom = window.ExpDom;
+  const params = new URLSearchParams(window.location.search);
+  const mode = params.get("mode") || "list";
+  const theme = params.get("theme") || "dark";
+  const density = params.get("density") || "comfortable";
+  const errors = [];
+  window.addEventListener("error", (event) => errors.push(String(event.message || event.error || "error")));
+  window.addEventListener("unhandledrejection", (event) => errors.push(String(event.reason || "rejection")));
+
+  doc.documentElement.setAttribute("data-theme", theme);
+  doc.documentElement.setAttribute("data-density", density);
+  const shell = doc.querySelector("#app-shell");
+  if (shell) {
+    shell.setAttribute("data-sidebar", density === "dense" ? "expanded" : params.get("sidebar") === "collapsed" ? "collapsed" : "expanded");
+    shell.setAttribute("data-connection", params.get("stale") === "1" ? "stale" : "connected");
+    shell.setAttribute("data-drawer", params.get("drawer") === "open" ? "open" : "closed");
+  }
+  const gate = doc.querySelector("#connection-gate");
+  if (gate) gate.hidden = true;
+  const status = doc.querySelector("#status");
+  if (status) status.textContent = params.get("stale") === "1" ? "Connected — vault changed" : "Connected";
+  const pill = doc.querySelector("#connection-pill");
+  if (pill) pill.setAttribute("data-state", params.get("stale") === "1" ? "stale" : "connected");
+  const stale = doc.querySelector("#stale");
+  if (stale && params.get("stale") === "1") {
+    stale.hidden = false;
+    stale.textContent = "The vault state or local date changed. Reload to show current data; the views below may be stale.";
+  }
+  const scrim = doc.querySelector("#drawer-scrim");
+  if (scrim && params.get("drawer") === "open") scrim.hidden = false;
+  const sidebarToggle = doc.querySelector("#sidebar-toggle");
+  if (sidebarToggle) {
+    const drawerOpen = params.get("drawer") === "open";
+    sidebarToggle.setAttribute("aria-expanded", String(drawerOpen));
+    sidebarToggle.setAttribute("aria-label", drawerOpen ? "Close sidebar" : "Open sidebar");
+  }
+  const vault = doc.querySelector("#vault-label");
+  if (vault) vault.textContent = "Vault: Fixture · today 2026-12-23";
+  const viewTitle = doc.querySelector("#view-title");
+  if (viewTitle) viewTitle.textContent = mode === "board" ? "Status board" : mode === "detail" ? "Task detail" : "All tasks";
+  const viewCount = doc.querySelector("#view-count");
+  if (viewCount) viewCount.textContent = "48";
+  const query = doc.querySelector("#view-query");
+  if (query) query.textContent = "Query: kind:task archived:false";
+  const tabs = doc.querySelector("#tabs");
+  if (tabs) {
+    for (const [index, label] of ["All tasks", "My work", "Board"].entries()) {
+      const tab = ExpDom.h(doc, "button", {
+        type: "button",
+        class: "tab exp-tab",
+        role: "tab",
+        "aria-selected": index === 0 ? "true" : "false",
+        tabindex: index === 0 ? "0" : "-1",
+        text: label,
+      });
+      tabs.append(tab);
+    }
+  }
+  const nav = doc.querySelector("#sidebar");
+  if (nav) {
+    const first = nav.querySelector(".exp-nav-item");
+    if (first) first.setAttribute("aria-current", "page");
+  }
+
+  const view = doc.querySelector("#view");
+  function rowsData() {
+    const states = ["INBOX", "SOMEDAY", "TODO", "NEXT", "ACTIVE", "WAITING", "DONE", "CANCELLED"];
+    return states.map((keyword, index) => ({
+      id: `task-${index + 1}`,
+      key: index === 0 ? "CORE-1" : `TASK-${index + 1}`,
+      title:
+        index === 2
+          ? "A very long task title ".repeat(7).trim()
+          : index === 3
+            ? "Unbroken identifier " + "x".repeat(60)
+            : `Sample ${keyword.toLowerCase()} task`,
+      keyword,
+      isTerminal: keyword === "DONE" || keyword === "CANCELLED",
+      priority: ["A", "B", "C", null][index % 4],
+      tags: index === 0 ? ["writing", "docs", "extra"] : index === 1 ? ["ops", "health"] : ["planning"],
+      inheritedTags: index === 1 ? ["health"] : [],
+      project: index % 2 === 0 ? "Launch" : "Home",
+      deadline: index % 3 === 0 ? "2026-12-24" : "",
+      scheduled: index === 4 ? "2026-12-28" : "",
+      blocked: index === 5,
+      subtaskProgress: index === 0 ? { completed: 2, total: 4 } : null,
+      selected: index === 4,
+      rowState: index === 4 ? "peek-current" : index === 1 ? "checked" : index === 6 ? "visual" : "rest",
+    }));
+  }
+  function renderList() {
+    const listWrap = ExpDom.h(doc, "div", { class: "exp-list" });
+    const group = ExpDom.h(doc, "section", { class: "exp-group" });
+    group.append(ExpDom.groupHeader(doc, { label: "ACTIVE", count: 8, status: "ACTIVE" }));
+    const list = ExpDom.h(doc, "div", { class: "nodes exp-group-list", role: "list", "aria-label": "Active tasks" });
+    for (const task of rowsData()) {
+      list.append(ExpDom.taskRow(doc, task, { rowId: `row-${task.id}`, legacyPressed: true }));
+    }
+    group.append(list);
+    listWrap.append(group);
+    view.append(listWrap);
+    view.setAttribute("role", "region");
+  }
+  function renderBoard() {
+    const board = ExpDom.h(doc, "div", { class: "board exp-board", "aria-label": "Status board" });
+    const columns = [
+      { label: "TODO", state: "TODO", count: 2, items: rowsData().slice(2, 4) },
+      { label: "ACTIVE", state: "ACTIVE", count: 2, items: rowsData().slice(4, 6) },
+      { label: "WAITING", state: "WAITING", count: 1, items: rowsData().slice(5, 6) },
+      { label: "DONE", state: "DONE", count: 0, items: [] },
+    ];
+    for (const column of columns) {
+      board.append(
+        ExpDom.boardColumn(doc, {
+          label: column.label,
+          state: column.state,
+          count: column.count,
+          items: column.items,
+          emptyText: "No tasks",
+        })
+      );
+    }
+    view.append(board);
+    view.setAttribute("role", "region");
+  }
+  function renderFilterBar() {
+    const bar = doc.querySelector("#filter-bar");
+    if (!bar) return;
+    bar.hidden = false;
+    const chip = ExpDom.h(doc, "div", { class: "exp-filter-chip" });
+    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Status" }));
+    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment", text: "is any of" }));
+    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "ACTIVE" }));
+    chip.append(
+      ExpDom.h(doc, "button", {
+        type: "button",
+        class: "exp-filter-chip-remove",
+        "aria-label": "Remove Status filter",
+        text: "×",
+      })
+    );
+    bar.append(chip);
+    bar.append(ExpDom.button(doc, { label: "+ Filter", size: "sm", variant: "ghost" }));
+    bar.append(ExpDom.h(doc, "span", { class: "exp-peek-header-spacer" }));
+    bar.append(ExpDom.button(doc, { label: "Clear", size: "sm", variant: "ghost" }));
+  }
+  function renderDetail() {
+    const detail = ExpDom.detailPage(doc, {
+      key: "CORE-12",
+      title: "Draft launch note",
+      state: "ACTIVE",
+      priority: "High",
+      tags: ["ops", "docs"],
+      project: "Launch",
+      deadline: "2026-12-31",
+      scheduled: "2026-12-28",
+      effort: "0:45",
+      energy: "High",
+      parent: "Run launch",
+      description: [
+        "First paragraph describing the launch plan with enough words to wrap across a comfortable measure in the detail panel.",
+        { unsupported: true, text: "* Raw :unsupported: block kept as inert source" },
+        { checklist: [{ text: "Draft copy", checked: true }, { text: "Review", checked: false }] },
+      ],
+      subtasks: [
+        { title: "Subtask one", keyword: "DONE" },
+        { title: "Subtask two", keyword: "TODO" },
+      ],
+      relations: [{ label: "Blocked by", items: [{ title: "Prerequisite task" }] }],
+      activity: [
+        { when: "2026-12-20 09:00", text: "Created from capture" },
+        { when: "2026-12-21 14:30", text: "State changed to ACTIVE" },
+      ],
+    });
+    view.append(detail);
+  }
+  function renderPeek() {
+    renderList();
+    const region = doc.querySelector("#peek-region");
+    if (!region) return;
+    const peek = ExpDom.peekPanel(doc, {
+      id: "fixture-peek",
+      title: "Draft launch note",
+      key: "CORE-12",
+      state: "ACTIVE",
+      description: "A long description for the peek sheet that should clamp after sixteen lines. ".repeat(20),
+      properties: [
+        { label: "Priority", value: "High" },
+        { label: "Deadline", value: "2026-12-31" },
+        { label: "Project", value: "Launch" },
+        { label: "Effort", value: "0:45" },
+      ],
+      relations: [{ label: "Blocked by", value: "Prerequisite task" }],
+      subtasks: [1, 2, 3, 4, 5, 6, 7].map((index) => ({ title: `Subtask ${index}`, keyword: "TODO" })),
+      activity: [1, 2, 3].map((index) => ({ when: `2026-12-2${index} 10:00`, text: `Activity ${index}` })),
+      clamped: true,
+      onToggleClamp: () => {},
+      onClose: () => {},
+      stackDepth: 2,
+    });
+    region.append(peek);
+  }
+  function renderPalette() {
+    renderList();
+    const root = doc.querySelector("#palette-root");
+    if (!root) return;
+    root.append(
+      ExpDom.commandPalette(doc, {
+        id: "fixture-palette",
+        query: "bo",
+        activeId: "palette-board",
+        sections: [
+          {
+            label: "Actions",
+            items: [
+              { id: "palette-board", title: "Switch to board layout", icon: "board", keys: ["⌘", "B"] },
+              { id: "palette-filter", title: "Open filter builder", icon: "filter", keys: ["F"] },
+              { id: "palette-save", title: "Save current view", icon: "save-view", disabled: true, reason: "Vault is read-only", keys: ["⌥", "V"] },
+            ],
+          },
+          {
+            label: "Create",
+            items: [{ id: "palette-new", title: "New task", icon: "plus", keys: ["C"] }],
+          },
+        ],
+      })
+    );
+  }
+  function renderSurfaces() {
+    const banner = ExpDom.banner(doc, {
+      kind: "stale",
+      title: "Vault changed on disk.",
+      body: "Reload before editing.",
+      actionLabel: "Reload",
+    });
+    const region = doc.querySelector("#banner-region");
+    if (region) region.append(banner);
+    const toast = ExpDom.toast(doc, {
+      id: "fixture-toast",
+      kind: "success",
+      title: "Saved",
+      body: "Title updated",
+      actionLabel: "Undo",
+    });
+    const toastViewport = doc.querySelector("#toast-viewport");
+    if (toastViewport) toastViewport.append(toast);
+    view.append(
+      ExpDom.emptyState(doc, {
+        title: "No tasks match these filters",
+        body: "Remove a filter or clear the search to see more work.",
+        actionLabel: "Clear filters",
+      })
+    );
+  }
+
+  try {
+  if (mode === "board") renderBoard();
+  else if (mode === "detail") renderDetail();
+  else if (mode === "peek") renderPeek();
+  else if (mode === "palette") renderPalette();
+  else if (mode === "surfaces") renderSurfaces();
+  else {
+    renderList();
+    if (mode === "filtered") renderFilterBar();
+  }
+
+  await Promise.all(
+    [
+      '400 14px "IBM Plex Sans"',
+      '500 14px "IBM Plex Sans"',
+      '600 14px "IBM Plex Sans"',
+      '400 12px "IBM Plex Mono"',
+      '500 12px "IBM Plex Mono"',
+      '600 12px "IBM Plex Mono"',
+    ].map((spec) => document.fonts.load(spec).catch(() => null))
+  );
+  await document.fonts.ready;
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const focusTarget = mode === "list" ? doc.querySelector(".exp-row-open") : null;
+  if (focusTarget) focusTarget.focus();
+
+  const q = (selector) => doc.querySelector(selector);
+  const rect = (selector) => {
+    const node = q(selector);
+    if (!node) return null;
+    const box = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return {
+      x: box.x,
+      y: box.y,
+      width: box.width,
+      height: box.height,
+      display: style.display,
+      visibility: style.visibility,
+      position: style.position,
+      overflowY: style.overflowY,
+      borderRadius: style.borderTopLeftRadius,
+      paddingTop: style.paddingTop,
+      paddingRight: style.paddingRight,
+      paddingBottom: style.paddingBottom,
+      paddingLeft: style.paddingLeft,
+      rowGap: style.rowGap,
+      columnGap: style.columnGap,
+      scrollWidth: node.scrollWidth,
+      clientWidth: node.clientWidth,
+      scrollHeight: node.scrollHeight,
+      clientHeight: node.clientHeight,
+    };
+  };
+  const all = (selector) => Array.from(doc.querySelectorAll(selector));
+  const boxes = (selector) => all(selector).map((node) => {
+    const box = node.getBoundingClientRect();
+    return { x: box.x, y: box.y, width: box.width, height: box.height };
+  });
+  if (focusTarget) {
+    focusTarget.focus();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const report = {
+    mode,
+    errors,
+    viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
+    document: {
+      scrollWidth: doc.documentElement.scrollWidth,
+      clientWidth: doc.documentElement.clientWidth,
+      bodyScrollWidth: doc.body.scrollWidth,
+      theme: doc.documentElement.getAttribute("data-theme"),
+      density: doc.documentElement.getAttribute("data-density"),
+    },
+    fonts: {
+      bodyFamily: getComputedStyle(doc.body).fontFamily,
+      sans400: doc.fonts.check('400 14px "IBM Plex Sans"'),
+      sans500: doc.fonts.check('500 14px "IBM Plex Sans"'),
+      sans600: doc.fonts.check('600 14px "IBM Plex Sans"'),
+      mono400: doc.fonts.check('400 12px "IBM Plex Mono"'),
+      mono500: doc.fonts.check('500 12px "IBM Plex Mono"'),
+      mono600: doc.fonts.check('600 12px "IBM Plex Mono"'),
+      status: doc.fonts.status,
+    },
+    colors: {
+      body: getComputedStyle(doc.body).backgroundColor,
+      sidebar: q("#sidebar") ? getComputedStyle(q("#sidebar")).backgroundColor : null,
+      column: q(".exp-board-column") ? getComputedStyle(q(".exp-board-column")).backgroundColor : null,
+      statusStarted: q('.exp-status-glyph[data-kind="started"]')
+        ? getComputedStyle(q('.exp-status-glyph[data-kind="started"]')).color
+        : null,
+    },
+    rects: {
+      topbar: rect(".exp-topbar"),
+      sidebar: rect("#sidebar"),
+      viewHeader: rect("#view-header"),
+      filterBar: rect("#filter-bar"),
+      main: rect("#main-content"),
+      groupHeader: rect(".exp-group-header"),
+      rows: boxes(".exp-task-row"),
+      rowOpen: rect(".exp-row-open"),
+      board: rect(".exp-board"),
+      boardColumns: boxes(".exp-board-column"),
+      cards: boxes(".exp-board-card"),
+      boardEmpty: rect(".exp-board-empty"),
+      detail: rect(".exp-detail-page"),
+      detailGrid: rect(".exp-detail-page .exp-detail-grid"),
+      detailLeft: rect(".exp-detail-page .exp-detail-left"),
+      detailRail: rect(".exp-detail-page .exp-detail-rail"),
+      detailHeader: rect(".exp-detail-page .exp-detail-header"),
+      peek: rect(".exp-peek"),
+      palette: rect(".exp-palette"),
+      paletteInput: rect(".exp-palette-input-row"),
+      paletteItem: rect(".exp-palette-item"),
+      banner: rect(".exp-banner:not([hidden])"),
+      toast: rect(".exp-toast"),
+      stateTile: rect(".exp-state-tile"),
+      search: rect("#search-trigger"),
+      sidebarToggle: rect("#sidebar-toggle"),
+      drawerScrim: rect("#drawer-scrim"),
+      skipLink: rect(".exp-skip-link"),
+    },
+    focus: focusTarget
+      ? {
+          active: doc.activeElement === focusTarget,
+          visible: focusTarget.matches(":focus-visible"),
+          outlineStyle: getComputedStyle(focusTarget).outlineStyle,
+          outlineWidth: getComputedStyle(focusTarget).outlineWidth,
+          outlineColor: getComputedStyle(focusTarget).outlineColor,
+        }
+      : null,
+    labels: all(".exp-detail-page .exp-property-label").map((node) => node.textContent),
+    detailPropertyList: q(".exp-detail-page .exp-property-list")
+      ? {
+          display: getComputedStyle(q(".exp-detail-page .exp-property-list")).display,
+          columns: getComputedStyle(q(".exp-detail-page .exp-property-list")).gridTemplateColumns,
+        }
+      : null,
+    attributes: {
+      peekRole: q(".exp-peek") ? q(".exp-peek").getAttribute("role") : null,
+      peekModal: q(".exp-peek") ? q(".exp-peek").getAttribute("aria-modal") : null,
+      toastRole: q(".exp-toast") ? q(".exp-toast").getAttribute("role") : null,
+      toastLive: q(".exp-toast") ? q(".exp-toast").getAttribute("aria-live") : null,
+      bannerRole: q(".exp-banner[data-kind]") ? q(".exp-banner[data-kind]").getAttribute("role") : null,
+      paletteRole: q(".exp-palette") ? q(".exp-palette").getAttribute("role") : null,
+      paletteModal: q(".exp-palette") ? q(".exp-palette").getAttribute("aria-modal") : null,
+      sidebarExpanded: q("#sidebar-toggle") ? q("#sidebar-toggle").getAttribute("aria-expanded") : null,
+    },
+    stale: stale
+      ? {
+          hidden: stale.hidden,
+          kind: stale.getAttribute("data-kind"),
+          role: stale.getAttribute("role"),
+          height: stale.getBoundingClientRect().height,
+        }
+      : null,
+    surfacesText: q("#view") ? q("#view").textContent : "",
+    surfaceLabels: all(".exp-label").map((node) => node.getAttribute("data-label-color")),
+  };
+  const pre = doc.createElement("pre");
+  pre.id = "geometry-report";
+  pre.hidden = true;
+  pre.textContent = JSON.stringify(report);
+  doc.body.append(pre);
+  doc.documentElement.setAttribute("data-fixture-ready", "1");
+  } catch (error) {
+    const pre = doc.createElement("pre");
+    pre.id = "geometry-report";
+    pre.hidden = true;
+    pre.textContent = JSON.stringify({
+      mode,
+      errors: errors.concat([String((error && error.stack) || error)]),
+      viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
+    });
+    doc.body.append(pre);
+  }
+  } catch (outerError) {
+    const pre = document.createElement("pre");
+    pre.id = "geometry-report";
+    pre.hidden = true;
+    pre.textContent = JSON.stringify({
+      mode: new URLSearchParams(location.search).get("mode") || "list",
+      errors: [String((outerError && outerError.stack) || outerError)],
+      viewport: { width: innerWidth, height: innerHeight, dpr: devicePixelRatio },
+    });
+    document.body.append(pre);
+  }
+})();

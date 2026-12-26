@@ -6,7 +6,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::to_bytes;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use tokio::sync::oneshot;
@@ -131,28 +131,10 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
     }
     let method = request.method();
     let path = request.uri().path();
-    if *method == Method::GET && (path == "/" || path == "/app.js" || path == "/app.css") {
-        let (content_type, body) = match path {
-            "/" => (
-                "text/html; charset=utf-8",
-                include_str!("../web/index.html"),
-            ),
-            "/app.js" => (
-                "text/javascript; charset=utf-8",
-                include_str!("../web/app.js"),
-            ),
-            _ => ("text/css; charset=utf-8", include_str!("../web/app.css")),
-        };
-        return (
-            [
-                (header::CONTENT_TYPE, content_type),
-                (header::CACHE_CONTROL, "no-store"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"),
-            ],
-            body,
-        )
-            .into_response();
+    if *method == Method::GET
+        && let Some(asset) = web_asset(path)
+    {
+        return asset_response(asset.content_type, asset.body);
     }
     if *method != Method::POST || path != "/api" {
         return StatusCode::NOT_FOUND.into_response();
@@ -199,6 +181,156 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
             .into_response(),
         None => StatusCode::NO_CONTENT.into_response(),
     }
+}
+
+const WEB_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+
+struct WebAsset {
+    content_type: &'static str,
+    body: &'static [u8],
+}
+
+fn shell_asset() -> WebAsset {
+    WebAsset {
+        content_type: "text/html; charset=utf-8",
+        body: include_bytes!("../web/index.html"),
+    }
+}
+
+fn web_asset(path: &str) -> Option<WebAsset> {
+    let asset = match path {
+        "/app.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/app.js"),
+        },
+        "/boot.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/boot.js"),
+        },
+        "/safe-dom.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/safe-dom.js"),
+        },
+        "/dates.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/dates.js"),
+        },
+        "/signals.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/signals.js"),
+        },
+        "/controls.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/controls.js"),
+        },
+        "/views.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/views.js"),
+        },
+        "/surfaces.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/surfaces.js"),
+        },
+        "/dom.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/dom.js"),
+        },
+        "/app.css" => WebAsset {
+            content_type: "text/css; charset=utf-8",
+            body: include_bytes!("../web/app.css"),
+        },
+        "/fonts/IBMPlexSans-Regular.woff2" => WebAsset {
+            content_type: "font/woff2",
+            body: include_bytes!("../web/fonts/IBMPlexSans-Regular.woff2"),
+        },
+        "/fonts/IBMPlexSans-Medium.woff2" => WebAsset {
+            content_type: "font/woff2",
+            body: include_bytes!("../web/fonts/IBMPlexSans-Medium.woff2"),
+        },
+        "/fonts/IBMPlexSans-SemiBold.woff2" => WebAsset {
+            content_type: "font/woff2",
+            body: include_bytes!("../web/fonts/IBMPlexSans-SemiBold.woff2"),
+        },
+        "/fonts/IBMPlexMono-Regular.woff2" => WebAsset {
+            content_type: "font/woff2",
+            body: include_bytes!("../web/fonts/IBMPlexMono-Regular.woff2"),
+        },
+        "/fonts/IBMPlexMono-Medium.woff2" => WebAsset {
+            content_type: "font/woff2",
+            body: include_bytes!("../web/fonts/IBMPlexMono-Medium.woff2"),
+        },
+        "/fonts/IBMPlexMono-SemiBold.woff2" => WebAsset {
+            content_type: "font/woff2",
+            body: include_bytes!("../web/fonts/IBMPlexMono-SemiBold.woff2"),
+        },
+        "/fonts/OFL.txt" => WebAsset {
+            content_type: "text/plain; charset=utf-8",
+            body: include_bytes!("../web/fonts/OFL.txt"),
+        },
+        "/fonts/NOTICE.txt" => WebAsset {
+            content_type: "text/plain; charset=utf-8",
+            body: include_bytes!("../web/fonts/NOTICE.txt"),
+        },
+        _ if path == "/" || is_shell_route(path) => shell_asset(),
+        _ => return None,
+    };
+    Some(asset)
+}
+
+fn is_shell_route(path: &str) -> bool {
+    const EXACT: [&str; 18] = [
+        "/triage",
+        "/my-work",
+        "/inbox",
+        "/tasks",
+        "/list",
+        "/active",
+        "/backlog",
+        "/board",
+        "/outline",
+        "/projects",
+        "/goals",
+        "/areas",
+        "/cycles",
+        "/roadmap",
+        "/calendar",
+        "/views",
+        "/notes",
+        "/archive",
+    ];
+    const PREFIXES: [&str; 9] = [
+        "/tasks/",
+        "/keys/",
+        "/projects/",
+        "/goals/",
+        "/areas/",
+        "/cycles/",
+        "/views/",
+        "/notes/",
+        "/tags/",
+    ];
+    if EXACT.contains(&path) || path == "/search" || path == "/settings" || path == "/help" {
+        return true;
+    }
+    PREFIXES.iter().any(|prefix| {
+        path.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+    })
+}
+
+fn asset_response(content_type: &'static str, body: &'static [u8]) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, content_type),
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_SECURITY_POLICY, WEB_CSP),
+        (HeaderName::from_static("referrer-policy"), "no-referrer"),
+        (
+            HeaderName::from_static("cross-origin-resource-policy"),
+            "same-origin",
+        ),
+    ];
+    (headers, body).into_response()
 }
 
 fn encode_error(error: RpcError) -> Vec<u8> {
