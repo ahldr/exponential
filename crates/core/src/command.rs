@@ -1,3 +1,4 @@
+use crate::valid_rank;
 use crate::{EntityType, NodeRef, NodeRelationship, WorkflowState};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -114,10 +115,6 @@ impl Command {
         }
         Ok(())
     }
-}
-
-pub(crate) fn valid_rank(rank: &str) -> bool {
-    !rank.is_empty() && rank.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 pub(crate) fn validate_title(title: &str) -> Result<(), CommandValidationError> {

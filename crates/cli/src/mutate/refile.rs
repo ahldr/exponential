@@ -8,7 +8,7 @@ use exponential_org::{EditTarget, is_syncthing_conflict_copy, parse, refile_subt
 
 use crate::{exit::CliError, vault::LoadedVault};
 
-use super::build_workflow_model;
+use super::build_workflow;
 
 pub(super) fn plan(
     vault: &LoadedVault,
@@ -63,7 +63,7 @@ pub(super) fn validate_graph(
         .find(|headline| headline.source.span().start == moving.byte_start)
         .ok_or_else(|| CliError::io("refile target missing from parsed source"))?;
     let span = root.subtree.span();
-    let workflow = build_workflow_model(&doc.workflow)?.workflow;
+    let workflow = build_workflow(&doc.workflow)?;
     let all_nodes = vault
         .index()
         .all_nodes()
@@ -119,7 +119,7 @@ fn refile_graph<'a>(
                     let source = vault
                         .source(&resolved.path)
                         .ok_or_else(|| CliError::io("refile source missing from vault snapshot"))?;
-                    entry.insert(build_workflow_model(&parse(source).workflow)?.workflow)
+                    entry.insert(build_workflow(&parse(source).workflow)?)
                 }
             };
             graph.push(domain_node(resolved, workflow)?);

@@ -203,10 +203,43 @@ impl MethodRegistry {
     }
 
     pub(crate) fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
+        if method == "system.capabilities" && !self.handlers.contains_key(method) {
+            expect_no_params(params)?;
+            return Ok(self.capabilities());
+        }
         let Some(handler) = self.handlers.get(method) else {
             return Err(RpcError::method_not_found(method));
         };
         handler(params)
+    }
+
+    fn capabilities(&self) -> Value {
+        let mut methods: BTreeMap<&str, ()> = self
+            .handlers
+            .keys()
+            .map(|method| (method.as_str(), ()))
+            .collect();
+        methods.insert("system.capabilities", ());
+        let methods: Vec<&str> = methods.into_keys().collect();
+        json!({
+            "protocol": crate::protocol::JSONRPC_VERSION,
+            "editing": self.handlers.contains_key("node.edit_title"),
+            "previews": self.handlers.contains_key("command.preview"),
+            "undo": self.handlers.contains_key("history.undo"),
+            "notifications": false,
+            "search": self.handlers.contains_key("search.query"),
+            "changeFeed": self.handlers.contains_key("changes.poll"),
+            "methods": methods,
+            "limits": {
+                "request_bytes": DEFAULT_MAX_FRAME_BYTES,
+                "response_bytes": MAX_RESPONSE_BYTES,
+                "batch_items": MAX_BATCH_REQUESTS,
+                "body_bytes": crate::protocol::MAX_BODY_BYTES,
+                "preview_bytes": crate::protocol::MAX_PREVIEW_BYTES,
+                "history_entries": crate::protocol::HISTORY_MAX_ENTRIES,
+                "history_bytes": crate::protocol::HISTORY_MAX_BYTES,
+            },
+        })
     }
 }
 

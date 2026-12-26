@@ -367,3 +367,217 @@ fn refuses_edits_that_guess_syntax_or_change_structure() {
         Err(EditError::Unsupported(_)),
     ));
 }
+
+#[test]
+fn relationship_and_body_and_delete_edits_patch_exact_spans() {
+    use exponential_org::{RelationshipKind, parse};
+    let source = concat!(
+        "* TODO Alpha :tag:\n:PROPERTIES:\n:ID: alpha\n:END:\nBody\n\n",
+        "* NEXT Beta\n:PROPERTIES:\n:ID: beta\n:END:\n",
+        "* NEXT Created\n:PROPERTIES:\n:ID: created\n:END:\n",
+    );
+    let with_relation = edit(
+        source,
+        source,
+        EditTarget::Id("beta"),
+        Edit::AddRelationship {
+            kind: RelationshipKind::DependsOn,
+            target: "alpha",
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        with_relation,
+        source.replace("* NEXT Created", "Depends on: [[id:alpha]]\n* NEXT Created")
+    );
+    assert_eq!(
+        parse(&with_relation).headlines[1]
+            .section
+            .relationships
+            .len(),
+        1
+    );
+    let removed = edit(
+        &with_relation,
+        &with_relation,
+        EditTarget::Id("beta"),
+        Edit::RemoveRelationship {
+            kind: RelationshipKind::DependsOn,
+            target: "alpha",
+        },
+    )
+    .unwrap();
+    assert_eq!(removed, source);
+    let with_body = edit(
+        source,
+        source,
+        EditTarget::Id("alpha"),
+        Edit::Body("New body\n- [ ] item\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        with_body,
+        source.replace("Body\n", "New body\n- [ ] item\n")
+    );
+    let deleted = edit(&with_body, &with_body, EditTarget::Id("beta"), Edit::Delete).unwrap();
+    assert_eq!(
+        deleted,
+        with_body.replace("* NEXT Beta\n:PROPERTIES:\n:ID: beta\n:END:\n", "")
+    );
+}
+
+#[test]
+fn body_edit_preserves_eof_newlines_and_rejects_structural_injection() {
+    use exponential_org::EditTarget;
+
+    let lf_end = "* TODO Node\n:PROPERTIES:\n:ID: node\n:END:\nOld\n";
+    let crlf_end = "* TODO Node\r\n:PROPERTIES:\r\n:ID: node\r\n:END:\r\nOld\r\n";
+    for (source, newline, old_line) in [(lf_end, "\n", "Old\n"), (crlf_end, "\r\n", "Old\r\n")] {
+        assert_eq!(
+            edit(source, source, EditTarget::Id("node"), Edit::Body("New")),
+            Ok(source.replace(old_line, &format!("New{newline}")))
+        );
+        assert_eq!(
+            edit(
+                source,
+                source,
+                EditTarget::Id("node"),
+                Edit::Body(&format!("New{newline}"))
+            ),
+            Ok(source.replace(old_line, &format!("New{newline}")))
+        );
+        assert_eq!(
+            edit(source, source, EditTarget::Id("node"), Edit::Body("")),
+            Ok(source.replace(old_line, ""))
+        );
+    }
+    let lf_no_end = "* TODO Node\n:PROPERTIES:\n:ID: node\n:END:\nOld";
+    let crlf_no_end = "* TODO Node\r\n:PROPERTIES:\r\n:ID: node\r\n:END:\r\nOld";
+    for source in [lf_no_end, crlf_no_end] {
+        assert_eq!(
+            edit(source, source, EditTarget::Id("node"), Edit::Body("New")),
+            Ok(source.replace("Old", "New"))
+        );
+    }
+    let valid = "Text\n- [ ] item\n";
+    assert_eq!(
+        edit(lf_end, lf_end, EditTarget::Id("node"), Edit::Body(valid)),
+        Ok(lf_end.replace("Old\n", valid))
+    );
+    for bad in [
+        ":LOGBOOK:\n- State (\"DONE\")\n:END:\n",
+        "Body\n:LOGBOOK:\n- State (\"DONE\")\n:END:\n",
+        ":PROPERTIES:\n:X: 1\n:END:\n",
+        "#+begin_src sh\necho x\n#+end_src\n",
+        "# comment\n",
+        "** Injected\n",
+        "SCHEDULED: <2026-12-26 Sat>\n",
+        ":SECRET:  \nsecret\n:END:  ",
+        "Local Variables:\nmode: text\nEnd:",
+        "text\nLocal Variables:  \nmode: text\nEnd:",
+    ] {
+        assert!(
+            edit(lf_end, lf_end, EditTarget::Id("node"), Edit::Body(bad)).is_err(),
+            "accepted structural body injection {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn relationship_edits_preserve_no_final_newline_lf_and_crlf() {
+    use exponential_org::{EditTarget, RelationshipKind};
+
+    for newline in ["\n", "\r\n"] {
+        let source = format!("* TODO Node{newline}:PROPERTIES:{newline}:ID: node{newline}:END:");
+        let with_relation = edit(
+            &source,
+            &source,
+            EditTarget::Id("node"),
+            Edit::AddRelationship {
+                kind: RelationshipKind::DependsOn,
+                target: "other",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            with_relation,
+            format!("{source}{newline}Depends on: [[id:other]]")
+        );
+        let removed = edit(
+            &with_relation,
+            &with_relation,
+            EditTarget::Id("node"),
+            Edit::RemoveRelationship {
+                kind: RelationshipKind::DependsOn,
+                target: "other",
+            },
+        )
+        .unwrap();
+        assert_eq!(removed, source);
+
+        let source_end = format!("{source}{newline}");
+        let added = edit(
+            &source_end,
+            &source_end,
+            EditTarget::Id("node"),
+            Edit::AddRelationship {
+                kind: RelationshipKind::RelatedTo,
+                target: "other",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            format!("{source_end}Related to: [[id:other]]{newline}")
+        );
+        let removed = edit(
+            &added,
+            &added,
+            EditTarget::Id("node"),
+            Edit::RemoveRelationship {
+                kind: RelationshipKind::RelatedTo,
+                target: "other",
+            },
+        )
+        .unwrap();
+        assert_eq!(removed, source_end);
+    }
+}
+
+#[test]
+fn managed_property_bounds_apply_to_generic_edits() {
+    let source = "* TODO Node\n:PROPERTIES:\n:ID: node\n:END:\n";
+    let too_long = "a".repeat(65);
+    for (name, value) in [
+        ("EXP_RANK", too_long.as_str()),
+        ("EFFORT", "1234567:00"),
+        ("EFFORT", "1:60"),
+        ("EXP_ENERGY", "extreme"),
+    ] {
+        assert!(
+            edit(
+                source,
+                source,
+                EditTarget::Id("node"),
+                Edit::Property { name, value },
+            )
+            .is_err(),
+            "accepted {name}={value:?}"
+        );
+    }
+    for (name, value) in [
+        ("EXP_RANK", "a1"),
+        ("EFFORT", "1:30"),
+        ("EXP_ENERGY", "high"),
+    ] {
+        assert!(
+            edit(
+                source,
+                source,
+                EditTarget::Id("node"),
+                Edit::Property { name, value },
+            )
+            .is_ok()
+        );
+    }
+}

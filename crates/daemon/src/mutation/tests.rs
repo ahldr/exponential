@@ -504,3 +504,112 @@ pub(super) fn interrupt_at(stage: &str) {
         process::exit(74);
     }
 }
+
+fn priority_request(scope: &str, key: &str, expected: &str, priority: &str) -> Value {
+    json!({
+        "retry_scope": scope,
+        "retry_key": key,
+        "id": "task",
+        "expected_revisions": { "tasks.org": expected },
+        "priority": priority,
+    })
+}
+
+#[test]
+fn interrupted_new_command_retries_remain_uncertain_without_guessing() {
+    for (stage, changed) in [("command-reserved", false), ("command-written", true)] {
+        let vault = Vault::new(stage);
+        let scope = vault.service().scope.clone();
+        let expected = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
+        let output = process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mutation::tests::command_interruption_child"])
+            .env("EXP_TEST_RPC_STAGE", stage)
+            .env("EXP_TEST_RPC_ROOT", &vault.0)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(74),
+            "child never reached {stage}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if changed {
+            assert!(
+                fs::read_to_string(vault.source())
+                    .unwrap()
+                    .contains("[#A] Before")
+            );
+        } else {
+            assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+        }
+        let external = "* TODO External\n:PROPERTIES:\n:ID: task\n:END:\n";
+        fs::write(vault.source(), external).unwrap();
+        let restarted = vault.service();
+        let request = priority_request(&scope, "priority-1", &expected, "high");
+        assert_eq!(
+            restarted
+                .apply_command("node.set_priority", Some(request.clone()))
+                .unwrap_err()
+                .code,
+            UNCERTAIN_OUTCOME
+        );
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), external);
+        assert_eq!(
+            restarted
+                .apply_command("node.set_priority", Some(request))
+                .unwrap_err()
+                .code,
+            UNCERTAIN_OUTCOME
+        );
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), external);
+    }
+}
+
+#[test]
+fn command_interruption_child() {
+    let Some(root) = std::env::var_os("EXP_TEST_RPC_ROOT") else {
+        return;
+    };
+    let service = VaultMutations::open(
+        &PathBuf::from(&root).join("org"),
+        &PathBuf::from(&root).join("state"),
+        ChangeFeed::new("child").unwrap(),
+    )
+    .unwrap();
+    let expected = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
+    let request = priority_request(&service.scope, "priority-1", &expected, "high");
+    let _ = service.apply_command("node.set_priority", Some(request));
+    panic!("expected abrupt process exit");
+}
+
+#[test]
+fn new_command_finishes_receipt_once_and_replays_after_restart() {
+    let vault = Vault::new("command-replay");
+    let scope = vault.service().scope.clone();
+    let expected = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
+    let request = priority_request(&scope, "priority-replay", &expected, "high");
+    let service = vault.service();
+    let result = service
+        .apply_command("node.set_priority", Some(request.clone()))
+        .unwrap();
+    assert_eq!(result["changed"], true);
+    let after = fs::read_to_string(vault.source()).unwrap();
+    assert!(after.contains("[#A] Before"));
+    drop(service);
+    let restarted = vault.service();
+    let replay = restarted
+        .apply_command("node.set_priority", Some(request.clone()))
+        .unwrap();
+    assert_eq!(replay, result);
+    let mut different = request;
+    different["priority"] = json!("low");
+    assert_eq!(
+        restarted
+            .apply_command("node.set_priority", Some(different))
+            .unwrap_err()
+            .code,
+        RETRY_CONFLICT
+    );
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), after);
+}

@@ -11,6 +11,8 @@ mod recurrence;
 mod rules;
 mod saved_view;
 mod transaction;
+mod transition;
+mod validation;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
 pub use graph::{DependencyBlocker, DependencyStatus, PrerequisiteStatus, prerequisite_status};
@@ -52,4 +54,12 @@ pub use saved_view::{
 pub use transaction::{
     BatchPreview, CommittedBatch, Revision, TransactionError, UndoEntry, UndoPreview, UndoResult,
     apply_batch, apply_checked, preview, preview_batch, preview_undo, undo,
+};
+pub use transition::{
+    ExpTypeProperty, LifecycleSupport, TransitionError, TransitionSubject, WorkflowTransition,
+    WorkflowTransitionKind, plan_workflow_transition, resolve_entity_kind,
+};
+pub use validation::{
+    MAX_EFFORT_BYTES, MAX_RANK_BYTES, reserved_property_name, valid_effort, valid_energy,
+    valid_managed_property_value, valid_rank,
 };
