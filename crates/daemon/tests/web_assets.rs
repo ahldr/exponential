@@ -128,6 +128,8 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/surfaces.js\"",
         "src=\"/conflicts.js\"",
         "src=\"/dom.js\"",
+        "src=\"/workspace.js\"",
+        "href=\"/favicon.ico\"",
         "src=\"/pwa-policy.js\"",
         "src=\"/pwa.js\"",
         "src=\"/export.js\"",
@@ -149,6 +151,16 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
     ] {
         assert!(html.contains(expected), "shell missing {expected}");
     }
+    assert_eq!(
+        html.matches("src=\"/workspace.js\"").count(),
+        1,
+        "workspace script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/conflicts.js\"").count(),
+        1,
+        "conflicts script tag must appear once"
+    );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
     assert!(!html.contains("https://"));
@@ -311,6 +323,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/surfaces.js", "text/javascript"),
         ("/conflicts.js", "text/javascript"),
         ("/dom.js", "text/javascript"),
+        ("/workspace.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
         ("/pwa.js", "text/javascript"),
         ("/export.js", "text/javascript"),

@@ -201,6 +201,10 @@ separated by whitespace:
     `closed:<today|+Nd|-Nd>` (inclusive relative windows over existing
     `CLOSED:` planning timestamps; no `created:` filter)
   - `archived:<true|false>`
+  - `terminal:<true|false>` (the workflow-declared terminal flag for the
+    node's keyword from its file's `#+TODO` declaration; custom terminal
+    keywords such as `SHIPPED` match `terminal:true` without hard-coding
+    standard names)
 - Grouped filter expressions: `filter:(<expr>)`. An expression combines the
   same filter clauses with implicit AND, `AND`, `OR`, prefix `NOT` and
   parentheses; precedence is `NOT`, then `AND`, then `OR`. For example,

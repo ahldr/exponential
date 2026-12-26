@@ -80,6 +80,7 @@ pub(crate) fn run(
             scheduled: node.scheduled.as_deref().and_then(parse_org_timestamp),
             deadline: node.deadline.as_deref().and_then(parse_org_timestamp),
             closed: node.closed.as_deref().and_then(parse_closed_timestamp),
+            terminal: node.is_terminal.unwrap_or(false),
         });
     }
 

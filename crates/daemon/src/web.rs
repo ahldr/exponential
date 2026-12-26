@@ -391,6 +391,16 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/export.js"),
     },
     StaticAsset {
+        path: "/workspace.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../web/workspace.js"),
+    },
+    StaticAsset {
+        path: "/favicon.ico",
+        content_type: "image/x-icon",
+        body: include_bytes!("../web/favicon.ico"),
+    },
+    StaticAsset {
         path: "/app.css",
         content_type: "text/css; charset=utf-8",
         body: include_bytes!("../web/app.css"),
@@ -514,8 +524,9 @@ fn web_asset(path: &str) -> Option<WebAsset> {
 }
 
 fn is_shell_route(path: &str) -> bool {
-    const EXACT: [&str; 19] = [
+    const EXACT: [&str; 20] = [
         "/triage",
+        "/tags",
         "/my-work",
         "/inbox",
         "/conflicts",

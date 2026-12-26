@@ -254,3 +254,51 @@ fn duplicate_ids_evaluate_archive_status_independently() {
         ["Active copy"]
     );
 }
+
+#[test]
+fn terminal_filter_uses_declared_workflow_terminal_metadata() {
+    let source = "\
+#+TITLE: Custom terminal
+#+TODO: OPEN WAITING | SHIPPED
+* OPEN Open task
+* WAITING Active wait
+* SHIPPED Shipped task
+";
+    let index = Index::from_files([("custom.org", source)]).unwrap();
+    let today = local_date_from_ymd(2026, 12, 19).unwrap();
+    let open = index
+        .query_str("terminal:false", today)
+        .unwrap()
+        .flat()
+        .unwrap();
+    assert_eq!(
+        open.iter()
+            .map(|node| node.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Active wait", "Open task"]
+    );
+    let terminal = index
+        .query_str("terminal:true", today)
+        .unwrap()
+        .flat()
+        .unwrap();
+    assert_eq!(
+        terminal
+            .iter()
+            .map(|node| node.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Shipped task"]
+    );
+    let waiting = index
+        .query_str("state:WAITING terminal:false", today)
+        .unwrap()
+        .flat()
+        .unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|node| node.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Active wait"]
+    );
+}

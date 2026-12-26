@@ -32,6 +32,45 @@ const IDLE_SECONDS: u64 = 3;
 const KB: f64 = 1024.0;
 const MB: f64 = 1024.0 * 1024.0;
 const SHELL_BUDGET_KB: f64 = 500.0;
+const SHELL_ASSET_PATHS: [&str; 37] = [
+    "/",
+    "/sw.js",
+    "/asset-version.json",
+    "/app.js",
+    "/pwa-policy.js",
+    "/pwa.js",
+    "/commands.js",
+    "/keys.js",
+    "/palette.js",
+    "/help.js",
+    "/boot.js",
+    "/safe-dom.js",
+    "/dates.js",
+    "/signals.js",
+    "/controls.js",
+    "/views.js",
+    "/surfaces.js",
+    "/conflicts.js",
+    "/dom.js",
+    "/export.js",
+    "/workspace.js",
+    "/favicon.ico",
+    "/app.css",
+    "/manifest.webmanifest",
+    "/icons/icon.svg",
+    "/icons/icon-192.png",
+    "/icons/icon-512.png",
+    "/icons/icon-maskable-512.png",
+    "/icons/NOTICE.txt",
+    "/fonts/IBMPlexSans-Regular.woff2",
+    "/fonts/IBMPlexSans-Medium.woff2",
+    "/fonts/IBMPlexSans-SemiBold.woff2",
+    "/fonts/IBMPlexMono-Regular.woff2",
+    "/fonts/IBMPlexMono-Medium.woff2",
+    "/fonts/IBMPlexMono-SemiBold.woff2",
+    "/fonts/OFL.txt",
+    "/fonts/NOTICE.txt",
+];
 
 const USAGE: &str = "usage: web_perf [--no-browser] [--json]";
 
@@ -169,7 +208,7 @@ fn run_bench(options: &BenchOptions) -> Result<Report, Box<dyn std::error::Error
     report.unavailable(
         "cold_process_usable_10k",
         "ms",
-        "service child reaches READY quickly, but the bundled snapshot-only preview returns -32008 on 10k; usable workspace startup depends on the S1 workspace consuming the registered paged reads (WEB-13)",
+        "service child reaches READY quickly; the S1 paged workspace connects on 10k (see browser_10k_connection), but cold process usable timing including browser launch is not measured by this harness",
     );
 
     measure_shell(&mut report, tasks_service.addr)?;
@@ -216,9 +255,10 @@ fn measure_shell(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut raw_total = 0usize;
     let mut gzip_total = 0usize;
+    let mut font_gzip = 0usize;
     let mut details = Vec::new();
     let mut remote_references = Vec::new();
-    for path in ["/", "/app.js", "/app.css"] {
+    for path in SHELL_ASSET_PATHS {
         let response = http::get(addr, path)?;
         if response.status != 200 {
             return Err(format!("asset {path} returned HTTP {}", response.status).into());
@@ -226,15 +266,24 @@ fn measure_shell(
         let compressed = gzip_len(&response.body)?;
         raw_total += response.body.len();
         gzip_total += compressed;
+        if path.ends_with(".woff2") {
+            font_gzip += compressed;
+        }
         details.push(format!(
             "{path} {} B raw / {} B gzip",
             response.body.len(),
             compressed
         ));
-        let text = std::str::from_utf8(&response.body)
-            .map_err(|error| format!("asset {path} is not UTF-8: {error}"))?;
-        if text.contains("http://") || text.contains("https://") {
-            remote_references.push(path);
+        let scanned = path == "/"
+            || path.ends_with(".js")
+            || path.ends_with(".css")
+            || path.ends_with(".webmanifest");
+        if scanned {
+            let text = std::str::from_utf8(&response.body)
+                .map_err(|error| format!("asset {path} is not UTF-8: {error}"))?;
+            if text.contains("http://") || text.contains("https://") {
+                remote_references.push(path);
+            }
         }
     }
     report.at_most(
@@ -243,7 +292,9 @@ fn measure_shell(
         SHELL_BUDGET_KB,
         "KB",
         format!(
-            "bundled HTML+JS+CSS gzip (default level); no font files bundled; {}",
+            "{} served shell assets gzip (default level), including HTML, all JS modules, CSS, PWA manifest/icons, favicon, notices and 6 WOFF2 fonts ({} B gzip for fonts, already compressed); {}",
+            SHELL_ASSET_PATHS.len(),
+            font_gzip,
             details.join("; ")
         ),
     );
@@ -253,16 +304,26 @@ fn measure_shell(
         0.0,
         "references",
         if remote_references.is_empty() {
-            "no http:// or https:// references in bundled shell assets".to_owned()
+            "no http:// or https:// references in bundled HTML, JS, CSS and manifest assets"
+                .to_owned()
         } else {
             format!("remote references in {}", remote_references.join(", "))
         },
     );
     report.info(
+        "shell_assets_tested",
+        SHELL_ASSET_PATHS.len() as f64,
+        "files",
+        "all shell HTML/CSS/JS, PWA static assets, favicon, license notices and 6 WOFF2 fonts served by the local service".to_owned(),
+    );
+    report.info(
         "shell_transfer_raw",
         raw_total as f64,
         "bytes",
-        format!("uncompressed loopback asset bytes; gzip total {gzip_total} bytes"),
+        format!(
+            "uncompressed bytes across {} served shell assets; gzip total {gzip_total} bytes",
+            SHELL_ASSET_PATHS.len()
+        ),
     );
     Ok(())
 }
@@ -365,7 +426,7 @@ fn measure_snapshot_10k(
             report.info_text(
                 "vault_snapshot_10k",
                 format!(
-                    "full snapshot on 10k returned error {} after {:.2} ms: {} (blocks the bundled snapshot-only preview; paged reads are registered for WEB-13)",
+                    "full snapshot on 10k returned error {} after {:.2} ms: {} (the S1 workspace uses paged reads instead)",
                     error.code, elapsed, error.message
                 ),
             );
@@ -816,7 +877,7 @@ fn measure_browser_main(report: &mut Report, probe: &BrowserProbe) {
             interactive,
             1_000.0,
             "ms",
-            "shell input focus and animation frame after load; full connected S1 workspace interactive timing is pending WEB-13",
+            "shell input focus and animation frame after load; connected S1 workspace interaction timings are reported in the browser rows below",
         ),
         None => report.unavailable(
             "browser_shell_interactive_p95_ms",
@@ -858,27 +919,27 @@ fn measure_browser_main(report: &mut Report, probe: &BrowserProbe) {
             report.unavailable(
                 "browser_palette_open_ms",
                 "ms",
-                "browser probe did not detect a command palette surface in the current shell; palette is pending WEB-13",
+                "browser probe does not time the S1 command palette surface yet; DOM palette tests cover behavior",
             );
             report.unavailable(
                 "browser_palette_keystroke_ms",
                 "ms",
-                "browser probe did not detect a command palette filter surface; palette is pending WEB-13",
+                "browser probe does not time S1 palette filtering yet; DOM palette tests cover behavior",
             );
             report.unavailable(
                 "browser_in_view_filter_keystroke_ms",
                 "ms",
-                "browser probe did not detect an in-view filter surface; filter UI is pending WEB-13",
+                "browser probe does not time the S1 in-view filter surface yet; DOM filter tests cover behavior",
             );
             report.unavailable(
                 "browser_global_search_first_ms",
                 "ms",
-                "browser probe did not detect a global search surface; search UI is pending WEB-13",
+                "browser probe does not time the S1 global search surface yet; DOM search tests cover behavior",
             );
             report.unavailable(
                 "browser_global_search_complete_ms",
                 "ms",
-                "browser probe did not detect a global search result surface; search UI is pending WEB-13",
+                "browser probe does not time completed S1 global search results yet; DOM search tests cover behavior",
             );
         } else {
             mark_connected_browser_unavailable(
@@ -894,9 +955,7 @@ fn measure_browser_main(report: &mut Report, probe: &BrowserProbe) {
             .unwrap_or_else(|| "not connected".into());
         mark_connected_browser_unavailable(
             report,
-            &format!(
-                "10k workspace did not connect in the current preview ({status}); the bundled preview still uses full vault.snapshot, which exceeds the response limit, and the S1 workspace consuming paged reads is pending WEB-13"
-            ),
+            &format!("10k workspace did not connect in the S1 paged workspace ({status})"),
         );
     }
 }
@@ -912,7 +971,7 @@ fn measure_connected_browser_state(report: &mut Report, state: &browser::Connect
             50.0,
             "ms",
             format!(
-                "click to view tab click through two animation frames, {} rendered rows",
+                "click to view tab through the rendered target view, {} rendered rows",
                 state
                     .view_switch
                     .rendered_rows
@@ -944,7 +1003,7 @@ fn measure_connected_browser_state(report: &mut Report, state: &browser::Connect
             value,
             16.0,
             "ms",
-            "keydown j update through two animation frames on the loaded view",
+            "keydown j DOM update on the loaded view",
         ),
         (true, true, None) => report.unavailable(
             "browser_selection_move_ms",
@@ -954,13 +1013,9 @@ fn measure_connected_browser_state(report: &mut Report, state: &browser::Connect
         (true, false, _) => report.unavailable(
             "browser_selection_move_ms",
             "ms",
-            state
-                .keyboard_selection
-                .reason
-                .clone()
-                .unwrap_or_else(|| {
-                    "keyboard selection move did not change the active row on 'j'; keyboard engine is pending WEB-13".into()
-                }),
+            state.keyboard_selection.reason.clone().unwrap_or_else(|| {
+                "keyboard selection move did not change the active row on 'j'".into()
+            }),
         ),
         (false, _, _) => report.unavailable(
             "browser_selection_move_ms",
@@ -1196,7 +1251,7 @@ fn measure_service_resources(
     report.unavailable(
         "service_rss_10k_view_mb",
         "MB",
-        "the bundled preview rebuilds and discards full snapshots per request and returns -32008 on 10k; there is no resident 10k view/index to check against 150 MB until the S1 workspace is measured",
+        "RSS is sampled after the failed 10k snapshot request; a dedicated resident 10k view RSS row is not measured separately (browser connect and heap rows cover the S1 view)",
     );
     let before = tasks_service.cpu_seconds();
     let started = Instant::now();

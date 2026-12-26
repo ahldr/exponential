@@ -314,9 +314,10 @@ The application never acknowledges automatically. See [ADR 0011](../../docs/adr/
   listing every matching location.
 - `search <TEXT>`: full-text search across indexed titles, bodies, tags and keys.
 - `query <QUERY>`: evaluate the shared declarative query language (`kind:`,
-  `state:`, `tag:`, `priority:`, `scheduled:`, `deadline:`, `archived:`,
-  `group:`, `sort:` and free-text terms). Pass `--today YYYY-MM-DD` for
-  deterministic relative date evaluation (defaults to the current UTC date).
+  `state:`, `tag:`, `priority:`, `scheduled:`, `deadline:`, `closed:`,
+  `archived:`, `terminal:`, `group:`, `sort:` and free-text terms). Pass
+  `--today YYYY-MM-DD` for deterministic relative date evaluation (defaults to
+  the current UTC date).
 - `summary [<PROJECT_ID_OR_KEY>]`: summarize node counts by kind and workflow
   state (open, terminal, total) plus project and epic breakdowns.
 - `context <ID_OR_KEY>`: retrieve a node with its nearest-first ancestor chain,

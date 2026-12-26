@@ -137,7 +137,9 @@ test("static asset policy is an explicit local shell allowlist with no vault or 
     "/app.js",
     "/export.js",
     "/conflicts.js",
+    "/workspace.js",
     "/app.css",
+    "/favicon.ico",
     "/pwa-policy.js",
     "/pwa.js",
     "/icons/icon.svg",
@@ -872,4 +874,64 @@ test("PWA sources never persist tokens or shell data and contain no remote URLs 
   assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest">'));
   assert.ok(html.includes('<script src="/pwa-policy.js" defer></script>'));
   assert.ok(html.includes('<script src="/pwa.js" defer></script>'));
+});
+
+test("PWA policy covers every shell script, linked asset and server shell route", () => {
+  const html = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(scripts.length >= 18, "expected bundled shell script tags");
+  assert.equal(new Set(scripts).size, scripts.length, "duplicate script tags in index.html");
+  for (const script of scripts) {
+    assert.ok(policy.isAllowedStaticPath(script), `shell script missing from PWA static allowlist: ${script}`);
+  }
+  const linked = [...html.matchAll(/<link\b[^>]*\bhref="([^"]+)"/g)]
+    .map((match) => match[1])
+    .filter((href) => href.startsWith("/"));
+  assert.ok(linked.includes("/favicon.ico"), "favicon link must be covered");
+  for (const href of linked) {
+    assert.ok(policy.isAllowedStaticPath(href), `shell link missing from PWA static allowlist: ${href}`);
+  }
+  const navRoutes = [...html.matchAll(/<a\b[^>]*\bhref="(\/[^"]*)"/g)].map((match) =>
+    match[1].split(/[?#]/)[0]
+  );
+  for (const route of new Set(navRoutes)) {
+    assert.ok(policy.isShellRoute(route), `shell navigation route missing from PWA policy: ${route}`);
+  }
+
+  const webRs = fs.readFileSync(path.join(WEB_DIR, "..", "src", "web.rs"), "utf8");
+  const start = webRs.indexOf("fn is_shell_route");
+  const end = webRs.indexOf("\nfn asset_headers", start);
+  assert.ok(start >= 0 && end > start, "web.rs is_shell_route not found");
+  const routeSource = webRs.slice(start, end);
+  const exactMatch = routeSource.match(/const EXACT: \[&str; \d+\] = \[(.*?)\];/s);
+  const prefixMatch = routeSource.match(/const PREFIXES: \[&str; \d+\] = \[(.*?)\];/s);
+  assert.ok(exactMatch, "web.rs EXACT shell routes not found");
+  assert.ok(prefixMatch, "web.rs PREFIXES shell routes not found");
+  const exact = [...exactMatch[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  const special = [...routeSource.matchAll(/path == "([^"]+)"/g)].map((match) => match[1]);
+  const prefixes = [...prefixMatch[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  const serverRoutes = new Set([...exact, ...special]);
+  assert.ok(serverRoutes.has("/conflicts"));
+  assert.ok(serverRoutes.has("/tags"));
+  for (const route of serverRoutes) {
+    assert.ok(policy.isShellRoute(route), `server shell route missing from PWA policy: ${route}`);
+  }
+  for (const prefix of prefixes) {
+    assert.ok(policy.SHELL_PREFIXES.includes(prefix), `server shell prefix missing from PWA policy: ${prefix}`);
+    assert.ok(policy.isShellRoute(`${prefix}example`), `server shell prefix not matched: ${prefix}`);
+  }
+  assert.equal(policy.classifyRequest({
+    origin: ORIGIN,
+    requestOrigin: ORIGIN,
+    method: "GET",
+    mode: "navigate",
+    path: "/conflicts",
+  }), "navigation");
+  assert.equal(policy.classifyRequest({
+    origin: ORIGIN,
+    requestOrigin: ORIGIN,
+    method: "GET",
+    mode: "navigate",
+    path: "/tags",
+  }), "navigation");
 });

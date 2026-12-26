@@ -15,6 +15,7 @@ const Modules =
         help: require("./help.js"),
         exportModule: require("./export.js"),
         conflicts: require("./conflicts.js"),
+        workspace: require("./workspace.js"),
       }
     : {
         commands: globalThis.ExponentialCommands,
@@ -23,6 +24,7 @@ const Modules =
         help: globalThis.ExponentialHelp,
         exportModule: globalThis.ExponentialExport,
         conflicts: globalThis.ExponentialConflicts,
+        workspace: globalThis.ExponentialWorkspace,
       };
 
 function createApp(options) {
@@ -86,6 +88,21 @@ function createApp(options) {
   const viewCount = doc.querySelector("#view-count");
   const conflictsNav = doc.querySelector("#conflicts-nav");
   const conflictsCount = doc.querySelector("#conflicts-count");
+  const filterBar = doc.querySelector("#filter-bar");
+  const filterToggle = doc.querySelector("#filter-toggle");
+  const displayToggle = doc.querySelector("#display-toggle");
+  const layoutListButton = doc.querySelector("#layout-list");
+  const layoutBoardButton = doc.querySelector("#layout-board");
+  const viewSearchButton = doc.querySelector("#view-search");
+  const saveViewButton = doc.querySelector("#save-view");
+  const peekToggleButton = doc.querySelector("#peek-toggle");
+  const peekRegion = doc.querySelector("#peek-region");
+  const modalRoot = doc.querySelector("#modal-root");
+  const toastViewport = doc.querySelector("#toast-viewport");
+  const searchTrigger = doc.querySelector("#search-trigger");
+  const helpTrigger = doc.querySelector("#help-trigger");
+  const favoriteViewButton = doc.querySelector("#favorite-view");
+  const viewOverflowButton = doc.querySelector("#view-overflow");
 
   const route = detectRoute(win);
 
@@ -130,6 +147,51 @@ function createApp(options) {
     domainParity: null,
     helpModel: null,
     localDrafts: new Map(),
+    mode: null,
+    capabilities: null,
+    workspace: null,
+    viewError: null,
+    viewLoading: false,
+    detail: null,
+    detailError: null,
+    detailLoading: false,
+    viewSeq: 0,
+    peekOpen: false,
+    peekStack: [],
+    peekDetail: null,
+    peekLoading: false,
+    peekError: null,
+    peekCurrentId: null,
+    filterText: "",
+    filterTimer: null,
+    display: null,
+    displayOverrides: {},
+    displayModal: null,
+    saveViewModal: null,
+    savedViews: [],
+    pagedDiagnostics: null,
+    pagedDiagnosticsError: null,
+    search: {
+      q: "",
+      scope: "vault",
+      hits: [],
+      total: 0,
+      truncated: false,
+      hasMore: false,
+      nextCursor: null,
+      loading: false,
+      error: null,
+      seq: 0,
+      cursor: null,
+      timer: null,
+    },
+    returnView: null,
+    pendingSelectId: null,
+    pendingFocus: false,
+    filterComposing: false,
+    fallbackNotice: "",
+    reloadError: null,
+    reloading: false,
   };
 
   let engine = null;
@@ -140,9 +202,10 @@ function createApp(options) {
   let platform = "non-mac";
 
   class RpcFailure extends Error {
-    constructor(code, message) {
+    constructor(code, message, data) {
       super(message);
       this.code = code;
+      this.data = data || null;
     }
   }
 
@@ -169,9 +232,64 @@ function createApp(options) {
     return node.id || nodeKey(node);
   }
 
+  function isPaged() {
+    return state.mode === "paged";
+  }
+
+  function currentNodes() {
+    if (isPaged()) {
+      return state.workspace && Array.isArray(state.workspace.nodes) ? state.workspace.nodes : [];
+    }
+    if (!state.snapshot || !Array.isArray(state.snapshot.nodes)) return [];
+    return state.snapshot.nodes;
+  }
+
+  function currentSections() {
+    if (isPaged()) {
+      if (!state.workspace || !Array.isArray(state.workspace.sections)) return [];
+      return state.workspace.sections.map((section) => ({
+        label: section.label === undefined ? null : section.label,
+        total: section.total,
+        nodes: Array.isArray(section.nodes) ? section.nodes : [],
+      }));
+    }
+    const active = activeViewEntry();
+    if (!active || !state.snapshot) return [];
+    return (active.sections || []).map((section) => ({
+      label: section.label === undefined ? null : section.label,
+      total: Array.isArray(section.items) ? section.items.length : 0,
+      nodes: (section.items || [])
+        .map((index) => state.snapshot.nodes[index])
+        .filter(Boolean),
+    }));
+  }
+
+  function currentLayout() {
+    if (isPaged()) {
+      return state.workspace && state.workspace.layout ? state.workspace.layout : "list";
+    }
+    const active = activeViewEntry();
+    return active && active.layout ? active.layout : "list";
+  }
+
   function selectedNode() {
-    if (!state.snapshot || state.selectedKey === null) return null;
-    return state.snapshot.nodes.find((node) => nodeKey(node) === state.selectedKey) || null;
+    if (state.selectedKey === null || state.selectedKey === undefined) return null;
+    return currentNodes().find((node) => nodeKey(node) === state.selectedKey) || null;
+  }
+
+  function contextNode() {
+    const node = selectedNode();
+    if (node) return node;
+    if (
+      isPaged() &&
+      state.route &&
+      (state.route.kind === "detail" || state.route.kind === "key") &&
+      state.detail &&
+      state.detail.model
+    ) {
+      return state.detail.model.node || null;
+    }
+    return null;
   }
 
   function fileRevision(path) {
@@ -194,7 +312,10 @@ function createApp(options) {
   }
 
   function isConflictsRoute() {
-    return state.route === "conflicts";
+    return (
+      state.route === "conflicts" ||
+      Boolean(state.route && typeof state.route === "object" && state.route.kind === "conflicts")
+    );
   }
 
   function conflictOptions() {
@@ -474,7 +595,7 @@ function createApp(options) {
       if (info.kind === "network") {
         state.connected = false;
         setStatus("Disconnected: " + info.message);
-        if (state.snapshot) {
+        if (state.snapshot || state.workspace || state.detail || state.diagnostics.report) {
           setStale(
             "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
           );
@@ -532,7 +653,7 @@ function createApp(options) {
     }
     const payload = await response.json();
     if (payload.error) {
-      throw new RpcFailure(payload.error.code, payload.error.message);
+      throw new RpcFailure(payload.error.code, payload.error.message, payload.error.data);
     }
     return payload.result;
   }
@@ -701,8 +822,40 @@ function createApp(options) {
     if (isConflictsRoute()) {
       return { active: null, displayed: [], nodes: [], scope: "view" };
     }
+    if (!Modules.exportModule) {
+      return { active: null, displayed: [], nodes: [], scope: "view" };
+    }
+    if (isPaged()) {
+      const route = state.route;
+      const exportableRoute =
+        route &&
+        ["view", "query", "tag", "my-work", "saved-view"].includes(route.kind) &&
+        !(route.kind === "my-work" && route.tab === "activity");
+      const workspace = state.workspace;
+      if (!exportableRoute || !workspace || !Array.isArray(workspace.nodes)) {
+        return { active: null, displayed: [], nodes: [], scope: "view" };
+      }
+      const activeId = route.viewId || route.name || "view";
+      const active = { id: activeId, label: workspace.label, layout: workspace.layout || "list" };
+      const synthetic = {
+        nodes: workspace.nodes,
+        views: [
+          {
+            id: activeId,
+            sections: [{ label: null, items: workspace.nodes.map((_, index) => index) }],
+          },
+        ],
+      };
+      const source = Modules.exportModule.nodesForDisplayedView(
+        synthetic,
+        activeId,
+        state.selectedKeys,
+        (node) => node.id || nodeKey(node)
+      );
+      return { active, ...source };
+    }
     const active = activeViewEntry();
-    if (!Modules.exportModule || !state.snapshot || !active) {
+    if (!state.snapshot || !active) {
       return { active: active || null, displayed: [], nodes: [], scope: "view" };
     }
     const source = Modules.exportModule.nodesForDisplayedView(
@@ -735,9 +888,13 @@ function createApp(options) {
   function updateExportControls() {
     const source = exportSource();
     let reason = "";
-    if (isConflictsRoute()) reason = "Exports are not available in the read-only conflicts view";
-    else if (!Modules.exportModule) reason = "Export module is not available";
-    else if (!state.snapshot) reason = "Connect to the vault before exporting";
+    if (isConflictsRoute()) {
+      reason = "Exports are not available in the read-only conflicts view";
+    } else if (!Modules.exportModule) {
+      reason = "Export module is not available";
+    } else if (!state.snapshot && !isPaged()) {
+      reason = "Connect to the vault before exporting";
+    }
     else if (!source.active) reason = "No view is loaded to export";
     else if (source.displayed.length === 0) reason = "No items in this view to export";
     else if (source.nodes.length === 0) reason = "No selected items match this view to export";
@@ -753,6 +910,11 @@ function createApp(options) {
   function updateShellControls() {
     if (connectionGate) {
       connectionGate.hidden = Boolean(state.snapshot) || state.serviceUnavailable;
+    }
+    if (isPaged()) {
+      updatePagedControls();
+      if (connectionGate && state.serviceUnavailable) connectionGate.hidden = true;
+      return;
     }
     if (newTaskButton) {
       newTaskButton.disabled = true;
@@ -807,6 +969,7 @@ function createApp(options) {
 
   function setStale(message) {
     state.stale = Boolean(message);
+    state.staleReason = message || "";
     staleLine.textContent = message || "";
     staleLine.hidden = !message;
     staleLine.className = "exp-banner exp-banner-warning";
@@ -818,7 +981,16 @@ function createApp(options) {
       : state.connected
         ? "connected"
         : "connecting";
-    if (message && state.snapshot) reloadButton.disabled = false;
+    if (
+      message &&
+      (state.snapshot ||
+        state.workspace ||
+        state.detail ||
+        state.pagedDiagnostics ||
+        (state.diagnostics && state.diagnostics.report))
+    ) {
+      reloadButton.disabled = false;
+    }
     renderConnectionChrome();
     updateEditPanel();
     syncEngineState();
@@ -853,6 +1025,10 @@ function createApp(options) {
   }
 
   function renderTabs() {
+    if (isPaged()) {
+      renderPagedTabs();
+      return;
+    }
     tabs.replaceChildren();
     if (isConflictsRoute()) return;
     if (!state.snapshot) return;
@@ -1056,6 +1232,10 @@ function createApp(options) {
   }
 
   function renderView() {
+    if (isPaged()) {
+      renderPagedView();
+      return;
+    }
     state.nodeButtons = new Map();
     updateExportControls();
     if (isConflictsRoute()) {
@@ -1220,32 +1400,75 @@ function createApp(options) {
     state.attempted = true;
     connectButton.disabled = true;
     reloadButton.disabled = true;
-    if (state.snapshot) {
+    if (state.snapshot || state.workspace) {
       setStatus("Reconnecting…");
     } else {
       setStatus("Connecting…");
     }
     try {
       await rpc("system.ping");
-      const commandReport = await rpc("system.commands");
+      const [commandReport, capabilities] = await Promise.all([
+        rpc("system.commands"),
+        rpc("system.capabilities").catch(() => null),
+      ]);
       const reportedCommands = Array.isArray(commandReport.commands) ? commandReport.commands : [];
       state.domainParity = Modules.commands.verifyDomainParity(reportedCommands);
       renderCommands(reportedCommands);
+      if (capabilities && Modules.workspace.capabilitiesSupportPaged(capabilities)) {
+        state.mode = "paged";
+        state.capabilities = capabilities;
+        state.snapshot = null;
+        state.connected = true;
+        let route = currentLocationRoute();
+        if (route.kind === "root") {
+          const target = readLastRoute();
+          writeLocation(target, true);
+          route = currentLocationRoute();
+        }
+        await connectPaged(route);
+        if (!state.connected) {
+          setStatus("Disconnected: initial read failed");
+        }
+        return;
+      }
+      state.mode = "fallback";
+      state.capabilities = capabilities;
+      state.fallbackNotice = capabilities
+        ? "Paged read methods are unavailable from this service; using the read-only snapshot fallback."
+        : "Paged read methods are unavailable from this service; using the read-only snapshot fallback.";
       await refreshSnapshot();
+      if (vaultLabel && state.fallbackNotice) {
+        vaultLabel.textContent += " · snapshot fallback";
+      }
     } catch (error) {
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
-      if (state.snapshot) {
+      if (state.snapshot || state.workspace || state.detail) {
         setStale("Showing the last loaded vault data; it may be stale. Use Reload to retry.");
+      } else if (isPaged()) {
+        if (view) {
+          view.replaceChildren();
+          view.append(
+            ExpDom.errorState(doc, {
+              title: "Local service unavailable",
+              reason: error.message,
+              onRetry: () => connectToVault(),
+              retryLabel: "Retry",
+            })
+          );
+        }
       }
       updateEditPanel();
     } finally {
       connectButton.disabled = false;
-      reloadButton.disabled = !state.snapshot;
+      reloadButton.disabled = !(state.snapshot || state.workspace || state.detail);
+      updatePagedControls();
+      updateShellControls();
     }
   }
 
   async function reloadVault() {
+    if (isPaged()) return reloadCurrentRoute();
     if (!state.snapshot) return;
     reloadButton.disabled = true;
     setStatus("Reloading…");
@@ -1351,7 +1574,60 @@ function createApp(options) {
     }
   }
 
+  async function checkPagedConnection() {
+    if (state.checking || !state.attempted || !tokenInput.value.trim()) return;
+    state.checking = true;
+    try {
+      if (!state.connected) {
+        await rpc("system.ping");
+        state.connected = true;
+        if (state.workspace || state.detail) {
+          setStatus("Connected — reload required");
+          updatePagedControls();
+          setStale(state.staleReason || "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
+        } else {
+          setStatus("Connected — press Connect");
+        }
+        return;
+      }
+      if (state.stale || !state.snapshotRevision) return;
+      const result = await rpc("view.query", {
+        query: "archived:false",
+        limit: 1,
+        today: localIsoDate(),
+        known_revision: state.snapshotRevision,
+      });
+      if (result && result.unchanged) {
+        setStatus("Connected");
+        return;
+      }
+      if (result && (result.snapshot_revision || result.known_revision)) {
+        const revision = result.snapshot_revision || result.known_revision;
+        if (revision && revision !== state.snapshotRevision) {
+          setStale("The vault state or local date changed. Reload to show current data; the views below may be stale.");
+          setStatus("Connected — vault changed");
+          return;
+        }
+      }
+      setStatus("Connected");
+    } catch (error) {
+      state.connected = false;
+      setStatus(`Disconnected: ${error.message}`);
+      if (state.workspace || state.detail || state.snapshot) {
+        setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
+      }
+      updatePagedControls();
+    } finally {
+      state.checking = false;
+    }
+  }
+
   async function checkConnection() {
+    if (isPaged()) return checkPagedConnection();
+    return checkLegacyConnection();
+  }
+
+  async function checkLegacyConnection() {
     if (state.checking || !state.attempted || !tokenInput.value.trim()) return;
     state.checking = true;
     try {
@@ -1447,6 +1723,17 @@ function createApp(options) {
   }
 
   function activeViewEntry() {
+    if (isPaged()) {
+      if (!state.workspace) return null;
+      const route = state.route;
+      return {
+        id: route && (route.viewId || route.name) ? route.viewId || route.name : "view",
+        label: state.workspace.label,
+        query: state.workspace.query,
+        layout: state.workspace.layout || "list",
+        sections: [],
+      };
+    }
     if (!state.snapshot) return null;
     return (
       state.snapshot.views.find((entry) => entry.id === state.activeView) ||
@@ -1456,6 +1743,15 @@ function createApp(options) {
   }
 
   function visibleEntries() {
+    if (isPaged()) {
+      const result = [];
+      for (const section of currentSections()) {
+        for (const node of section.nodes) {
+          result.push({ key: nodeKey(node), id: itemId(node), node });
+        }
+      }
+      return result;
+    }
     const active = activeViewEntry();
     if (!active || !state.snapshot) return [];
     const result = [];
@@ -1516,38 +1812,69 @@ function createApp(options) {
     if (state.anchorKey && !visibleIds.includes(state.anchorKey)) {
       state.anchorKey = selected.length > 0 ? selected[0] : null;
     }
-    const node = selectedNode();
+    const node = contextNode();
     const activeId = node ? itemId(node) : null;
     const top = engine.topLayer();
     const overlaySurface =
       top && (top.kind === "detail" || top.kind === "peek") ? top.kind : null;
-    let surface = active && state.snapshot ? active.layout : "list";
+    const paged = isPaged();
+    const route = state.route;
+    let surface = paged
+      ? currentLayout()
+      : active && state.snapshot
+        ? active.layout
+        : "list";
     if (overlaySurface) surface = overlaySurface;
+    if (paged) {
+      if (state.route && state.route.kind === "detail") surface = "detail";
+      else if (state.peekOpen) surface = "peek";
+      else if (state.route && state.route.kind === "key") surface = "detail";
+    }
     if (surface === "backlog") surface = "list";
-    const taskFocused =
-      Boolean(overlaySurface) ||
-      Boolean(active && active.layout === "board" && node);
-    const targetKind =
-      active && (active.id === "triage" || active.id === "inbox")
-        ? "triage"
-        : active && (active.id === "notifications" || active.id === "inbox-notifications")
-          ? "inbox"
-          : null;
+    const taskFocused = paged
+      ? Boolean(state.peekOpen || (route && route.kind === "detail")) ||
+        Boolean(currentLayout() === "board" && node)
+      : Boolean(overlaySurface) ||
+        Boolean(active && active.layout === "board" && node);
+    let targetKind = null;
+    if (paged) {
+      if (state.peekOpen || (route && route.kind === "detail")) targetKind = "task";
+      else if (route && route.kind === "inbox") targetKind = "inbox";
+      else if (route && (route.name === "triage" || route.name === "my-work")) {
+        targetKind = route.name === "my-work" && route.tab !== "triage" ? null : "triage";
+      } else if (route && route.kind === "view" && route.viewId === "inbox") targetKind = "triage";
+    } else {
+      targetKind =
+        active && (active.id === "triage" || active.id === "inbox")
+          ? "triage"
+          : active && (active.id === "notifications" || active.id === "inbox-notifications")
+            ? "inbox"
+            : null;
+    }
+    const hasView = paged
+      ? Boolean(state.workspace && route && !["detail", "search", "settings", "views", "placeholder", "inbox", "not-found"].includes(route.kind))
+      : Boolean(active && state.snapshot);
+    const dirty = paged
+      ? Boolean(
+          state.filterText.trim() ||
+            (state.display && Modules.workspace.displayHasOverrides(state.display))
+        )
+      : false;
     engine.setEnv({
       connected: state.connected,
       stale: state.stale,
-      readOnly: state.snapshot ? !state.snapshot.editing : true,
+      readOnly: paged ? true : state.snapshot ? !state.snapshot.editing : true,
       conflict: state.stale,
-      capabilities: commandCapabilities(),
-      hasView: Boolean(active && state.snapshot),
+      capabilities: paged ? pagedCapabilities() : commandCapabilities(),
+      hasView,
       undoAvailable: false,
       redoAvailable: false,
-      viewDirty: false,
-      filterOpen: false,
+      viewDirty: dirty,
+      filterOpen: Boolean(paged && state.filterText.trim()),
       frozenTargets: false,
     });
     engine.setView({
-      viewId: active && state.snapshot ? active.id : null,
+      viewId: active && (paged ? Boolean(state.workspace) : state.snapshot) ? active.id : null,
       layout: active ? active.layout : "list",
       surface,
       ids: visibleIds,
@@ -1556,7 +1883,7 @@ function createApp(options) {
       anchorId: state.anchorKey,
       taskFocused,
       targetKind,
-      hasView: Boolean(active && state.snapshot),
+      hasView,
     });
   }
 
@@ -1580,6 +1907,14 @@ function createApp(options) {
 
   function restoreDomFocus(locator) {
     if (!locator) return false;
+    if (locator.triggerId) {
+      const trigger =
+        typeof doc.querySelector === "function" ? doc.querySelector(`#${locator.triggerId}`) : null;
+      if (trigger && !trigger.disabled && typeof trigger.focus === "function") {
+        trigger.focus();
+        return true;
+      }
+    }
     if (locator.fieldId === "edit-title" && editTitle) {
       if (editTitle.disabled) return false;
       if (typeof editTitle.focus === "function") {
@@ -1712,8 +2047,10 @@ function createApp(options) {
   function syncBackgroundInert() {
     const paletteOpen = Boolean(paletteModel && paletteModel.getState().open);
     const helpOpen = Boolean(helpLayer && !helpLayer.hidden);
+    const modalOpen = Boolean(state.displayModal || state.saveViewModal);
     if (paletteOpen) setBackgroundInert("palette");
     else if (helpOpen) setBackgroundInert("help");
+    else if (modalOpen) setBackgroundInert("modal");
     else setBackgroundInert(null);
   }
 
@@ -1884,13 +2221,83 @@ function createApp(options) {
     return visibleEntries().findIndex((entry) => entry.id === id);
   }
 
+  function syncCheckboxIcon(box, checked) {
+    if (!box || typeof box.replaceChildren !== "function") return;
+    if (checked && ExpDom && typeof ExpDom.icon === "function") {
+      box.replaceChildren(ExpDom.icon(doc, "check", { size: 12 }));
+    } else {
+      box.replaceChildren();
+    }
+  }
+
+  function refreshPagedSelectionDom() {
+    if (!isPaged()) return;
+    const byKey = new Map();
+    for (const node of currentNodes()) byKey.set(nodeKey(node), node);
+    for (const [key, button] of state.nodeButtons) {
+      const node = byKey.get(key);
+      if (!node) continue;
+      const active = key === state.selectedKey;
+      const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
+      const container = button.parentNode;
+      if (button.classList.contains("exp-board-card")) {
+        if (container) {
+          container.setAttribute("data-selected", String(checked));
+          const checkbox = container.children[0];
+          if (checkbox && checkbox.classList && checkbox.classList.contains("exp-card-checkbox")) {
+            checkbox.setAttribute("aria-checked", String(checked));
+            const box = checkbox.children[0];
+            if (box) {
+              box.setAttribute("aria-checked", String(checked));
+              box.setAttribute("aria-pressed", String(checked));
+              syncCheckboxIcon(box, checked);
+            }
+          }
+        }
+        button.setAttribute("data-state", active ? "peek-current" : checked ? "checked" : "rest");
+      } else {
+        if (container) {
+          container.setAttribute("data-state", active ? "peek-current" : checked ? "checked" : "rest");
+          container.setAttribute("aria-selected", String(checked));
+          container.setAttribute("data-selected", String(checked));
+          container.setAttribute("data-active", String(active));
+          if (container.classList && typeof container.classList.toggle === "function") {
+            container.classList.toggle("is-checked", checked);
+          } else if (container.classList) {
+            if (checked) container.classList.add("is-checked");
+            else container.classList.remove("is-checked");
+          }
+          const checkbox =
+            container.querySelector && container.querySelector(".exp-row-checkbox");
+          if (checkbox) {
+            checkbox.setAttribute("aria-checked", String(checked));
+            checkbox.setAttribute("aria-pressed", String(checked));
+            syncCheckboxIcon(checkbox, checked);
+          }
+        }
+        button.setAttribute("aria-pressed", String(checked));
+        button.setAttribute("aria-selected", String(checked));
+      }
+    }
+  }
+
+  function refreshSelectionSurface() {
+    if (isPaged()) {
+      refreshPagedSelectionDom();
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    renderView();
+    updateEditPanel();
+  }
+
   function setActiveEntry(entry, options) {
     if (!entry) return;
     state.selectedKey = entry.key;
     state.editNotice = "";
     editTitle.value = entry.node.title;
-    renderView();
-    updateEditPanel();
+    refreshSelectionSurface();
     if (!options || options.focus !== false) focusNodeByKey(entry.key);
   }
 
@@ -1922,6 +2329,13 @@ function createApp(options) {
   }
 
   function boardColumns() {
+    if (isPaged()) {
+      return currentSections().map((section) =>
+        (section.nodes || [])
+          .filter(Boolean)
+          .map((node) => ({ key: nodeKey(node), id: itemId(node), node }))
+      );
+    }
     const active = activeViewEntry();
     if (!active || !state.snapshot) return [];
     return (active.sections || []).map((section) =>
@@ -2417,7 +2831,10 @@ function createApp(options) {
       result = exporter.createExport(source.nodes, {
         format,
         viewId: source.active.id,
-        today: state.snapshot ? state.snapshot.today : undefined,
+        today:
+          (state.workspace && state.workspace.today) ||
+          (state.snapshot && state.snapshot.today) ||
+          localIsoDate(),
         scope: source.scope,
       });
     } catch (error) {
@@ -2442,6 +2859,46 @@ function createApp(options) {
       `Exported ${result.rowCount} ${result.rowCount === 1 ? "item" : "items"} as ${label} (${result.filename}). ${exporter.EXPORT_WARNING}${truncated}${skipped}`
     );
     return result;
+  }
+
+  function focusFilterInput() {
+    if (!isPaged()) return false;
+    if (!state.workspace) {
+      announce("Filter requires a loaded view.");
+      return false;
+    }
+    const input = filterBar && filterBar.querySelector ? filterBar.querySelector("#view-filter-input") : null;
+    if (input && typeof input.focus === "function") {
+      input.focus();
+      if (typeof input.select === "function") input.select();
+      return true;
+    }
+    announce("Filter requires a loaded view.");
+    return false;
+  }
+
+  function togglePagedLayout() {
+    if (!isPaged() || !state.workspace) return;
+    const route = state.route;
+    if (route && route.kind === "view" && route.viewId === "list") {
+      navigate("/board");
+      return;
+    }
+    if (route && route.kind === "view" && route.viewId === "board") {
+      navigate("/tasks");
+      return;
+    }
+    announce("Layout switching is available between the List and Board built-in views.");
+  }
+
+  function routeForCommandLineView(viewId) {
+    if (!viewId) return null;
+    if (Object.prototype.hasOwnProperty.call(Modules.workspace.BUILTIN_VIEWS, viewId)) {
+      return Modules.workspace.BUILTIN_VIEWS[viewId].route;
+    }
+    const saved = state.savedViews.find((entry) => entry.id === viewId);
+    if (saved) return Modules.workspace.savedViewPath(saved.id);
+    return null;
   }
 
   function executeCommand(commandId, target, options) {
@@ -2591,18 +3048,203 @@ function createApp(options) {
         }
         return;
       }
+      case "search.openHit": {
+        if (!isPaged()) return;
+        const hitId = config.args && config.args.id ? String(config.args.id) : "";
+        if (!hitId) return;
+        state.returnView = {
+          url: state.route ? state.route.url : "/search",
+          selectedId: state.pendingSelectId || null,
+        };
+        return navigate(Modules.workspace.idPath(hitId));
+      }
+      case "search.open": {
+        if (!isPaged()) {
+          announce("Search is not available from this service yet.");
+          return;
+        }
+        if (!(state.capabilities && Array.isArray(state.capabilities.methods) && state.capabilities.methods.includes("search.query"))) {
+          announce("Search requires the search.query read method.");
+          return;
+        }
+        return navigate("/search").then(() => {
+          const input = view && view.querySelector ? view.querySelector("#search-input") : null;
+          if (input && typeof input.focus === "function") input.focus();
+        });
+      }
+      case "search.loadMore": {
+        if (isPaged()) return runSearch({ append: true });
+        return;
+      }
+      case "filter.focus":
+      case "view.filter.open": {
+        if (isPaged()) {
+          focusFilterInput();
+          return;
+        }
+        announce(`${command ? command.title : "Filter"} is not available from this service yet.`);
+        return;
+      }
+      case "view.display.open": {
+        if (isPaged()) {
+          openDisplayDialog();
+          return;
+        }
+        announce("Display options are not available from this service yet.");
+        return;
+      }
+      case "view.save": {
+        if (isPaged()) {
+          openSaveViewDialog();
+          return;
+        }
+        return;
+      }
+      case "view.loadMore": {
+        if (isPaged()) return loadMoreView();
+        return;
+      }
+      case "view.query": {
+        if (!isPaged()) {
+          announce("Query view is not available from this service yet.");
+          return;
+        }
+        const rawQuery = config.args && config.args.query ? String(config.args.query).trim() : "";
+        if (!rawQuery) {
+          announce(":query requires a query string.");
+          return;
+        }
+        state.filterText = rawQuery;
+        const current = state.route;
+        if (current && ["view", "query", "tag", "my-work", "saved-view"].includes(current.kind)) {
+          replaceRouteQuery({ filter: rawQuery });
+          const spec = Modules.workspace.routeQuerySpec(state.route, state.savedViews);
+          if (spec) {
+            renderPagedFilterBar();
+            return loadViewQuery(spec, { keepSelection: false });
+          }
+        }
+        return navigate(`/tasks?filter=${encodeURIComponent(rawQuery)}`);
+      }
+      case "settings.open": {
+        if (isPaged()) return navigate("/settings");
+        announce("Settings are not available from this service yet.");
+        return;
+      }
+      case "modal.cancel": {
+        if (isPaged()) {
+          closeModal({
+            restoreFocus: config.source !== "key",
+            closeLayer: config.source !== "key",
+          });
+          return;
+        }
+        return;
+      }
+      case "app.escape": {
+        if (isPaged() && state.filterText.trim()) {
+          applyViewFilter("");
+          if (view) {
+            if (typeof view.focus === "function") {
+              if (typeof view.getAttribute === "function" && view.getAttribute("tabindex") === null) {
+                view.setAttribute("tabindex", "-1");
+              }
+              view.focus();
+            }
+          }
+          return;
+        }
+        return;
+      }
+      case "peek.toggle": {
+        if (!isPaged()) return;
+        if (state.peekOpen) {
+          closePeek({ restoreFocus: true });
+          return;
+        }
+        const node = selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
+        if (!node) {
+          announce("Select a task before opening Peek.");
+          return;
+        }
+        openPeekForNode(node);
+        return;
+      }
+      case "peek.close": {
+        if (!isPaged()) return;
+        closePeek({
+          restoreFocus: config.source !== "key",
+          closeLayer: config.source !== "key",
+        });
+        return;
+      }
+      case "detail.open": {
+        if (isPaged()) {
+          const explicitId = (config.args && config.args.id) || (target && target.ids && target.ids[0]);
+          const node = selectedNode();
+          if (node && (!explicitId || String(node.id || "") === String(explicitId))) {
+            openDetailForNode(node);
+            return;
+          }
+          if (explicitId) {
+            state.returnView = {
+              url: state.route ? state.route.url : "/tasks",
+              selectedId: state.pendingSelectId || null,
+            };
+            return navigate(Modules.workspace.idPath(explicitId));
+          }
+          announce("Select a task with a stable ID before opening detail.");
+          return;
+        }
+        return;
+      }
+      case "detail.close": {
+        if (!isPaged()) return;
+        goBackFromDetail();
+        return;
+      }
+      case "view.goInbox":
+      case "view.goMyWork":
+      case "view.goTriage":
+      case "view.goAllTasks":
+      case "view.goBacklog":
+      case "view.goProjects":
+      case "view.goViews":
+      case "view.goCycles":
+      case "view.goRoadmap": {
+        if (!isPaged()) {
+          announce(`${command ? command.title : "Navigation"} is not available from this service yet.`);
+          return;
+        }
+        const targets = {
+          "view.goInbox": "/inbox",
+          "view.goMyWork": "/my-work",
+          "view.goTriage": "/triage",
+          "view.goAllTasks": "/tasks",
+          "view.goBacklog": "/backlog",
+          "view.goProjects": "/projects",
+          "view.goViews": "/views",
+          "view.goCycles": "/cycles",
+          "view.goRoadmap": "/roadmap",
+        };
+        return navigate(targets[commandId]);
+      }
       case "selection.activate": {
         const keyArg = config.args && config.args.nodeKey;
-        const node =
-          state.snapshot && keyArg
-            ? state.snapshot.nodes.find((entry) => nodeKey(entry) === keyArg)
-            : null;
+        const sourceNodes = isPaged() ? currentNodes() : state.snapshot ? state.snapshot.nodes : [];
+        const node = keyArg ? sourceNodes.find((entry) => nodeKey(entry) === keyArg) : null;
         if (!node) return;
         state.selectedKey = keyArg;
         state.editNotice = "";
-        editTitle.value = node.title;
-        renderView();
-        updateEditPanel();
+        if (editTitle) editTitle.value = node.title;
+        if (isPaged()) {
+          refreshPagedSelectionDom();
+          updatePagedControls();
+          syncEngineState();
+        } else {
+          renderView();
+          updateEditPanel();
+        }
         if (!focusNodeByKey(keyArg)) focusActiveOrView();
         return;
       }
@@ -2615,6 +3257,14 @@ function createApp(options) {
           (config.args && config.args.viewId) ||
           (target && target.viewId) ||
           state.activeView;
+        if (isPaged()) {
+          const targetPath = routeForCommandLineView(viewId);
+          if (!targetPath) {
+            announce(`View “${viewId}” was not found.`);
+            return;
+          }
+          return navigate(targetPath);
+        }
         if (!state.snapshot || !state.snapshot.views.some((entry) => entry.id === viewId)) {
           announce("That view is not in the current snapshot.");
           return;
@@ -2631,6 +3281,10 @@ function createApp(options) {
       case "vault.reload":
         return reloadVault();
       case "layout.toggle":
+        if (isPaged()) {
+          togglePagedLayout();
+          return;
+        }
         toggleLayoutView();
         return;
       case "motion.next": {
@@ -2724,8 +3378,7 @@ function createApp(options) {
           state.selectedKey = entries[start].key;
           editTitle.value = entries[start].node.title;
         }
-        renderView();
-        updateEditPanel();
+        refreshSelectionSurface();
         focusActiveOrView();
         const noun = state.selectedKeys.length === 1 ? "item" : "items";
         announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
@@ -2740,8 +3393,7 @@ function createApp(options) {
           announce("Select a row first to establish the range anchor.");
           return;
         }
-        renderView();
-        updateEditPanel();
+        refreshSelectionSurface();
         focusActiveOrView();
         announce(`Selection: ${state.selectedKeys.length} items.`);
         return;
@@ -2754,8 +3406,7 @@ function createApp(options) {
         }
         state.selectedKeys = entries.map((entry) => entry.id);
         state.anchorKey = entries.length > 0 ? entries[0].id : null;
-        renderView();
-        updateEditPanel();
+        refreshSelectionSurface();
         focusActiveOrView();
         announce(`Selection: ${state.selectedKeys.length} items.`);
         return;
@@ -2763,8 +3414,7 @@ function createApp(options) {
       case "selection.clear": {
         state.selectedKeys = [];
         state.anchorKey = null;
-        renderView();
-        updateEditPanel();
+        refreshSelectionSurface();
         focusActiveOrView();
         const fromEscape =
           config.source === "key" &&
@@ -2786,8 +3436,7 @@ function createApp(options) {
         } else {
           announce("Normal mode.");
         }
-        renderView();
-        updateEditPanel();
+        refreshSelectionSurface();
         focusActiveOrView();
         return;
       }
@@ -2805,8 +3454,7 @@ function createApp(options) {
           state.anchorKey || entries[index].id;
         state.anchorKey = anchor;
         selectRange(anchor, targetEntry.id);
-        renderView();
-        updateEditPanel();
+        refreshSelectionSurface();
         if (!focusNodeByKey(targetEntry.key)) focusActiveOrView();
         return;
       }
@@ -2850,6 +3498,2852 @@ function createApp(options) {
         announce(`${title} is not available in this preview yet.`);
       }
     }
+  }
+
+  function pagedCapabilities() {
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    const conflictsRoute = isConflictsRoute();
+    return {
+      exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
+      exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
+      palette: true,
+      help: true,
+      commandLine: true,
+      reload: true,
+      editing: !conflictsRoute,
+      navigation: true,
+      selection: !conflictsRoute,
+      layout: !conflictsRoute,
+      visual: !conflictsRoute,
+      undo: !conflictsRoute,
+      redo: !conflictsRoute,
+      search: !conflictsRoute && methods.includes("search.query"),
+      filter: !conflictsRoute,
+      display: !conflictsRoute,
+      saveView: !conflictsRoute,
+      quickOpen: false,
+      goRoutes: true,
+      create: true,
+      template: false,
+      settings: true,
+      workflow: true,
+      complete: true,
+      priority: true,
+      dates: true,
+      reminders: true,
+      tags: true,
+      effort: true,
+      links: true,
+      relate: true,
+      move: true,
+      rank: true,
+      delete: true,
+      archive: true,
+      triage: true,
+      inbox: true,
+      fold: false,
+      bodyEdit: true,
+      peek: true,
+      detail: true,
+    };
+  }
+
+  function vaultIdentity() {
+    const caps = state.capabilities || {};
+    return caps.vault_id || caps.vault || (state.snapshot && state.snapshot.vault) || "default";
+  }
+
+  function deviceKey(name) {
+    return `exponential.web.${name}.${Modules.workspace.normalizeVaultStorageKey(vaultIdentity())}`;
+  }
+
+  function activeVaultStorageValue() {
+    return String(vaultIdentity());
+  }
+
+  function applyPreferenceAttributes(preferences) {
+    if (!doc.documentElement || typeof doc.documentElement.setAttribute !== "function") return;
+    const prefs = preferences && typeof preferences === "object" ? preferences : {};
+    const theme =
+      prefs.theme === "light" || prefs.theme === "dark"
+        ? prefs.theme
+        : win && typeof win.matchMedia === "function" &&
+            win.matchMedia("(prefers-color-scheme: light)").matches
+          ? "light"
+          : "dark";
+    const density = prefs.density === "dense" ? "dense" : "comfortable";
+    doc.documentElement.setAttribute("data-theme", theme);
+    doc.documentElement.setAttribute("data-density", density);
+    if (prefs.textSize === "13" || prefs.textSize === "16") {
+      doc.documentElement.setAttribute("data-text-size", prefs.textSize);
+    } else if (typeof doc.documentElement.removeAttribute === "function") {
+      doc.documentElement.removeAttribute("data-text-size");
+    }
+  }
+
+  function loadVaultPreferences() {
+    const store = storage();
+    if (!store) {
+      applyPreferenceAttributes(null);
+      return;
+    }
+    const key = deviceKey("preferences");
+    let raw = null;
+    try {
+      raw = store.getItem(key);
+    } catch (error) {
+      raw = null;
+    }
+    if (!raw) {
+      try {
+        const legacy = store.getItem("exponential.web.preferences");
+        if (legacy) {
+          const parsed = JSON.parse(legacy);
+          if (parsed && typeof parsed === "object") {
+            store.setItem(key, JSON.stringify(parsed));
+            raw = JSON.stringify(parsed);
+            if (typeof store.removeItem === "function") {
+              store.removeItem("exponential.web.preferences");
+            }
+          }
+        }
+      } catch (error) {
+        raw = null;
+      }
+    }
+    let parsed = null;
+    if (raw) {
+      try {
+        const candidate = JSON.parse(raw);
+        if (candidate && typeof candidate === "object" && !Array.isArray(candidate)) parsed = candidate;
+      } catch (error) {
+        parsed = null;
+      }
+    }
+    try {
+      store.setItem("exponential.web.active-vault", activeVaultStorageValue());
+    } catch (error) {
+      // Best effort active-vault pointer for boot-time preference application.
+    }
+    applyPreferenceAttributes(parsed);
+  }
+
+  function loadDeviceData(name, fallbackValue) {
+    const store = storage();
+    if (!store) return fallbackValue;
+    try {
+      const raw = store.getItem(deviceKey(name));
+      if (!raw) return fallbackValue;
+      const parsed = JSON.parse(raw);
+      return parsed === null || parsed === undefined ? fallbackValue : parsed;
+    } catch (error) {
+      return fallbackValue;
+    }
+  }
+
+  function saveDeviceData(name, value) {
+    const store = storage();
+    if (!store) return false;
+    try {
+      store.setItem(deviceKey(name), JSON.stringify(value));
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function displayKeyForRoute(route) {
+    const current = route || state.route;
+    if (!current) return "default";
+    if (current.kind === "view") return `view:${current.viewId}`;
+    if (current.kind === "saved-view") return `saved:${current.viewId}`;
+    if (current.kind === "my-work") return `my-work:${current.tab}`;
+    if (current.kind === "tag") return `tag:${current.tag}`;
+    if (current.kind === "query") return `query:${current.name}`;
+    return current.path || "default";
+  }
+
+  function loadDevicePreferences() {
+    const saved = loadDeviceData("views", []);
+    state.savedViews = Array.isArray(saved)
+      ? saved
+          .filter(
+            (entry) =>
+              entry &&
+              typeof entry.id === "string" &&
+              typeof entry.label === "string" &&
+              typeof entry.query === "string"
+          )
+          .slice(0, 100)
+      : [];
+    const overrides = loadDeviceData("display", {});
+    state.displayOverrides = overrides && typeof overrides === "object" && !Array.isArray(overrides) ? overrides : {};
+    state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[displayKeyForRoute(state.route)]);
+    loadVaultPreferences();
+  }
+
+  function persistSavedViews() {
+    saveDeviceData("views", state.savedViews);
+  }
+
+  function persistDisplayOverride() {
+    const key = displayKeyForRoute(state.route);
+    state.displayOverrides[key] = state.display;
+    saveDeviceData("display", state.displayOverrides);
+  }
+
+  function currentLocationRoute() {
+    if (state.forcedLocation) {
+      return Modules.workspace.parseRoute(state.forcedLocation.pathname, state.forcedLocation.search);
+    }
+    const loc = win && win.location ? win.location : null;
+    if (loc && typeof loc.pathname === "string") {
+      return Modules.workspace.parseRoute(loc.pathname, loc.search || "");
+    }
+    return Modules.workspace.parseRoute("/my-work", "");
+  }
+
+  function splitUrl(url) {
+    const text = String(url || "/");
+    const index = text.indexOf("?");
+    if (index < 0) return { pathname: text, search: "" };
+    return { pathname: text.slice(0, index), search: text.slice(index) };
+  }
+
+  function writeLocation(url, replace) {
+    state.forcedLocation = splitUrl(url);
+    if (win.history && typeof win.history.pushState === "function") {
+      try {
+        if (replace && typeof win.history.replaceState === "function") {
+          win.history.replaceState({ path: url }, "", url);
+        } else if (!replace) {
+          win.history.pushState({ path: url }, "", url);
+        } else {
+          win.history.pushState({ path: url }, "", url);
+        }
+      } catch (error) {
+        // Some embedded test harnesses do not implement History API state.
+      }
+    }
+  }
+
+  function urlWithQuery(path, updates) {
+    return Modules.workspace.updateUrlQuery(path, updates || {});
+  }
+
+  function replaceRouteQuery(updates) {
+    const current = state.route || currentLocationRoute();
+    const url = urlWithQuery(current.path, { ...queryToObject(current.params), ...updates });
+    writeLocation(url, true);
+    state.route = Modules.workspace.parseRoute(splitUrl(url).pathname, splitUrl(url).search);
+    state.route.filter = state.route.params.get("filter") || "";
+    return state.route;
+  }
+
+  function queryToObject(params) {
+    const result = {};
+    if (!params) return result;
+    for (const [key, value] of params.entries()) {
+      if (key !== "filter") result[key] = value;
+    }
+    return result;
+  }
+
+  function lastRouteKey() {
+    return deviceKey("last-route");
+  }
+
+  function rememberLastRoute(url) {
+    const route = Modules.workspace.parseRoute(splitUrl(url).pathname, splitUrl(url).search);
+    if (!route || ["root", "help", "not-found"].includes(route.kind)) return;
+    saveDeviceData("last-route", route.url);
+  }
+
+  function readLastRoute() {
+    const raw = loadDeviceData("last-route", "");
+    if (typeof raw !== "string" || !raw.startsWith("/")) return "/my-work";
+    const route = Modules.workspace.parseRoute(splitUrl(raw).pathname, splitUrl(raw).search);
+    if (["root", "not-found", "help"].includes(route.kind)) return "/my-work";
+    return route.url;
+  }
+
+  function navigationPathFromHref(href) {
+    if (typeof href !== "string" || !href.startsWith("/") || href.startsWith("//")) return null;
+    if (/\s/.test(href)) return null;
+    const route = Modules.workspace.parseRoute(splitUrl(href).pathname, splitUrl(href).search);
+    if (route.kind === "not-found" || route.kind === "root") return null;
+    return route.url;
+  }
+
+  async function navigate(url, options) {
+    if (!isPaged()) return undefined;
+    const config = options || {};
+    const target = typeof url === "string" ? url : "/my-work";
+    writeLocation(target, Boolean(config.replace));
+    return handleRoute({ reason: config.reason || "navigate" });
+  }
+
+  function updateActiveNav() {
+    if (typeof doc.querySelectorAll !== "function") return;
+    const route = state.route;
+    const activePath = route
+      ? route.kind === "view"
+        ? Modules.workspace.builtinRoutePath(route.viewId)
+        : route.kind === "my-work"
+          ? "/my-work"
+          : route.path
+      : "";
+    const links = Array.from(doc.querySelectorAll("#sidebar .exp-nav-item"));
+    for (const link of links) {
+      if (!link || typeof link.getAttribute !== "function") continue;
+      const href = link.getAttribute("href") || "";
+      const path = splitUrl(href).pathname;
+      if (path && path === activePath) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+
+  function setViewMeta(label, countText, queryText) {
+    if (viewTitle) {
+      viewTitle.textContent = label || "";
+      if (label) viewTitle.setAttribute("tabindex", "-1");
+    }
+    if (viewCount) {
+      if (countText === null || countText === undefined) {
+        viewCount.textContent = "";
+        viewCount.hidden = true;
+      } else {
+        viewCount.hidden = false;
+        viewCount.removeAttribute("aria-hidden");
+        viewCount.textContent = String(countText);
+      }
+    }
+    if (viewQuery) viewQuery.textContent = queryText || "";
+  }
+
+  function updatePagedControls() {
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    const conflictsRoute = isConflictsRoute();
+    const hasView = Boolean(state.workspace && state.route && !["detail", "search", "settings", "views", "placeholder", "inbox", "not-found", "help", "conflicts"].includes(state.route.kind));
+    const dirty = Boolean(
+      state.filterText.trim() ||
+        (state.display && Modules.workspace.displayHasOverrides(state.display))
+    );
+    if (newTaskButton) {
+      newTaskButton.disabled = true;
+      const reason = "Read-only: creating tasks is not available in the S1 workspace.";
+      newTaskButton.setAttribute("title", reason);
+      if (newTaskReason) newTaskReason.textContent = reason;
+    }
+    if (searchTrigger) {
+      const enabled = !conflictsRoute && state.connected && methods.includes("search.query");
+      searchTrigger.disabled = !enabled;
+      searchTrigger.setAttribute("title", enabled ? "Search vault (/)" : "Search requires the search.query read method.");
+    }
+    if (helpTrigger) {
+      helpTrigger.disabled = false;
+      helpTrigger.setAttribute("title", "Keyboard help (?)");
+    }
+    if (favoriteViewButton) {
+      favoriteViewButton.disabled = true;
+      favoriteViewButton.setAttribute("title", "Favorites are not available yet");
+    }
+    if (viewOverflowButton) {
+      viewOverflowButton.disabled = true;
+      viewOverflowButton.setAttribute("title", "View actions are not available in the S1 read-only workspace");
+    }
+    if (filterToggle) {
+      filterToggle.disabled = !hasView;
+      filterToggle.setAttribute("aria-expanded", String(Boolean(hasView && state.route && state.route.filter)));
+      filterToggle.setAttribute("title", hasView ? "Filter this view (f)" : "Filter requires a loaded view");
+    }
+    if (displayToggle) {
+      displayToggle.disabled = !hasView;
+      displayToggle.setAttribute("title", hasView ? "Display options (Shift-V)" : "Display options require a loaded view");
+    }
+    if (layoutListButton) {
+      layoutListButton.disabled = !hasView;
+      layoutListButton.setAttribute("aria-pressed", String(hasView && currentLayout() !== "board"));
+      layoutListButton.setAttribute("title", hasView ? "List layout (Mod-B)" : "Layout requires a loaded view");
+    }
+    if (layoutBoardButton) {
+      layoutBoardButton.disabled = !hasView;
+      layoutBoardButton.setAttribute("aria-pressed", String(hasView && currentLayout() === "board"));
+      layoutBoardButton.setAttribute("title", hasView ? "Board layout (Mod-B)" : "Layout requires a loaded view");
+    }
+    if (viewSearchButton) {
+      const enabled = !conflictsRoute && state.connected && methods.includes("search.query");
+      viewSearchButton.disabled = !enabled;
+      viewSearchButton.setAttribute("title", enabled ? "Search vault (/)" : "Search requires the search.query read method.");
+    }
+    if (saveViewButton) {
+      saveViewButton.hidden = !(hasView && dirty);
+      saveViewButton.disabled = !(hasView && dirty);
+      saveViewButton.setAttribute("title", dirty ? "Save current view on this device (Alt-V)" : "Save view requires a filter or display change");
+    }
+    if (peekToggleButton) {
+      const enabled = state.connected && Boolean(hasView || state.detail || state.workspace);
+      peekToggleButton.disabled = !enabled;
+      peekToggleButton.setAttribute("aria-expanded", String(Boolean(state.peekOpen)));
+      peekToggleButton.setAttribute("title", enabled ? "Toggle Peek (Space)" : "Peek requires a task selection");
+    }
+    if (editPanel && isPaged()) {
+      editPanel.hidden = true;
+    }
+    if (saveButton && isPaged()) saveButton.disabled = true;
+    updateExportControls();
+    if (reloadButton) {
+      reloadButton.disabled =
+        state.reloading ||
+        !(
+          state.connected ||
+          state.workspace ||
+          state.detail ||
+          state.pagedDiagnostics ||
+          (state.diagnostics && state.diagnostics.report)
+        );
+    }
+  }
+
+  function applyPagedChrome() {
+    const caps = state.capabilities || {};
+    if (vaultLabel) {
+      const today = (state.workspace && state.workspace.today) || localIsoDate();
+      const diagnosticCount = state.pagedDiagnostics
+        ? Number(state.pagedDiagnostics.count) || 0
+        : state.diagnostics && state.diagnostics.report
+          ? state.diagnostics.report.count
+          : 0;
+      vaultLabel.textContent = `Vault: ${caps.vault || "Vault"} · today ${today} · read-only S1${
+        diagnosticCount > 0 ? ` · ${diagnosticCount} diagnostic${diagnosticCount === 1 ? "" : "s"}` : ""
+      }`;
+    }
+    if (connectionGate) connectionGate.hidden = true;
+    renderPagedTabs();
+    updateActiveNav();
+    updatePagedControls();
+    syncEngineState();
+  }
+
+  function activePagedTabId() {
+    return state.route ? Modules.workspace.activeTabId(state.route) : null;
+  }
+
+  function renderPagedTabs() {
+    if (!tabs) return;
+    tabs.replaceChildren();
+    if (isConflictsRoute()) return;
+    const active = activePagedTabId();
+    const entries = Modules.workspace.builtinTabs();
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      const selected = entry.id === active;
+      const button = element("button", "tab exp-tab", entry.label);
+      button.type = "button";
+      button.setAttribute("role", "tab");
+      button.setAttribute("aria-selected", String(selected));
+      button.setAttribute("aria-controls", "view");
+      button.setAttribute("tabindex", selected ? "0" : "-1");
+      button.addEventListener("click", () => {
+        dispatchPointerCommand(
+          "view.select",
+          { kind: "view", viewId: entry.id, ids: [], count: 1 },
+          { viewId: entry.id }
+        );
+      });
+      button.addEventListener("keydown", (event) => {
+        let nextIndex = null;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (index + 1) % entries.length;
+        else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIndex = (index - 1 + entries.length) % entries.length;
+        else if (event.key === "Home") nextIndex = 0;
+        else if (event.key === "End") nextIndex = entries.length - 1;
+        if (nextIndex === null) return;
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (typeof event.stopPropagation === "function") event.stopPropagation();
+        const nextView = entries[nextIndex].id;
+        dispatchPointerCommand(
+          "view.select",
+          { kind: "view", viewId: nextView, ids: [], count: 1 },
+          { viewId: nextView }
+        );
+        focusSelectedTab();
+      });
+      tabs.append(button);
+    }
+  }
+
+  function renderPagedFilterBar() {
+    if (!filterBar) return;
+    if (!isPaged() || !state.route || !state.workspace) {
+      filterBar.hidden = true;
+      filterBar.replaceChildren();
+      return;
+    }
+    if (["detail", "search", "settings", "views", "placeholder", "inbox", "not-found", "help", "conflicts"].includes(state.route.kind)) {
+      filterBar.hidden = true;
+      filterBar.replaceChildren();
+      return;
+    }
+    const active = doc.activeElement;
+    const filterFocused = Boolean(
+      active &&
+        ((typeof filterBar.contains === "function" && filterBar.contains(active)) ||
+          active.id === "view-filter-input")
+    );
+    const selectionStart =
+      filterFocused && typeof active.selectionStart === "number" ? active.selectionStart : null;
+    const selectionEnd =
+      filterFocused && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
+    const selectionDirection =
+      filterFocused && typeof active.selectionDirection === "string" ? active.selectionDirection : undefined;
+    filterBar.hidden = false;
+    filterBar.replaceChildren();
+    const input = element("input", "exp-input exp-filter-input");
+    input.type = "search";
+    input.id = "view-filter-input";
+    input.value = state.filterText || "";
+    input.placeholder = "Filter title, ID, key or shared clause…";
+    input.setAttribute("aria-label", "Filter this view");
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("maxlength", "240");
+    input.addEventListener("compositionstart", () => {
+      state.filterComposing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      state.filterComposing = false;
+    });
+    input.addEventListener("input", (event) => {
+      if (state.filterComposing || (event && event.isComposing)) return;
+      state.filterText = input.value || "";
+      if (state.filterTimer) clearTimeout(state.filterTimer);
+      state.filterTimer = null;
+      applyViewFilter(state.filterText);
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (state.filterTimer) clearTimeout(state.filterTimer);
+        state.filterTimer = null;
+        applyViewFilter(input.value || "");
+      } else if (event.key === "Escape") {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (typeof event.stopPropagation === "function") event.stopPropagation();
+        if ((input.value || "").length > 0) {
+          input.value = "";
+          state.filterText = "";
+          applyViewFilter("");
+        } else if (view) {
+          if (typeof view.focus === "function") view.focus();
+        }
+      }
+    });
+    filterBar.append(input);
+    if (state.filterText.trim()) {
+      const chip = element("div", "exp-filter-chip");
+      chip.append(element("span", "exp-filter-chip-segment exp-filter-chip-property", "Temporary filter"));
+      chip.append(element("span", "exp-filter-chip-segment exp-filter-chip-value", state.filterText.trim()));
+      const remove = element("button", "exp-filter-chip-remove", "×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "Clear temporary filter");
+      remove.addEventListener("click", () => {
+        state.filterText = "";
+        applyViewFilter("");
+      });
+      chip.append(remove);
+      filterBar.append(chip);
+    }
+    if (state.workspace.notice) {
+      filterBar.append(element("span", "exp-filterbar-more", state.workspace.notice));
+    }
+    if (state.display && Modules.workspace.displayHasOverrides(state.display)) {
+      const reset = element("button", "exp-filterbar-more", "Reset display overrides");
+      reset.type = "button";
+      reset.addEventListener("click", () => {
+        applyDisplayChange(Modules.workspace.defaultDisplay(), { focus: false });
+      });
+      filterBar.append(reset);
+    }
+    if (filterFocused && typeof input.focus === "function") {
+      input.focus();
+      if (selectionStart !== null && typeof input.setSelectionRange === "function") {
+        const length = String(input.value || "").length;
+        const start = Math.min(Math.max(0, selectionStart), length);
+        const end = Math.min(Math.max(start, selectionEnd === null ? start : selectionEnd), length);
+        input.setSelectionRange(start, end, selectionDirection);
+      }
+    }
+  }
+
+  function applyViewFilter(value) {
+    if (!isPaged()) return undefined;
+    state.filterText = String(value === undefined || value === null ? "" : value).trim();
+    const route = replaceRouteQuery({ filter: state.filterText ? state.filterText : null });
+    if (!route) return undefined;
+    const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
+    if (!spec) return undefined;
+    if (state.stale) {
+      setStale(state.staleReason || "The vault state changed. Reload to show current data; the views below may be stale.");
+      return undefined;
+    }
+    return loadViewQuery(spec, { keepSelection: true });
+  }
+
+  function applyDisplayChange(nextDisplay, options) {
+    if (!isPaged()) return undefined;
+    const config = options || {};
+    state.display = Modules.workspace.normalizeDisplay(nextDisplay);
+    persistDisplayOverride();
+    if (config.closeModal !== false) closeModal({ restoreFocus: false });
+    const shouldFocus = () =>
+      config.focus !== false && !state.displayModal && !state.saveViewModal;
+    const spec = state.route ? Modules.workspace.routeQuerySpec(state.route, state.savedViews) : null;
+    if (spec && !state.stale) {
+      loadViewQuery(spec, { keepSelection: true }).then(() => {
+        if (shouldFocus()) focusDisplayOrView();
+      });
+    } else {
+      renderPagedView();
+      updatePagedControls();
+      if (shouldFocus()) focusDisplayOrView();
+    }
+    return undefined;
+  }
+
+  function focusDisplayOrView() {
+    if (displayToggle && !displayToggle.disabled && typeof displayToggle.focus === "function") {
+      displayToggle.focus();
+      return;
+    }
+    if (view && typeof view.focus === "function") {
+      if (typeof viewTitle === "object" && viewTitle && typeof viewTitle.focus === "function") viewTitle.focus();
+    }
+  }
+
+  function applyViewResponse(spec, response, options) {
+    const config = options || {};
+    const nodes = Modules.workspace.responseNodes(response);
+    let sections = Modules.workspace.responseToSections(response);
+    if (spec.derived === "focus" && state.route && state.route.kind === "my-work") {
+      const grouped = Modules.workspace.groupFocusNodes(nodes, response.today || localIsoDate());
+      sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
+    } else if (spec.derived === "due" && state.route && state.route.kind === "my-work") {
+      const grouped = Modules.workspace.groupDueNodes(nodes, response.today || localIsoDate());
+      sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
+    }
+    const existing = state.workspace;
+    const sameQuery =
+      existing &&
+      existing.query === (response.query || spec.baseQuery) &&
+      config.append === true;
+    const workspace = {
+      spec,
+      label: spec.label,
+      layout: spec.layout || response.layout || "list",
+      query: response.query || spec.baseQuery,
+      sections: sameQuery ? existing.sections.map((section) => ({ ...section, nodes: section.nodes.slice() })) : sections,
+      nodes: sameQuery ? existing.nodes.slice() : nodes,
+      total: Number(response.total) || (config.append && existing ? existing.total : nodes.length),
+      returned:
+        config.append && existing
+          ? existing.returned + (Number(response.returned) || nodes.length)
+          : Number(response.returned) || nodes.length,
+      hasMore: Boolean(response.has_more),
+      nextCursor: response.next_cursor || null,
+      grouped: Boolean(response.grouped),
+      today: response.today || localIsoDate(),
+      snapshotRevision: response.snapshot_revision || response.known_revision || state.snapshotRevision,
+      knownRevision: response.known_revision || response.snapshot_revision || state.snapshotRevision,
+      files: Array.isArray(response.files) ? response.files : [],
+      notice: spec.notice || null,
+      derived: spec.derived || null,
+      filter: state.filterText,
+      truncated: Boolean(response.truncated),
+      offset: Number(response.offset) || 0,
+      raw: response,
+    };
+    if (sameQuery) {
+      if (sections.length > 0 && workspace.nodes.length === 0) {
+        workspace.sections = sections;
+        workspace.nodes = nodes;
+      } else {
+        const seen = new Set();
+        for (const section of sections) {
+          for (const node of section.nodes) {
+            const key = nodeKey(node);
+            if (seen.has(key)) continue;
+            seen.add(key);
+            workspace.nodes.push(node);
+            let target = workspace.sections.find((candidate) => candidate.label === section.label);
+            if (!target) {
+              target = { label: section.label, total: section.total, nodes: [] };
+              workspace.sections.push(target);
+            }
+            target.nodes.push(node);
+            if (section.total !== undefined) target.total = section.total;
+          }
+        }
+        if (spec.derived === "focus" || spec.derived === "due") {
+          const regrouped =
+            spec.derived === "focus"
+              ? Modules.workspace.groupFocusNodes(workspace.nodes, workspace.today)
+              : Modules.workspace.groupDueNodes(workspace.nodes, workspace.today);
+          workspace.sections = regrouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
+        }
+      }
+    }
+    state.workspace = workspace;
+    state.viewError = null;
+    state.viewLoading = false;
+    if (workspace.snapshotRevision) state.snapshotRevision = workspace.snapshotRevision;
+    if (state.pendingSelectId) {
+      const match = workspace.nodes.find((node) => node.id === state.pendingSelectId);
+      if (match) {
+        state.selectedKey = nodeKey(match);
+        state.pendingFocus = true;
+      }
+      state.pendingSelectId = null;
+    } else if (state.selectedKey !== null) {
+      const still = workspace.nodes.find((node) => nodeKey(node) === state.selectedKey);
+      if (!still) state.selectedKey = workspace.nodes.length > 0 ? nodeKey(workspace.nodes[0]) : null;
+    }
+    applyPagedChrome();
+    renderPagedFilterBar();
+    renderPagedView();
+    renderPagedPeek();
+    if (state.returnView && state.returnView.selectedId && !state.pendingSelectId) {
+      const match = workspace.nodes.find((node) => node.id === state.returnView.selectedId);
+      if (match) state.selectedKey = nodeKey(match);
+    }
+    if (state.pendingFocus) {
+      state.pendingFocus = false;
+      focusActiveOrView();
+    }
+    rememberLastRoute(state.route ? state.route.url : "/my-work");
+  }
+
+  async function loadViewQuery(spec, options) {
+    const config = options || {};
+    const reload = Boolean(config.reload);
+    if (!isPaged() || !spec) return false;
+    if (state.stale && !reload) {
+      state.viewLoading = false;
+      if (state.workspace) {
+        applyPagedChrome();
+        renderPagedFilterBar();
+        renderPagedView();
+        setStale(state.staleReason || "The vault state changed. Reload to show current data; the views below may be stale.");
+      } else {
+        state.viewError = {
+          title: "Stale snapshot",
+          reason: "The loaded snapshot is stale. Reload to read current data; no view query was sent.",
+          raw: spec.baseQuery,
+          onRetry: () => reloadCurrentRoute(),
+          retryLabel: "Reload",
+        };
+        renderPagedView();
+        updatePagedControls();
+      }
+      return false;
+    }
+    state.viewLoading = true;
+    if (!reload) state.viewError = null;
+    if (!state.workspace || state.workspace.label !== spec.label) updatePagedControls();
+    const today = localIsoDate();
+    const limit = Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50);
+    if (state.route && state.savedViews) {
+      state.display = Modules.workspace.normalizeDisplay(
+        state.displayOverrides[displayKeyForRoute(state.route)]
+      );
+    }
+    const params = Modules.workspace.buildViewQueryParams(spec, {
+      today,
+      filter: state.filterText,
+      display: state.display,
+      limit,
+    });
+    const seq = state.viewSeq + 1;
+    state.viewSeq = seq;
+    try {
+      const response = await rpc("view.query", params);
+      if (seq !== state.viewSeq) return false;
+      if (!response || response.unchanged) {
+        state.viewLoading = false;
+        updatePagedControls();
+        return true;
+      }
+      if (
+        !reload &&
+        state.stale &&
+        state.snapshotRevision &&
+        response.snapshot_revision &&
+        response.snapshot_revision !== state.snapshotRevision
+      ) {
+        state.viewLoading = false;
+        applyPagedChrome();
+        setStale(
+          state.staleReason ||
+            "The vault state or local date changed. Reload to show current data; the views below may be stale."
+        );
+        return false;
+      }
+      state.connected = true;
+      applyViewResponse(spec, response, { append: false });
+      setStatus(state.stale ? "Connected — reload required" : "Connected");
+      if (!state.stale) setStale(null);
+      return true;
+    } catch (error) {
+      if (seq !== state.viewSeq) return false;
+      state.viewLoading = false;
+      if (error instanceof RpcFailure) {
+        if (error.code === -32601) {
+          await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+          return false;
+        }
+        if (reload) {
+          state.reloadError = `${error.message}${Modules.workspace.errorDetailText(error)}`;
+          if (state.workspace) {
+            applyPagedChrome();
+            renderPagedFilterBar();
+            renderPagedView();
+          } else {
+            state.viewError = {
+              title: "Reload failed",
+              reason: error.message,
+              detail: Modules.workspace.errorDetailText(error),
+              raw: spec.baseQuery,
+              code: error.code,
+              onRetry: () => reloadCurrentRoute(),
+              retryLabel: "Reload",
+            };
+            renderPagedView();
+          }
+          updatePagedControls();
+          return false;
+        }
+        if (error.code === -32005) {
+          state.viewError = {
+            title: "Results changed while paging",
+            reason: "The pagination cursor no longer matches the current vault revision.",
+            detail: error.message,
+            raw: spec.baseQuery,
+          };
+          state.workspace = null;
+          renderPagedView();
+          updatePagedControls();
+          return false;
+        }
+        state.viewError = {
+          title: "Could not load this view",
+          reason: error.message,
+          detail: Modules.workspace.errorDetailText(error),
+          raw: state.filterText ? Modules.workspace.appendFilterToQuery(spec.baseQuery, state.filterText) : spec.baseQuery,
+          code: error.code,
+        };
+        state.workspace = null;
+        renderPagedView();
+        updatePagedControls();
+        return false;
+      }
+      state.connected = false;
+      if (reload) state.reloadError = error.message;
+      setStatus(`Disconnected: ${error.message}`);
+      setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
+      updatePagedControls();
+      return false;
+    }
+  }
+
+  async function loadMoreView() {
+    if (!isPaged() || !state.workspace || !state.workspace.hasMore || !state.workspace.nextCursor || state.stale) return;
+    const workspace = state.workspace;
+    const spec = workspace.spec;
+    if (!spec) return;
+    const params = Modules.workspace.buildViewQueryParams(spec, {
+      today: workspace.today || localIsoDate(),
+      filter: state.filterText,
+      display: state.display,
+      limit: Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50),
+      cursor: workspace.nextCursor,
+    });
+    try {
+      const response = await rpc("view.query", params);
+      if (!response || response.unchanged) return;
+      applyViewResponse(spec, response, { append: true });
+      announce(`Loaded ${response.returned || 0} more; ${state.workspace.returned} of ${state.workspace.total} shown.`);
+    } catch (error) {
+      if (error instanceof RpcFailure) {
+        state.viewError = {
+          title: "Could not load more results",
+          reason: error.message,
+          detail: Modules.workspace.errorDetailText(error),
+          raw: workspace.query,
+        };
+        renderPagedView();
+      } else {
+        state.connected = false;
+        setStatus(`Disconnected: ${error.message}`);
+        setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
+      }
+    }
+  }
+
+  function togglePagedNodeSelection(node) {
+    if (!isPaged() || !node) return;
+    const key = nodeKey(node);
+    const id = Modules.workspace.nodeId(node);
+    state.selectedKey = key;
+    state.editNotice = "";
+    if (editTitle) editTitle.value = node.title;
+    const selected = state.selectedKeys.slice();
+    const index = selected.indexOf(id);
+    if (index >= 0) selected.splice(index, 1);
+    else selected.push(id);
+    state.selectedKeys = selected;
+    if (!state.anchorKey) state.anchorKey = id;
+    refreshSelectionSurface();
+    focusNodeByKey(key);
+    const noun = state.selectedKeys.length === 1 ? "item" : "items";
+    announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
+  }
+
+  function renderPagedSection(section, layout, activeLabel) {
+    const nodes = Array.isArray(section.nodes) ? section.nodes : [];
+    if (layout === "board") {
+      const models = nodes.map((node) => {
+        const key = nodeKey(node);
+        const active = key === state.selectedKey;
+        const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
+        const model = applyDisplayPropsToModel(Modules.workspace.nodeToTaskModel(node, checked));
+        model.rowState = active ? "peek-current" : checked ? "checked" : "rest";
+        return model;
+      });
+      return ExpDom.boardColumn(doc, {
+        label: section.label === null || section.label === undefined ? activeLabel || "Tasks" : String(section.label),
+        count: section.total !== undefined ? section.total : nodes.length,
+        emptyText: "No tasks",
+        items: models,
+        renderItem: (model, itemIndex) => {
+          const node = nodes[itemIndex] || nodes[0];
+          const card = ExpDom.boardCard(doc, model, {
+            onOpen: node ? () => selectNode(node) : undefined,
+            onToggleSelect: node ? () => togglePagedNodeSelection(node) : undefined,
+          });
+          if (node) {
+            card.setAttribute("data-selected", String(state.selectedKeys.includes(Modules.workspace.nodeId(node))));
+            const cardButton = findByClass(card, "exp-board-card");
+            if (cardButton) state.nodeButtons.set(nodeKey(node), cardButton);
+          }
+          return card;
+        },
+      });
+    }
+    const wrapper = element("section", "exp-group");
+    const label = section.label === null || section.label === undefined ? null : String(section.label);
+    if (label !== null) {
+      wrapper.append(ExpDom.groupHeader(doc, { label, count: section.total !== undefined ? section.total : nodes.length }));
+    }
+    const list = element("div", "exp-group-list nodes");
+    list.setAttribute("role", "list");
+    if (label !== null) list.setAttribute("aria-label", label);
+    else if (activeLabel) list.setAttribute("aria-label", String(activeLabel));
+    for (const node of nodes) list.append(renderPagedNode(node, layout));
+    wrapper.append(list);
+    return wrapper;
+  }
+
+  function applyDisplayPropsToModel(model) {
+    const display = state.display || Modules.workspace.defaultDisplay();
+    const props = display.props || Modules.workspace.defaultDisplay().props;
+    const next = { ...model };
+    if (!props.labels) next.tags = [];
+    if (!props.project) next.project = "";
+    if (!props.deadline) next.deadline = "";
+    if (!props.scheduled) next.scheduled = "";
+    if (!props.energy) next.energy = "";
+    return next;
+  }
+
+  function renderPagedNode(node, layout) {
+    const key = nodeKey(node);
+    const active = key === state.selectedKey;
+    const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
+    const model = applyDisplayPropsToModel(Modules.workspace.nodeToTaskModel(node, checked));
+    model.rowState = active ? "peek-current" : "rest";
+    const row = ExpDom.taskRow(doc, model, {
+      legacyPressed: true,
+      rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+      onOpen: () => selectNode(node),
+      onToggleSelect: () => togglePagedNodeSelection(node),
+      onPeek: () => openPeekForNode(node),
+    });
+    if (layout === "outline") {
+      const level = Math.min(Math.max(Number(node.level) || 1, 1), 6);
+      row.classList.add(`level-${level}`);
+    }
+    const meta = metadataTextPaged(node);
+    if (meta) row.setAttribute("title", meta);
+    const displayProps = (state.display || Modules.workspace.defaultDisplay()).props;
+    row.setAttribute("data-show-key", String(Boolean(displayProps.id)));
+    row.setAttribute("data-show-priority", String(Boolean(displayProps.priority)));
+    row.setAttribute("aria-selected", String(checked));
+    row.setAttribute("data-selected", String(checked));
+    row.setAttribute("data-active", String(active));
+    if (checked) row.classList.add("is-checked");
+    const openButton = findByClass(row, "node");
+    if (openButton) {
+      state.nodeButtons.set(key, openButton);
+      openButton.setAttribute("aria-selected", String(checked));
+      openButton.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          dispatchPointerCommand("detail.open", detailTargetForNode(node), {});
+        }
+      });
+    }
+    return row;
+  }
+
+  function metadataTextPaged(node) {
+    const parts = [];
+    if (node.id) parts.push(node.id);
+    if (node.exp_key) parts.push(node.exp_key);
+    if (node.keyword) parts.push(node.keyword);
+    else if (node.kind) parts.push(node.kind);
+    if (node.priority) parts.push(`priority ${node.priority}`);
+    if (node.scheduled) parts.push(`scheduled ${node.scheduled}`);
+    if (node.deadline) parts.push(`deadline ${node.deadline}`);
+    if (Array.isArray(node.tags) && node.tags.length > 0) parts.push(node.tags.map((tag) => `#${tag}`).join(" "));
+    if (node.path) parts.push(`${node.path}:${node.line || 0}`);
+    return parts.join(" · ");
+  }
+
+  function detailTargetForNode(node) {
+    const id = node && node.id ? String(node.id) : null;
+    const active = activeViewEntry();
+    return {
+      kind: "nodes",
+      ids: id ? [id] : [],
+      activeId: id,
+      nodeKey: nodeKey(node),
+      viewId: active ? active.id : null,
+      surface: active ? active.layout : "list",
+      layout: active ? active.layout : null,
+      selectedIds: state.selectedKeys.slice(),
+      count: 1,
+    };
+  }
+
+  function renderPagedView() {
+    if (!view) return;
+    state.nodeButtons = new Map();
+    view.replaceChildren();
+    if (state.route && state.route.kind === "conflicts") {
+      setViewMeta(
+        "Conflicts",
+        state.diagnostics.report ? String(state.diagnostics.report.count) : null,
+        "Read-only diagnostics from diagnostics.list. No write commands are available."
+      );
+      view.setAttribute("role", "region");
+      renderConflictsRoute();
+      return;
+    }
+    if (state.route && state.route.kind === "detail") {
+      renderDetailView();
+      return;
+    }
+    if (state.route && state.route.kind === "search") {
+      renderSearchView();
+      return;
+    }
+    if (state.route && state.route.kind === "settings") {
+      renderSettingsView();
+      return;
+    }
+    if (state.route && state.route.kind === "views") {
+      renderViewsView();
+      return;
+    }
+    if (state.route && state.route.kind === "saved-view" && !Modules.workspace.routeQuerySpec(state.route, state.savedViews)) {
+      renderSavedViewNotFound(state.route.viewId);
+      return;
+    }
+    if (state.route && state.route.kind === "inbox") {
+      renderInboxView();
+      return;
+    }
+    if (state.route && (state.route.kind === "placeholder" || state.route.kind === "not-found" || state.route.kind === "help")) {
+      renderPlaceholderView();
+      return;
+    }
+    if (state.route && state.route.kind === "my-work" && state.route.tab === "activity") {
+      renderActivityView();
+      return;
+    }
+    if (state.viewError) {
+      setViewMeta(
+        (state.workspace && state.workspace.label) || (state.route && state.route.label) || "View error",
+        null,
+        state.viewError.raw ? `Query: ${state.viewError.raw}` : ""
+      );
+      view.setAttribute("role", "region");
+      view.append(
+        ExpDom.errorState(doc, {
+          title: state.viewError.title || "Could not load this view",
+          reason: `${state.viewError.reason || "Invalid view request"}${state.viewError.detail || ""}`,
+          onRetry: () => reloadCurrentRoute(),
+          retryLabel: "Reload",
+        })
+      );
+      if (state.viewError.raw) {
+        const raw = element("p", "exp-view-query", `Raw query: ${state.viewError.raw}`);
+        view.append(raw);
+      }
+      syncEngineState();
+      return;
+    }
+    if (!state.workspace) {
+      setViewMeta(
+        (state.route && (state.route.label || state.route.name)) || "View",
+        null,
+        ""
+      );
+      view.setAttribute("role", "region");
+      view.append(
+        ExpDom.loadingState(doc, {
+          variant: currentLayout() === "board" ? "board" : "list",
+          label: state.viewLoading ? "Loading view…" : "Loading view…",
+        })
+      );
+      syncEngineState();
+      return;
+    }
+    const workspace = state.workspace;
+    const layout = workspace.layout || "list";
+    const sections = workspace.sections || [];
+    const total = workspace.total;
+    const returned = workspace.returned !== undefined ? workspace.returned : workspace.nodes.length;
+    const countText =
+      total === undefined || total === null ? String(returned) : returned < total ? `${returned} / ${total}` : String(total);
+    const notice = workspace.notice ? ` · ${workspace.notice}` : "";
+    setViewMeta(workspace.label, countText, `Query: ${workspace.query}${notice}`);
+    view.setAttribute("role", "region");
+    const hasRows = sections.some((section) => Array.isArray(section.nodes) && section.nodes.length > 0);
+    if (!hasRows) {
+      const filtered = Boolean(state.filterText.trim());
+      view.append(
+        ExpDom.emptyState(doc, {
+          kind: filtered ? "filtered" : "empty",
+          title: filtered
+            ? `No tasks match “${state.filterText.trim()}” in ${workspace.label}`
+            : `No tasks in ${workspace.label}`,
+          body: filtered
+            ? "The temporary filter returned no matches. Clear it to restore this view."
+            : "This view query returned no items. Try another built-in view or open search.",
+          actionLabel: filtered ? "Clear filters" : "Open Search",
+          onAction: filtered ? () => applyViewFilter("") : () => navigate("/search"),
+          secondaryLabel: filtered ? null : "Open List",
+          onSecondary: filtered ? null : () => navigate("/tasks"),
+        })
+      );
+      syncEngineState();
+      return;
+    }
+    if (layout === "board") {
+      const board = element("div", "board exp-board");
+      board.setAttribute("aria-label", workspace.label);
+      for (const section of sections) board.append(renderPagedSection(section, layout, workspace.label));
+      view.append(board);
+    } else {
+      for (const section of sections) view.append(renderPagedSection(section, layout, workspace.label));
+      if (layout === "outline" && workspace.nodes.length > 0) {
+        const levels = workspace.nodes.map((node) => Number(node.level) || 1).filter((level) => level > 1);
+        if (levels.length > 0) {
+          const note = element("p", "exp-view-query", "Outline rows follow Org hierarchy; Enter opens the read-only detail page.");
+          note.setAttribute("aria-hidden", "false");
+          view.append(note);
+        }
+      }
+    }
+    if (workspace.hasMore && workspace.nextCursor) {
+      const more = ExpDom.button
+        ? ExpDom.button(doc, {
+            label: `Load more (${returned} of ${total})`,
+            variant: "secondary",
+            size: "sm",
+            className: "exp-more-button",
+            onClick: () => {
+              dispatchPointerCommand(
+                "view.loadMore",
+                { kind: "view", viewId: workspace.spec ? workspace.spec.viewId || workspace.spec.label : "view", ids: [], count: 1 },
+                {}
+              );
+            },
+          })
+        : null;
+      if (more) view.append(more);
+    }
+    syncEngineState();
+  }
+
+  function renderActivityView() {
+    if (view) view.replaceChildren();
+    setViewMeta("My Work — Activity", null, "Derived activity evidence is available per task; no vault write journal is recorded in this read-only session.");
+    view.setAttribute("role", "region");
+    view.append(
+      ExpDom.emptyState(doc, {
+        title: "No activity feed in this read-only session",
+        body: "Open a task detail page to read recorded LOGBOOK, CLOSED and CLOCK evidence. The S1 workspace records no writes, so there is no write activity to list.",
+        actionLabel: "Open List",
+        onAction: () => navigate("/tasks"),
+      })
+    );
+    syncEngineState();
+  }
+
+  function renderPlaceholderView() {
+    if (view) view.replaceChildren();
+    const route = state.route || {};
+    const label = route.label || (route.kind === "help" ? "Keyboard help" : route.kind === "not-found" ? "Not found" : "View");
+    setViewMeta(label, null, "Read-only S1 workspace route.");
+    view.setAttribute("role", "region");
+    const title =
+      route.kind === "not-found"
+        ? "Page not found"
+        : route.kind === "help"
+          ? "Keyboard help"
+          : `${label} is not available in the S1 read-only workspace`;
+    const body =
+      route.kind === "help"
+        ? "Use ? or the Help button to open keyboard help, or Escape to close it."
+        : route.kind === "not-found"
+          ? "The route is unknown. The vault files were not changed."
+          : "This route is reserved for later slices. The shell keeps navigation on loopback and never fabricates vault content or writes files.";
+    view.append(
+      ExpDom.errorState(doc, {
+        title,
+        reason: body,
+        onRetry: () => navigate("/tasks"),
+        retryLabel: "Open List",
+      })
+    );
+    syncEngineState();
+  }
+
+  function renderInboxView() {
+    if (view) view.replaceChildren();
+    setViewMeta("Inbox", "0", "Notifications are device-local; none are stored for this vault on this device.");
+    view.setAttribute("role", "region");
+    view.append(
+      ExpDom.emptyState(doc, {
+        title: "Inbox is empty",
+        body: "Inbox is the notifications centre, not the Triage task queue. Notification records are device-local and this read-only workspace stores none.",
+        actionLabel: "Open Triage",
+        onAction: () => navigate("/triage"),
+        secondaryLabel: "Open Search",
+        onSecondary: () => navigate("/search"),
+      })
+    );
+    syncEngineState();
+  }
+
+  function renderSavedViewNotFound(id) {
+    if (view) view.replaceChildren();
+    setViewMeta("View not found", null, `No built-in or device-local view matches ${id || "the requested id"}.`);
+    view.setAttribute("role", "region");
+    view.append(
+      ExpDom.errorState(doc, {
+        title: "View not found",
+        reason: `No saved view has the id ${id || "(empty)"}. Built-in and device-local definitions were checked in memory and device storage only.`,
+        onRetry: () => navigate("/views"),
+        retryLabel: "Open Views",
+      })
+    );
+    syncEngineState();
+  }
+
+  function buildSavedViewEntry(label, spec, layout) {
+    const key = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const canonical =
+      state.workspace && state.workspace.query && typeof state.workspace.query === "string"
+        ? state.workspace.query
+        : spec.baseQuery;
+    return {
+      id: `local-${key}`,
+      label,
+      query: canonical,
+      layout: layout || spec.layout || "list",
+      group: state.display && state.display.group ? state.display.group : spec.group || null,
+      sort: state.display && state.display.sort ? state.display.sort : spec.sort || null,
+      direction: state.display && state.display.direction ? state.display.direction : spec.direction || null,
+    };
+  }
+
+  function renderViewsView() {
+    if (view) view.replaceChildren();
+    const builtins = Modules.workspace.builtinTabs();
+    const total = builtins.length + state.savedViews.length;
+    setViewMeta("Views", String(total), "Built-in views are read-only; custom saved views are stored on this device only and never written to Org.");
+    view.setAttribute("role", "region");
+    const holder = element("div", "exp-views-list");
+    const addGroup = (heading, entries) => {
+      const section = element("section", "exp-group");
+      section.append(ExpDom.groupHeader(doc, { label: heading, count: entries.length }));
+      const list = element("div", "exp-group-list");
+      list.setAttribute("role", "list");
+      for (const entry of entries) {
+        const row = element("div", "exp-view-row");
+        row.setAttribute("role", "listitem");
+        const open = element("button", "exp-btn exp-btn-ghost exp-view-open", entry.label);
+        open.type = "button";
+        open.addEventListener("click", () => navigate(entry.href));
+        row.append(open);
+        row.append(element("span", "exp-view-badge", entry.badge));
+        row.append(element("span", "exp-view-query-text", entry.query));
+        if (entry.onDelete) {
+          const del = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Remove");
+          del.type = "button";
+          del.setAttribute("aria-label", `Remove device-local view ${entry.label}`);
+          del.addEventListener("click", () => {
+            state.savedViews = state.savedViews.filter((candidate) => candidate.id !== entry.id);
+            persistSavedViews();
+            renderViewsView();
+            updatePagedControls();
+            announce(`Removed device-local view ${entry.label}.`);
+          });
+          row.append(del);
+        }
+        list.append(row);
+      }
+      section.append(list);
+      holder.append(section);
+    };
+    addGroup(
+      "Built-in views",
+      builtins.map((entry) => {
+        const view = Modules.workspace.BUILTIN_VIEWS[entry.id];
+        return { label: entry.label, href: view.route, badge: "Built-in · read-only", query: view.query };
+      })
+    );
+    addGroup(
+      "This device only",
+      state.savedViews.map((entry) => ({
+        id: entry.id,
+        label: entry.label,
+        href: Modules.workspace.savedViewPath(entry.id),
+        badge: "This device only · Not synced",
+        query: entry.query,
+        onDelete: true,
+      }))
+    );
+    view.append(holder);
+    syncEngineState();
+  }
+
+  function renderSettingsView() {
+    if (view) view.replaceChildren();
+    const caps = state.capabilities || {};
+    const limits = caps.limits || {};
+    setViewMeta("Settings", null, "Device-local preferences and read-only diagnostics; no vault bytes are changed.");
+    view.setAttribute("role", "region");
+    const container = element("div", "exp-settings");
+    const statusSection = element("section", "exp-detail-section");
+    statusSection.append(element("h2", "exp-detail-section-heading", "Workspace"));
+    const statusList = element("div", "exp-property-list");
+    const addProp = (label, value) => {
+      const row = element("div", "exp-property-row");
+      row.append(element("span", "exp-property-label", label));
+      row.append(element("span", "exp-property-value", value));
+      statusList.append(row);
+    };
+    addProp("Vault", String(caps.vault || "Unknown"));
+    addProp("Vault ID", String(caps.vault_id || "Unavailable").slice(0, 16));
+    addProp("Protocol", String(caps.protocol_version || "Unavailable"));
+    addProp("Mode", "Read-only S1 workspace (no vault mutations are sent)");
+    addProp("Asset version", String(caps.asset_version || "Unavailable").slice(0, 16));
+    addProp(
+      "Limits",
+      `view page ${limits.view_page_default || "?"}/${limits.view_page_max || "?"}, search ${limits.search_page_default || "?"}/${limits.search_page_max || "?"}, query ${limits.query_bytes || "?"} B`
+    );
+    addProp("Capabilities", (Array.isArray(caps.methods) ? caps.methods : []).join(", "));
+    statusSection.append(statusList);
+    container.append(statusSection);
+
+    const prefSection = element("section", "exp-detail-section");
+    prefSection.append(element("h2", "exp-detail-section-heading", "Device preferences"));
+    const prefRow = element("div", "exp-settings-actions");
+    const theme = doc.documentElement ? doc.documentElement.getAttribute("data-theme") || "dark" : "dark";
+    const density = doc.documentElement ? doc.documentElement.getAttribute("data-density") || "comfortable" : "comfortable";
+    const themeButton = element("button", "exp-btn exp-btn-secondary exp-btn-sm", `Theme: ${theme === "light" ? "Light" : "Dark"} (toggle)`);
+    themeButton.type = "button";
+    themeButton.addEventListener("click", () => {
+      persistDevicePreference({ theme: theme === "light" ? "dark" : "light" });
+      renderSettingsView();
+    });
+    const densityButton = element("button", "exp-btn exp-btn-secondary exp-btn-sm", `Density: ${density === "dense" ? "Dense" : "Comfortable"} (toggle)`);
+    densityButton.type = "button";
+    densityButton.addEventListener("click", () => {
+      persistDevicePreference({ density: density === "dense" ? "comfortable" : "dense" });
+      renderSettingsView();
+    });
+    prefRow.append(themeButton, densityButton);
+    prefSection.append(prefRow);
+    prefSection.append(element("p", "exp-field-hint", "Preferences are device-local and keyed by the vault identity. They are never written to Org files."));
+    container.append(prefSection);
+
+    const diagSection = element("section", "exp-detail-section");
+    diagSection.append(element("h2", "exp-detail-section-heading", "Diagnostics"));
+    if (state.pagedDiagnosticsError) {
+      diagSection.append(ExpDom.banner(doc, { kind: "warning", title: "Diagnostics unavailable", body: state.pagedDiagnosticsError }));
+    }
+    if (!state.pagedDiagnostics) {
+      if (!state.pagedDiagnosticsError) diagSection.append(element("p", "exp-field-hint", state.capabilities && Array.isArray(state.capabilities.methods) && !state.capabilities.methods.includes("diagnostics.list") ? "This service does not report diagnostics.list." : "No diagnostics have been loaded yet."));
+    } else {
+      const summary = Modules.workspace.diagnosticsSummary(state.pagedDiagnostics);
+      diagSection.append(
+        element(
+          "p",
+          "exp-field-hint",
+          state.pagedDiagnostics.coordination_checked
+            ? `${summary.count} diagnostic${summary.count === 1 ? "" : "s"} (coordination directory checked). Read-only guidance; nothing is resolved or rewritten.`
+            : `${summary.count} diagnostic${summary.count === 1 ? "" : "s"} (no coordination directory configured). Read-only guidance; nothing is resolved or rewritten.`
+        )
+      );
+      if (summary.lines.length > 0) {
+        const list = element("div", "exp-diagnostics-list");
+        for (const entry of summary.lines) {
+          const row = element("div", "exp-diagnostic-row");
+          row.append(element("span", "exp-diagnostic-kind", entry.kind));
+          row.append(element("span", "exp-diagnostic-location", entry.location));
+          row.append(element("span", "exp-diagnostic-message", entry.message));
+          if (entry.guidance) row.append(element("span", "exp-diagnostic-guidance", entry.guidance));
+          list.append(row);
+        }
+        diagSection.append(list);
+      }
+    }
+    container.append(diagSection);
+    view.append(container);
+    syncEngineState();
+  }
+
+  function persistDevicePreference(patch) {
+    const store = storage();
+    const key = deviceKey("preferences");
+    let prefs = {};
+    if (store) {
+      try {
+        const raw = store.getItem(key) || store.getItem("exponential.web.preferences");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) prefs = parsed;
+        }
+      } catch (error) {
+        prefs = {};
+      }
+    }
+    const merged = { ...prefs, ...patch };
+    if (store) {
+      try {
+        store.setItem(key, JSON.stringify(merged));
+        store.setItem("exponential.web.active-vault", activeVaultStorageValue());
+        if (typeof store.removeItem === "function") {
+          store.removeItem("exponential.web.preferences");
+        }
+      } catch (error) {
+        // Best effort device-local preference persistence.
+      }
+    }
+    applyPreferenceAttributes(merged);
+  }
+
+  function renderDetailLoading() {
+    if (view) view.replaceChildren();
+    setViewMeta("Task detail", null, "Loading read-only node detail…");
+    view.setAttribute("role", "region");
+    view.append(ExpDom.loadingState(doc, { variant: "detail", label: "Loading task detail…" }));
+    syncEngineState();
+  }
+
+  function renderDetailErrorPage() {
+    if (view) view.replaceChildren();
+    const error = state.detailError || { title: "Could not load task", reason: "Unknown error" };
+    setViewMeta(error.title || "Task detail", null, error.source || "");
+    view.setAttribute("role", "region");
+    view.append(
+      ExpDom.errorState(doc, {
+        title: error.title || "Could not load task",
+        reason: error.reason || "The node could not be read.",
+        details: error.details || null,
+        onRetry: error.onRetry || (() => reloadCurrentRoute()),
+        retryLabel: error.retryLabel || "Back",
+      })
+    );
+    if (Array.isArray(error.matches) && error.matches.length > 0) {
+      const list = element("div", "exp-diagnostics-list");
+      for (const match of error.matches) {
+        const row = element("div", "exp-diagnostic-row");
+        row.append(element("span", "exp-diagnostic-kind", match.id || match.exp_key || "match"));
+        row.append(element("span", "exp-diagnostic-location", `${match.path || "(unknown)"}:${match.line || 0}`));
+        row.append(element("span", "exp-diagnostic-message", match.title || "(untitled)"));
+        list.append(row);
+      }
+      view.append(list);
+    }
+    if (error.title === "Not found" || error.title === "Ambiguous node") {
+      const searchAction = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Search vault");
+      searchAction.type = "button";
+      searchAction.addEventListener("click", () => navigate("/search"));
+      view.append(searchAction);
+    }
+    syncEngineState();
+  }
+
+  function copyText(text, label) {
+    const value = String(text || "");
+    if (!value) return;
+    const clipboard = win && win.navigator && win.navigator.clipboard;
+    if (clipboard && typeof clipboard.writeText === "function") {
+      Promise.resolve(clipboard.writeText(value))
+        .then(() => announce(`${label} copied.`))
+        .catch(() => announce(`Could not copy ${label.toLowerCase()}.`));
+    } else {
+      announce(`Clipboard access is unavailable; ${label.toLowerCase()} was not copied.`);
+    }
+  }
+
+  function renderDetailView() {
+    if (state.detailLoading) {
+      renderDetailLoading();
+      return;
+    }
+    if (state.detailError || !state.detail) {
+      renderDetailErrorPage();
+      return;
+    }
+    const model = state.detail.model;
+    const route = state.route || {};
+    if (view) view.replaceChildren();
+    const title = model.title || "Task detail";
+    setViewMeta(
+      title,
+      null,
+      `Read-only task detail · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
+    );
+    view.setAttribute("role", "region");
+    if (model.archived) {
+      view.append(
+        ExpDom.banner(doc, {
+          kind: "warning",
+          title: "Archived task",
+          body: "This task is archived; it remains readable here and is not shown in ordinary non-archived views.",
+        })
+      );
+    }
+    if (model.truncated) {
+      view.append(
+        ExpDom.banner(doc, {
+          kind: "info",
+          title: "Truncated detail",
+          body: "Some node.detail lists or text fields reached the read API limits.",
+        })
+      );
+    }
+    const detailModel = {
+      key: model.key,
+      title: model.title,
+      state: model.state,
+      priority: Modules.workspace.priorityLabel(model.priority),
+      tags: model.tags,
+      inheritedTags: model.inheritedTags,
+      project: model.node.epic || "No project",
+      deadline: model.node.deadline || "No deadline",
+      scheduled: model.node.scheduled || "Not scheduled",
+      effort: model.effort || "No estimate",
+      energy: model.node.energy || "Inherit",
+      parent: model.node.parent_id ? String(model.node.parent_id) : "No parent",
+      description: [{ text: model.descriptionUnavailable }],
+      relations: model.relations,
+      activity: model.activity,
+      checklists: model.checklists,
+      diagnostics: model.diagnostics,
+      propertiesList: model.propertiesList,
+      breadcrumb: `Tasks / ${model.key}`,
+      onBack: () => goBackFromDetail(),
+      onCopyLink: () => copyText(`${win && win.location ? win.location.origin : ""}${Modules.workspace.idPath(model.node.id || model.key)}`, "Task link"),
+      onCopyId: () => copyText(String(model.node.id || model.key), "Task ID"),
+    };
+    view.append(ExpDom.detailPage(doc, detailModel));
+    syncEngineState();
+  }
+
+  async function loadDetailTarget(target, options) {
+    const config = options || {};
+    const reload = Boolean(config.reload);
+    if (!isPaged()) return false;
+    if (state.stale && !reload) {
+      state.detailLoading = false;
+      state.detailError = {
+        title: "Stale snapshot",
+        reason: "The loaded vault data is stale. Reload to read current task detail; no node detail query was sent.",
+        details: "The last loaded data remains in place and current detail is not shown until Reload succeeds.",
+        onRetry: () => reloadCurrentRoute(),
+        retryLabel: "Reload",
+        source: target.key !== undefined ? `Key: ${target.key}` : `ID: ${target.id}`,
+      };
+      renderDetailView();
+      return false;
+    }
+    if (reload) {
+      state.detailLoading = false;
+    } else {
+      state.detailLoading = true;
+      state.detailError = null;
+      state.detail = null;
+      renderDetailView();
+    }
+    const params = target.key !== undefined ? { key: target.key } : { id: target.id };
+    try {
+      const response = await rpc("node.detail", params);
+      state.connected = true;
+      const model = Modules.workspace.detailToModel(response, localIsoDate());
+      state.detail = { model, response, requestedId: target.id || null, requestedKey: target.key || null };
+      state.detailError = null;
+      state.selectedKey = model.node ? nodeKey(model.node) : state.selectedKey;
+      state.detailLoading = false;
+      if (target.key !== undefined && model.node && model.node.id) {
+        const path = Modules.workspace.idPath(model.node.id);
+        writeLocation(path, true);
+        state.route = Modules.workspace.parseRoute(splitUrl(path).pathname, splitUrl(path).search);
+      }
+      if (state.route && state.route.kind !== "detail" && !(state.route.kind === "key")) {
+        state.route = { ...state.route, kind: "detail", name: "detail", orgId: target.id || (model.node && model.node.id) || target.key };
+      }
+      applyPagedChrome();
+      renderDetailView();
+      rememberLastRoute(state.route ? state.route.url : "/tasks");
+      setStatus(state.stale ? "Connected — reload required" : "Connected");
+      if (!state.stale) setStale(null);
+      return true;
+    } catch (error) {
+      state.detailLoading = false;
+      if (reload) {
+        state.reloadError = error && error.message ? error.message : "detail reload failed";
+        if (!(error instanceof RpcFailure)) {
+          state.connected = false;
+          setStatus(`Disconnected: ${error.message}`);
+        }
+        if (state.detail || state.detailError) renderDetailView();
+        return false;
+      }
+      if (error instanceof RpcFailure) {
+        if (error.code === -32010) {
+          state.detailError = {
+            title: "Ambiguous node",
+            reason: error.message,
+            details: "Every matching path:line is listed below; nothing was selected or written.",
+            matches: error.data && Array.isArray(error.data.matches) ? error.data.matches : [],
+            onRetry: () => goBackFromDetail(),
+            retryLabel: "Back",
+            source: target.key !== undefined ? `Key: ${target.key}` : `ID: ${target.id}`,
+          };
+          renderDetailView();
+          return false;
+        }
+        if (error.code === -32009) {
+          state.detailError = {
+            title: "Not found",
+            reason: error.message,
+            details: "No node with that ID or key exists in this vault snapshot.",
+            onRetry: () => goBackFromDetail(),
+            retryLabel: "Back",
+            source: target.key !== undefined ? `Key: ${target.key}` : `ID: ${target.id}`,
+          };
+          renderDetailView();
+          return false;
+        }
+        if (error.code === -32601) {
+          await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+          return false;
+        }
+        state.detailError = {
+          title: "Could not load task detail",
+          reason: error.message,
+          details: Modules.workspace.errorDetailText(error),
+          onRetry: () => reloadCurrentRoute(),
+          retryLabel: "Retry",
+        };
+        renderDetailView();
+        return false;
+      }
+      state.connected = false;
+      setStatus(`Disconnected: ${error.message}`);
+      state.detailError = {
+        title: "Disconnected while reading task detail",
+        reason: error.message,
+        details: "The vault was not changed. Reconnect and reload.",
+        onRetry: () => reloadCurrentRoute(),
+        retryLabel: "Retry",
+      };
+      renderDetailView();
+      return false;
+    }
+  }
+
+  function goBackFromDetail() {
+    if (!isPaged()) return;
+    const target = state.returnView ? state.returnView.url : "/tasks";
+    const selectedId = state.returnView ? state.returnView.selectedId : null;
+    state.returnView = null;
+    if (selectedId) state.pendingSelectId = selectedId;
+    closePeekForRoute();
+    navigate(target);
+  }
+
+  function openDetailForNode(node) {
+    if (!isPaged() || !node) return;
+    const active = activeViewEntry();
+    state.returnView = {
+      url: state.route ? state.route.url : "/tasks",
+      selectedId: node.id ? String(node.id) : null,
+      viewId: active ? active.id : null,
+    };
+    if (!node.id) {
+      announce("This node has no Org ID; deep links require a stable ID or EXP_KEY.");
+      return;
+    }
+    state.pendingSelectId = node.id ? String(node.id) : null;
+    navigate(Modules.workspace.idPath(node.id));
+  }
+
+  function openPeekForNode(node) {
+    if (!isPaged() || !node) return;
+    const key = nodeKey(node);
+    state.selectedKey = key;
+    const continuing = state.peekOpen;
+    if (continuing) {
+      if (state.peekCurrentId === (node.id || state.peekCurrentId)) {
+        closePeek({ restoreFocus: true });
+        return;
+      }
+      state.peekStack.push({ id: state.peekCurrentId, model: state.peekDetail });
+      renderPagedView();
+    } else {
+      state.peekStack = [];
+    }
+    state.peekOpen = true;
+    state.peekCurrentId = node.id || null;
+    loadPeekDetail(node).then(() => {
+      if (!engine) return;
+      const top = engine.topLayer();
+      if (state.peekOpen && (!top || top.kind !== "peek")) {
+        engine.openLayer({
+          kind: "peek",
+          scope: "task",
+          returnTarget: { ...currentReturnTarget(), itemId: node.id || undefined, triggerId: undefined },
+          data: { id: node.id || null },
+        });
+        syncBackgroundInert();
+      }
+      renderPagedPeek();
+      syncEngineState();
+    });
+  }
+
+  async function loadPeekDetail(node, options) {
+    const config = options || {};
+    const reload = Boolean(config.reload);
+    if (state.stale && !reload) {
+      state.peekLoading = false;
+      state.peekError = "The loaded vault data is stale. Reload before reading task detail; no node detail query was sent.";
+      renderPagedPeek();
+      syncEngineState();
+      return false;
+    }
+    state.peekLoading = true;
+    state.peekError = null;
+    state.peekDetail = null;
+    renderPagedPeek();
+    const params = node.id ? { id: node.id } : node.exp_key ? { key: node.exp_key } : null;
+    if (!params) {
+      state.peekLoading = false;
+      state.peekError = "This node has no Org ID or EXP_KEY for a detail read.";
+      renderPagedPeek();
+      return false;
+    }
+    try {
+      const response = await rpc("node.detail", params);
+      if (!state.peekOpen) return false;
+      state.connected = true;
+      state.peekDetail = Modules.workspace.detailToModel(response, localIsoDate());
+      state.peekLoading = false;
+      renderPagedPeek();
+      return true;
+    } catch (error) {
+      state.peekLoading = false;
+      if (error instanceof RpcFailure) {
+        state.peekError =
+          error.code === -32010
+            ? `Ambiguous node key; ${Array.isArray(error.data && error.data.matches) ? error.data.matches.length : "multiple"} locations were found.`
+            : error.code === -32009
+              ? "This node is no longer present in the vault."
+              : error.message;
+      } else {
+        state.connected = false;
+        setStatus(`Disconnected: ${error.message}`);
+        state.peekError = "Disconnected while reading peek detail.";
+        setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
+      }
+      renderPagedPeek();
+      return false;
+    }
+  }
+
+  function renderPagedPeek() {
+    if (!peekRegion) return;
+    peekRegion.replaceChildren();
+    if (!isPaged() || !state.peekOpen) {
+      syncEngineState();
+      return;
+    }
+    if (state.peekLoading) {
+      peekRegion.append(ExpDom.loadingState(doc, { variant: "peek", label: "Loading peek…" }));
+      syncEngineState();
+      return;
+    }
+    if (state.peekError) {
+      const errorPanel = element("section", "exp-peek");
+      errorPanel.setAttribute("aria-label", "Peek error");
+      const close = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Close peek");
+      close.type = "button";
+      close.addEventListener("click", () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}));
+      errorPanel.append(close, element("p", "exp-state-body", state.peekError));
+      peekRegion.append(errorPanel);
+      syncEngineState();
+      return;
+    }
+    if (!state.peekDetail) return;
+    const model = state.peekDetail;
+    const peek = Modules.workspace.peekModel(model);
+    const panel = ExpDom.peekPanel(doc, {
+      id: state.peekCurrentId || "peek",
+      title: model.title,
+      key: model.key,
+      state: model.state,
+      description: peek.description,
+      properties: peek.properties,
+      relations: peek.relations,
+      subtasks: [],
+      checklists: peek.checklists,
+      activity: peek.activity,
+      clamped: true,
+      stackDepth: Math.max(1, state.peekStack.length + 1),
+      onBack: () => {
+        const previous = state.peekStack.pop();
+        if (previous && previous.model) {
+          state.peekDetail = previous.model;
+          state.peekCurrentId = previous.id;
+          renderPagedPeek();
+        } else if (previous && previous.id) {
+          state.peekCurrentId = previous.id;
+          loadPeekDetail({ id: previous.id });
+        }
+      },
+      onOpen: () => {
+        if (model.node && model.node.id) {
+          closePeek({ restoreFocus: false });
+          openDetailForNode({ id: model.node.id, path: model.node.path, line: model.node.line, byte_start: model.node.byte_start });
+        } else {
+          announce("This node has no Org ID for a detail page.");
+        }
+      },
+      onCopyId: () => copyText(String((model.node && model.node.id) || model.key), "Task ID"),
+      onClose: () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
+    });
+    peekRegion.append(panel);
+    const closeButton = findByClass(panel, "exp-peek-close");
+    if (closeButton && typeof closeButton.focus === "function" && !panel.contains(doc.activeElement)) {
+      closeButton.focus();
+    }
+    syncEngineState();
+  }
+
+  function closePeek(options) {
+    const config = options || {};
+    const wasOpen = state.peekOpen;
+    state.peekOpen = false;
+    state.peekStack = [];
+    state.peekDetail = null;
+    state.peekError = null;
+    state.peekLoading = false;
+    state.peekCurrentId = null;
+    if (peekRegion) peekRegion.replaceChildren();
+    if (engine && config.closeLayer !== false) {
+      const top = engine.topLayer();
+      if (top && top.kind === "peek") engine.closeLayer({ restoreFocus: config.restoreFocus !== false });
+    }
+    if (wasOpen) announce("Peek closed.");
+    syncEngineState();
+    updatePagedControls();
+  }
+
+  function closePeekForRoute() {
+    if (!state.peekOpen) return;
+    state.peekOpen = false;
+    state.peekStack = [];
+    state.peekDetail = null;
+    state.peekCurrentId = null;
+    if (peekRegion) peekRegion.replaceChildren();
+    if (engine) {
+      const top = engine.topLayer();
+      if (top && top.kind === "peek") engine.closeLayer({ restoreFocus: false });
+    }
+    syncEngineState();
+    updatePagedControls();
+  }
+
+  function searchRecentKey() {
+    return deviceKey("search-recents");
+  }
+
+  function loadRecentSearches() {
+    const value = loadDeviceData("search-recents", []);
+    return Array.isArray(value) ? value.filter((entry) => typeof entry === "string").slice(0, 10) : [];
+  }
+
+  function storeRecentSearch(query) {
+    const trimmed = String(query || "").trim();
+    if (!trimmed) return;
+    const existing = loadRecentSearches().filter((entry) => entry !== trimmed);
+    saveDeviceData("search-recents", [trimmed, ...existing].slice(0, 10));
+  }
+
+  function renderSnippetSegments(container, segments) {
+    for (const segment of Array.isArray(segments) ? segments : []) {
+      if (segment.highlight) container.append(ExpDom.h(doc, "mark", { class: "exp-search-mark", text: segment.text }));
+      else container.append(ExpDom.h(doc, "span", { text: segment.text }));
+    }
+  }
+
+  function renderSearchView() {
+    if (view) view.replaceChildren();
+    const route = state.route || {};
+    const search = state.search;
+    const hadSearchFocus = Boolean(doc.activeElement && doc.activeElement.id === "search-input");
+    const selectionStart = hadSearchFocus && typeof doc.activeElement.selectionStart === "number" ? doc.activeElement.selectionStart : null;
+    const selectionEnd = hadSearchFocus && typeof doc.activeElement.selectionEnd === "number" ? doc.activeElement.selectionEnd : null;
+    setViewMeta(
+      "Search",
+      search.loading ? "…" : search.q ? String(search.total) : null,
+      search.q
+        ? `Read-only global search · query “${search.q}” · scope ${search.scope}`
+        : "Read-only global search; exact ID and EXP_KEY hits are ranked first, then full-text matches."
+    );
+    view.setAttribute("role", "region");
+    const container = element("div", "exp-search-page");
+    const form = element("form", "exp-search-form");
+    form.setAttribute("role", "search");
+    const label = element("label", "exp-field-label", "Search vault");
+    label.setAttribute("for", "search-input");
+    const input = element("input", "exp-input exp-search-input");
+    input.type = "search";
+    input.id = "search-input";
+    input.value = search.q;
+    input.placeholder = "Search title, body, tags or exact ID / EXP_KEY…";
+    input.setAttribute("autocomplete", "off");
+    input.setAttribute("maxlength", "512");
+    const scopeLabel = element("label", "exp-field-label", "Scope");
+    scopeLabel.setAttribute("for", "search-scope");
+    const scope = element("select", "exp-input exp-search-scope");
+    scope.id = "search-scope";
+    for (const option of Modules.workspace.SEARCH_SCOPES) {
+      const optionNode = element("option", "", option.label);
+      optionNode.value = option.value;
+      if (option.value === search.scope) optionNode.selected = true;
+      scope.append(optionNode);
+    }
+    const submit = element("button", "exp-btn exp-btn-primary exp-btn-sm", "Search");
+    submit.type = "submit";
+    form.append(label, input, scopeLabel, scope, submit);
+    form.addEventListener("submit", (event) => {
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      cancelSearchDebounce();
+      updateSearchRoute(input.value || "", scope.value || "vault", { replace: true });
+      runSearch({ append: false });
+    });
+    input.addEventListener("input", (event) => {
+      if (event && (event.isComposing || state.searchComposing)) return;
+      search.q = input.value || "";
+      cancelSearchDebounce();
+      search.timer = setTimeout(() => {
+        search.timer = null;
+        updateSearchRoute(search.q, scope.value || "vault", { replace: true });
+        runSearch({ append: false });
+      }, 150);
+    });
+    input.addEventListener("compositionstart", () => {
+      state.searchComposing = true;
+    });
+    input.addEventListener("compositionend", () => {
+      state.searchComposing = false;
+    });
+    scope.addEventListener("change", () => {
+      search.scope = scope.value || "vault";
+      updateSearchRoute(input.value || "", search.scope, { replace: true });
+      runSearch({ append: false });
+    });
+    container.append(form);
+    if (search.error) {
+      container.append(
+        ExpDom.errorState(doc, {
+          title: "Search failed",
+          reason: search.error,
+          onRetry: () => runSearch({ append: false }),
+          retryLabel: "Retry",
+        })
+      );
+    }
+    if (!search.q.trim() && !search.loading && !search.error) {
+      const recents = loadRecentSearches();
+      if (recents.length > 0) {
+        const recentSection = element("section", "exp-detail-section");
+        recentSection.append(element("h2", "exp-detail-section-heading", "Recent searches"));
+        const list = element("div", "exp-recent-searches");
+        for (const term of recents) {
+          const button = element("button", "exp-btn exp-btn-ghost exp-btn-sm", term);
+          button.type = "button";
+          button.addEventListener("click", () => {
+            state.search.q = term;
+            updateSearchRoute(term, search.scope, { replace: true });
+            runSearch({ append: false });
+          });
+          list.append(button);
+        }
+        recentSection.append(list);
+        container.append(recentSection);
+      } else {
+        container.append(
+          ExpDom.emptyState(doc, {
+            title: "Search the vault",
+            body: "Type a title, phrase, task ID or EXP_KEY. Results are read from the service and rendered as text; search never changes vault files.",
+            actionLabel: null,
+          })
+        );
+      }
+    } else if (search.loading && search.hits.length === 0) {
+      container.append(ExpDom.loadingState(doc, { variant: "list", label: "Searching vault…" }));
+    } else if (search.q.trim() && !search.loading && search.hits.length === 0 && !search.error) {
+      container.append(
+        ExpDom.emptyState(doc, {
+          kind: "filtered",
+          title: `No matches for “${search.q.trim()}”`,
+          body: "Check spelling or broaden the scope. Invalid or oversized queries return a diagnostic without widening the search.",
+          actionLabel: "Clear search",
+          onAction: () => {
+            state.search.q = "";
+            updateSearchRoute("", search.scope, { replace: true });
+            renderSearchView();
+          },
+        })
+      );
+    } else if (search.hits.length > 0) {
+      const results = element("div", "exp-search-results");
+      results.setAttribute("role", "list");
+      results.setAttribute("aria-label", "Search results");
+      const summary = element(
+        "p",
+        "exp-search-summary",
+        `${search.hits.length} shown of ${search.total}${search.truncated ? " (capped at 500)" : ""}${search.hasMore ? " · more available" : ""}`
+      );
+      container.append(summary);
+      for (const hit of search.hits) {
+        const row = element("div", "exp-search-hit");
+        row.setAttribute("role", "listitem");
+        if (hit.id && !hit.ambiguous) {
+          const open = element("button", "exp-search-hit-open");
+          open.type = "button";
+          open.setAttribute("aria-label", `Open ${hit.title}`);
+          open.addEventListener("click", () => {
+            dispatchPointerCommand(
+              "search.openHit",
+              { kind: "view", ids: [], count: 1 },
+              { id: hit.id }
+            );
+          });
+          row.append(open);
+          fillSearchHitBody(open, hit);
+        } else {
+          fillSearchHitBody(row, hit);
+        }
+        results.append(row);
+      }
+      container.append(results);
+      if (search.hasMore && search.nextCursor) {
+        const more = element("button", "exp-btn exp-btn-secondary exp-btn-sm exp-more-button", "More results");
+        more.type = "button";
+        more.addEventListener("click", () => {
+          dispatchPointerCommand("search.loadMore", { kind: "view", ids: [], count: 1 }, {});
+        });
+        container.append(more);
+      }
+    }
+    view.append(container);
+    if (hadSearchFocus) {
+      const nextInput = container.querySelector ? container.querySelector("#search-input") : null;
+      if (nextInput && typeof nextInput.focus === "function") {
+        nextInput.focus();
+        if (typeof nextInput.setSelectionRange === "function" && selectionStart !== null) {
+          const end = selectionEnd === null ? selectionStart : selectionEnd;
+          try {
+            nextInput.setSelectionRange(selectionStart, end);
+          } catch (error) {
+            // Selection restore is best effort for search inputs.
+          }
+        }
+      }
+    }
+    syncEngineState();
+  }
+
+  function fillSearchHitBody(host, hit) {
+    const meta = element("span", "exp-search-hit-meta");
+    meta.append(element("span", "exp-search-kind", hit.keyword || "note"));
+    if (hit.key) meta.append(element("span", "exp-search-key exp-mono", hit.key));
+    if (hit.id) meta.append(element("span", "exp-search-id exp-mono", hit.id.slice(0, 12)));
+    if (hit.exact) meta.append(element("span", "exp-search-exact", hit.exact === "id" ? "Exact ID" : "Exact key"));
+    if (hit.ambiguous) meta.append(element("span", "exp-search-ambiguous", "Ambiguous match; select none"));
+    if (hit.archived) meta.append(element("span", "exp-search-archived", "Archived"));
+    host.append(meta);
+    host.append(element("span", "exp-search-title", hit.title));
+    const snippet = element("span", "exp-search-snippet");
+    snippet.append(ExpDom.h(doc, "span", { class: "exp-search-field", text: hit.firstField }));
+    renderSnippetSegments(snippet, hit.firstSegments);
+    host.append(snippet);
+    host.append(element("span", "exp-search-location exp-mono", `${hit.path}:${hit.line}`));
+  }
+
+  function cancelSearchDebounce() {
+    if (state.search.timer) {
+      clearTimeout(state.search.timer);
+      state.search.timer = null;
+    }
+  }
+
+  function updateSearchRoute(q, scope, options) {
+    const config = options || {};
+    const url = urlWithQuery("/search", { q: q ? q : null, scope: scope && scope !== "vault" ? scope : null });
+    writeLocation(url, Boolean(config.replace));
+    state.route = Modules.workspace.parseRoute("/search", splitUrl(url).search);
+    state.search.q = state.route.q;
+    state.search.scope = state.route.scope;
+  }
+
+  async function runSearch(options) {
+    const config = options || {};
+    const reload = Boolean(config.reload);
+    if (!isPaged()) return false;
+    const queryText = state.search.q || "";
+    const scope = state.search.scope || "vault";
+    const seq = state.search.seq + 1;
+    state.search.seq = seq;
+    if (!queryText.trim()) {
+      state.search.hits = [];
+      state.search.total = 0;
+      state.search.hasMore = false;
+      state.search.nextCursor = null;
+      state.search.truncated = false;
+      state.search.cursor = null;
+      state.search.loading = false;
+      state.search.error = null;
+      renderSearchView();
+      return true;
+    }
+    if (state.stale && !reload) {
+      state.search.error = "The loaded data is stale. Reload before searching current vault data.";
+      renderSearchView();
+      return false;
+    }
+    state.search.loading = true;
+    if (!config.append && !reload) {
+      state.search.hits = [];
+      state.search.nextCursor = null;
+      state.search.hasMore = false;
+      state.search.cursor = null;
+    }
+    if (!reload) state.search.error = null;
+    renderSearchView();
+    const params = Modules.workspace.buildSearchParams({
+      query: queryText,
+      scope,
+      today: localIsoDate(),
+      limit: Modules.workspace.limitFrom(state.capabilities, "search_page_max", 50),
+      cursor: config.append ? state.search.cursor || undefined : undefined,
+    });
+    try {
+      const response = await rpc("search.query", params);
+      if (seq !== state.search.seq) return false;
+      state.connected = true;
+      if (
+        !reload &&
+        state.stale &&
+        state.snapshotRevision &&
+        response.snapshot_revision &&
+        response.snapshot_revision !== state.snapshotRevision
+      ) {
+        state.search.loading = false;
+        state.search.error = "The vault changed since this stale snapshot. Reload before searching current data.";
+        renderSearchView();
+        return false;
+      }
+      if (response.snapshot_revision) state.snapshotRevision = response.snapshot_revision;
+      const hits = (Array.isArray(response.hits) ? response.hits : []).map((hit) => Modules.workspace.hitModel(hit));
+      state.search.hits = config.append && state.search.hits.length > 0 ? state.search.hits.concat(hits) : hits;
+      state.search.total = Number(response.total) || 0;
+      state.search.truncated = Boolean(response.truncated);
+      state.search.hasMore = Boolean(response.has_more);
+      state.search.nextCursor = response.next_cursor || null;
+      state.search.cursor = response.next_cursor || null;
+      state.search.loading = false;
+      state.search.error = null;
+      storeRecentSearch(queryText);
+      renderSearchView();
+      setStatus(state.stale ? "Connected — reload required" : "Connected");
+      return true;
+    } catch (error) {
+      if (seq !== state.search.seq) return false;
+      state.search.loading = false;
+      if (error instanceof RpcFailure) {
+        if (error.code === -32601) {
+          await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+          return false;
+        }
+        if (reload) state.reloadError = `${error.message}${Modules.workspace.errorDetailText(error)}`;
+        state.search.error = `${error.message}${Modules.workspace.errorDetailText(error)}`;
+      } else {
+        state.connected = false;
+        if (reload) state.reloadError = error.message;
+        setStatus(`Disconnected: ${error.message}`);
+        state.search.error = `Disconnected: ${error.message}`;
+        setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
+      }
+      renderSearchView();
+      return false;
+    }
+  }
+
+  async function refreshDiagnostics(options) {
+    const config = options || {};
+    const reload = Boolean(config.reload);
+    if (!isPaged()) return false;
+    const methods =
+      state.capabilities && Array.isArray(state.capabilities.methods) ? state.capabilities.methods : [];
+    if (!methods.includes("diagnostics.list")) {
+      state.pagedDiagnosticsError = "The service does not expose diagnostics.list.";
+      return true;
+    }
+    try {
+      state.pagedDiagnostics = await rpc("diagnostics.list");
+      state.pagedDiagnosticsError = null;
+      return true;
+    } catch (error) {
+      const message = error instanceof RpcFailure ? error.message : `Disconnected: ${error.message}`;
+      if (!reload || !state.pagedDiagnostics) state.pagedDiagnostics = null;
+      state.pagedDiagnosticsError = message;
+      if (reload) state.reloadError = message;
+      return false;
+    }
+  }
+
+  function openDisplayDialog() {
+    if (!isPaged() || !state.workspace) return;
+    if (!modalRoot) return;
+    state.displayModal = { kind: "display" };
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: {
+          surface: "view",
+          viewId: state.route ? state.route.viewId || state.route.name : null,
+          itemId: null,
+          triggerId: "display-toggle",
+          fieldId: null,
+          fallbackOrder: ["heading"],
+        },
+        data: { modalKind: "display" },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    const closeButton = modalRoot.querySelector ? modalRoot.querySelector(".exp-modal-close") : null;
+    if (closeButton && typeof closeButton.focus === "function") closeButton.focus();
+  }
+
+  function openSaveViewDialog() {
+    if (!isPaged()) return;
+    const spec = state.route ? Modules.workspace.routeQuerySpec(state.route, state.savedViews) : null;
+    if (!spec) {
+      announce("Open a view before saving it.");
+      return;
+    }
+    if (!modalRoot) return;
+    state.saveViewModal = { kind: "save-view", spec, value: "" };
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: {
+          surface: "view",
+          viewId: state.route ? state.route.viewId || state.route.name : null,
+          itemId: null,
+          triggerId: "save-view",
+          fieldId: null,
+          fallbackOrder: ["heading"],
+        },
+        data: { modalKind: "save-view" },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    const input = modalRoot.querySelector ? modalRoot.querySelector("#save-view-label") : null;
+    if (input && typeof input.focus === "function") input.focus();
+  }
+
+  function closeModal(options) {
+    const config = options || {};
+    state.displayModal = null;
+    state.saveViewModal = null;
+    if (modalRoot) modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine && config.closeLayer !== false) {
+      const top = engine.topLayer();
+      if (top && top.kind === "modal") engine.closeLayer({ restoreFocus: config.restoreFocus !== false });
+    }
+    updatePagedControls();
+  }
+
+  function renderModal() {
+    if (!modalRoot) return;
+    const previous = doc.activeElement;
+    let focusKey = state.modalFocusKey || null;
+    state.modalFocusKey = null;
+    const previousSelectionStart =
+      previous && typeof previous.selectionStart === "number" ? previous.selectionStart : null;
+    const previousSelectionEnd =
+      previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
+    if (!focusKey && previous && typeof modalRoot.contains === "function" && modalRoot.contains(previous)) {
+      focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
+    }
+    modalRoot.replaceChildren();
+    if (!state.displayModal && !state.saveViewModal) return;
+    const focusTargets = [];
+    const registerFocus = (node, key) => {
+      node.setAttribute("data-focus-key", key);
+      focusTargets.push(node);
+      return node;
+    };
+    const layer = element("div", "exp-picker-layer");
+    const scrim = element("div", "exp-scrim");
+    scrim.setAttribute("aria-hidden", "true");
+    scrim.addEventListener("click", () => {
+      if (!engine) return;
+      engine.invoke("modal.cancel", {
+        source: "pointer",
+        target: engine.targetFor("modal.cancel", 1),
+        args: {},
+      });
+    });
+    layer.append(scrim);
+    if (state.displayModal) {
+      const display = Modules.workspace.normalizeDisplay(state.display);
+      const dialog = element("div", "exp-picker exp-display-dialog");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Display options");
+      dialog.setAttribute("data-width", "340");
+      const header = element("div", "exp-display-header");
+      header.append(element("h2", "exp-detail-heading", "Display options"));
+      const close = registerFocus(
+        element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-modal-close", "Close"),
+        "display:close"
+      );
+      close.type = "button";
+      close.addEventListener("click", () => {
+        if (!engine) return;
+        engine.invoke("modal.cancel", {
+          source: "pointer",
+          target: engine.targetFor("modal.cancel", 1),
+          args: {},
+        });
+      });
+      header.append(close);
+      dialog.append(header);
+      const addOptionRow = (heading, keyPrefix, options, selectedValue, onSelect, disabledReason) => {
+        const section = element("div", "exp-display-row");
+        section.append(element("h3", "exp-overline", heading));
+        const buttons = element("div", "exp-display-options");
+        for (const option of options) {
+          const key = `${keyPrefix}:${option.value}`;
+          const button = registerFocus(
+            element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-display-option", option.label),
+            key
+          );
+          button.type = "button";
+          button.setAttribute("aria-pressed", String(option.value === selectedValue));
+          if (disabledReason) {
+            button.disabled = true;
+            button.setAttribute("title", disabledReason);
+            button.setAttribute("aria-label", `${option.label} (${disabledReason})`);
+          } else if (onSelect) {
+            button.addEventListener("click", () => {
+              state.modalFocusKey = key;
+              onSelect(option.value);
+            });
+          }
+          buttons.append(button);
+        }
+        section.append(buttons);
+        if (disabledReason) section.append(element("p", "exp-field-hint", disabledReason));
+        dialog.append(section);
+      };
+      addOptionRow("Layout", "display:layout", [
+        { value: "list", label: "List" },
+        { value: "board", label: "Board" },
+      ], currentLayout() === "board" ? "board" : "list", null, "Layout changes use Mod-B or the List/Board layout buttons.");
+      addOptionRow("Grouping", "display:group", Modules.workspace.DISPLAY_GROUP_OPTIONS, display.group || (state.workspace.spec ? state.workspace.spec.group || "none" : "none"), (value) => {
+        state.display = { ...display, group: value };
+        applyDisplayChange(state.display, { closeModal: false });
+        renderModal();
+      });
+      addOptionRow("Ordering", "display:sort", Modules.workspace.DISPLAY_SORT_OPTIONS, display.sort || (state.workspace.spec ? state.workspace.spec.sort || "priority" : "priority"), (value) => {
+        state.display = { ...display, sort: value };
+        applyDisplayChange(state.display, { closeModal: false });
+        renderModal();
+      });
+      addOptionRow("Direction", "display:direction", [
+        { value: "asc", label: "Ascending" },
+        { value: "desc", label: "Descending" },
+      ], display.direction || (state.workspace.spec ? state.workspace.spec.direction || "asc" : "asc"), (value) => {
+        state.display = {
+          ...display,
+          sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
+          direction: value,
+        };
+        applyDisplayChange(state.display, { closeModal: false });
+        renderModal();
+      });
+      const propsSection = element("div", "exp-display-row");
+      propsSection.append(element("h3", "exp-overline", "Display properties"));
+      const propList = element("div", "exp-display-options");
+      for (const prop of Modules.workspace.DISPLAY_PROPERTIES) {
+        const key = `display:prop:${prop.key}`;
+        const button = registerFocus(
+          element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-display-option", prop.label),
+          key
+        );
+        button.type = "button";
+        button.setAttribute("aria-pressed", String(Boolean(display.props[prop.key])));
+        button.addEventListener("click", () => {
+          state.modalFocusKey = key;
+          state.display = {
+            ...display,
+            props: { ...display.props, [prop.key]: !display.props[prop.key] },
+          };
+          applyDisplayChange(state.display, { closeModal: false });
+          renderModal();
+        });
+        propList.append(button);
+      }
+      propsSection.append(propList);
+      dialog.append(propsSection);
+      for (const disabled of Modules.workspace.DISABLED_DISPLAY_OPTIONS) {
+        const row = element("div", "exp-display-row");
+        const button = registerFocus(
+          element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-display-option", disabled.label),
+          `display:disabled:${disabled.key}`
+        );
+        button.type = "button";
+        button.disabled = true;
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("title", disabled.reason);
+        row.append(button, element("p", "exp-field-hint", disabled.reason));
+        dialog.append(row);
+      }
+      const reset = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Reset display overrides"),
+        "display:reset"
+      );
+      reset.type = "button";
+      reset.addEventListener("click", () => {
+        state.modalFocusKey = "display:reset";
+        applyDisplayChange(Modules.workspace.defaultDisplay(), { closeModal: false });
+        renderModal();
+      });
+      dialog.append(reset);
+      dialog.append(element("p", "exp-field-hint", "Display overrides are device-local and never write Org files. Unsupported options stay disabled with a reason."));
+      layer.append(dialog);
+    } else if (state.saveViewModal) {
+      const dialog = element("div", "exp-picker exp-display-dialog");
+      dialog.setAttribute("role", "dialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-label", "Save view");
+      dialog.setAttribute("data-width", "360");
+      const header = element("div", "exp-display-header");
+      header.append(element("h2", "exp-detail-heading", "Save view on this device"));
+      const close = registerFocus(
+        element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-modal-close", "Close"),
+        "save:close"
+      );
+      close.type = "button";
+      close.addEventListener("click", () => {
+        if (!engine) return;
+        engine.invoke("modal.cancel", {
+          source: "pointer",
+          target: engine.targetFor("modal.cancel", 1),
+          args: {},
+        });
+      });
+      header.append(close);
+      dialog.append(header);
+      const fieldLabel = element("label", "exp-field-label", "View label");
+      fieldLabel.setAttribute("for", "save-view-label");
+      const input = registerFocus(element("input", "exp-input"), "save:input");
+      input.id = "save-view-label";
+      input.type = "text";
+      input.value = state.saveViewModal.value || "";
+      input.maxLength = 80;
+      input.setAttribute("autocomplete", "off");
+      const error = element("p", "exp-field-error");
+      error.setAttribute("role", "alert");
+      error.hidden = true;
+      const save = registerFocus(
+        element("button", "exp-btn exp-btn-primary exp-btn-sm", "Save device-local view"),
+        "save:submit"
+      );
+      save.type = "button";
+      const submit = () => {
+        const validation = Modules.workspace.validateSavedViewLabel(input.value, [
+          ...state.savedViews,
+          ...Modules.workspace.VIEW_TAB_ORDER.map((id) => ({
+            label: Modules.workspace.BUILTIN_VIEWS[id].label,
+            builtin: true,
+          })),
+        ]);
+        if (!validation.ok) {
+          error.textContent = validation.error;
+          error.hidden = false;
+          if (typeof input.focus === "function") input.focus();
+          return;
+        }
+        const saved = buildSavedViewEntry(validation.label, state.saveViewModal.spec, state.workspace ? state.workspace.layout : "list");
+        const duplicateLabel = state.savedViews.some(
+          (entry) => entry.label.trim().toLowerCase() === saved.label.trim().toLowerCase()
+        );
+        if (duplicateLabel) {
+          error.textContent = "A saved view already uses that label.";
+          error.hidden = false;
+          return;
+        }
+        state.savedViews.push(saved);
+        persistSavedViews();
+        state.saveViewModal = null;
+        closeModal({ restoreFocus: true });
+        announce(`Saved view “${saved.label}” on this device only. Not synced.`);
+        navigate(Modules.workspace.savedViewPath(saved.id));
+      };
+      save.addEventListener("click", submit);
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          submit();
+        }
+      });
+      dialog.append(fieldLabel, input, error);
+      dialog.append(element("p", "exp-field-hint", "This device only · Not synced. Saving a view never writes to Org or the vault."));
+      dialog.append(save);
+      layer.append(dialog);
+    }
+    modalRoot.append(layer);
+    if (focusKey) {
+      const target = focusTargets.find(
+        (node) => typeof node.getAttribute === "function" && node.getAttribute("data-focus-key") === focusKey
+      );
+      if (target && typeof target.focus === "function") {
+        target.focus();
+        if (
+          previousSelectionStart !== null &&
+          target.tagName === "INPUT" &&
+          typeof target.setSelectionRange === "function"
+        ) {
+          const length = String(target.value || "").length;
+          const start = Math.min(Math.max(0, previousSelectionStart), length);
+          const end = Math.min(
+            Math.max(start, previousSelectionEnd === null ? start : previousSelectionEnd),
+            length
+          );
+          target.setSelectionRange(start, end);
+        }
+      }
+    }
+  }
+
+  async function fetchRevisionProbe() {
+    try {
+      const response = await rpc("view.query", {
+        query: "archived:false",
+        limit: 1,
+        today: localIsoDate(),
+      });
+      if (response && (response.snapshot_revision || response.known_revision)) {
+        state.snapshotRevision = response.snapshot_revision || response.known_revision;
+      }
+    } catch (error) {
+      if (error instanceof RpcFailure && error.code === -32601) {
+        throw error;
+      }
+      if (!(error instanceof RpcFailure)) throw error;
+    }
+  }
+
+  async function handleRoute(options) {
+    if (!isPaged()) return;
+    const config = options || {};
+    const reload = Boolean(config.reload);
+    let route = currentLocationRoute();
+    if (route.kind === "root") {
+      const target = readLastRoute();
+      writeLocation(target, true);
+      route = currentLocationRoute();
+    }
+    const previousPath = state.route ? state.route.path : null;
+    const pathChanged = previousPath !== route.path;
+    state.route = route;
+    state.filterText = route.filter || "";
+    if (pathChanged) {
+      state.viewError = null;
+      state.detailError = null;
+      state.detail = null;
+      state.detailLoading = false;
+      state.selectedKey = null;
+      state.selectedKeys = [];
+      state.anchorKey = null;
+      closePeekForRoute();
+      closeModal({ restoreFocus: false });
+      if (state.filterTimer) {
+        clearTimeout(state.filterTimer);
+        state.filterTimer = null;
+      }
+      cancelSearchDebounce();
+    }
+    state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[displayKeyForRoute(route)]);
+    updateActiveNav();
+    if (pathChanged && engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind === "modal") {
+      engine.closeLayer({ restoreFocus: false });
+    }
+    if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
+      const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
+      if (!spec) {
+        state.workspace = null;
+        state.detail = null;
+        state.detailError = null;
+        applyPagedChrome();
+        renderPagedView();
+        return;
+      }
+      if (route.kind === "my-work" && route.tab === "triage" && spec) {
+        spec.notice = "My Work Triage tab mirrors the Triage intake queue; notifications live at /inbox.";
+      }
+      await loadViewQuery(spec, { keepSelection: !pathChanged, reload });
+    } else if (route.kind === "my-work" && route.tab === "activity") {
+      state.workspace = null;
+      applyPagedChrome();
+      renderPagedView();
+      renderPagedFilterBar();
+    } else if (route.kind === "detail") {
+      applyPagedChrome();
+      await loadDetailTarget({ id: route.orgId }, { reload });
+    } else if (route.kind === "key") {
+      applyPagedChrome();
+      await loadDetailTarget({ key: route.key }, { reload });
+    } else if (route.kind === "search") {
+      state.search.q = route.q || "";
+      state.search.scope = route.scope || "vault";
+      if (!reload) {
+        state.search.hits = [];
+        state.search.total = 0;
+        state.search.error = null;
+        state.search.loading = false;
+        state.search.hasMore = false;
+        state.search.nextCursor = null;
+        state.search.truncated = false;
+      }
+      applyPagedChrome();
+      renderPagedFilterBar();
+      renderSearchView();
+      if (state.search.q.trim()) await runSearch({ append: false, reload });
+      else {
+        const input = view && view.querySelector ? view.querySelector("#search-input") : null;
+        if (input && typeof input.focus === "function" && !pathChanged) input.focus();
+      }
+    } else if (route.kind === "conflicts") {
+      state.workspace = null;
+      applyPagedChrome();
+      renderPagedFilterBar();
+      renderPagedView();
+      await loadDiagnostics({ background: false });
+      applyPagedChrome();
+    } else if (route.kind === "settings" || route.kind === "views" || route.kind === "inbox" || route.kind === "placeholder" || route.kind === "not-found" || route.kind === "help") {
+      state.workspace = null;
+      await refreshDiagnostics({ reload });
+      applyPagedChrome();
+      renderPagedFilterBar();
+      renderPagedView();
+      if (route.kind === "help") openHelp();
+    } else if (route.kind === "saved-view") {
+      state.workspace = null;
+      applyPagedChrome();
+      renderPagedFilterBar();
+      renderPagedView();
+    }
+    updateActiveNav();
+    if (!config.initial) rememberLastRoute(route.url);
+  }
+
+  async function reloadCurrentRoute() {
+    if (!isPaged()) return reloadVault();
+    const route = currentLocationRoute();
+    state.route = route;
+    state.filterText = route.filter || state.filterText || "";
+    if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind === "modal") {
+      closeModal({ restoreFocus: false });
+    }
+    state.reloadError = null;
+    state.reloading = true;
+    reloadButton.disabled = true;
+    setStatus("Reloading…");
+    let readOk = true;
+    try {
+      await rpc("system.ping");
+      state.connected = true;
+      if (route.kind !== "conflicts") {
+        readOk = (await refreshDiagnostics({ reload: true })) && readOk;
+      }
+      if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
+        const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
+        if (spec) {
+          state.pendingSelectId = state.selectedKey
+            ? (currentNodes().find((node) => nodeKey(node) === state.selectedKey) || {}).id || state.pendingSelectId
+            : state.pendingSelectId;
+          readOk = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && readOk;
+        }
+      } else if (route.kind === "detail") {
+        readOk = (await loadDetailTarget({ id: route.orgId }, { reload: true })) && readOk;
+      } else if (route.kind === "key") {
+        readOk = (await loadDetailTarget({ key: route.key }, { reload: true })) && readOk;
+      } else if (route.kind === "search") {
+        state.search.q = route.q || state.search.q;
+        state.search.scope = route.scope || "vault";
+        readOk = (await runSearch({ append: false, reload: true })) && readOk;
+      } else {
+        await handleRoute({ reason: "reload", reload: true });
+      }
+      let routeError = false;
+      if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
+        routeError = Boolean(state.viewError);
+      } else if (route.kind === "detail" || route.kind === "key") {
+        routeError = Boolean(state.detailError);
+      } else if (route.kind === "search") {
+        routeError = Boolean(state.search.error);
+      } else if (route.kind === "conflicts") {
+        routeError = Boolean(state.diagnostics.error);
+      }
+      const failed = !state.connected || !readOk || Boolean(state.reloadError) || routeError;
+      if (failed) {
+        setStale("Reload failed; showing the last loaded vault data. It may be stale. Use Reload to retry.");
+        if (state.connected) setStatus("Connected — reload failed");
+        else setStatus(`Disconnected: ${state.reloadError || "reload failed"}`);
+      } else {
+        state.stale = false;
+        state.staleReason = "";
+        setStale(null);
+        setStatus("Connected");
+      }
+      applyPagedChrome();
+      renderPagedFilterBar();
+    } catch (error) {
+      state.reloadError = error && error.message ? error.message : "reload failed";
+      state.connected = false;
+      setStatus(`Disconnected: ${error.message}`);
+      setStale("Reload failed; showing the last loaded vault data. It may be stale. Use Reload to retry.");
+    } finally {
+      state.reloading = false;
+      reloadButton.disabled = false;
+      updatePagedControls();
+    }
+  }
+
+  async function switchToFallback(message) {
+    state.mode = "fallback";
+    state.fallbackNotice = message || "";
+    state.workspace = null;
+    state.detail = null;
+    state.detailError = null;
+    state.viewError = null;
+    state.search = { ...state.search, hits: [], total: 0, loading: false, error: null, timer: null };
+    if (modalRoot) modalRoot.replaceChildren();
+    if (peekRegion) peekRegion.replaceChildren();
+    state.peekOpen = false;
+    state.stale = false;
+    setStale(null);
+    if (view) view.replaceChildren();
+    try {
+      await rpc("system.ping");
+      await refreshSnapshot();
+      if (state.fallbackNotice && vaultLabel) {
+        vaultLabel.textContent += " · snapshot fallback";
+      }
+      setStatus("Connected");
+    } catch (error) {
+      state.connected = false;
+      setStatus(`Disconnected: ${error.message}`);
+      if (state.snapshot) setStale("Showing the last loaded vault data; it may be stale. Use Reload to retry.");
+      updateEditPanel();
+    }
+  }
+
+  async function connectPaged(route) {
+    state.connected = true;
+    state.attempted = true;
+    loadDevicePreferences();
+    state.route = route;
+    state.filterText = route.filter || "";
+    state.stale = false;
+    state.staleReason = "";
+    setStale(null);
+    applyPagedChrome();
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (!viewRoute) {
+      try {
+        await fetchRevisionProbe();
+      } catch (error) {
+        // Revision probe is best effort; reads still work without polling.
+      }
+    }
+    if (route.kind !== "conflicts") await refreshDiagnostics();
+    await handleRoute({ initial: true });
+    if (state.mode !== "paged") return;
+    if (state.connected) {
+      setStatus("Connected");
+      applyPagedChrome();
+      renderPagedFilterBar();
+    }
+    if (state.route) rememberLastRoute(state.route.url);
   }
 
   function setupKeyEngine() {
@@ -2964,6 +6458,121 @@ function createApp(options) {
 
   setupKeyEngine();
 
+  function pointerInvoke(commandId, args) {
+    if (!engine) return undefined;
+    return engine.invoke(commandId, {
+      source: "pointer",
+      target: engine.targetFor(commandId, 1),
+      args: args || {},
+    });
+  }
+
+  if (searchTrigger && typeof searchTrigger.addEventListener === "function") {
+    searchTrigger.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("search.open");
+    });
+  }
+  if (helpTrigger && typeof helpTrigger.addEventListener === "function") {
+    helpTrigger.addEventListener("click", () => pointerInvoke("help.open"));
+  }
+  if (filterToggle && typeof filterToggle.addEventListener === "function") {
+    filterToggle.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("filter.focus");
+    });
+  }
+  if (displayToggle && typeof displayToggle.addEventListener === "function") {
+    displayToggle.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("view.display.open");
+    });
+  }
+  if (layoutListButton && typeof layoutListButton.addEventListener === "function") {
+    layoutListButton.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("layout.toggle");
+    });
+  }
+  if (layoutBoardButton && typeof layoutBoardButton.addEventListener === "function") {
+    layoutBoardButton.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("layout.toggle");
+    });
+  }
+  if (viewSearchButton && typeof viewSearchButton.addEventListener === "function") {
+    viewSearchButton.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("search.open");
+    });
+  }
+  if (saveViewButton && typeof saveViewButton.addEventListener === "function") {
+    saveViewButton.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("view.save");
+    });
+  }
+  if (peekToggleButton && typeof peekToggleButton.addEventListener === "function") {
+    peekToggleButton.addEventListener("click", () => {
+      if (isPaged()) pointerInvoke("peek.toggle");
+    });
+  }
+
+  function trapModalFocus(event) {
+    if (!state.displayModal && !state.saveViewModal) return;
+    if (!modalRoot) return;
+    if (event.key !== "Tab") return;
+    const controls = focusableElements(modalRoot).filter((node) => !node.disabled);
+    if (controls.length === 0) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && doc.activeElement === first) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof last.focus === "function") last.focus();
+    } else if (!event.shiftKey && doc.activeElement === last) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof first.focus === "function") first.focus();
+    } else if (!controls.includes(doc.activeElement)) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof (event.shiftKey ? last : first).focus === "function") (event.shiftKey ? last : first).focus();
+    }
+  }
+
+  function findInternalAnchor(target) {
+    let node = target;
+    let depth = 0;
+    while (node && depth < 12) {
+      if (node.tagName === "A" && typeof node.getAttribute === "function") {
+        const href = node.getAttribute("href");
+        if (typeof href === "string") return { anchor: node, href };
+      }
+      node = node.parentNode || null;
+      depth += 1;
+    }
+    return null;
+  }
+
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("keydown", trapModalFocus);
+    doc.addEventListener("click", (event) => {
+      if (!isPaged() || !event || event.defaultPrevented) return;
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (typeof event.button === "number" && event.button !== 0) return;
+      const found = findInternalAnchor(event.target);
+      if (!found) return;
+      if (found.anchor.target === "_blank" || found.anchor.hasAttribute && found.anchor.hasAttribute("download")) return;
+      const path = found.href;
+      if (!path || !path.startsWith("/") || path.startsWith("//") || path.startsWith("#")) return;
+      const target = splitUrl(path);
+      if (target.pathname.endsWith(".js") || target.pathname.endsWith(".css")) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      navigate(path);
+    });
+  }
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("popstate", () => {
+      if (!isPaged()) return;
+      state.forcedLocation = null;
+      handleRoute({ reason: "popstate" });
+    });
+  }
+  if (modalRoot && typeof modalRoot.addEventListener === "function") {
+    modalRoot.addEventListener("keydown", trapModalFocus);
+  }
+
   connectButton.addEventListener("click", connectToVault);
   reloadButton.addEventListener("click", () =>
     dispatchPointerCommand(
@@ -3065,6 +6674,12 @@ function createApp(options) {
     domAdapter,
     dispatchCommand: dispatchPointerCommand,
     executeCommand,
+    navigate,
+    handleRoute,
+    applyViewFilter,
+    runSearch,
+    openDisplayDialog,
+    reloadCurrentRoute,
   };
 }
 
