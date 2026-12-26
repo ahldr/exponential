@@ -15,6 +15,7 @@
   <script src="/controls.js" defer></script>
   <script src="/views.js" defer></script>
   <script src="/surfaces.js" defer></script>
+  <script src="/conflicts.js" defer></script>
   <script src="/dom.js" defer></script>
   <script src="/commands.js" defer></script>
   <script src="/keys.js" defer></script>
@@ -186,6 +187,11 @@
             <a class="exp-nav-item" href="/inbox" aria-label="Inbox">
               <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-inbox"/></svg>
               <span class="exp-nav-label">Inbox</span>
+            </a>
+            <a id="conflicts-nav" class="exp-nav-item" href="/conflicts" aria-label="Conflicts and diagnostics">
+              <svg class="exp-icon exp-nav-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-alert-triangle"/></svg>
+              <span class="exp-nav-label">Conflicts</span>
+              <span id="conflicts-count" class="exp-count-badge exp-tabular" aria-label="0 findings" hidden></span>
             </a>
           </section>
 

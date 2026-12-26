@@ -93,7 +93,12 @@ prints a conventional `<key>-<slug>` branch name for a task; see the
 The embeddable local TCP and browser preview services are described in the
 [JSON-RPC reference](crates/daemon/README.md). Web view CSV and Markdown export
 is browser-local, confirmed with a protected-vault warning and documented in
-[web view export](docs/web-export.md). The browser preview is the
+[web view export](docs/web-export.md). The browser preview also serves a
+read-only conflict centre at `/conflicts` fed by `diagnostics.list` for Git
+conflict markers, sync conflict copies, duplicate IDs/keys, schema/malformed
+findings and retained move journals with locations and recovery guidance; it
+never resolves or rewrites files, as documented in
+[web conflict centre](docs/web-conflicts.md). The browser preview is the
 starting point for the web-first local frontend ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)).
 It shows the built-in vault views, reports disconnects and stale edits, and
 supports revision-checked title edits when started with a private coordination

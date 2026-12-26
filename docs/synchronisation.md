@@ -54,9 +54,10 @@ by them.
 1. Stop editors and sync on the affected devices. Preserve all versions,
    conflict copies and any local journal in a protected location outside the
    active vault. Do not discard a conflict copy just because a normal file exists.
-2. Run `exp diagnose --vault PATH` and inspect the reported Git markers,
-   Syncthing conflict-copy names and duplicate IDs or keys. Diagnostics are not
-   a complete proof that replicas agree. Use
+2. Run `exp diagnose --vault PATH` (or open the read-only web conflict centre
+   at `/conflicts`) and inspect the reported Git markers, Syncthing
+   conflict-copy names, duplicate IDs or keys and retained move journals.
+   Diagnostics are not a complete proof that replicas agree. Use
    [`conflict-sources` and `conflict-resolve`](../crates/cli/README.md#conflict-resolution)
    to inspect two UTF-8 sources and prepare a separate resolution, or reconcile
    manually. Preserve original bytes, IDs and links; never guess which side wins.

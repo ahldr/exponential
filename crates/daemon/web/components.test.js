@@ -192,6 +192,7 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     "src=\"/boot.js\"",
     "src=\"/dom.js\"",
     "src=\"/export.js\"",
+    "src=\"/conflicts.js\"",
     "src=\"/app.js\"",
     "id=\"export-csv\"",
     "id=\"export-markdown\"",
@@ -362,6 +363,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "controls.js",
     "views.js",
     "surfaces.js",
+    "conflicts.js",
     "dom.js",
     "export.js",
   ];

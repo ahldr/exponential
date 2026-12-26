@@ -136,6 +136,7 @@ test("static asset policy is an explicit local shell allowlist with no vault or 
     "/manifest.webmanifest",
     "/app.js",
     "/export.js",
+    "/conflicts.js",
     "/app.css",
     "/pwa-policy.js",
     "/pwa.js",

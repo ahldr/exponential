@@ -107,6 +107,20 @@ coordination bytes, never includes the token or device-local state, and bounds
 rows/bytes/cell size. Columns, escaping, Markdown layout, limits and remaining
 limitations are documented in [`docs/web-export.md`](../../docs/web-export.md).
 
+The read-only conflict centre at `/conflicts` (sidebar **Conflicts**, bundled
+asset `/conflicts.js`) renders `diagnostics.list` findings with path:line and
+byte-range locations, server guidance, category grouping, deduped attention
+counts and loading/empty/error/stale/disconnected states. It lists Git conflict
+markers, sync conflict copies, every duplicate ID/`EXP_KEY` location, unsupported
+schema/workflow findings, malformed and non-UTF-8/unreadable files, and retained
+move journals in the coordination directory. It never resolves, deletes,
+rewrites, moves or auto-fixes files, exposes no write controls or commands, and
+falls back to an explicit unavailable state with `exp diagnose` guidance when
+`diagnostics.list` is absent (`-32601`) or the response is too large (`-32008`).
+Keyboard navigation uses the shared motion commands on focusable rows. Schema,
+category, state and verification details are in
+[`docs/web-conflicts.md`](../../docs/web-conflicts.md).
+
 The page shows connection loss, reconnect attempts and stale state explicitly.
 It keeps the last loaded data and any edit draft visible while disconnected or
 after an external change, marks the data stale, and requires an explicit Reload
@@ -119,14 +133,17 @@ last data and draft intact.
 
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
-`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`, `export.js`,
-`pwa-policy.js`, `pwa.js`, `sw.js`) and `node --test` on
-`crates/daemon/web/app.test.js`, `crates/daemon/web/export.test.js`,
-`crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js` and
-`crates/daemon/web/visual.test.js`. The export tests cover strict CSV
-round-trips, formula-injection payloads, Markdown escaping/inert bodies, limits,
-displayed/selection ordering and the explicit download adapter; see
-[`docs/web-export.md`](../../docs/web-export.md).
+`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
+`dom.js`, `export.js`, `pwa-policy.js`, `pwa.js`, `sw.js`) and `node --test` on
+`crates/daemon/web/app.test.js`, `crates/daemon/web/conflicts.test.js`,
+`crates/daemon/web/export.test.js`, `crates/daemon/web/components.test.js`,
+`crates/daemon/web/pwa.test.js` and `crates/daemon/web/visual.test.js`. The
+export tests cover strict CSV round-trips, formula-injection payloads, Markdown
+escaping/inert bodies, limits, displayed/selection ordering and the explicit
+download adapter; see [`docs/web-export.md`](../../docs/web-export.md). The
+conflict-centre tests cover diagnostics normalization/rendering, all states,
+safe text-only output and zero write commands; see
+[`docs/web-conflicts.md`](../../docs/web-conflicts.md).
 The Node rules/component tests drive `createApp` and the DOM primitives with
 minimal DOM/fetch harnesses, checking shell states, keyboard/focus behavior,
 DOM safety, design tokens, contrast and geometry. `pwa.test.js` inspects the
@@ -171,11 +188,11 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
-Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/export.js` and the
-shell modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`,
-`/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
-`/manifest.webmanifest`, `/icons/` and the local fonts) are bundled in the
-daemon binary. The egui preview is not bundled or served by this initial
+Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/export.js`,
+`/conflicts.js` and the shell modules, `/commands.js`, `/keys.js`,
+`/palette.js`, `/help.js`, `/pwa-policy.js`, `/pwa.js`, `/sw.js`,
+`/asset-version.json`, `/manifest.webmanifest`, `/icons/` and the local fonts)
+are bundled in the daemon binary. The egui preview is not bundled or served by this initial
 service.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded

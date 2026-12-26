@@ -21,6 +21,7 @@ const STATIC_TYPES = {
   "/controls.js": ["controls.js", "text/javascript; charset=utf-8"],
   "/views.js": ["views.js", "text/javascript; charset=utf-8"],
   "/surfaces.js": ["surfaces.js", "text/javascript; charset=utf-8"],
+  "/conflicts.js": ["conflicts.js", "text/javascript; charset=utf-8"],
   "/dom.js": ["dom.js", "text/javascript; charset=utf-8"],
   "/export.js": ["export.js", "text/javascript; charset=utf-8"],
   "/commands.js": ["commands.js", "text/javascript; charset=utf-8"],
@@ -675,6 +676,7 @@ test("visual fixture requested only local assets and rendered every script witho
     "/controls.js",
     "/views.js",
     "/surfaces.js",
+    "/conflicts.js",
     "/dom.js",
   ]) {
     assert.ok(requests.includes(script), `script ${script} was not requested`);

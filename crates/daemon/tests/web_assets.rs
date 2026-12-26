@@ -126,6 +126,7 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/controls.js\"",
         "src=\"/views.js\"",
         "src=\"/surfaces.js\"",
+        "src=\"/conflicts.js\"",
         "src=\"/dom.js\"",
         "src=\"/pwa-policy.js\"",
         "src=\"/pwa.js\"",
@@ -141,6 +142,9 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/icon.svg\"",
         "id=\"drawer-scrim\"",
         "id=\"new-task-reason\"",
+        "id=\"conflicts-nav\"",
+        "id=\"conflicts-count\"",
+        "href=\"/conflicts\"",
         "data-kind=\"stale\"",
     ] {
         assert!(html.contains(expected), "shell missing {expected}");
@@ -305,6 +309,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/controls.js", "text/javascript"),
         ("/views.js", "text/javascript"),
         ("/surfaces.js", "text/javascript"),
+        ("/conflicts.js", "text/javascript"),
         ("/dom.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
         ("/pwa.js", "text/javascript"),
@@ -397,6 +402,8 @@ fn shell_routes_serve_the_app_and_unknown_or_traversal_paths_stay_404() {
     for path in [
         "/my-work",
         "/triage",
+        "/inbox",
+        "/conflicts",
         "/tasks",
         "/tasks/0195a3c0-0000-7000-8000-000000000001",
         "/keys/EXP-1",

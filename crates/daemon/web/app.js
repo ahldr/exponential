@@ -14,6 +14,7 @@ const Modules =
         palette: require("./palette.js"),
         help: require("./help.js"),
         exportModule: require("./export.js"),
+        conflicts: require("./conflicts.js"),
       }
     : {
         commands: globalThis.ExponentialCommands,
@@ -21,6 +22,7 @@ const Modules =
         palette: globalThis.ExponentialPalette,
         help: globalThis.ExponentialHelp,
         exportModule: globalThis.ExponentialExport,
+        conflicts: globalThis.ExponentialConflicts,
       };
 
 function createApp(options) {
@@ -81,8 +83,24 @@ function createApp(options) {
   const helpClose = doc.querySelector("#help-close");
   const exportCsvButton = doc.querySelector("#export-csv");
   const exportMarkdownButton = doc.querySelector("#export-markdown");
+  const viewCount = doc.querySelector("#view-count");
+  const conflictsNav = doc.querySelector("#conflicts-nav");
+  const conflictsCount = doc.querySelector("#conflicts-count");
+
+  const route = detectRoute(win);
 
   const state = {
+    route,
+    diagnostics: {
+      status: "idle",
+      report: null,
+      error: null,
+      loading: false,
+      requested: false,
+      fetchFailed: false,
+      requestId: 0,
+      selectedKey: null,
+    },
     snapshot: null,
     activeView: null,
     selectedKey: null,
@@ -160,6 +178,331 @@ function createApp(options) {
     if (!state.snapshot) return null;
     const file = state.snapshot.files.find((entry) => entry.path === path);
     return file ? file.revision : null;
+  }
+
+  function detectRoute(windowRef) {
+    const pathname =
+      windowRef &&
+      windowRef.location &&
+      typeof windowRef.location.pathname === "string"
+        ? windowRef.location.pathname
+        : "/";
+    if (Modules.conflicts && Modules.conflicts.isConflictsPath(pathname)) {
+      return "conflicts";
+    }
+    return "workspace";
+  }
+
+  function isConflictsRoute() {
+    return state.route === "conflicts";
+  }
+
+  function conflictOptions() {
+    const diagnostics = state.diagnostics;
+    return {
+      report: diagnostics.report,
+      error: diagnostics.error,
+      loading: diagnostics.loading,
+      requested: diagnostics.requested,
+      fetchStale: diagnostics.fetchFailed,
+      selectedKey: diagnostics.selectedKey,
+      connected: state.connected,
+      serviceUnavailable: state.serviceUnavailable,
+      vaultStale: state.stale,
+      onRefresh: () => loadDiagnostics({ background: false }),
+      onSelect: (key) => setConflictSelection(key),
+    };
+  }
+
+  function conflictItems() {
+    return state.diagnostics.report ? state.diagnostics.report.items : [];
+  }
+
+  function ensureConflictSelection(report) {
+    const items = report ? report.items : [];
+    if (!items.some((item) => item.key === state.diagnostics.selectedKey)) {
+      state.diagnostics.selectedKey = items.length > 0 ? items[0].key : null;
+    }
+  }
+
+  function updateConflictAttention(count) {
+    const numeric = Math.max(0, Number(count) || 0);
+    if (conflictsCount) {
+      conflictsCount.hidden = numeric <= 0;
+      conflictsCount.textContent = numeric > 999 ? "999+" : String(numeric);
+      conflictsCount.setAttribute(
+        "aria-label",
+        numeric + (numeric === 1 ? " finding" : " findings")
+      );
+    }
+    if (conflictsNav) {
+      conflictsNav.setAttribute(
+        "aria-label",
+        numeric > 0
+          ? "Conflicts and diagnostics, " + numeric + (numeric === 1 ? " finding" : " findings")
+          : "Conflicts and diagnostics"
+      );
+      if (isConflictsRoute()) conflictsNav.setAttribute("aria-current", "page");
+    }
+  }
+
+  function classifyDiagnosticsError(error) {
+    if (error instanceof RpcFailure) {
+      return {
+        kind: "rpc",
+        code: error.code,
+        message: error.message,
+        unavailable: error.code === -32601,
+      };
+    }
+    return {
+      kind: "network",
+      code: null,
+      message: error && error.message ? error.message : "network error",
+      unavailable: false,
+    };
+  }
+
+  function updateConflictChrome() {
+    if (!isConflictsRoute() || !Modules.conflicts) return;
+    const root = findByClass(view, "exp-conflicts");
+    if (!root) return;
+    Modules.conflicts.updateStatus(doc, root, conflictOptions());
+    syncEngineState();
+  }
+
+  function findConflictRow(key) {
+    if (key === null || key === undefined) return null;
+    const stack = Array.from(view.children || []);
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (node && typeof node.getAttribute === "function") {
+        if (node.getAttribute("data-conflict-key") === key) return node;
+      }
+      if (node) {
+        const children = Array.from(node.children || []);
+        for (let index = children.length - 1; index >= 0; index -= 1) {
+          stack.push(children[index]);
+        }
+      }
+    }
+    return null;
+  }
+
+  function focusedConflictKey() {
+    const active = doc.activeElement;
+    if (!active || typeof active.getAttribute !== "function") return null;
+    return active.getAttribute("data-conflict-key");
+  }
+
+  function focusConflictRow(key) {
+    const row = findConflictRow(key);
+    if (row && typeof row.focus === "function") {
+      row.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function setConflictSelection(key, options) {
+    const items = conflictItems();
+    if (!items.some((item) => item.key === key)) return;
+    state.diagnostics.selectedKey = key;
+    if (Modules.conflicts) Modules.conflicts.syncSelection(doc, view, key);
+    if (!options || options.focus !== false) focusConflictRow(key);
+    syncEngineState();
+  }
+
+  function moveConflictTo(index) {
+    const items = conflictItems();
+    if (items.length === 0) return;
+    const bounded = Math.max(0, Math.min(items.length - 1, index));
+    setConflictSelection(items[bounded].key, { focus: true });
+  }
+
+  function moveConflictBy(delta) {
+    const items = conflictItems();
+    if (items.length === 0) {
+      announce("No findings in this view.");
+      return;
+    }
+    const current = items.findIndex((item) => item.key === state.diagnostics.selectedKey);
+    let next;
+    if (current < 0) next = delta >= 0 ? 0 : items.length - 1;
+    else next = Math.max(0, Math.min(items.length - 1, current + delta));
+    setConflictSelection(items[next].key, { focus: true });
+  }
+
+  function handleConflictNavigation(commandId, target, config) {
+    const args = (config && config.args) || {};
+    const count = Math.max(1, Number(args.count || (target && target.count)) || 1);
+    const requestedCount = Math.max(0, Number(args.requestedCount) || 0);
+    switch (commandId) {
+      case "motion.next":
+        moveConflictBy(count);
+        return { handled: true };
+      case "motion.previous":
+        moveConflictBy(-count);
+        return { handled: true };
+      case "motion.first": {
+        const items = conflictItems();
+        if (items.length > 0) {
+          moveConflictTo(
+            requestedCount > 0 ? Math.min(requestedCount - 1, items.length - 1) : 0
+          );
+        }
+        return { handled: true };
+      }
+      case "motion.last": {
+        const items = conflictItems();
+        if (items.length > 0) {
+          moveConflictTo(
+            requestedCount > 0 ? Math.min(requestedCount - 1, items.length - 1) : items.length - 1
+          );
+        }
+        return { handled: true };
+      }
+      case "halfPageDown":
+        moveConflictBy(5);
+        return { handled: true };
+      case "halfPageUp":
+        moveConflictBy(-5);
+        return { handled: true };
+      case "motion.top":
+        moveConflictTo(0);
+        return { handled: true };
+      case "motion.middle":
+        moveConflictTo(Math.floor(conflictItems().length / 2));
+        return { handled: true };
+      case "motion.bottom":
+        moveConflictTo(conflictItems().length - 1);
+        return { handled: true };
+      case "motion.left":
+      case "motion.right":
+        return { handled: true };
+      default:
+        return null;
+    }
+  }
+
+  function renderConflictsRoute() {
+    if (!Modules.conflicts) {
+      view.replaceChildren(
+        element("p", "exp-conflicts-readonly", "Diagnostics module is not available.")
+      );
+      return;
+    }
+    const focusedKey = focusedConflictKey();
+    const root = Modules.conflicts.render(doc, conflictOptions());
+    view.replaceChildren(root);
+    view.setAttribute("role", "region");
+    view.setAttribute("aria-label", "Conflict centre diagnostics");
+    if (viewCount) {
+      viewCount.textContent = state.diagnostics.report
+        ? String(state.diagnostics.report.count)
+        : "";
+    }
+    ensureConflictSelection(state.diagnostics.report);
+    Modules.conflicts.syncSelection(doc, view, state.diagnostics.selectedKey);
+    updateConflictAttention(state.diagnostics.report ? state.diagnostics.report.count : 0);
+    syncEngineState();
+    if (focusedKey) {
+      focusConflictRow(focusedKey) || focusConflictRow(state.diagnostics.selectedKey);
+    }
+  }
+
+  function announceAssertive(message) {
+    const region =
+      typeof doc.querySelector === "function" ? doc.querySelector("#live-assertive") : null;
+    if (region) region.textContent = message || "";
+  }
+
+  async function loadDiagnostics(options) {
+    const config = options || {};
+    const background = Boolean(config.background);
+    if (!Modules.conflicts || !isConflictsRoute()) return;
+    const requestId = state.diagnostics.requestId + 1;
+    state.diagnostics.requestId = requestId;
+    const previousError = state.diagnostics.error;
+    const previousStale = state.diagnostics.fetchFailed;
+    state.diagnostics.loading = true;
+    state.diagnostics.requested = true;
+    if (!background) {
+      renderConflictsRoute();
+    } else {
+      updateConflictChrome();
+    }
+    try {
+      const raw = await rpc("diagnostics.list");
+      if (requestId !== state.diagnostics.requestId) return;
+      const report = Modules.conflicts.normalizeReport(raw);
+      const changed =
+        !state.diagnostics.report ||
+        Modules.conflicts.reportSignature(state.diagnostics.report) !==
+          Modules.conflicts.reportSignature(report);
+      const recovered = previousStale || Boolean(previousError);
+      state.diagnostics.report = report;
+      state.diagnostics.error = null;
+      state.diagnostics.loading = false;
+      state.diagnostics.fetchFailed = false;
+      ensureConflictSelection(report);
+      if (changed || !findByClass(view, "exp-conflicts")) {
+        renderConflictsRoute();
+      } else {
+        updateConflictAttention(report.count);
+        updateConflictChrome();
+      }
+      if (changed || recovered) {
+        const noun = report.count === 1 ? "finding" : "findings";
+        announce(
+          (recovered && !changed ? "Diagnostics refreshed: " : "Diagnostics loaded: ") +
+            report.count +
+            " " +
+            noun +
+            "."
+        );
+      }
+    } catch (error) {
+      if (requestId !== state.diagnostics.requestId) return;
+      state.diagnostics.loading = false;
+      const info = classifyDiagnosticsError(error);
+      const errorChanged =
+        !previousError ||
+        previousError.code !== info.code ||
+        previousError.message !== info.message;
+      state.diagnostics.error = info;
+      if (info.kind === "network") {
+        state.connected = false;
+        setStatus("Disconnected: " + info.message);
+        if (state.snapshot) {
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        }
+      }
+      if (state.diagnostics.report) {
+        state.diagnostics.fetchFailed = true;
+        updateConflictAttention(state.diagnostics.report.count);
+        const reportError = !background || errorChanged || !previousStale;
+        if (reportError) {
+          renderConflictsRoute();
+          const message =
+            "Diagnostics refresh failed: " + info.message + ". Showing last loaded findings.";
+          announce(message);
+          announceAssertive(message);
+        } else {
+          updateConflictChrome();
+        }
+      } else {
+        state.diagnostics.fetchFailed = false;
+        updateConflictAttention(0);
+        renderConflictsRoute();
+        const message = "Diagnostics could not be loaded: " + info.message + ".";
+        announce(message);
+        announceAssertive(message);
+      }
+      updateEditPanel();
+    }
   }
 
   function newRetryKey() {
@@ -355,6 +698,9 @@ function createApp(options) {
   }
 
   function exportSource() {
+    if (isConflictsRoute()) {
+      return { active: null, displayed: [], nodes: [], scope: "view" };
+    }
     const active = activeViewEntry();
     if (!Modules.exportModule || !state.snapshot || !active) {
       return { active: active || null, displayed: [], nodes: [], scope: "view" };
@@ -389,7 +735,8 @@ function createApp(options) {
   function updateExportControls() {
     const source = exportSource();
     let reason = "";
-    if (!Modules.exportModule) reason = "Export module is not available";
+    if (isConflictsRoute()) reason = "Exports are not available in the read-only conflicts view";
+    else if (!Modules.exportModule) reason = "Export module is not available";
     else if (!state.snapshot) reason = "Connect to the vault before exporting";
     else if (!source.active) reason = "No view is loaded to export";
     else if (source.displayed.length === 0) reason = "No items in this view to export";
@@ -410,7 +757,9 @@ function createApp(options) {
     if (newTaskButton) {
       newTaskButton.disabled = true;
       let reason = "Task composer is not available in this preview yet";
-      if (state.serviceUnavailable) {
+      if (isConflictsRoute()) {
+        reason = "Conflicts view is read-only";
+      } else if (state.serviceUnavailable) {
         reason = "Local service unavailable; start the service and retry";
       } else if (!state.snapshot) {
         reason = "Connect to the vault before creating tasks";
@@ -437,6 +786,7 @@ function createApp(options) {
     if (connectionPill) connectionPill.setAttribute("data-state", connectionState);
     if (appShell) appShell.setAttribute("data-connection", connectionState);
     updateShellControls();
+    updateConflictChrome();
   }
 
   function setStatus(text) {
@@ -504,6 +854,7 @@ function createApp(options) {
 
   function renderTabs() {
     tabs.replaceChildren();
+    if (isConflictsRoute()) return;
     if (!state.snapshot) return;
     const views = state.snapshot.views;
     for (let index = 0; index < views.length; index += 1) {
@@ -616,7 +967,7 @@ function createApp(options) {
     ) {
       return node;
     }
-    for (const child of node.children || []) {
+    for (const child of Array.from(node.children || [])) {
       const found = findByClass(child, className);
       if (found) return found;
     }
@@ -706,8 +1057,15 @@ function createApp(options) {
 
   function renderView() {
     state.nodeButtons = new Map();
-    view.replaceChildren();
     updateExportControls();
+    if (isConflictsRoute()) {
+      viewTitle.textContent = "Conflicts";
+      viewQuery.textContent =
+        "Read-only diagnostics from diagnostics.list. No write commands are available.";
+      renderConflictsRoute();
+      return;
+    }
+    view.replaceChildren();
     if (!state.snapshot) {
       viewTitle.textContent = "";
       viewQuery.textContent = "";
@@ -762,6 +1120,13 @@ function createApp(options) {
   }
 
   function updateEditPanel() {
+    if (isConflictsRoute()) {
+      editPanel.hidden = true;
+      editTitle.disabled = true;
+      saveButton.disabled = true;
+      syncEngineState();
+      return;
+    }
     const node = selectedNode();
     const canEdit =
       Boolean(node) &&
@@ -835,10 +1200,19 @@ function createApp(options) {
   async function refreshSnapshot() {
     const snapshot = await rpc("vault.snapshot", { today: localIsoDate() });
     state.connected = true;
+    if (isConflictsRoute()) {
+      state.diagnostics.loading = true;
+      state.diagnostics.requested = true;
+    }
     applySnapshot(snapshot);
     await fetchRetryScope();
     setStale(null);
-    setStatus("Connected");
+    if (isConflictsRoute()) {
+      await loadDiagnostics({ background: false });
+      if (state.connected) setStatus("Connected");
+    } else {
+      setStatus("Connected");
+    }
     updateEditPanel();
   }
 
@@ -998,7 +1372,12 @@ function createApp(options) {
         today: localIsoDate(),
       });
       if (result.unchanged) {
-        setStatus("Connected");
+        if (isConflictsRoute()) {
+          await loadDiagnostics({ background: true });
+          if (state.connected) setStatus("Connected");
+        } else {
+          setStatus("Connected");
+        }
         return;
       }
       state.editNotice = "";
@@ -1021,18 +1400,19 @@ function createApp(options) {
   }
 
   function commandCapabilities() {
+    const conflictsRoute = isConflictsRoute();
     return {
       palette: true,
       help: true,
       commandLine: true,
       reload: true,
-      editing: true,
+      editing: !conflictsRoute,
       navigation: true,
-      selection: true,
-      layout: true,
-      visual: true,
-      undo: true,
-      redo: true,
+      selection: !conflictsRoute,
+      layout: !conflictsRoute,
+      visual: !conflictsRoute,
+      undo: !conflictsRoute,
+      redo: !conflictsRoute,
       search: false,
       filter: false,
       display: false,
@@ -1061,8 +1441,8 @@ function createApp(options) {
       bodyEdit: false,
       peek: false,
       detail: false,
-      exportCsv: Boolean(Modules.exportModule),
-      exportMarkdown: Boolean(Modules.exportModule),
+      exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
+      exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
     };
   }
 
@@ -1091,6 +1471,43 @@ function createApp(options) {
 
   function syncEngineState() {
     if (!engine) return;
+    if (isConflictsRoute()) {
+      const items = conflictItems();
+      const ids = items.map((item) => item.key);
+      const activeKey =
+        state.diagnostics.selectedKey && ids.includes(state.diagnostics.selectedKey)
+          ? state.diagnostics.selectedKey
+          : ids.length > 0
+            ? ids[0]
+            : null;
+      state.diagnostics.selectedKey = activeKey;
+      engine.setEnv({
+        connected: state.connected,
+        stale: state.stale,
+        readOnly: true,
+        conflict: false,
+        capabilities: commandCapabilities(),
+        hasView: ids.length > 0,
+        undoAvailable: false,
+        redoAvailable: false,
+        viewDirty: false,
+        filterOpen: false,
+        frozenTargets: false,
+      });
+      engine.setView({
+        viewId: "conflicts",
+        layout: "list",
+        surface: "conflicts",
+        ids,
+        activeId: activeKey,
+        selectedIds: [],
+        anchorId: null,
+        taskFocused: false,
+        targetKind: null,
+        hasView: ids.length > 0,
+      });
+      return;
+    }
     const active = activeViewEntry();
     const entries = visibleEntries();
     const visibleIds = entries.map((entry) => entry.id);
@@ -1961,6 +2378,10 @@ function createApp(options) {
   }
 
   function executeExport(format) {
+    if (isConflictsRoute()) {
+      announce("Exports are not available in the read-only conflicts view.");
+      return null;
+    }
     const exporter = Modules.exportModule;
     if (!exporter) {
       announce("Export is not available.");
@@ -2032,6 +2453,31 @@ function createApp(options) {
       source: config.source || "command",
       args: config.args || {},
     });
+    if (isConflictsRoute()) {
+      const navigation = handleConflictNavigation(commandId, target, config);
+      if (navigation) return navigation.result;
+      const allowed = [
+        "palette.open",
+        "commandLine.open",
+        "palette.moveNext",
+        "palette.movePrevious",
+        "palette.pageDown",
+        "palette.pageUp",
+        "palette.tab",
+        "palette.accept",
+        "palette.pageBack",
+        "palette.close",
+        "help.open",
+        "help.focusSearch",
+        "help.tab",
+        "help.close",
+        "vault.reload",
+      ];
+      if (!allowed.includes(commandId)) {
+        announce("Read-only conflicts view: that action is not available.");
+        return;
+      }
+    }
     switch (commandId) {
       case "palette.open":
       case "commandLine.open":
@@ -2599,6 +3045,11 @@ function createApp(options) {
   }
   applySidebarState();
   updateShellControls();
+  if (isConflictsRoute()) {
+    if (conflictsNav) conflictsNav.setAttribute("aria-current", "page");
+    updateConflictAttention(0);
+    renderView();
+  }
   schedule(checkConnection, RECONNECT_INTERVAL_MS);
 
   return {

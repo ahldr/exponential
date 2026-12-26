@@ -376,6 +376,11 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/surfaces.js"),
     },
     StaticAsset {
+        path: "/conflicts.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../web/conflicts.js"),
+    },
+    StaticAsset {
         path: "/dom.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_bytes!("../web/dom.js"),
@@ -509,10 +514,11 @@ fn web_asset(path: &str) -> Option<WebAsset> {
 }
 
 fn is_shell_route(path: &str) -> bool {
-    const EXACT: [&str; 18] = [
+    const EXACT: [&str; 19] = [
         "/triage",
         "/my-work",
         "/inbox",
+        "/conflicts",
         "/tasks",
         "/list",
         "/active",
