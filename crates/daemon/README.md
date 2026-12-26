@@ -84,19 +84,34 @@ daemon binary. The egui preview is not bundled or served by this initial service
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
 read methods `system.capabilities`, `view.query`, `node.detail`,
-`search.query` and `diagnostics.list` for embedded services. It reads the
-authoritative Org files on each call and returns the built-in view results,
-node metadata and each file's complete revision. Pass `today` (`YYYY-MM-DD`)
-for deterministic relative-date queries, and `known_revision` equal to the
-previous `snapshot_revision` for a cheap `{"unchanged": true, ...}` check. If
-the files or local date changed, it returns a fresh snapshot with a different
-`snapshot_revision`; clients must present old data as stale rather than current.
-Invalid dates return `-32602`; unreadable, non-UTF-8 or unavailable vault state
-returns `-32006`. `VaultViews` is read-only; register `VaultMutations`
-separately when edits are needed and pass `editing` true only when that method
-is actually registered. Add `with_coordination_dir(PATH)` (as the example does
-with `--lock-dir`) to let `diagnostics.list` report retained move journals
-without creating or locking any coordination files.
+`search.query` and `diagnostics.list` for embedded services. Every read call
+is authoritative: it enumerates the Org files, reads their bytes and computes
+their content revisions before consulting the per-`VaultViews` derived read
+cache. Unchanged vaults reuse the cached parsed outline, in-memory SQLite/FTS
+index, node lookup maps and diagnostics without re-indexing; content edits
+(including same-size edits with restored mtimes), additions, deletions,
+renames and separate vault instances all invalidate the derived snapshot; the
+next read rebuilds and replaces the cached entry for later reads.
+`today` is never baked into the cached index: a different local date computes a
+fresh `snapshot_revision` and query result. The cache holds one snapshot per
+`VaultViews`, at most 4,096 files, 32 MiB of source bytes and 8 date-specific
+revision tokens; larger vaults are read without caching. Call
+`invalidate_read_cache()` to drop the entry eagerly on watcher invalidation or
+overflow; correctness does not depend on the watcher because every request
+revalidates the file bytes. Reads use `Arc`/`Mutex`-protected snapshots and
+serialized SQLite access, return the built-in view results, node metadata and
+each file's complete revision, and never write vault or coordination files.
+Pass `today` (`YYYY-MM-DD`) for deterministic relative-date queries, and
+`known_revision` equal to the previous `snapshot_revision` for a cheap
+`{"unchanged": true, ...}` check. If the files or local date changed, it
+returns a fresh snapshot with a different `snapshot_revision`; clients must
+present old data as stale rather than current. Invalid dates return `-32602`;
+unreadable, non-UTF-8 or unavailable vault state returns `-32006`.
+`VaultViews` is read-only; register `VaultMutations` separately when edits are
+needed and pass `editing` true only when that method is actually registered.
+Add `with_coordination_dir(PATH)` (as the example does with `--lock-dir`) to
+let `diagnostics.list` report retained move journals without creating or
+locking any coordination files.
 
 ### Web read methods
 

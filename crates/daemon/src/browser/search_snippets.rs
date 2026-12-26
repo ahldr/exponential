@@ -1,5 +1,4 @@
 use exponential_index::IndexedNode;
-use exponential_org::parse;
 use serde_json::{Value, json};
 
 use super::model::ReadVault;
@@ -28,8 +27,8 @@ pub(super) fn build_snippets(
     if let Some((text, ranges)) = snippet_for(&node.title, terms, 240) {
         push_snippet(&mut snippets, &mut fields, "title", &text, ranges);
     }
-    if let Some(body) = body_for_node(vault, node)
-        && let Some((text, ranges)) = snippet_for(&body, terms, 320)
+    if let Some(body) = vault.body_for_indexed(node)
+        && let Some((text, ranges)) = snippet_for(body, terms, 320)
     {
         push_snippet(&mut snippets, &mut fields, "body", &text, ranges);
     }
@@ -72,19 +71,6 @@ fn push_snippet(
     if !fields.iter().any(|candidate| candidate == field) {
         fields.push(field.to_owned());
     }
-}
-
-fn body_for_node(vault: &ReadVault, node: &IndexedNode) -> Option<String> {
-    let source = vault.source_text(&node.path)?;
-    let document = parse(source);
-    if node.level == 0 {
-        return Some(document.preamble.source.as_str().to_owned());
-    }
-    document
-        .headlines
-        .iter()
-        .find(|headline| headline.source.span().start == node.byte_start)
-        .map(|headline| headline.section.source.as_str().to_owned())
 }
 
 fn snippet_for(

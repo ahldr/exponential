@@ -1,14 +1,16 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 
-use exponential_core::{LocalDate, QueryParseError, QuerySort, SortDirection, parse_query};
+use exponential_core::{LocalDate, Query, QueryParseError, QuerySort, SortDirection, parse_query};
 use exponential_index::views::{LoadedSource, Node, ViewDefinition, built_in_views};
-use exponential_index::{Index, IndexedNode};
+use exponential_index::{Backlink, Index, IndexedNode, IndexedQueryResults};
 use exponential_org::FileRevision;
 use serde_json::{Map, Value, json};
 
+use crate::RpcError;
 use crate::protocol::{CURSOR_RESYNC, QUERY_TOO_LARGE};
-use crate::{RpcError, VaultViews};
 
+use super::diagnostics_list::{DiagnosticRecord, diagnose_sources};
 use super::{FileRecord, NodeRecord, line_number, node_record, unavailable};
 
 pub(super) const VIEW_DEFAULT_LIMIT: usize = 50;
@@ -24,17 +26,16 @@ pub(super) const DETAIL_TEXT_CHARS: usize = 4096;
 pub(super) struct ReadVault {
     pub(super) source: LoadedSource,
     pub(super) files: Vec<FileRecord>,
-    pub(super) index: Index,
-    indexed_by_location: HashMap<(String, usize), IndexedNode>,
+    index: Mutex<Index>,
+    indexed_nodes: Vec<IndexedNode>,
+    indexed_by_location: HashMap<(String, usize), usize>,
+    nodes_by_id: HashMap<String, Vec<usize>>,
+    nodes_by_key: HashMap<String, Vec<usize>>,
     parsed_by_location: HashMap<(String, usize), usize>,
+    diagnostics: Vec<DiagnosticRecord>,
 }
 
 impl ReadVault {
-    pub(super) fn open(views: &VaultViews) -> Result<Self, RpcError> {
-        let (source, files) = views.load_source()?;
-        Self::from_parts(source, files)
-    }
-
     pub(super) fn from_parts(
         source: LoadedSource,
         files: Vec<FileRecord>,
@@ -53,22 +54,126 @@ impl ReadVault {
             return Err(unavailable("indexed nodes do not match parsed outline"));
         }
         let indexed_by_location = indexed
-            .into_iter()
-            .map(|node| ((node.path.clone(), node.byte_start), node))
+            .iter()
+            .enumerate()
+            .map(|(index, node)| ((node.path.clone(), node.byte_start), index))
             .collect();
+        let mut nodes_by_id: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut nodes_by_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, node) in indexed.iter().enumerate() {
+            if let Some(id) = node.id.as_deref() {
+                nodes_by_id.entry(id.to_owned()).or_default().push(index);
+            }
+            if let Some(key) = node.exp_key.as_deref() {
+                nodes_by_key.entry(key.to_owned()).or_default().push(index);
+            }
+        }
         let parsed_by_location = source
             .nodes
             .iter()
             .enumerate()
             .map(|(index, node)| ((node.path.clone(), node.byte_start), index))
             .collect();
+        let diagnostics = diagnose_sources(&source.files);
         Ok(Self {
             source,
             files,
-            index,
+            index: Mutex::new(index),
+            indexed_nodes: indexed,
             indexed_by_location,
+            nodes_by_id,
+            nodes_by_key,
             parsed_by_location,
+            diagnostics,
         })
+    }
+
+    fn lock_index(&self) -> Result<std::sync::MutexGuard<'_, Index>, RpcError> {
+        self.index
+            .lock()
+            .map_err(|_| unavailable("read index lock is unavailable"))
+    }
+
+    pub(super) fn with_index<T>(
+        &self,
+        run: impl FnOnce(&Index) -> Result<T, exponential_index::IndexError>,
+    ) -> Result<T, RpcError> {
+        let index = self.lock_index()?;
+        run(&index).map_err(index_error)
+    }
+
+    pub(super) fn query(
+        &self,
+        query: &Query,
+        today: LocalDate,
+    ) -> Result<IndexedQueryResults, RpcError> {
+        self.with_index(|index| index.query(query, today))
+    }
+
+    pub(super) fn indexed_nodes(&self) -> &[IndexedNode] {
+        &self.indexed_nodes
+    }
+
+    pub(super) fn find_nodes(&self, kind: &str, value: &str) -> Vec<&IndexedNode> {
+        let indices = if kind == "id" {
+            self.nodes_by_id.get(value)
+        } else {
+            self.nodes_by_key.get(value)
+        };
+        indices
+            .map(|indices| {
+                indices
+                    .iter()
+                    .filter_map(|index| self.indexed_nodes.get(*index))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn search_terms(&self, terms: &[String]) -> Result<Vec<IndexedNode>, RpcError> {
+        self.with_index(|index| index.search_terms(terms))
+    }
+
+    pub(super) fn outgoing_links_at(
+        &self,
+        path: &str,
+        byte_start: usize,
+    ) -> Result<Vec<Backlink>, RpcError> {
+        self.with_index(|index| index.outgoing_links_at(path, byte_start))
+    }
+
+    pub(super) fn nodes_by_id(&self, id: &str) -> Vec<&IndexedNode> {
+        self.nodes_by_id
+            .get(id)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .filter_map(|index| self.indexed_nodes.get(*index))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn backlinks(&self, id: &str) -> Result<Vec<Backlink>, RpcError> {
+        self.with_index(|index| index.backlinks(id))
+    }
+
+    pub(super) fn diagnostics_for_path(&self, path: &str) -> Vec<DiagnosticRecord> {
+        self.diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.path == path)
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn body_for_indexed(&self, indexed: &IndexedNode) -> Option<&str> {
+        let parsed_index = *self
+            .parsed_by_location
+            .get(&(indexed.path.clone(), indexed.byte_start))?;
+        self.source
+            .nodes
+            .get(parsed_index)
+            .map(|node| node.body.as_str())
     }
 
     pub(super) fn file_revision(&self, path: &str) -> Option<&str> {
@@ -111,9 +216,13 @@ impl ReadVault {
             .nodes
             .get(index)
             .ok_or_else(|| unavailable("parsed node is missing from outline"))?;
-        let indexed = self
+        let indexed_index = self
             .indexed_by_location
             .get(&(parsed.path.clone(), parsed.byte_start))
+            .ok_or_else(|| unavailable("indexed node is missing from parsed outline"))?;
+        let indexed = self
+            .indexed_nodes
+            .get(*indexed_index)
             .ok_or_else(|| unavailable("indexed node is missing from parsed outline"))?;
         let line = self.line_of(&parsed.path, parsed.byte_start);
         Ok(node_record(parsed, indexed, line))
@@ -299,9 +408,12 @@ pub(super) fn find_builtin_view(id: &str) -> Result<ViewDefinition, RpcError> {
         .ok_or_else(|| RpcError::invalid_params(format!("unknown built-in view: {id}")))
 }
 
-pub(super) fn node_locations(vault: &ReadVault, nodes: &[IndexedNode]) -> Vec<Value> {
+pub(super) fn node_locations<'a>(
+    vault: &ReadVault,
+    nodes: impl IntoIterator<Item = &'a IndexedNode>,
+) -> Vec<Value> {
     nodes
-        .iter()
+        .into_iter()
         .map(|node| {
             json!({
                 "path": node.path,

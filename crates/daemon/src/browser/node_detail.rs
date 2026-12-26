@@ -9,10 +9,7 @@ use crate::VaultViews;
 use crate::protocol::{AMBIGUOUS_NODE, NODE_NOT_FOUND};
 
 use super::FileRecord;
-use super::diagnostics_list::{DiagnosticRecord, diagnose_sources};
-use super::model::{
-    DETAIL_LIST_LIMIT, DETAIL_TEXT_CHARS, ReadVault, bounded_text, index_error, node_locations,
-};
+use super::model::{DETAIL_LIST_LIMIT, DETAIL_TEXT_CHARS, ReadVault, bounded_text, node_locations};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,15 +48,8 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
     };
     validate_selector(&target.value)?;
 
-    let vault = ReadVault::open(views)?;
-    let nodes = vault.index.all_nodes().map_err(index_error)?;
-    let matches: Vec<_> = nodes
-        .into_iter()
-        .filter(|node| match target.kind {
-            "id" => node.id.as_deref() == Some(target.value.as_str()),
-            _ => node.exp_key.as_deref() == Some(target.value.as_str()),
-        })
-        .collect();
+    let vault = views.open_read_vault()?;
+    let matches = vault.find_nodes(target.kind, &target.value);
     let indexed = match matches.as_slice() {
         [] => {
             return Err(RpcError::new(
@@ -71,9 +61,9 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
                 "selector": target.value,
             })));
         }
-        [single] => single.clone(),
+        [single] => *single,
         many => {
-            let locations = node_locations(&vault, many);
+            let locations = node_locations(&vault, many.iter().copied());
             let formatted: Vec<String> = locations
                 .iter()
                 .map(|location| {
@@ -104,7 +94,7 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
     };
 
     let mut truncated = false;
-    let mut summary = vault.summary_for_indexed(&indexed)?;
+    let mut summary = vault.summary_for_indexed(indexed)?;
     truncate_summary(&mut summary, &mut truncated);
     let file_revision = vault
         .file_revision(&indexed.path)
@@ -206,13 +196,10 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
     };
     let subtree_end = headline.map_or(body_span.end, |headline| headline.subtree.span().end);
 
-    let relations = relations(&vault, &indexed, &mut truncated)?;
+    let relations = relations(&vault, indexed, &mut truncated)?;
     let activity = build_activity(&vault, &indexed.path, section, &mut truncated);
 
-    let mut diagnostics_raw: Vec<DiagnosticRecord> = diagnose_sources(&vault.source.files)
-        .into_iter()
-        .filter(|diagnostic| diagnostic.path == indexed.path)
-        .collect();
+    let mut diagnostics_raw = vault.diagnostics_for_path(&indexed.path);
     if diagnostics_raw.len() > DETAIL_LIST_LIMIT {
         diagnostics_raw.truncate(DETAIL_LIST_LIMIT);
         truncated = true;
@@ -351,17 +338,11 @@ fn relations(
     indexed: &exponential_index::IndexedNode,
     truncated: &mut bool,
 ) -> Result<Value, RpcError> {
-    let outgoing_raw = vault
-        .index
-        .outgoing_links_at(&indexed.path, indexed.byte_start)
-        .map_err(index_error)?;
+    let outgoing_raw = vault.outgoing_links_at(&indexed.path, indexed.byte_start)?;
     *truncated |= outgoing_raw.len() > DETAIL_LIST_LIMIT;
     let mut outgoing = Vec::new();
     for link in outgoing_raw.iter().take(DETAIL_LIST_LIMIT) {
-        let targets_raw = vault
-            .index
-            .nodes_by_id(&link.target_id)
-            .map_err(index_error)?;
+        let targets_raw = vault.nodes_by_id(&link.target_id);
         let resolution = match targets_raw.len() {
             0 => "missing",
             1 => "resolved",
@@ -390,16 +371,16 @@ fn relations(
 
     let mut incoming = Vec::new();
     if let Some(id) = indexed.id.as_deref() {
-        let same_id = vault.index.nodes_by_id(id).map_err(index_error)?;
+        let same_id = vault.nodes_by_id(id);
         if same_id.len() == 1 {
-            let backlinks = vault.index.backlinks(id).map_err(index_error)?;
+            let backlinks = vault.backlinks(id)?;
             *truncated |= backlinks.len() > DETAIL_LIST_LIMIT;
             for link in backlinks.iter().take(DETAIL_LIST_LIMIT) {
                 let source = match link.source_node_id.as_deref() {
                     Some(source_id) => {
-                        let matches = vault.index.nodes_by_id(source_id).map_err(index_error)?;
+                        let matches = vault.nodes_by_id(source_id);
                         if matches.len() == 1 {
-                            let mut summary = vault.summary_for_indexed(&matches[0])?;
+                            let mut summary = vault.summary_for_indexed(matches[0])?;
                             truncate_summary(&mut summary, truncated);
                             Some(summary)
                         } else {

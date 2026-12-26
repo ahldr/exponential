@@ -1,9 +1,10 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results.
 
-**Reference run:** 2026-12-26, release build, warm filesystem cache, based on
-master `130895f` with the WEB-7 bounded read RPCs integrated.
+**Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
+baseline was based on master `130895f`; WEB-9 follow-up runs were based on
+master `be7c13d` with the bounded derived read cache described below.
 
 **Reference machine:** Apple M1, 16 GB RAM, macOS 27.3 (26C62), arm64.
 
@@ -16,6 +17,12 @@ repository dependency.
 parallel worktrees during the integrated runs. The numbers below are the actual
 observed p95/baseline values from the two final runs, not quiet-machine target
 numbers; earlier runs at higher load measured higher RPC and index timings.
+
+**WEB-9 follow-up host load note:** the two updated runs carried load averages
+of 6.07 / 8.86 / 11.16 (full browser run) and 4.55 / 8.28 / 10.88
+(`--no-browser`) from parallel worktrees on the shared host. Both runs exited
+zero with all measured budgets passing; the numbers below are the observed
+values, not quiet-machine targets.
 
 The harness checks the performance budgets in
 [the web frontend design guide](frontend-design.md#36-performance-offline-and-rollout-budgets)
@@ -118,84 +125,112 @@ Measurement definitions:
   selection and JS heap figures. These are diagnostics, not the 1,000-row
   budget surfaces.
 
-## Known performance gap: per-request index rebuild in WEB-7 read RPCs
+## Read RPC caching (WEB-9 follow-up)
 
-The registered `view.query`, `node.detail` and `search.query` handlers call
-`ReadVault::open` / `ReadVault::from_parts`
-(`crates/daemon/src/browser/model.rs`), which reads the vault and builds a
-fresh in-memory SQLite/FTS index for every request. On the 10k one-file fixture
-that adds roughly a full cold-index build to every read, so all three RPC
-budgets fail in the integrated baseline:
+WEB-8 baseline exposed per-request re-indexing in the WEB-7 read RPCs: the
+`view.query`, `node.detail` and `search.query` handlers read the vault and
+built a fresh in-memory SQLite/FTS index for every request, so all three RPC
+budgets failed on the integrated baseline:
 
 - `view.query` page 50: 171.11 ms p95 vs ≤ 100 ms.
 - `node.detail`: 182.33 ms p95 vs ≤ 20 ms.
-- `search.query` page 50 (`query` contract): 236.02 ms p95 vs ≤ 150 ms.
+- `search.query` page 50: 236.02 ms p95 vs ≤ 150 ms.
 
-This behavior was observed after WEB-7 integrated on master `130895f`. WEB-8
-only measures and records it; it does not change RPC semantics or add a cache
-architecture. Reusing or caching the read index (and revalidating revisions)
-needs a separate performance ticket before these read RPCs can meet the
-frontend budgets. The harness keeps reporting these as `FAIL` until fixed.
+WEB-9 fixes this in the daemon adapter without changing RPC semantics. Every
+read request still enumerates the vault's Org files from disk, reads their
+bytes and computes each file's content revision. When the exact file
+path/revision set is unchanged, `VaultViews` reuses its bounded derived
+snapshot: parsed outline, in-memory SQLite/FTS index, node lookup maps and
+diagnostics. External content edits (including same-size edits with restored
+mtimes), additions, deletions, renames and separate vault instances invalidate
+the snapshot; `today` stays outside the cached index and recomputes
+`snapshot_revision` per local date; `known_revision` and pagination cursor
+semantics are unchanged. `VaultViews::invalidate_read_cache()` lets embedders
+drop the entry eagerly on watcher invalidation or overflow, though correctness
+does not depend on the watcher because each request revalidates file bytes.
+A changed snapshot rebuilds and replaces the prior cached entry, so subsequent
+reads reuse the new snapshot instead of rebuilding it again. The cache holds
+one snapshot per `VaultViews`, capped at 4,096 files, 32 MiB source bytes and
+8 date revision tokens; oversized vaults fall back to uncached reads. Search
+snippets reuse the parsed outline bodies instead of re-parsing files, and node
+detail uses indexed lookups and cached diagnostics. Reads never write vault or
+coordination files.
+
+Updated WEB-9 p95 values on the same 10k fixture:
+
+| RPC | WEB-8 baseline | WEB-9 full run | WEB-9 `--no-browser` | Budget |
+| --- | ---: | ---: | ---: | ---: |
+| `view.query` page 50 | 171.11 ms | 24.17 ms | 23.88 ms | ≤ 100 ms |
+| `node.detail` | 182.33 ms | 11.95 ms | 11.49 ms | ≤ 20 ms |
+| `search.query` page 50 | 236.02 ms | 23.75 ms | 23.62 ms | ≤ 150 ms |
 
 ## Baseline results
 
-Final integrated runs:
+Final WEB-9 integrated runs:
 
-- Full browser run: **9 pass, 3 fail, 18 unavailable, 20 info**, about 25 s,
-  host load averages 8.32 / 15.53 / 14.07.
-- `--no-browser` run: **6 pass, 3 fail, 21 unavailable, 13 info**, about 21 s,
-  host load averages 9.87 / 16.42 / 14.33.
+- Full browser run: **12 pass, 0 fail, 18 unavailable, 20 info**, host load
+  averages 6.07 / 8.86 / 11.16.
+- `--no-browser` run: **9 pass, 0 fail, 21 unavailable, 13 info**, host load
+  averages 4.55 / 8.28 / 10.88.
 
-Both runs exit non-zero because the three WEB-7 read RPC budgets fail. Earlier
-integrated runs under higher load also measured cold index one-file 252.26 ms
-and 1,000-file 1368.42 ms over budget, plus RPC p95 up to 376.09 ms
-(`view.query`), 296.45 ms (`node.detail`) and 270.50 ms (`search.query`),
-showing the load sensitivity of this shared host.
+Both runs exit zero with every measured budget passing. A post-review recheck
+of the snapshot replacement fix re-ran the full release harness and again
+passed every measured budget (12 pass, 0 fail, 18 unavailable, 20 info; load
+averages 7.28 / 6.57 / 8.64 at start) with `view.query` 26.88 ms,
+`node.detail` 16.18 ms, `search.query` 112.49 ms, cold index 117.41 ms /
+776.70 ms and mutation 136.16 ms p95. Immediately following concurrent
+`--no-browser` reruns hit shared-host load spikes (load averages 12–18) and
+recorded transient failures in cold index/mutation and one RPC p95 outlier;
+warm-cache RPC rows that were not stalled still measured 32.18 / 12.76 /
+30.07 ms in one usable rerun. The historical WEB-8
+run on master `130895f` recorded 9 pass, 3 fail, 18 unavailable, 20 info (full)
+and 6 pass, 3 fail, 21 unavailable, 13 info (`--no-browser`) because of the
+per-request read-index rebuilds. Earlier runs under higher load also measured
+cold index one-file 252.26 ms and 1,000-file 1368.42 ms over budget, plus RPC
+p95 up to 376.09 ms (`view.query`), 296.45 ms (`node.detail`) and 270.50 ms
+(`search.query`), showing the load sensitivity of this shared host.
 
 ### Passed budgets
 
 Full browser run values (the `--no-browser` run passed the same non-browser
 rows):
 
-| Check | Baseline | Budget | Notes |
+| Check | WEB-9 full run | Budget | Notes |
 | --- | ---: | ---: | --- |
 | Shell transfer compressed | 5.42 KB | ≤ 500 KB | `/` 660 B, `/app.js` 4,276 B, `/app.css` 618 B gzipped; 19,910 B raw |
 | Shell remote asset references | 0 | 0 | no `http://`/`https://` in bundled assets |
-| Cold index, one file | 126.40 ms | ≤ 250 ms | 10,000 nodes, 3 runs, 119.64–126.40 ms (`--no-browser`: 140.57 ms, 116.58–140.57 ms) |
-| Cold index, 1,000 files | 789.99 ms | ≤ 1,000 ms | 10,000 nodes, 3 runs, 758.37–789.99 ms (`--no-browser`: 794.97 ms, 764.25–794.97 ms) |
-| Mutation title including atomic write | 117.04 ms | ≤ 150 ms | 20 samples, 76.83–121.31 ms (`--no-browser`: 85.56 ms, 76.45–86.95 ms) |
-| Browser FCP | 28.00 ms | ≤ 300 ms | 5 warm shell loads, 16–28 ms, loopback |
-| Browser shell interactive | 57.80 ms | ≤ 1,000 ms | token input focus plus frame after load |
+| Cold index, one file | 116.59 ms | ≤ 250 ms | 10,000 nodes, 3 runs, 113.65–116.59 ms (`--no-browser`: 116.40 ms, 113.26–116.40 ms) |
+| Cold index, 1,000 files | 764.84 ms | ≤ 1,000 ms | 10,000 nodes, 3 runs, 758.12–764.84 ms (`--no-browser`: 759.68 ms, 758.85–759.68 ms) |
+| `view.query` page 50 | 24.17 ms | ≤ 100 ms | 20 samples, 23.67–24.31 ms (`--no-browser`: 23.88 ms, 23.46–24.12 ms) |
+| `node.detail` | 11.95 ms | ≤ 20 ms | 20 samples, 11.26–13.67 ms (`--no-browser`: 11.49 ms, 11.24–11.81 ms) |
+| `search.query` page 50 | 23.75 ms | ≤ 150 ms | 20 samples, 23.33–23.80 ms; `query` contract (`--no-browser`: 23.62 ms, 23.17–23.75 ms) |
+| Mutation title including atomic write | 83.91 ms | ≤ 150 ms | 20 samples, 77.13–110.00 ms (`--no-browser`: 88.02 ms, 77.03–99.11 ms) |
+| Browser FCP | 32.00 ms | ≤ 300 ms | 5 warm shell loads, 12–32 ms, loopback |
+| Browser shell interactive | 71.50 ms | ≤ 1,000 ms | token input focus plus frame after load |
 | Browser non-loopback requests | 0 | 0 | 4 observed requests, all loopback |
 | Service idle CPU | 0.00% | < 1% | 3.01 s wall, 0.00 s CPU delta |
 
-### Failed budgets
-
-Full browser run values; `--no-browser` measured the same failures:
-
-| Check | Baseline | Budget | Notes |
-| --- | ---: | ---: | --- |
-| `view.query` page 50 | 171.11 ms | ≤ 100 ms | 20 samples, 167.48–177.62 ms; per-request index rebuild |
-| `node.detail` | 182.33 ms | ≤ 20 ms | 20 samples, 177.30–194.12 ms; per-request index rebuild |
-| `search.query` page 50 | 236.02 ms | ≤ 150 ms | 20 samples, 188.80–310.40 ms; per-request index rebuild |
+No budget check failed in either WEB-9 run. The historical WEB-8 failures were
+`view.query` 171.11 ms, `node.detail` 182.33 ms and `search.query` 236.02 ms
+p95, all traced to per-request index rebuilds and resolved by the read cache.
 
 ### Informational measurements
 
-| Measurement | Baseline | Notes |
+| Measurement | WEB-9 full run | Notes |
 | --- | ---: | --- |
-| Mixed index build | 7.31 ms | 248 nodes, 3 runs |
-| RPC `system.ping` p95 | 0.27 ms | 30 warm loopback requests |
-| Full snapshot on mixed fixture p95 | 34.16 ms | 24 files, 248 nodes; 7 samples; diagnostic only |
-| Unchanged `known_revision` snapshot p95 | 1.67 ms | mixed fixture |
-| Full snapshot on 10k fixture | error `-32008` in 1,317.34 ms | response exceeds 1 MiB limit |
-| Service child startup | 63.33 ms | spawn to `READY`; `--no-browser`: 29.83 ms |
-| Service RSS after failed 10k snapshot | 248.02 MB | `--no-browser`: 220.98 MB; allocator-dependent diagnostic |
-| Service RSS after mixed snapshot | 11.34 MB | `--no-browser`: 11.22 MB; diagnostic |
+| Mixed index build | 7.30 ms | 248 nodes, 3 runs (`--no-browser`: 7.30 ms) |
+| RPC `system.ping` p95 | 0.24 ms | 30 warm loopback requests (`--no-browser`: 0.30 ms) |
+| Full snapshot on mixed fixture p95 | 18.40 ms | 24 files, 248 nodes; 7 samples; diagnostic only (`--no-browser`: 19.46 ms) |
+| Unchanged `known_revision` snapshot p95 | 0.87 ms | mixed fixture (`--no-browser`: 0.88 ms) |
+| Full snapshot on 10k fixture | error `-32008` in 1,269.64 ms | response exceeds 1 MiB limit (`--no-browser`: 1,264.21 ms) |
+| Service child startup | 34.26 ms | spawn to `READY`; `--no-browser`: 34.02 ms |
+| Service RSS after failed 10k snapshot | 210.75 MB | `--no-browser`: 238.25 MB; allocator-dependent diagnostic |
+| Service RSS after mixed snapshot | 11.03 MB | `--no-browser`: 11.02 MB; diagnostic |
 | Browser shell resource timing | 18,284 B decoded | JS+CSS; 18,884 B transfer |
-| Mixed browser connect | 22.10 ms | click Connect through snapshot render |
-| Mixed browser view switch | 80.40 ms | tab click through two frames; 215 rows rendered |
-| Mixed browser pointer selection | 31.80 ms | diagnostic, not keyboard budget |
-| Mixed browser JS heap | 2.37 MB | 3,160 DOM nodes |
+| Mixed browser connect | 21.50 ms | click Connect through snapshot render |
+| Mixed browser view switch | 81.50 ms | tab click through two frames; 215 rows rendered |
+| Mixed browser pointer selection | 31.20 ms | diagnostic, not keyboard budget |
+| Mixed browser JS heap | 2.39 MB | 3,160 DOM nodes |
 
 ### Unavailable checks recorded as `SKIP`
 
@@ -218,8 +253,8 @@ Full browser run values; `--no-browser` measured the same failures:
   movement on `j`. These do not satisfy the 1,000-row budget conditions.
 - Resident service RSS for a 10k view and full cold-process usability on 10k
   cannot be measured until the S1 workspace is measured; the transient RSS
-  after the failed snapshot request (about 61–248 MB across local runs) is not
-  a serving baseline.
+  after the failed snapshot request (about 200–250 MB across local runs,
+  including the retained derived cache) is not a serving baseline.
 - Mutation latency excluding fsync and browser IME/touch/native checks are not
   measurable with this harness.
 
@@ -227,10 +262,14 @@ Full browser run values; `--no-browser` measured the same failures:
 
 The baseline is a single-machine reference run on a synthetic fixture, not a
 claim about every real vault. The host was loaded by parallel worktrees during
-these runs, so timing rows vary between runs; the integrated RPC failures are
-large, repeat across runs, and trace to per-request read-index rebuilds rather
-than measurement noise. The bundled browser preview still uses full
-`vault.snapshot` and fails `-32008` on 10k until the S1 workspace consumes the
-paged reads. Re-run the harness after the read-index performance follow-up and
-WEB-13 land; the browser probe already measures shell paint/network, connection,
-view switch and keyboard selection behavior when the loaded view supports them.
+these runs, so timing rows vary between runs; WEB-9 margins are large on the
+RPC rows but should still be re-measured on release builds. The read cache is
+in-memory per `VaultViews` process: the first read after startup or a content
+change still pays parse/index cost, and every read pays file-read plus content
+revision hashing to avoid stale responses. The RPC rows are measured on the
+10k one-file fixture; 1,000-file request revalidation cost is not separately
+timed. The bundled browser preview still uses full `vault.snapshot` and fails
+`-32008` on 10k until the S1 workspace consumes the paged reads; WEB-13
+remaining browser rows stay unavailable. Re-run the harness after WEB-13
+lands; the browser probe already measures shell paint/network, connection, view
+switch and keyboard selection behavior when the loaded view supports them.

@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use exponential_core::LocalDate;
@@ -9,13 +8,15 @@ use exponential_index::views::{
     EvaluatedView, LoadedSource, Node, ViewDefinition, built_in_views, evaluate_view,
     parse_org_files,
 };
-use exponential_index::{Index, IndexedNode, SyncError, VaultConfig, discover_org_files};
+use exponential_index::{IndexedNode, SyncError, VaultConfig, discover_org_files};
 use exponential_org::FileRevision;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::protocol::{RpcError, SERVICE_UNAVAILABLE};
 use crate::{MethodRegistry, RegistryError};
+
+use model::ReadVault;
 
 mod capabilities;
 mod diagnostics_list;
@@ -32,6 +33,9 @@ const NODE_DETAIL_METHOD: &str = "node.detail";
 const SEARCH_QUERY_METHOD: &str = "search.query";
 const DIAGNOSTICS_LIST_METHOD: &str = "diagnostics.list";
 const SNAPSHOT_REVISION_DOMAIN: &[u8] = b"exponential.vault-snapshot.v1";
+const READ_CACHE_MAX_FILES: usize = 4096;
+const READ_CACHE_MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+const READ_CACHE_MAX_DAYS: usize = 8;
 
 pub struct VaultViews {
     vault: VaultConfig,
@@ -39,7 +43,41 @@ pub struct VaultViews {
     editing: bool,
     views: Vec<ViewDefinition>,
     coordination_dir: Option<PathBuf>,
-    method_names: Option<std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>>,
+    method_names: Option<Arc<Mutex<std::collections::BTreeSet<String>>>>,
+    read_cache: Mutex<Option<CachedRead>>,
+}
+
+struct CachedRead {
+    root: PathBuf,
+    files: Vec<FileRecord>,
+    vault: Arc<ReadVault>,
+    source_bytes: usize,
+    revisions: Vec<(i32, String)>,
+}
+
+struct DiskFile {
+    path: String,
+    revision: String,
+    source: String,
+}
+
+impl CachedRead {
+    fn revision_for(&mut self, today: LocalDate) -> String {
+        let day = today.day_number();
+        if let Some((_, revision)) = self
+            .revisions
+            .iter()
+            .find(|(cached_day, _)| *cached_day == day)
+        {
+            return revision.clone();
+        }
+        let revision = snapshot_revision(&self.vault.source.files, today);
+        if self.revisions.len() >= READ_CACHE_MAX_DAYS {
+            self.revisions.remove(0);
+        }
+        self.revisions.push((day, revision.clone()));
+        revision
+    }
 }
 
 #[derive(Serialize)]
@@ -139,7 +177,16 @@ impl VaultViews {
             views: built_in_views(),
             coordination_dir: None,
             method_names: None,
+            read_cache: Mutex::new(None),
         })
+    }
+
+    /// Drops the cached read snapshot so the next read revalidates and rebuilds it.
+    pub fn invalidate_read_cache(&self) {
+        match self.read_cache.lock() {
+            Ok(mut cache) => *cache = None,
+            Err(poisoned) => *poisoned.into_inner() = None,
+        }
     }
 
     pub fn with_coordination_dir(mut self, directory: impl Into<PathBuf>) -> Self {
@@ -193,8 +240,7 @@ impl VaultViews {
             })?,
             None => today_utc()?,
         };
-        let (source, file_records) = self.load_source()?;
-        let snapshot_revision = snapshot_revision(&source.files, today);
+        let (vault, snapshot_revision) = self.read_vault_at(today)?;
         if params.known_revision.as_deref() == Some(snapshot_revision.as_str()) {
             return Ok(json!({
                 "unchanged": true,
@@ -202,76 +248,76 @@ impl VaultViews {
                 "today": format_iso_date(today),
             }));
         }
-
-        let index = Index::from_files(
-            source
-                .files
-                .iter()
-                .map(|(path, contents)| (path.as_str(), contents.as_str())),
-        )
-        .map_err(|error| unavailable(error.to_string()))?;
-        let indexed = index
-            .all_nodes()
-            .map_err(|error| unavailable(error.to_string()))?;
-        if indexed.len() != source.nodes.len() {
-            return Err(unavailable("indexed nodes do not match parsed outline"));
+        let mut nodes = Vec::with_capacity(vault.source.nodes.len());
+        for index in 0..vault.source.nodes.len() {
+            nodes.push(vault.summary_for_parsed_index(index)?);
         }
-        let indexed_by_location: HashMap<(&str, usize), &IndexedNode> = indexed
-            .iter()
-            .map(|node| ((node.path.as_str(), node.byte_start), node))
-            .collect();
-        let contents: HashMap<&str, &str> = source
-            .files
-            .iter()
-            .map(|(path, contents)| (path.as_str(), contents.as_str()))
-            .collect();
-        let mut nodes = Vec::with_capacity(source.nodes.len());
-        for node in &source.nodes {
-            let indexed_node = indexed_by_location
-                .get(&(node.path.as_str(), node.byte_start))
-                .ok_or_else(|| unavailable("indexed node is missing from parsed outline"))?;
-            let line = contents
-                .get(node.path.as_str())
-                .map_or(1, |contents| line_number(contents, node.byte_start));
-            nodes.push(node_record(node, indexed_node, line));
-        }
-        let views = self.evaluate_views(&source, &index, today)?;
+        let views = self.evaluate_views(&vault, today)?;
         serde_json::to_value(SnapshotReport {
             vault: self.name.clone(),
             snapshot_revision,
             today: format_iso_date(today),
             editing: self.editing,
-            files: file_records,
+            files: vault.files.clone(),
             nodes,
             views,
         })
         .map_err(|error| unavailable(error.to_string()))
     }
 
-    fn load_source(&self) -> Result<(LoadedSource, Vec<FileRecord>), RpcError> {
-        let paths =
-            discover_org_files(&self.vault).map_err(|error| unavailable(error.to_string()))?;
-        let mut files = Vec::with_capacity(paths.len());
-        let mut records = Vec::with_capacity(paths.len());
-        for relative in paths {
-            let path = self.vault.root().join(&relative);
-            let bytes = fs::read(&path)
-                .map_err(|error| unavailable(format!("cannot read {}: {error}", path.display())))?;
-            let revision = FileRevision::from_bytes(&bytes).to_string();
-            let source = String::from_utf8(bytes)
-                .map_err(|_| unavailable(format!("{relative} is not valid UTF-8")))?;
-            records.push(FileRecord {
-                path: relative.clone(),
-                revision,
-            });
-            files.push((relative, source));
-        }
+    fn read_vault_at(&self, today: LocalDate) -> Result<(Arc<ReadVault>, String), RpcError> {
+        let (vault, revision) = self.read_vault(Some(today))?;
+        let revision = revision.ok_or_else(|| unavailable("snapshot revision is unavailable"))?;
+        Ok((vault, revision))
+    }
+
+    fn open_read_vault(&self) -> Result<Arc<ReadVault>, RpcError> {
+        self.read_vault(None).map(|(vault, _)| vault)
+    }
+
+    fn read_vault(
+        &self,
+        today: Option<LocalDate>,
+    ) -> Result<(Arc<ReadVault>, Option<String>), RpcError> {
+        let (disk, source_bytes) = self.load_disk_files()?;
+        let records: Vec<FileRecord> = disk
+            .iter()
+            .map(|file| FileRecord {
+                path: file.path.clone(),
+                revision: file.revision.clone(),
+            })
+            .collect();
+        let root = self.vault.root().to_path_buf();
+        let previous = match self.read_cache.lock() {
+            Ok(mut cache) => {
+                if let Some(cached) = cache.as_mut()
+                    && cached.root == root
+                    && cached.source_bytes == source_bytes
+                    && same_files(&cached.files, &records)
+                {
+                    let revision = today.map(|today| cached.revision_for(today));
+                    return Ok((Arc::clone(&cached.vault), revision));
+                }
+                cache.as_ref().map(|cached| {
+                    (
+                        cached.root.clone(),
+                        cached.source_bytes,
+                        cached.files.clone(),
+                    )
+                })
+            }
+            Err(_) => None,
+        };
+        let files: Vec<(String, String)> = disk
+            .into_iter()
+            .map(|file| (file.path, file.source))
+            .collect();
+        let file_count = files.len();
         let nodes = parse_org_files(
             files
                 .iter()
                 .map(|(path, source)| (path.as_str(), source.as_str())),
         );
-        let file_count = files.len();
         let source = LoadedSource {
             title: self.name.clone(),
             badge: "VAULT",
@@ -279,31 +325,101 @@ impl VaultViews {
             files,
             nodes,
         };
-        Ok((source, records))
+        let vault = Arc::new(ReadVault::from_parts(source, records.clone())?);
+        let revision = today.map(|today| snapshot_revision(&vault.source.files, today));
+        if cacheable_read(records.len(), source_bytes) {
+            let revisions = today
+                .zip(revision.clone())
+                .map(|(today, revision)| vec![(today.day_number(), revision)])
+                .unwrap_or_default();
+            if let Ok(mut cache) = self.read_cache.lock() {
+                let should_store = match cache.as_ref() {
+                    None => true,
+                    Some(current) => {
+                        (current.root == root
+                            && current.source_bytes == source_bytes
+                            && same_files(&current.files, &records))
+                            || previous.as_ref().is_some_and(
+                                |(previous_root, previous_bytes, previous_files)| {
+                                    current.root == root
+                                        && current.root == *previous_root
+                                        && current.source_bytes == *previous_bytes
+                                        && same_files(&current.files, previous_files)
+                                },
+                            )
+                    }
+                };
+                if should_store {
+                    *cache = Some(CachedRead {
+                        root,
+                        files: records,
+                        vault: Arc::clone(&vault),
+                        source_bytes,
+                        revisions,
+                    });
+                }
+            }
+        }
+        Ok((vault, revision))
+    }
+
+    fn load_disk_files(&self) -> Result<(Vec<DiskFile>, usize), RpcError> {
+        let paths =
+            discover_org_files(&self.vault).map_err(|error| unavailable(error.to_string()))?;
+        let mut files = Vec::with_capacity(paths.len());
+        let mut source_bytes = 0usize;
+        for relative in paths {
+            let path = self.vault.root().join(&relative);
+            let bytes = fs::read(&path)
+                .map_err(|error| unavailable(format!("cannot read {}: {error}", path.display())))?;
+            let revision = FileRevision::from_bytes(&bytes).to_string();
+            let size = bytes.len();
+            let source = String::from_utf8(bytes)
+                .map_err(|_| unavailable(format!("{relative} is not valid UTF-8")))?;
+            source_bytes = source_bytes.saturating_add(size);
+            files.push(DiskFile {
+                path: relative,
+                revision,
+                source,
+            });
+        }
+        Ok((files, source_bytes))
     }
 
     fn evaluate_views(
         &self,
-        source: &LoadedSource,
-        index: &Index,
+        vault: &ReadVault,
         today: LocalDate,
     ) -> Result<Vec<ViewRecord>, RpcError> {
-        let mut records = Vec::with_capacity(self.views.len());
-        for definition in &self.views {
-            let results = index
-                .query(&definition.query, today)
-                .map_err(|error| unavailable(error.to_string()))?;
-            let evaluated = evaluate_view(source, definition, &results);
-            records.push(ViewRecord {
-                id: definition.id.clone(),
-                label: definition.label.clone(),
-                query: definition.query_source.clone(),
-                layout: definition.layout.as_str().to_owned(),
-                sections: view_sections(evaluated),
-            });
-        }
-        Ok(records)
+        let source = &vault.source;
+        vault.with_index(|index| {
+            let mut records = Vec::with_capacity(self.views.len());
+            for definition in &self.views {
+                let results = index.query(&definition.query, today)?;
+                let evaluated = evaluate_view(source, definition, &results);
+                records.push(ViewRecord {
+                    id: definition.id.clone(),
+                    label: definition.label.clone(),
+                    query: definition.query_source.clone(),
+                    layout: definition.layout.as_str().to_owned(),
+                    sections: view_sections(evaluated),
+                });
+            }
+            Ok(records)
+        })
     }
+}
+
+fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| left.path == right.path && left.revision == right.revision)
+}
+
+fn cacheable_read(file_count: usize, source_bytes: usize) -> bool {
+    file_count <= READ_CACHE_MAX_FILES && source_bytes <= READ_CACHE_MAX_SOURCE_BYTES
 }
 
 fn view_sections(evaluated: EvaluatedView) -> Vec<ViewSection> {
@@ -448,6 +564,99 @@ mod tests {
             .iter()
             .map(|(path, source)| ((*path).to_owned(), (*source).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn cacheable_read_enforces_entry_bounds() {
+        assert!(cacheable_read(0, 0));
+        assert!(cacheable_read(
+            READ_CACHE_MAX_FILES,
+            READ_CACHE_MAX_SOURCE_BYTES
+        ));
+        assert!(!cacheable_read(READ_CACHE_MAX_FILES + 1, 1));
+        assert!(!cacheable_read(1, READ_CACHE_MAX_SOURCE_BYTES + 1));
+    }
+
+    #[test]
+    fn read_cache_replaces_and_reuses_entries_across_edits_adds_renames_deletes_and_invalidation() {
+        let id = std::process::id();
+        let root = std::env::temp_dir().join(format!("exp-web-cache-unit-{id}"));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("a.org");
+        let second_path = root.join("b.org");
+        let renamed_path = root.join("c.org");
+        fs::write(&path, "* TODO Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n").unwrap();
+        let views = VaultViews::open(&root, false).unwrap();
+        let day = LocalDate::from_ymd(2026, 12, 23).unwrap();
+        let cached_read = || {
+            let (first, first_revision) = views.read_vault_at(day).unwrap();
+            let (second, second_revision) = views.read_vault_at(day).unwrap();
+            assert!(Arc::ptr_eq(&first, &second));
+            assert_eq!(first_revision, second_revision);
+            (first, first_revision)
+        };
+        let (initial, initial_revision) = cached_read();
+        assert_eq!(initial.source.nodes[0].title, "Alpha");
+        let cached = Arc::clone(&views.read_cache.lock().unwrap().as_ref().unwrap().vault);
+        assert!(Arc::ptr_eq(&cached, &initial));
+
+        fs::write(&path, "* TODO Bravo\n:PROPERTIES:\n:ID: alpha\n:END:\n").unwrap();
+        let (edited, edited_revision) = cached_read();
+        assert!(!Arc::ptr_eq(&initial, &edited));
+        assert_ne!(initial_revision, edited_revision);
+        assert_eq!(edited.source.nodes[0].title, "Bravo");
+        assert!(Arc::ptr_eq(
+            &views.read_cache.lock().unwrap().as_ref().unwrap().vault,
+            &edited
+        ));
+
+        fs::write(
+            &second_path,
+            "* TODO Beta\n:PROPERTIES:\n:ID: beta\n:END:\n",
+        )
+        .unwrap();
+        let (added, added_revision) = cached_read();
+        assert!(!Arc::ptr_eq(&edited, &added));
+        assert_ne!(edited_revision, added_revision);
+        assert_eq!(added.source.nodes.len(), 2);
+        assert_eq!(added.source.nodes[1].title, "Beta");
+        assert!(Arc::ptr_eq(
+            &views.read_cache.lock().unwrap().as_ref().unwrap().vault,
+            &added
+        ));
+
+        fs::rename(&second_path, &renamed_path).unwrap();
+        let (renamed, renamed_revision) = cached_read();
+        assert!(!Arc::ptr_eq(&added, &renamed));
+        assert_ne!(added_revision, renamed_revision);
+        assert!(renamed.source.files.iter().any(|(path, _)| path == "c.org"));
+        assert!(Arc::ptr_eq(
+            &views.read_cache.lock().unwrap().as_ref().unwrap().vault,
+            &renamed
+        ));
+
+        fs::remove_file(&renamed_path).unwrap();
+        let (removed, removed_revision) = cached_read();
+        assert!(!Arc::ptr_eq(&renamed, &removed));
+        assert_ne!(renamed_revision, removed_revision);
+        assert_eq!(removed.source.nodes.len(), 1);
+        assert!(Arc::ptr_eq(
+            &views.read_cache.lock().unwrap().as_ref().unwrap().vault,
+            &removed
+        ));
+
+        views.invalidate_read_cache();
+        assert!(views.read_cache.lock().unwrap().is_none());
+        let (after_invalidate, revision) = cached_read();
+        assert!(!Arc::ptr_eq(&removed, &after_invalidate));
+        assert_eq!(revision, removed_revision);
+        assert_eq!(after_invalidate.source.nodes[0].title, "Bravo");
+        assert!(Arc::ptr_eq(
+            &views.read_cache.lock().unwrap().as_ref().unwrap().vault,
+            &after_invalidate
+        ));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

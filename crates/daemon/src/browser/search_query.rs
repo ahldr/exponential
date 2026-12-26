@@ -11,7 +11,7 @@ use crate::protocol::QUERY_TOO_LARGE;
 
 use super::model::{
     ReadVault, SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, SEARCH_QUERY_MAX_BYTES, SEARCH_TERM_LIMIT,
-    SEARCH_TOTAL_LIMIT, decode_cursor, encode_cursor, find_builtin_view, index_error, parse_limit,
+    SEARCH_TOTAL_LIMIT, decode_cursor, encode_cursor, find_builtin_view, parse_limit,
     parse_query_param, parse_sort_param, parse_today, record_object, touched_files,
 };
 
@@ -292,8 +292,7 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
             .extend(definition.query.saved.filters);
     }
 
-    let (source, files) = views.load_source()?;
-    let snapshot_revision = super::snapshot_revision(&source.files, today);
+    let (vault, snapshot_revision) = views.read_vault_at(today)?;
     let today_iso = super::format_iso_date(today);
     let sort_label = if relevance {
         "relevance"
@@ -330,12 +329,10 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
             "today": today_iso,
         }));
     }
-    let vault = ReadVault::from_parts(source, files)?;
-
-    let all_nodes = vault.index.all_nodes().map_err(index_error)?;
+    let all_nodes = vault.indexed_nodes();
     let mut id_counts: HashMap<&str, usize> = HashMap::new();
     let mut key_counts: HashMap<&str, usize> = HashMap::new();
-    for node in &all_nodes {
+    for node in all_nodes {
         if let Some(id) = node.id.as_deref() {
             *id_counts.entry(id).or_default() += 1;
         }
@@ -354,9 +351,7 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
         },
     };
     let allowed: HashSet<(String, usize)> = vault
-        .index
-        .query(&filter_only, today)
-        .map_err(index_error)?
+        .query(&filter_only, today)?
         .flat()
         .ok_or_else(|| super::unavailable("filter query unexpectedly grouped"))?
         .into_iter()
@@ -367,7 +362,7 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
     let mut exact_map: HashMap<(String, usize), (&'static str, bool)> = HashMap::new();
     if terms.len() == 1 {
         let selector = terms[0].as_str();
-        for node in &all_nodes {
+        for node in all_nodes {
             let exact = if node.id.as_deref() == Some(selector) {
                 Some("id")
             } else if node.exp_key.as_deref() == Some(selector) {
@@ -392,7 +387,7 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
 
     let mut fts_candidates: Vec<IndexedNode> = Vec::new();
     if !terms.is_empty() {
-        let fts = vault.index.search_terms(&terms).map_err(index_error)?;
+        let fts = vault.search_terms(&terms)?;
         for node in fts {
             let location = (node.path.clone(), node.byte_start);
             if exact_map.contains_key(&location)
@@ -419,9 +414,7 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
             },
         };
         let filtered = vault
-            .index
-            .query(&filtered_query, today)
-            .map_err(index_error)?
+            .query(&filtered_query, today)?
             .flat()
             .ok_or_else(|| super::unavailable("filter-only search query unexpectedly grouped"))?;
         for node in filtered {
@@ -476,9 +469,7 @@ pub(super) fn search_query(views: &VaultViews, params: Option<Value>) -> Result<
             },
         };
         let sorted = vault
-            .index
-            .query(&sorted_query, today)
-            .map_err(index_error)?
+            .query(&sorted_query, today)?
             .flat()
             .ok_or_else(|| super::unavailable("sorted search query unexpectedly grouped"))?;
         let mut exact_pending = exact_map;

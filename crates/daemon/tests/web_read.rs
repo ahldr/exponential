@@ -1873,3 +1873,422 @@ fn diagnostics_list_reports_unreadable_scan_paths_and_coordination_kinds() {
                 && diagnostic["scope"] == "coordination")
     );
 }
+
+const CACHE_V1: &str = "\
+#+TITLE: Cache\n\
+#+TODO: INBOX TODO NEXT | DONE\n\
+* TODO Alpha\n\
+DEADLINE: <2026-12-24 Thu>\n\
+:PROPERTIES:\n\
+:ID: alpha\n\
+:EXP_KEY: ALPHA-1\n\
+:END:\n\
+BODY_ALPHA\n";
+
+const CACHE_V2: &str = "\
+#+TITLE: Cache\n\
+#+TODO: INBOX TODO NEXT | DONE\n\
+* DONE Omega\n\
+DEADLINE: <2026-12-24 Thu>\n\
+:PROPERTIES:\n\
+:ID: alpha\n\
+:EXP_KEY: ALPHA-1\n\
+:END:\n\
+BODY_OMEGA\n";
+
+#[test]
+fn read_cache_revalidates_content_even_with_same_size_and_mtime() {
+    let vault = TempVault::new("cache-content");
+    vault.write("a.org", CACHE_V1);
+    assert_eq!(CACHE_V1.len(), CACHE_V2.len());
+    let before = vault.snapshot();
+    let server = Server::from_vault(&vault, false, None);
+    let today = "2026-12-23";
+
+    let first_view = server.ok(
+        "view.query",
+        Some(json!({"query": "state:TODO archived:false", "today": today})),
+    );
+    let first_search = server.ok(
+        "search.query",
+        Some(json!({"query": "Alpha", "today": today})),
+    );
+    let first_detail = server.ok("node.detail", Some(json!({"id": "alpha"})));
+    let revision = first_view["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_eq!(flat_titles(&first_view), ["Alpha"]);
+    assert_eq!(flat_titles(&first_search), ["Alpha"]);
+    assert_eq!(first_detail["node"]["title"], "Alpha");
+    assert_eq!(vault.snapshot(), before);
+
+    let path = vault.root.join("a.org");
+    let metadata = fs::metadata(&path).unwrap();
+    let modified = metadata.modified().unwrap();
+    let accessed = metadata.accessed().unwrap();
+    vault.write("a.org", CACHE_V2);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_times(
+        fs::FileTimes::new()
+            .set_accessed(accessed)
+            .set_modified(modified),
+    )
+    .unwrap();
+    drop(file);
+    let after_metadata = fs::metadata(&path).unwrap();
+    assert_eq!(after_metadata.len(), metadata.len());
+    assert_eq!(after_metadata.modified().unwrap(), modified);
+
+    let next_view = server.ok(
+        "view.query",
+        Some(json!({"query": "state:TODO archived:false", "today": today})),
+    );
+    let next_revision = next_view["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_ne!(revision, next_revision);
+    assert!(flat_titles(&next_view).is_empty());
+    let done_view = server.ok(
+        "view.query",
+        Some(json!({"query": "state:DONE archived:false", "today": today})),
+    );
+    assert_eq!(flat_titles(&done_view), ["Omega"]);
+    let next_search = server.ok(
+        "search.query",
+        Some(json!({"query": "Omega", "today": today})),
+    );
+    assert_eq!(flat_titles(&next_search), ["Omega"]);
+    let next_detail = server.ok("node.detail", Some(json!({"id": "alpha"})));
+    assert_eq!(next_detail["node"]["title"], "Omega");
+    assert_eq!(
+        next_detail["file"]["revision"],
+        done_view["files"][0]["revision"]
+    );
+
+    let stale_known = server.ok(
+        "view.query",
+        Some(json!({
+            "view": "list",
+            "today": today,
+            "known_revision": revision,
+            "limit": 50,
+        })),
+    );
+    assert!(stale_known.get("unchanged").is_none());
+    assert_eq!(stale_known["snapshot_revision"], next_revision);
+    let current_known = server.ok(
+        "view.query",
+        Some(json!({
+            "view": "list",
+            "today": today,
+            "known_revision": next_revision,
+            "limit": 50,
+        })),
+    );
+    assert_eq!(current_known["unchanged"], true);
+    assert_eq!(current_known["snapshot_revision"], next_revision);
+    assert_eq!(fs::read_to_string(&path).unwrap(), CACHE_V2);
+}
+
+#[test]
+fn read_cache_invalidates_on_add_rename_remove_and_separate_vaults() {
+    let vault = TempVault::new("cache-tree");
+    vault.write("a.org", CACHE_V1);
+    let server = Server::from_vault(&vault, false, None);
+    let today = "2026-12-23";
+    let list_params = json!({"view": "list", "today": today, "limit": 50});
+
+    let base = server.ok("view.query", Some(list_params.clone()));
+    let base_revision = base["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_eq!(flat_titles(&base), ["Alpha"]);
+
+    vault.write(
+        "b.org",
+        "* TODO Beta\n:PROPERTIES:\n:ID: beta\n:END:\nBODY_BETA\n",
+    );
+    let added = server.ok("view.query", Some(list_params.clone()));
+    let added_revision = added["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_ne!(base_revision, added_revision);
+    assert_eq!(flat_titles(&added), ["Alpha", "Beta"]);
+    assert!(
+        added["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "b.org")
+    );
+
+    fs::rename(vault.root.join("b.org"), vault.root.join("c.org")).unwrap();
+    let renamed = server.ok("view.query", Some(list_params.clone()));
+    let renamed_revision = renamed["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_ne!(added_revision, renamed_revision);
+    assert_eq!(flat_titles(&renamed), ["Alpha", "Beta"]);
+    let beta_detail = server.ok("node.detail", Some(json!({"id": "beta"})));
+    assert_eq!(beta_detail["file"]["path"], "c.org");
+    assert!(
+        beta_detail["file"]["revision"]
+            .as_str()
+            .unwrap()
+            .contains("(")
+    );
+    let beta_search = server.ok(
+        "search.query",
+        Some(json!({"query": "BODY_BETA", "today": today})),
+    );
+    assert_eq!(beta_search["hits"][0]["path"], "c.org");
+    assert!(
+        !renamed["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == "b.org")
+    );
+
+    fs::remove_file(vault.root.join("c.org")).unwrap();
+    let removed = server.ok("view.query", Some(list_params.clone()));
+    assert_ne!(renamed_revision, removed["snapshot_revision"]);
+    assert_eq!(flat_titles(&removed), ["Alpha"]);
+    server.error("node.detail", Some(json!({"id": "beta"})), -32009);
+
+    let other = TempVault::new("cache-other");
+    other.write("z.org", CACHE_V2);
+    let other_server = Server::from_vault(&other, false, None);
+    assert_eq!(
+        flat_titles(&server.ok("view.query", Some(list_params.clone()))),
+        ["Alpha"]
+    );
+    let other_list = other_server.ok("view.query", Some(list_params));
+    assert_eq!(flat_titles(&other_list), ["Omega"]);
+    assert_eq!(
+        other_server.ok("node.detail", Some(json!({"id": "alpha"})))["node"]["title"],
+        "Omega"
+    );
+    assert_eq!(
+        flat_titles(&server.ok(
+            "view.query",
+            Some(json!({"view": "list", "today": today, "limit": 50})),
+        )),
+        ["Alpha"]
+    );
+}
+
+#[test]
+fn read_cache_keeps_today_and_known_revision_semantics() {
+    let vault = TempVault::new("cache-today");
+    vault.write("a.org", CACHE_V1);
+    let server = Server::from_vault(&vault, false, None);
+
+    let day_one = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "deadline:+1d archived:false",
+            "today": "2026-12-23",
+        })),
+    );
+    let revision_one = day_one["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_eq!(day_one["today"], "2026-12-23");
+    assert_eq!(flat_titles(&day_one), ["Alpha"]);
+
+    let day_two = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "deadline:+1d archived:false",
+            "today": "2026-12-24",
+        })),
+    );
+    let revision_two = day_two["snapshot_revision"].as_str().unwrap().to_owned();
+    assert_eq!(day_two["today"], "2026-12-24");
+    assert_ne!(revision_one, revision_two);
+    assert!(flat_titles(&day_two).is_empty());
+
+    let stale_known = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "deadline:+1d archived:false",
+            "today": "2026-12-24",
+            "known_revision": revision_one,
+        })),
+    );
+    assert!(stale_known.get("unchanged").is_none());
+    assert_eq!(stale_known["snapshot_revision"], revision_two);
+    let current_known = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "deadline:+1d archived:false",
+            "today": "2026-12-24",
+            "known_revision": revision_two,
+        })),
+    );
+    assert_eq!(current_known["unchanged"], true);
+
+    let repeat_day_one = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "deadline:+1d archived:false",
+            "today": "2026-12-23",
+        })),
+    );
+    assert_eq!(repeat_day_one["snapshot_revision"], revision_one);
+    assert_eq!(flat_titles(&repeat_day_one), ["Alpha"]);
+    assert_eq!(
+        server.ok("node.detail", Some(json!({"id": "alpha"})))["node"]["title"],
+        "Alpha"
+    );
+}
+
+#[test]
+fn read_cache_matches_cold_reads_never_writes_and_keeps_boundaries() {
+    let vault = TempVault::new("cache-parity");
+    vault.write("a.org", CACHE_V1);
+    let before = vault.snapshot();
+    let warm = Server::from_vault(&vault, false, None);
+    let today = "2026-12-23";
+    let requests = [
+        (
+            "view.query",
+            json!({"query": "kind:task archived:false", "today": today, "limit": 50}),
+        ),
+        (
+            "view.query",
+            json!({"query": "kind:task archived:false group:state", "today": today, "limit": 50}),
+        ),
+        (
+            "search.query",
+            json!({"query": "BODY_ALPHA", "today": today}),
+        ),
+        ("node.detail", json!({"id": "alpha"})),
+        ("vault.snapshot", json!({"today": today})),
+    ];
+    let mut cached = Vec::new();
+    let mut cached_repeats = Vec::new();
+    for (method, params) in &requests {
+        let first = warm.ok(method, Some(params.clone()));
+        cached.push(first.clone());
+        let second = warm.ok(method, Some(params.clone()));
+        assert_eq!(second, first, "{method} changed between warm requests");
+        cached_repeats.push(second);
+    }
+
+    let cold = Server::from_vault(&vault, false, None);
+    for ((method, params), expected) in requests.iter().zip(&cached_repeats) {
+        let response = cold.ok(method, Some(params.clone()));
+        assert_eq!(response, *expected, "{method} differs from cold read");
+    }
+    assert_eq!(vault.snapshot(), before);
+
+    let body =
+        json!({"jsonrpc":"2.0","method":"view.query","params":requests[0].1,"id":1}).to_string();
+    for (headers, status) in [
+        (
+            format!(
+                "Host: {}\r\nOrigin: http://{}\r\nAuthorization: Bearer wrong\r\nContent-Type: application/json\r\n",
+                warm.addr, warm.addr
+            ),
+            "401",
+        ),
+        (
+            format!(
+                "Host: {}\r\nOrigin: http://127.0.0.1:1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n",
+                warm.addr, warm.token
+            ),
+            "403",
+        ),
+        (
+            format!(
+                "Host: 127.0.0.1:1\r\nOrigin: http://{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n",
+                warm.addr, warm.token
+            ),
+            "403",
+        ),
+    ] {
+        let response = warm.raw("POST", "/api", &headers, &body);
+        assert_eq!(
+            response.split_whitespace().nth(1).unwrap(),
+            status,
+            "{response}"
+        );
+    }
+    let ok_response = warm.raw("POST", "/api", &warm.headers(), &body);
+    assert!(ok_response.contains("cache-control: no-store"));
+    assert!(ok_response.contains("\"snapshot_revision\""));
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn read_cache_serves_concurrent_requests_consistently() {
+    fn call(addr: SocketAddr, token: &str, method: &str, params: Value) -> Value {
+        let body = json!({"jsonrpc":"2.0","method":method,"params":params,"id":1}).to_string();
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            stream,
+            "POST /api HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).unwrap();
+        let response = String::from_utf8(bytes).unwrap();
+        let status: u16 = response.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert_eq!(status, 200);
+        let body = response.split_once("\r\n\r\n").unwrap().1;
+        let value: Value = serde_json::from_str(body).unwrap();
+        assert!(value.get("result").is_some(), "{value}");
+        value["result"].clone()
+    }
+
+    let vault = TempVault::new("cache-concurrent");
+    vault.write("a.org", CACHE_V1);
+    let before = vault.snapshot();
+    let server = Server::from_vault(&vault, false, None);
+    let addr = server.addr;
+    let token = server.token.clone();
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let mut handles = Vec::new();
+    for worker in 0..8 {
+        let token = token.clone();
+        let barrier = std::sync::Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            for sample in 0..10 {
+                match (worker + sample) % 4 {
+                    0 => {
+                        let result = call(
+                            addr,
+                            &token,
+                            "view.query",
+                            json!({"query": "state:TODO archived:false", "today": "2026-12-23"}),
+                        );
+                        assert_eq!(flat_titles(&result), ["Alpha"]);
+                    }
+                    1 => {
+                        let result = call(
+                            addr,
+                            &token,
+                            "search.query",
+                            json!({"query": "Alpha", "today": "2026-12-23"}),
+                        );
+                        assert_eq!(flat_titles(&result), ["Alpha"]);
+                    }
+                    2 => {
+                        let result = call(addr, &token, "node.detail", json!({"id": "alpha"}));
+                        assert_eq!(result["node"]["title"], "Alpha");
+                    }
+                    _ => {
+                        let result = call(
+                            addr,
+                            &token,
+                            "vault.snapshot",
+                            json!({"today": "2026-12-23"}),
+                        );
+                        let revision = result["snapshot_revision"].as_str().unwrap();
+                        let (hex, _) = revision.split_once(' ').unwrap();
+                        assert_eq!(hex.len(), 64);
+                    }
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    assert_eq!(vault.snapshot(), before);
+}

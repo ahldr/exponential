@@ -11,8 +11,7 @@ use crate::VaultViews;
 
 use super::model::{
     ReadVault, VIEW_DEFAULT_LIMIT, VIEW_MAX_LIMIT, decode_cursor, encode_cursor, find_builtin_view,
-    index_error, parse_direction, parse_limit, parse_query_param, parse_sort_param, parse_today,
-    touched_files,
+    parse_direction, parse_limit, parse_query_param, parse_sort_param, parse_today, touched_files,
 };
 
 const CURSOR_LABEL: &str = "view.query";
@@ -116,8 +115,7 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
     }
     let canonical_query = query.to_string();
 
-    let (source, files) = views.load_source()?;
-    let snapshot_revision = super::snapshot_revision(&source.files, today);
+    let (vault, snapshot_revision) = views.read_vault_at(today)?;
     let today_iso = super::format_iso_date(today);
     let layout_text = layout.map(|layout| layout.as_str());
     let binding = format!(
@@ -137,8 +135,6 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
             "today": today_iso,
         }));
     }
-    let vault = ReadVault::from_parts(source, files)?;
-
     let evaluation = match (view_id.as_deref(), layout) {
         (Some(id), Some(layout)) => {
             let definition = ViewDefinition {
@@ -148,12 +144,12 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
                 query: query.clone(),
                 layout,
             };
-            let results = vault.index.query(&query, today).map_err(index_error)?;
+            let results = vault.query(&query, today)?;
             let evaluated = evaluate_view(&vault.source, &definition, &results);
             evaluation_from_view(evaluated)
         }
         _ => {
-            let results = vault.index.query(&query, today).map_err(index_error)?;
+            let results = vault.query(&query, today)?;
             evaluation_from_query(results)
         }
     };
