@@ -23,7 +23,7 @@ The three source drafts overlapped and disagreed in places. Implementation follo
 | 9 | Space on a row | §2.8 state machine said Space toggles selection. | `Space` opens/closes Peek; `x` toggles selection on rows; `Enter` opens detail (§2.8 fixed). |
 | 10 | Pending write display | §2.7.6 said "optimistic", C-5 forbids optimistic vault mutation. | Pending display of the intended value is UI state only; the authoritative snapshot never mutates before a revision-confirmed response and refresh. |
 | 11 | Conflict actions | §2.7.6 offered "Keep mine (rebase, retry)"; §1.3/F16/§3.2 forbid silent rebase and auto-retry. | Conflict offers **Reload latest** (re-preview draft on fresh bytes; resubmit is explicit), **Use current**, **Copy mine**, **Cancel**; never silent rebase or auto-retry. |
-| 12 | Registered RPC inventory | Part 1 listed fewer methods; Part 3 included `auth.authenticate` without HTTP qualification. | Registered today: `system.ping`, `system.commands`, `vault.snapshot`, `mutations.retry_scope`, `node.edit_title`, `changes.subscribe`, `changes.poll`; `auth.authenticate` is TCP-only (HTTP uses bearer token + exact Host/Origin). |
+| 12 | Registered RPC inventory | Part 1 listed fewer methods; Part 3 included `auth.authenticate` without HTTP qualification. | Registered today: `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `mutations.retry_scope`, `node.edit_title`, `changes.subscribe`, `changes.poll`; `auth.authenticate` is TCP-only (HTTP uses bearer token + exact Host/Origin). |
 | 13 | Roadmap and backlog duplication | §1.6/§3.7 both had S0–S5 tables; §1.7/§3.8 both had disposition tables. | One roadmap (§1.6), one disposition table (§1.7); §3.7 keeps rollout/migration and non-MVP boundary; §3.8 keeps FRONT-1 outputs. Unique deliverable details were folded into §1.6. |
 | 14 | Conflict-centre route | F16 mentioned a `/dialog` route absent from the route table. | Removed as a route; conflict recovery is read-only via Inbox → Conflicts until a dedicated conflict-centre route/read model exists (open D-15). |
 | 15 | Inline editor commit and comments | §2.7.6 mentions comments as if available; §1/§3 gate comments on schema. | Inline editor contract applies to comments only when schema is approved; no comment composer in v1. Title commits on Enter/`Mod+Enter` or valid blur; notes/body use explicit commit. |
@@ -800,7 +800,7 @@ Acceptance tests (implement at the narrowest boundary; expected values derive fr
 
 ## 3. Architecture, security, rollout and acceptance
 
-Normative for `FRONT-1` and every web implementation ticket. Tokens such as `view.query` are proposed names, not registered methods. Registered today (`crates/daemon/README.md`): `system.ping`, `system.commands`, `vault.snapshot`, `mutations.retry_scope`, `node.edit_title`, `changes.subscribe` and `changes.poll`. `auth.authenticate` exists on the TCP protocol only; over HTTP each request authenticates with the per-instance bearer token plus exact `Host` and `Origin`.
+Normative for `FRONT-1` and every web implementation ticket. Additional method names beyond the registered list below are proposed names, not registered methods. Registered today (`crates/daemon/README.md`): `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `mutations.retry_scope`, `node.edit_title`, `changes.subscribe` and `changes.poll`. `auth.authenticate` exists on the TCP protocol only; over HTTP each request authenticates with the per-instance bearer token plus exact `Host` and `Origin`.
 
 ### 3.1 Current boundary versus required data contract
 
@@ -830,7 +830,10 @@ identity / coordinated-write conflict, `-32004` retry scope mismatch, `-32005`
 cursor resync, `-32006` service/vault unavailable, `-32007` outcome uncertain,
 `-32008` response limit (request may have executed), `-32602` invalid params.
 Add distinct structured codes/messages for read-only, unsupported syntax,
-ambiguous ID/key and oversized query; branch on codes only.
+ambiguous ID/key and oversized query; branch on codes only. WEB-7 defines
+`-32009` not found, `-32010` ambiguous ID/key, `-32011` read-only,
+`-32012` unsupported syntax and `-32013` oversized query (documented in
+`crates/daemon/README.md`).
 
 ### 3.2 Revision, retry and conflict semantics
 

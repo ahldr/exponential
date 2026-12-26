@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use exponential_core::LocalDate;
@@ -13,10 +14,23 @@ use exponential_org::FileRevision;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{MethodRegistry, RegistryError, RpcError};
+use crate::protocol::{RpcError, SERVICE_UNAVAILABLE};
+use crate::{MethodRegistry, RegistryError};
+
+mod capabilities;
+mod diagnostics_list;
+mod model;
+mod node_detail;
+mod search_query;
+mod search_snippets;
+mod view_query;
 
 const SNAPSHOT_METHOD: &str = "vault.snapshot";
-const SERVICE_UNAVAILABLE: i32 = -32006;
+const CAPABILITIES_METHOD: &str = "system.capabilities";
+const VIEW_QUERY_METHOD: &str = "view.query";
+const NODE_DETAIL_METHOD: &str = "node.detail";
+const SEARCH_QUERY_METHOD: &str = "search.query";
+const DIAGNOSTICS_LIST_METHOD: &str = "diagnostics.list";
 const SNAPSHOT_REVISION_DOMAIN: &[u8] = b"exponential.vault-snapshot.v1";
 
 pub struct VaultViews {
@@ -24,6 +38,8 @@ pub struct VaultViews {
     name: String,
     editing: bool,
     views: Vec<ViewDefinition>,
+    coordination_dir: Option<PathBuf>,
+    method_names: Option<std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>>,
 }
 
 #[derive(Serialize)]
@@ -37,7 +53,7 @@ struct SnapshotReport {
     views: Vec<ViewRecord>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 struct FileRecord {
     path: String,
     revision: String,
@@ -100,7 +116,15 @@ impl VaultViews {
             source,
         })?;
         let vault = VaultConfig::new(root);
-        discover_org_files(&vault)?;
+        let metadata = fs::symlink_metadata(vault.root()).map_err(|source| SyncError::Io {
+            path: vault.root().to_path_buf(),
+            source,
+        })?;
+        if !metadata.is_dir() {
+            return Err(SyncError::InvalidVault {
+                path: vault.root().to_path_buf(),
+            });
+        }
         let name = vault
             .root()
             .file_name()
@@ -113,12 +137,52 @@ impl VaultViews {
             name,
             editing,
             views: built_in_views(),
+            coordination_dir: None,
+            method_names: None,
         })
     }
 
+    pub fn with_coordination_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.coordination_dir = Some(directory.into());
+        self
+    }
+
     pub fn register(self, registry: &mut MethodRegistry) -> Result<(), RegistryError> {
-        registry.ensure_available(&[SNAPSHOT_METHOD])?;
-        registry.register(SNAPSHOT_METHOD, move |params| self.snapshot(params))
+        registry.ensure_available(&[
+            SNAPSHOT_METHOD,
+            CAPABILITIES_METHOD,
+            VIEW_QUERY_METHOD,
+            NODE_DETAIL_METHOD,
+            SEARCH_QUERY_METHOD,
+            DIAGNOSTICS_LIST_METHOD,
+        ])?;
+        let mut self_view = self;
+        self_view.method_names = Some(registry.method_names());
+        let views = Arc::new(self_view);
+        registry.register(SNAPSHOT_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| views.snapshot(params)
+        })?;
+        registry.register(CAPABILITIES_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| capabilities::capabilities(&views, params)
+        })?;
+        registry.register(VIEW_QUERY_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| view_query::view_query(&views, params)
+        })?;
+        registry.register(NODE_DETAIL_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| node_detail::node_detail(&views, params)
+        })?;
+        registry.register(SEARCH_QUERY_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| search_query::search_query(&views, params)
+        })?;
+        registry.register(DIAGNOSTICS_LIST_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| diagnostics_list::diagnostics_list(&views, params)
+        })
     }
 
     fn snapshot(&self, params: Option<Value>) -> Result<Value, RpcError> {

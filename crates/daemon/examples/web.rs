@@ -77,7 +77,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut registry = MethodRegistry::with_builtins();
-    VaultViews::open(&options.vault, editing)?.register(&mut registry)?;
+    let mut views = VaultViews::open(&options.vault, editing)?;
+    if let Some(lock_dir) = &options.lock_dir {
+        views = views.with_coordination_dir(lock_dir);
+    }
+    views.register(&mut registry)?;
     #[cfg(target_os = "macos")]
     if let Some(lock_dir) = &options.lock_dir {
         let feed = ChangeFeed::new("web-preview").map_err(|error| Error::other(error.message))?;

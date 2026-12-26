@@ -1399,7 +1399,7 @@ Run the web app with internet access disabled and confirm zero non-loopback requ
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 Implement the bundled web shell and design-system primitives from docs/frontend-design.md: CSP-safe DOM helpers (text-only vault rendering), dark/light color/typography/spacing/radius/focus/motion tokens, density modes, responsive app shell/sidebar/topbar/view header/filter bar, task row/board card/peek/detail/picker/palette/toast/banner/empty/loading/error primitives and accessible landmark/live-region scaffolding. Bundle fonts/assets locally under existing licenses and strict CSP; add component, contrast/geometry and screenshot/DOM-safety tests.
-** TODO Add paged view/search/detail RPCs and capability handshake to the web service
+** DONE Add paged view/search/detail RPCs and capability handshake to the web service
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f81875d093d1
 :EXP_KEY: WEB-7
@@ -1410,6 +1410,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 Register bounded authenticated web read methods per docs/frontend-design.md: system.capabilities, paged view.query (summaries/groups/total/touched revisions/known_revision/today), node.detail with body spans/relations/activity evidence, FTS-backed search.query with safe highlight ranges and limits, and read-only diagnostics.list. Enforce loopback/Host/Origin/bearer/no-store boundaries, page/query/depth/response limits, structured error codes, deterministic ordering and query parity with exp incl. custom workflows/archived/duplicate IDs; never return file bodies in view pages and never write vaults. Add temp-vault integration/security tests and docs.
+Verified 2026-12-26 in a temporary vault fixture: `VaultViews` registers `system.capabilities`, paged `view.query`, `node.detail`, FTS-backed `search.query` and read-only `diagnostics.list` with cursor/revision resync, filter-only search via the shared query engine, archived parameter/`archived:` clause reconciliation, 1,024-byte filter/combined bounds, complete detail 200-item/4,096-character caps with `truncated`, pre-`known_revision` cursor validation, error-tolerant diagnostics scan and coordination-journal kinds, structured `-32009`/`-32010`/`-32013` diagnostics; `nix develop -c cargo fmt --all -- --check`, workspace Clippy with `-D warnings`, workspace tests (including 10 new daemon read/security/parity/limit tests), and Node asset checks passed. Existing `vault.snapshot`, change-feed and title-edit tests remain green; no real vault was written.
 ** TODO Add web performance fixtures, baseline harness and budget checks
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f81abc978b83

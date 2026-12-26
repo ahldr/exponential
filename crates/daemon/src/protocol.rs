@@ -9,7 +9,16 @@ pub const METHOD_NOT_FOUND: i32 = -32601;
 pub const INVALID_PARAMS: i32 = -32602;
 pub const UNAUTHORIZED: i32 = -32001;
 pub const FRAME_TOO_LARGE: i32 = -32002;
+pub const STALE_REVISION: i32 = -32003;
+pub const CURSOR_RESYNC: i32 = -32005;
+pub const SERVICE_UNAVAILABLE: i32 = -32006;
+pub const UNCERTAIN_OUTCOME: i32 = -32007;
 pub const RESPONSE_TOO_LARGE: i32 = -32008;
+pub const NODE_NOT_FOUND: i32 = -32009;
+pub const AMBIGUOUS_NODE: i32 = -32010;
+pub const READ_ONLY: i32 = -32011;
+pub const UNSUPPORTED_SYNTAX: i32 = -32012;
+pub const QUERY_TOO_LARGE: i32 = -32013;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -101,6 +110,11 @@ impl RpcError {
             FRAME_TOO_LARGE,
             format!("request frame exceeds maximum size of {max_bytes} bytes"),
         )
+    }
+
+    pub fn with_data(mut self, data: Value) -> Self {
+        self.data = Some(data);
+        self
     }
 }
 

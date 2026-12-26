@@ -85,7 +85,9 @@ The embeddable local TCP and browser preview services are described in the
 starting point for the web-first local frontend ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)).
 It shows the built-in vault views, reports disconnects and stale edits, and
 supports revision-checked title edits when started with a private coordination
-directory.
+directory. Embedded services can also register the bounded read methods
+`system.capabilities`, `view.query`, `node.detail`, `search.query` and
+`diagnostics.list` through `VaultViews`; they never write vault files.
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing

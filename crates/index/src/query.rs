@@ -340,6 +340,21 @@ pub(crate) fn search(conn: &Connection, query: &str) -> Result<Vec<IndexedNode>,
     search_fts(conn, &match_expr)
 }
 
+pub(crate) fn search_terms(
+    conn: &Connection,
+    terms: &[String],
+) -> Result<Vec<IndexedNode>, IndexError> {
+    let clauses: Vec<String> = terms
+        .iter()
+        .filter(|term| !term.trim().is_empty())
+        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+        .collect();
+    if clauses.is_empty() {
+        return Ok(Vec::new());
+    }
+    search_fts(conn, &clauses.join(" "))
+}
+
 pub(crate) fn search_fts(
     conn: &Connection,
     match_expr: &str,

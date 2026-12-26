@@ -209,7 +209,11 @@ fn diagnose_properties<'a>(
                 });
             }
         }
-        if !valid_property_value(&name, value) {
+        if name == "EXP_SCHEMA" {
+            if value != "1" {
+                push(diagnostics, path, field.value, "unsupported schema version");
+            }
+        } else if !valid_property_value(&name, value) {
             push(
                 diagnostics,
                 path,

@@ -205,6 +205,10 @@ impl Index {
         query::search(&self.conn, query)
     }
 
+    pub fn search_terms(&self, terms: &[String]) -> Result<Vec<IndexedNode>, IndexError> {
+        query::search_terms(&self.conn, terms)
+    }
+
     pub fn query(
         &self,
         query: &Query,

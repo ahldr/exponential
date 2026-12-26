@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 use std::io::{self, ErrorKind, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_MAX_CONNECTIONS: usize = 64;
 const READ_POLL_SLICE: Duration = Duration::from_millis(50);
 const WAKEUP_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
-const MAX_BATCH_REQUESTS: usize = 64;
-const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BATCH_REQUESTS: usize = 64;
+pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 type HandlerFn = Box<dyn Fn(Option<Value>) -> Result<Value, RpcError> + Send + Sync>;
 
@@ -136,6 +136,7 @@ impl Error for RegistryError {}
 #[derive(Default)]
 pub struct MethodRegistry {
     handlers: BTreeMap<String, HandlerFn>,
+    names: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl MethodRegistry {
@@ -175,6 +176,10 @@ impl MethodRegistry {
         registry
     }
 
+    pub(crate) fn method_names(&self) -> Arc<Mutex<BTreeSet<String>>> {
+        Arc::clone(&self.names)
+    }
+
     pub fn register<F>(
         &mut self,
         method: impl Into<String>,
@@ -189,6 +194,9 @@ impl MethodRegistry {
         }
         if self.handlers.contains_key(&method) {
             return Err(RegistryError::DuplicateMethod(method));
+        }
+        if let Ok(mut names) = self.names.lock() {
+            names.insert(method.clone());
         }
         self.handlers.insert(method, Box::new(handler));
         Ok(())

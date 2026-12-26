@@ -58,17 +58,122 @@ available over HTTP. Error envelopes and method registration otherwise match
 the TCP protocol below. Assets (`/`, `/app.js` and `/app.css`) are bundled in the
 daemon binary. The egui preview is not bundled or served by this initial service.
 
-`VaultViews::open(vault, editing)` registers `vault.snapshot` for embedded
-services. It reads the authoritative Org files on each call and returns the
-built-in view results, node metadata and each file's complete revision. Pass
-`today` (`YYYY-MM-DD`) for deterministic relative-date queries, and
-`known_revision` equal to the previous `snapshot_revision` for a cheap
-`{"unchanged": true, ...}` check. If the files or local date changed, it returns
-a fresh snapshot with a different `snapshot_revision`; clients must present old
-data as stale rather than current. Invalid dates return `-32602`; unreadable,
-non-UTF-8 or unavailable vault state returns `-32006`. `VaultViews` is read-only;
-register `VaultMutations` separately when edits are needed and pass `editing`
-true only when that method is actually registered.
+`VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
+read methods `system.capabilities`, `view.query`, `node.detail`,
+`search.query` and `diagnostics.list` for embedded services. It reads the
+authoritative Org files on each call and returns the built-in view results,
+node metadata and each file's complete revision. Pass `today` (`YYYY-MM-DD`)
+for deterministic relative-date queries, and `known_revision` equal to the
+previous `snapshot_revision` for a cheap `{"unchanged": true, ...}` check. If
+the files or local date changed, it returns a fresh snapshot with a different
+`snapshot_revision`; clients must present old data as stale rather than current.
+Invalid dates return `-32602`; unreadable, non-UTF-8 or unavailable vault state
+returns `-32006`. `VaultViews` is read-only; register `VaultMutations`
+separately when edits are needed and pass `editing` true only when that method
+is actually registered. Add `with_coordination_dir(PATH)` (as the example does
+with `--lock-dir`) to let `diagnostics.list` report retained move journals
+without creating or locking any coordination files.
+
+### Web read methods
+
+All read methods use the same loopback HTTP boundary, bearer token, exact
+`Host`/`Origin`, JSON content type, no-store responses and 65,536-byte request /
+1,048,576-byte response bounds as the rest of the web service. They never
+write vault or coordination files. Parameters reject unknown fields with
+`-32602`; invalid queries include `error.data.start`/`end` byte spans. New
+structured codes are `-32009` node not found, `-32010` ambiguous node ID or
+key, `-32011` read-only operation refused (reserved for mutation clients),
+`-32012` unsupported Org syntax (read paths report syntax in diagnostics
+instead), and `-32013` query too large. Pagination cursors use `-32005` when
+the snapshot revision or query changed, or `-32602` when malformed. Cursors
+are validated before the `known_revision` short-circuit, so a malformed cursor
+still returns `-32602` even when `known_revision` matches.
+
+- **`system.capabilities`** — no parameters (or empty object/array). Returns
+  `protocol_version` (`1`), content-derived `asset_version`, stable
+  `vault_id`, `vault` label, flags `editing`, `previews`, `undo`,
+  `notifications`, `search`, `changeFeed`, the sorted `methods` currently
+  registered (including methods registered after `VaultViews`), and `limits`
+  (`request_bytes`, `response_bytes`, `batch_requests`, `view_page_default`,
+  `view_page_max`, `search_page_default`, `search_page_max`,
+  `search_total_max`, `search_query_bytes`, `query_bytes`, `query_depth`,
+  `detail_items_max`, `detail_text_chars`). Flags reflect live registered
+  methods; `editing` requires both `mutations.retry_scope` and
+  `node.edit_title`.
+- **`view.query`** — parameters: exactly one of `view` (built-in view id) or
+  `query` (shared canonical query string, ≤ 8,192 bytes, nesting ≤ 16);
+  optional `group` (`kind`, `state`, `priority`, `none`), `sort` (`title`,
+  `state`, `priority`, `deadline` with optional `+`/`-` prefix), `direction`
+  (`asc`/`desc`), `today`, `known_revision`, `limit` (`1..=200`, default 50),
+  and either `offset` or opaque `cursor`. Returns canonical `query`, `today`,
+  `known_revision`/`snapshot_revision`, `total`, `offset`, `limit`,
+  `returned`, `has_more`, `next_cursor`, `grouped`, flat `nodes` or `groups`
+  (`label`, `total`, page `nodes`), and `files` with full revisions for files
+  containing returned nodes. Node summaries include metadata only, never file
+  bodies. Named views and ad-hoc queries use the shared index/query engine and
+  match `vault.snapshot` and `exp query` membership/order; grouped pages keep
+  full group totals and emit empty named groups on the first page. A matching
+  `known_revision` returns `{"unchanged": true, ...}`.
+- **`node.detail`** — parameters: exactly one of `id` or `key` (trimmed,
+  non-empty, ≤ 256 bytes, no control characters). Returns `node` summary,
+  `file` (`path`, full `revision`), `location`, `span`
+  (`byte_start`/`byte_end` and `subtree_byte_end`), `body` byte/line span
+  without body text, effective `tags` and `local_tags`, `properties` with
+  line/value spans, `planning`, `checklists`, `relations` (`outgoing` and
+  `incoming` with resolution `resolved`/`missing`/`ambiguous` and target
+  summaries), sorted `activity` evidence (`state_log`, `clock`, `closed`) with
+  `activity_recorded`, file `diagnostics`, and `truncated`. Duplicate IDs or
+  keys return `-32010` with every `path:line` location in `error.data.matches`;
+  missing nodes return `-32009`. Every detail list (properties, planning,
+  checklists, relations, targets, diagnostics, tags, activity) caps at 200
+  items and every detail string (node summary fields, property names/values,
+  relation ids/descriptions/source fields, diagnostics, activity, tags and
+  labels) caps at 4,096 characters; any truncation sets `truncated: true`.
+- **`search.query`** — parameters: `query` (shared query string free terms /
+  quoted phrases / filter clauses, ≤ 1,024 bytes and ≤ 64 terms), optional
+  `scope` (`vault`, kind singular or plural, `path:RELATIVE_PREFIX`,
+  `view:BUILTIN_ID`), `filters` (additional shared query string merged with
+  `query`, also ≤ 1,024 bytes; `query` plus `filters` together are limited to
+  1,024 bytes, and overages return `-32013` with `error.data.field`; group
+  clauses are rejected),
+  `sort` (`relevance` default, or `title`/`state`/`priority`/`deadline` with
+  optional `+`/`-` prefix), `direction` (`asc`/`desc`, only with a field
+  sort), optional `archived` (boolean), `today`, `known_revision`, `limit`
+  (`1..=50`, default 50), and either `offset` or opaque `cursor`. Top-level
+  `archived:true`/`archived:false` clauses in `query` or `filters` govern when
+  the `archived` parameter is omitted; conflicting `archived` parameter and
+  clause values return `-32602`, and an omitted parameter with no clause
+  defaults to `false`. Exact ID/key hits bypass the default archived toggle,
+  but an explicit `archived:false` filter clause can still exclude them. The
+  response `archived` field reports the effective setting. Returns canonical
+  `query`, `scope`, `archived`, `sort`, `direction`, `today`, revisions,
+  touched `files`,
+  `total` (capped at 500 with `truncated: true`), paging fields and `hits`.
+  Hits carry node summaries plus `exact` (`id`/`key`/null), `ambiguous`,
+  `matched_fields`, and `snippets` with raw text and safe UTF-8 byte highlight
+  `ranges` (`start`/`end`, never HTML). Relevance orders exact identity hits
+  first, then state bands `NEXT`/`ACTIVE`/`TODO`, `INBOX`, `WAITING`,
+  `SOMEDAY`/custom non-terminal, terminal/unstated, archived last; FTS rank
+  (bm25) then deterministic node ref order within bands. Field sorts reuse the
+  shared query engine. A blank `query` with active filter clauses (from
+  `filters`, `scope` kind/view or filter syntax in `query`) evaluates that
+  filtered/sorted set through the shared query engine with empty highlight
+  ranges; only a query with neither text nor filter clauses returns no hits.
+- **`diagnostics.list`** — no parameters (or empty object/array). Returns
+  `vault`, `coordination_checked`, `count` and `diagnostics`
+  (`kind`, `scope`, `path`, `line`, `byte_start`, `byte_end`, `message`,
+  `guidance`). Vault kinds cover `git_conflict_marker`,
+  `syncthing_conflict_copy`, `duplicate_id`, `duplicate_key`,
+  `unsupported_schema`, `unsupported_workflow`, `malformed_org`,
+  `invalid_utf8`, `unreadable`, `unreadable_directory`, `unreadable_entry` and
+  `invalid_utf8_path`. Coordination kinds cover `pending_move_journal`,
+  `malformed_coordination` and `unreadable_coordination` for
+  `move.journal`/`move.journal.staging` when a coordination directory is
+  configured. Unreadable files/directories/entries and non-UTF-8 files or
+  names become diagnostics rather than failing the whole scan (a missing or
+  non-directory vault root still returns `-32006`); non-Org Syncthing copies
+  are named without reading them. Guidance is read-only recovery advice;
+  nothing is resolved or deleted.
 
 ## Local JSON-RPC protocol
 
@@ -269,10 +374,15 @@ For example:
 | `-32002` | Request frame exceeds the configured limit; connection closes |
 | `-32003` | Revision, identity or coordinated-write conflict |
 | `-32004` | Retry scope mismatch or key reused with different parameters |
-| `-32005` | Change cursor requires resynchronization |
+| `-32005` | Change or pagination cursor requires resynchronization |
 | `-32006` | Service state unavailable |
 | `-32007` | Mutation in progress or outcome uncertain; never automatically reapply |
 | `-32008` | Response limit exceeded; a request may already have executed |
+| `-32009` | Node not found by ID or key |
+| `-32010` | Ambiguous duplicate node ID or key; matches listed in `error.data.matches` |
+| `-32011` | Read-only operation refused (reserved for mutation clients) |
+| `-32012` | Unsupported Org syntax (reserved; read diagnostics report syntax findings) |
+| `-32013` | Query exceeds byte or term limit |
 
 Registered handlers may return additional structured errors. Clients should
 branch on codes rather than message text.
