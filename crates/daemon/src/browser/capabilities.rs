@@ -13,12 +13,6 @@ use super::model::{
     SEARCH_QUERY_MAX_BYTES, SEARCH_TOTAL_LIMIT, VIEW_DEFAULT_LIMIT, VIEW_MAX_LIMIT, revision_hex,
 };
 
-const WEB_ASSETS: &[&str] = &[
-    include_str!("../../web/index.html"),
-    include_str!("../../web/app.js"),
-    include_str!("../../web/app.css"),
-];
-
 pub(super) fn capabilities(views: &VaultViews, params: Option<Value>) -> Result<Value, RpcError> {
     crate::server::expect_no_params(params)?;
     let methods: BTreeSet<String> = views
@@ -29,13 +23,7 @@ pub(super) fn capabilities(views: &VaultViews, params: Option<Value>) -> Result<
     let has = |method: &str| methods.contains(method);
     let has_all = |required: &[&str]| required.iter().all(|method| has(method));
 
-    let mut asset_bytes = Vec::new();
-    for asset in WEB_ASSETS {
-        asset_bytes.extend_from_slice(&(asset.len() as u64).to_be_bytes());
-        asset_bytes.extend_from_slice(asset.as_bytes());
-    }
-    let asset_version =
-        revision_hex(&FileRevision::from_bytes(&asset_bytes).to_string()).to_owned();
+    let asset_version = crate::web::asset_version();
     let vault_bytes = views.vault.root().as_os_str().as_encoded_bytes();
     let vault_id = revision_hex(&FileRevision::from_bytes(vault_bytes).to_string()).to_owned();
 

@@ -6,6 +6,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp, RECONNECT_INTERVAL_MS } = require("./app.js");
+const { createPwaController } = require("./pwa.js");
 
 class FakeElement {
   constructor(tagName, id = "") {
@@ -21,6 +22,7 @@ class FakeElement {
     this.children = [];
     this.listeners = new Map();
     this.ownerDocument = null;
+    this.parentNode = null;
     this.classList = {
       add: (...classes) => {
         const current = this.className ? this.className.split(" ") : [];
@@ -75,7 +77,14 @@ class FakeElement {
   }
 
   setAttribute(name, value) {
-    this.attributes.set(name, String(value));
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "id") {
+      this.id = text;
+      if (this.ownerDocument && this.ownerDocument.elements) {
+        this.ownerDocument.elements.set(this.id, this);
+      }
+    }
   }
 
   getAttribute(name) {
@@ -83,12 +92,34 @@ class FakeElement {
   }
 
   append(...nodes) {
-    this.children.push(...nodes);
+    for (const node of nodes) {
+      if (node && typeof node === "object") node.parentNode = this;
+      this.children.push(node);
+    }
   }
 
   replaceChildren(...nodes) {
     this.children = [];
     this.append(...nodes);
+  }
+
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+    }
+    const removeFromDocument = (node) => {
+      if (
+        node.id &&
+        node.ownerDocument &&
+        node.ownerDocument.elements &&
+        node.ownerDocument.elements.get(node.id) === node
+      ) {
+        node.ownerDocument.elements.delete(node.id);
+      }
+      for (const child of node.children || []) removeFromDocument(child);
+    };
+    removeFromDocument(this);
+    this.parentNode = null;
   }
 
   addEventListener(type, listener) {
@@ -129,6 +160,7 @@ class FakeDocument {
       ["commands", "ul", {}],
       ["app-shell", "div", {}],
       ["connection-pill", "div", {}],
+      ["banner-region", "div", {}],
       ["connection-gate", "section", { hidden: false }],
       ["sidebar", "nav", {}],
       ["sidebar-toggle", "button", {}],
@@ -389,7 +421,46 @@ function setup(snapshot, overrides = {}) {
     },
     now: () => new Date(2026, 11, 23, 12, 0, 0),
   });
-  return { doc, server, app };
+  return { doc, server, app, win };
+}
+
+function createEventWindow() {
+  const listeners = new Map();
+  const events = [];
+  const location = {
+    reloadCalls: 0,
+    reload() {
+      this.reloadCalls += 1;
+    },
+  };
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+  return {
+    location,
+    events,
+    CustomEvent: FakeCustomEvent,
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    removeEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      listeners.set(
+        type,
+        list.filter((entry) => entry !== listener)
+      );
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const listener of listeners.get(event.type) || []) listener(event);
+      return true;
+    },
+  };
 }
 
 async function connect(harness) {
@@ -1026,4 +1097,110 @@ test("pointer controls dispatch the same named commands with explicit targets an
   );
   assert.ok(editCommand);
   assert.deepEqual(editCommand.target.ids, ["task-1"]);
+});
+
+test("PWA availability and app connection checks share state without fighting over gate status or pill", async () => {
+  const harness = setup(null, { window: createEventWindow() });
+  const pwaVersion = "a".repeat(64);
+  let pwaOnline = false;
+  const pwaCalls = [];
+  const pwaFetch = async (url, init) => {
+    pwaCalls.push({ url, init });
+    if (!pwaOnline) throw new TypeError("local service unreachable");
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { version: pwaVersion };
+      },
+    };
+  };
+  const controller = createPwaController({
+    window: harness.win,
+    document: harness.doc,
+    navigator: {},
+    fetch: pwaFetch,
+    location: harness.win.location,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+
+  harness.doc.byId("token").value = "secret-token";
+  harness.server.failNext("system.ping", "connection refused");
+  await harness.doc.byId("connect").click();
+  assert.equal(harness.app.state.attempted, true);
+  assert.equal(harness.app.state.connected, false);
+  assert.match(harness.doc.byId("status").textContent, /^Disconnected:/);
+  assert.equal(harness.doc.byId("connection-gate").hidden, false);
+
+  await controller.start();
+  assert.equal(controller.state.serviceAvailable, false);
+  assert.equal(harness.app.state.serviceUnavailable, true);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  const unavailable = harness.doc.byId("service-unavailable");
+  assert.equal(unavailable.tagName, "DIV");
+  assert.equal(unavailable.getAttribute("role"), "alert");
+  assert.ok(allText(unavailable).includes("Local service unavailable"));
+  assert.ok(allText(unavailable).includes("exp CLI"));
+  assert.equal(allText(unavailable).match(/Retry/)[0], "Retry");
+
+  harness.server.failNext("system.ping", "still offline");
+  await harness.app.checkConnection();
+  assert.equal(harness.app.state.serviceUnavailable, true);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true, "periodic app probe must not reopen gate offline");
+
+  pwaOnline = true;
+  await controller.refresh();
+  assert.equal(controller.state.serviceAvailable, true);
+  assert.equal(harness.app.state.serviceUnavailable, false);
+  assert.equal(harness.doc.byId("service-unavailable"), undefined);
+  assert.equal(harness.doc.byId("status").textContent, "Disconnected: still offline");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, false, "gate returns after service recovers");
+
+  harness.server.state.snapshot = makeSnapshot({ editing: true });
+  await harness.doc.byId("connect").click();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.doc.byId("status").textContent, "Connected");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "connected");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "connected");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+
+  pwaOnline = false;
+  await controller.refresh();
+  assert.equal(harness.app.state.serviceUnavailable, true);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, true, "service failure does not invent stale vault data");
+
+  harness.server.failNext("vault.snapshot", "connection lost");
+  await harness.app.checkConnection();
+  assert.equal(harness.app.state.connected, false);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, false, "app retains its stale banner");
+
+  pwaOnline = true;
+  await controller.refresh();
+  assert.equal(harness.doc.byId("service-unavailable"), undefined);
+  assert.equal(harness.doc.byId("status").textContent, harness.app.state.statusText);
+  assert.match(harness.doc.byId("status").textContent, /^Disconnected:/);
+  assert.equal(
+    harness.doc.byId("connection-pill").getAttribute("data-state"),
+    harness.app.state.connectionState
+  );
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, false);
+  controller.stop();
 });

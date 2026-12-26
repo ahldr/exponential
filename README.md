@@ -95,7 +95,12 @@ The embeddable local TCP and browser preview services are described in the
 starting point for the web-first local frontend ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)).
 It shows the built-in vault views, reports disconnects and stale edits, and
 supports revision-checked title edits when started with a private coordination
-directory. Embedded services can also register the bounded read methods
+directory. An optional PWA shell adds a local web manifest, bundled original
+icons and a versioned static-only service worker that caches the shell assets
+but never vault data, API responses, search results or the session token; it
+prompts an explicit reload on asset-version changes and shows a local-service
+unavailable state with CLI guidance when offline. The standalone `exp` CLI
+remains the offline editor. Embedded services can also register the bounded read methods
 `system.capabilities`, `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` through `VaultViews`; reads revalidate vault content on each
 request, reuse a bounded in-memory derived snapshot while unchanged, and never

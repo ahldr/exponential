@@ -27,6 +27,29 @@ restore and per-vault device-local collapsed preference. Shell buttons whose
 feature is not wired yet stay disabled with an explicit reason. Vault text is
 always rendered through text nodes and allowlisted links, never markup.
 
+The optional PWA shell is a progressive enhancement over the same loopback
+origin: `/manifest.webmanifest` and the original, neutral, MIT-licensed icons
+under `/icons/` describe the standalone shell, and `/pwa-policy.js`, `/pwa.js`
+and `/sw.js` implement registration and a static-only service worker. The
+worker allowlist is exact and local: it caches only the bundled shell HTML,
+JavaScript, CSS, WOFF2 fonts, manifest and icons in a cache named for the
+server's content-derived `/asset-version.json` version. It never intercepts or
+caches `/api`, `/asset-version.json`, `/sw.js`, vault content, search results,
+preferences, drafts or auth material, never queues writes, and never creates a
+second vault database. Online shell navigations use the cached versioned shell
+until the user accepts the new-version Reload prompt; the new worker waits,
+activates on that explicit reload, and removes old shell caches. `/sw.js` is
+served `no-store` with `Service-Worker-Allowed: /` and a version binding, while
+HTML, API responses, the manifest and icons remain `no-store` with strict
+`default-src 'none'` CSP (including `manifest-src 'self'` and
+`worker-src 'self'`). When the local service cannot be reached (including from
+an installed shell loaded from cache), the page shows an explicit "Local
+service unavailable" alert with Retry and CLI guidance, disables the connection
+gate and never shows cached vault data; the standalone `exp` CLI and native
+paths remain the offline editors. New asset content changes `/asset-version.json`
+and `/sw.js` bytes so open pages prompt an explicit reload rather than mixing
+shell versions, and browser storage is never used for the session token.
+
 The browser preview includes the shared key-engine layer from
 `docs/frontend-design.md` §2.7. `commands.js` holds the command registry,
 contract mapping for the eight shared domain command names, browser-reserved
@@ -84,12 +107,17 @@ last data and draft intact.
 
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
-`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`) and
-`node --test` on `crates/daemon/web/app.test.js`,
-`crates/daemon/web/components.test.js` and `crates/daemon/web/visual.test.js`.
+`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`,
+`pwa-policy.js`, `pwa.js`, `sw.js`) and `node --test` on
+`crates/daemon/web/app.test.js`, `crates/daemon/web/components.test.js`,
+`crates/daemon/web/pwa.test.js` and `crates/daemon/web/visual.test.js`.
 The Node rules/component tests drive `createApp` and the DOM primitives with
 minimal DOM/fetch harnesses, checking shell states, keyboard/focus behavior,
-DOM safety, design tokens, contrast and geometry. The visual suite requires a
+DOM safety, design tokens, contrast and geometry. `pwa.test.js` inspects the
+service worker cache allowlist and contents, fetch interception for API,
+version, worker, cross-origin and navigation requests, cache rotation,
+asset-version update prompts, waiting-worker activation and the offline
+"local service unavailable" Retry flow. The visual suite requires a
 local Chrome/Chromium binary (set `CHROME_PATH` if it is not in a standard
 location); it uses headless Chrome DevTools Protocol and a local fixture server
 to capture deterministic screenshots and measure geometry at desktop, dense,
@@ -128,9 +156,11 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js` and the shell
-modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js` and the local
-fonts) are bundled in the daemon binary. The egui preview is not bundled or
-served by this initial service.
+modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`,
+`/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
+`/manifest.webmanifest`, `/icons/` and the local fonts) are bundled in the
+daemon binary. The egui preview is not bundled or served by this initial
+service.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
 read methods `system.capabilities`, `view.query`, `node.detail`,

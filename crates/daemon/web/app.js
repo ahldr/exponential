@@ -4,6 +4,7 @@ const ExpDom =
   typeof module !== "undefined" && module.exports ? require("./dom.js") : window.ExpDom;
 
 const RECONNECT_INTERVAL_MS = 3000;
+const PWA_SERVICE_STATE_EVENT = "exp:pwa-service-state";
 
 const Modules =
   typeof require === "function"
@@ -74,6 +75,12 @@ function createApp(options) {
     selectedKey: null,
     connected: false,
     stale: false,
+    serviceUnavailable: false,
+    statusText: statusLine ? statusLine.textContent : "",
+    connectionState:
+      connectionPill && connectionPill.getAttribute("data-state")
+        ? connectionPill.getAttribute("data-state")
+        : "connecting",
     attempted: false,
     saving: false,
     checking: false,
@@ -335,11 +342,15 @@ function createApp(options) {
   }
 
   function updateShellControls() {
-    if (connectionGate) connectionGate.hidden = Boolean(state.snapshot);
+    if (connectionGate) {
+      connectionGate.hidden = Boolean(state.snapshot) || state.serviceUnavailable;
+    }
     if (newTaskButton) {
       newTaskButton.disabled = true;
       let reason = "Task composer is not available in this preview yet";
-      if (!state.snapshot) {
+      if (state.serviceUnavailable) {
+        reason = "Local service unavailable; start the service and retry";
+      } else if (!state.snapshot) {
         reason = "Connect to the vault before creating tasks";
       } else if (!state.snapshot.editing) {
         reason = "Vault is read-only; creating tasks is disabled";
@@ -353,10 +364,22 @@ function createApp(options) {
     }
   }
 
+  function renderConnectionChrome() {
+    if (statusLine) {
+      statusLine.textContent = state.serviceUnavailable
+        ? "Local service unavailable"
+        : state.statusText;
+    }
+    const connectionState = state.serviceUnavailable ? "offline" : state.connectionState;
+    if (connectionPill) connectionPill.setAttribute("data-state", connectionState);
+    if (appShell) appShell.setAttribute("data-connection", connectionState);
+    updateShellControls();
+  }
+
   function setStatus(text) {
-    statusLine.textContent = text;
+    state.statusText = text;
     const lower = text.toLowerCase();
-    const connectionState =
+    state.connectionState =
       lower.startsWith("disconnected") || lower.startsWith("offline")
         ? "offline"
         : lower.startsWith("connecting") || lower.startsWith("reloading") || lower.startsWith("reconnecting")
@@ -366,9 +389,7 @@ function createApp(options) {
             : state.connected
               ? "connected"
               : "connecting";
-    if (connectionPill) connectionPill.setAttribute("data-state", connectionState);
-    if (appShell) appShell.setAttribute("data-connection", connectionState);
-    updateShellControls();
+    renderConnectionChrome();
   }
 
   function setStale(message) {
@@ -379,16 +400,29 @@ function createApp(options) {
     staleLine.setAttribute("data-kind", "stale");
     staleLine.setAttribute("role", "alert");
     staleLine.setAttribute("tabindex", "-1");
-    if (connectionPill) {
-      connectionPill.setAttribute("data-state", message ? "stale" : state.connected ? "connected" : "connecting");
-    }
-    if (appShell) {
-      appShell.setAttribute("data-connection", message ? "stale" : state.connected ? "connected" : "connecting");
-    }
+    state.connectionState = message
+      ? "stale"
+      : state.connected
+        ? "connected"
+        : "connecting";
     if (message && state.snapshot) reloadButton.disabled = false;
-    updateShellControls();
+    renderConnectionChrome();
     updateEditPanel();
     syncEngineState();
+  }
+
+  function setServiceUnavailable(unavailable) {
+    const next = Boolean(unavailable);
+    if (state.serviceUnavailable === next) return;
+    state.serviceUnavailable = next;
+    renderConnectionChrome();
+  }
+
+  function handlePwaServiceState(event) {
+    const detail = event && event.detail;
+    if (detail && typeof detail.available === "boolean") {
+      setServiceUnavailable(!detail.available);
+    }
   }
 
   function renderCommands(commands) {
@@ -2400,6 +2434,17 @@ function createApp(options) {
         applySidebarState();
       });
     }
+  }
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener(PWA_SERVICE_STATE_EVENT, handlePwaServiceState);
+  }
+  if (
+    win &&
+    win.ExponentialPwaController &&
+    win.ExponentialPwaController.state &&
+    typeof win.ExponentialPwaController.state.serviceAvailable === "boolean"
+  ) {
+    state.serviceUnavailable = !win.ExponentialPwaController.state.serviceAvailable;
   }
   applySidebarState();
   updateShellControls();

@@ -11,7 +11,7 @@ const { test, before, after } = require("node:test");
 
 const WEB_DIR = __dirname;
 const CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const STATIC_TYPES = {
   "/app.css": ["app.css", "text/css; charset=utf-8"],
   "/boot.js": ["boot.js", "text/javascript; charset=utf-8"],
@@ -27,6 +27,15 @@ const STATIC_TYPES = {
   "/palette.js": ["palette.js", "text/javascript; charset=utf-8"],
   "/help.js": ["help.js", "text/javascript; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
+  "/pwa-policy.js": ["pwa-policy.js", "text/javascript; charset=utf-8"],
+  "/pwa.js": ["pwa.js", "text/javascript; charset=utf-8"],
+  "/sw.js": ["sw.js", "text/javascript; charset=utf-8"],
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json; charset=utf-8"],
+  "/icons/icon.svg": ["icons/icon.svg", "image/svg+xml; charset=utf-8"],
+  "/icons/icon-192.png": ["icons/icon-192.png", "image/png"],
+  "/icons/icon-512.png": ["icons/icon-512.png", "image/png"],
+  "/icons/icon-maskable-512.png": ["icons/icon-maskable-512.png", "image/png"],
+  "/icons/NOTICE.txt": ["icons/NOTICE.txt", "text/plain; charset=utf-8"],
   "/fonts/IBMPlexSans-Regular.woff2": ["fonts/IBMPlexSans-Regular.woff2", "font/woff2"],
   "/fonts/IBMPlexSans-Medium.woff2": ["fonts/IBMPlexSans-Medium.woff2", "font/woff2"],
   "/fonts/IBMPlexSans-SemiBold.woff2": ["fonts/IBMPlexSans-SemiBold.woff2", "font/woff2"],
@@ -118,6 +127,15 @@ const server = http.createServer((request, response) => {
       "Content-Security-Policy": CSP,
     });
     response.end(fixtureHtml());
+    return;
+  }
+  if (url.pathname === "/asset-version.json") {
+    response.writeHead(200, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": CSP,
+    });
+    response.end(JSON.stringify({ version: "0".repeat(64) }));
     return;
   }
   if (url.pathname === "/__fixture/visual.js") {
@@ -637,7 +655,7 @@ test("visual fixture requested only local assets and rendered every script witho
   await ready;
   const reportRequests = requests.filter((pathname) => !pathname.startsWith("/__fixture/"));
   for (const pathname of reportRequests) {
-    assert.ok(pathname === "/" || pathname === "/visual.html" || pathname === "/favicon.ico" || pathname in STATIC_TYPES, `unexpected request ${pathname}`);
+    assert.ok(pathname === "/" || pathname === "/visual.html" || pathname === "/favicon.ico" || pathname === "/asset-version.json" || pathname in STATIC_TYPES, `unexpected request ${pathname}`);
   }
   for (const font of [
     "/fonts/IBMPlexSans-Regular.woff2",
