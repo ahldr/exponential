@@ -60,19 +60,23 @@ coordination directory outside it.
 ### Read-only and offline inspection
 
 `files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`, `context`,
-`schema` and `version` do not modify the vault. Index-backed reads build an
-ephemeral in-memory index from the discovered files for that invocation. No
-persistent index, database or cache is created in the vault or checkout, and
-read commands work on a read-only vault and with nonexistent `HOME` or XDG
-paths. Each invocation rescans the files, so another editor's changes are
-visible on the next command, but a command is not a snapshot across files and
-does not hold writer locks. Pass `--today YYYY-MM-DD` to `list` and `query`
-for deterministic date evaluation.
+`views`, `schema` and `version` do not modify the vault. Index-backed reads
+build an ephemeral in-memory index from the discovered files for that
+invocation. No persistent index, database or cache is created in the vault or
+checkout, and read commands work on a read-only vault and with nonexistent
+`HOME` or XDG paths. Each invocation rescans the files, so another editor's
+changes are visible on the next command, but a command is not a snapshot
+across files and does not hold writer locks. Pass `--today YYYY-MM-DD` to
+`list` and `query` for deterministic date evaluation.
 
-`files` prints deterministic vault-relative paths. `diagnose` exits `0` when
-the scan completes even when findings are present; inspect `count` and
-`diagnostics` in JSON and treat findings as work to resolve. An unreadable or
-non-UTF-8 Org file fails the scan with exit code `4`.
+`files` prints deterministic vault-relative paths. `views` lists valid
+portable saved-view definitions from inert `:exp-views:` notes and reports
+malformed definitions, duplicate view labels and duplicate IDs including
+collisions with non-view vault nodes; it exits `0` with diagnostics in JSON and
+never changes files. `diagnose` exits `0` when the scan completes even when
+findings are present; inspect `count` and `diagnostics` in JSON and treat
+findings as work to resolve. An unreadable or non-UTF-8 Org file fails the scan
+with exit code `4`.
 
 ### Revision-checked mutations
 
@@ -135,8 +139,10 @@ reconcile unexpected file states manually, then `move-ack` with the inspected
 tokens. Directories created by older writers use the explicit adoption flow.
 See [move journal recovery](../crates/cli/README.md#move-journal-recovery).
 
-`diagnose` reports Git conflict markers, Syncthing conflict-copy filenames and
-duplicate IDs or `EXP_KEY`s without editing files. To prepare a manual
+`diagnose` reports Git conflict markers, Syncthing conflict-copy filenames,
+malformed saved-view definitions, duplicate saved-view labels and duplicate IDs
+(including view IDs colliding with other vault nodes) or `EXP_KEY`s without
+editing files. To prepare a manual
 resolution, use `conflict-sources` and `conflict-resolve` to write a separate
 destination outside the vault from two inspected UTF-8 sources; the originals
 remain unchanged. Stop sync and other writers, review the output, preserve

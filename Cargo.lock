@@ -1202,6 +1202,7 @@ name = "exponential-org"
 version = "0.1.0"
 dependencies = [
  "exacl",
+ "exponential-core",
  "rustix 1.1.6",
  "sha2",
 ]

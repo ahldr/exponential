@@ -247,6 +247,12 @@ pub fn build() -> SchemaDocument {
                 read_only: true,
                 flags: Vec::new(),
             },
+            CommandSpec {
+                name: "views",
+                summary: "List valid saved-view definitions from inert Org notes and report diagnostics",
+                read_only: true,
+                flags: vault_flags(),
+            },
         ],
         domain_commands: CommandName::ALL
             .iter()

@@ -15,6 +15,7 @@ mod read;
 mod schema;
 mod summary;
 mod vault;
+mod views;
 
 use std::{
     env,
@@ -171,6 +172,13 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
             match parsed.format {
                 OutputFormat::Human => read::write_context_human(&mut stdout, &report),
                 OutputFormat::Json => output::write_success(&mut stdout, "context", &report),
+            }
+        }
+        Invocation::Views(request) => {
+            let report = views::run(&request)?;
+            match parsed.format {
+                OutputFormat::Human => views::write_human(&mut stdout, &report),
+                OutputFormat::Json => output::write_success(&mut stdout, "views", &report),
             }
         }
         Invocation::Mcp(_) => unreachable!("MCP server handled before stdout lock"),

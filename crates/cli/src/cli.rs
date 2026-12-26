@@ -36,6 +36,7 @@ Usage:
   exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
   exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp views [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp mcp --vault PATH --lock-dir PATH [--exclude PATH]...
   exp schema [--json | --format human|json]
   exp version [--json | --format human|json]
@@ -69,6 +70,7 @@ pub enum Invocation {
     Query(QueryRequest),
     Summary(SummaryRequest),
     Context(ContextRequest),
+    Views(FilesRequest),
     Mcp(crate::mcp::Config),
 }
 
@@ -101,6 +103,7 @@ impl Invocation {
             Self::Query(_) => Some("query"),
             Self::Summary(_) => Some("summary"),
             Self::Context(_) => Some("context"),
+            Self::Views(_) => Some("views"),
             Self::Mcp(_) => Some("mcp"),
         }
     }
@@ -403,6 +406,16 @@ pub fn parse_args(
                     selector: parsed.positional.unwrap_or_default(),
                 })
             },
+        ),
+        Some("views") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "views",
+                allow_today: false,
+                positional: PositionalArg::None,
+            },
+            &mut iter,
+            format,
+            |parsed| Invocation::Views(parsed.files),
         ),
         Some("mcp") => parse_mcp_args(&mut iter, format),
         _ => {

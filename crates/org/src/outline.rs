@@ -169,9 +169,10 @@ pub(crate) fn tag_group(text: Text<'_>) -> Vec<Text<'_>> {
     let mut tags = Vec::new();
     for tag in inner.split(':') {
         if tag.is_empty()
-            || !tag
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@' | '#' | '%'))
+            || !(tag == "exp-views"
+                || tag
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@' | '#' | '%')))
         {
             return Vec::new();
         }

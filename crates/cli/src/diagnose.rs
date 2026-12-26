@@ -15,13 +15,13 @@ pub struct DiagnosticReport {
     diagnostics: Vec<DiagnosticRecord>,
 }
 
-#[derive(Serialize)]
-struct DiagnosticRecord {
-    path: String,
-    line: Option<usize>,
-    byte_start: usize,
-    byte_end: usize,
-    message: String,
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub(crate) struct DiagnosticRecord {
+    pub(crate) path: String,
+    pub(crate) line: Option<usize>,
+    pub(crate) byte_start: usize,
+    pub(crate) byte_end: usize,
+    pub(crate) message: String,
 }
 
 pub fn run(request: &FilesRequest) -> Result<DiagnosticReport, CliError> {
@@ -47,8 +47,22 @@ pub fn run(request: &FilesRequest) -> Result<DiagnosticReport, CliError> {
         .map(|(path, source)| (path.as_str(), source.as_str()))
         .collect();
     let sources: HashMap<_, _> = inputs.iter().copied().collect();
-    let diagnostics = exponential_org::diagnose(&inputs)
-        .into_iter()
+    let diagnostics = exponential_org::diagnose(&inputs);
+    let diagnostics = diagnostic_records(&sources, &diagnostics)?;
+    Ok(DiagnosticReport {
+        vault: request.vault_display(),
+        excludes: request.excludes_display(),
+        count: diagnostics.len(),
+        diagnostics,
+    })
+}
+
+pub(crate) fn diagnostic_records(
+    sources: &HashMap<&str, &str>,
+    diagnostics: &[exponential_org::Diagnostic],
+) -> Result<Vec<DiagnosticRecord>, CliError> {
+    diagnostics
+        .iter()
         .map(|diagnostic| {
             let line = if diagnostic.message == "Syncthing conflict copy" {
                 None
@@ -65,20 +79,14 @@ pub fn run(request: &FilesRequest) -> Result<DiagnosticReport, CliError> {
                 Some(prefix.iter().filter(|&&byte| byte == b'\n').count() + 1)
             };
             Ok(DiagnosticRecord {
-                path: diagnostic.path,
+                path: diagnostic.path.clone(),
                 line,
                 byte_start: diagnostic.source.start,
                 byte_end: diagnostic.source.end,
-                message: diagnostic.message,
+                message: diagnostic.message.clone(),
             })
         })
-        .collect::<Result<Vec<_>, CliError>>()?;
-    Ok(DiagnosticReport {
-        vault: request.vault_display(),
-        excludes: request.excludes_display(),
-        count: diagnostics.len(),
-        diagnostics,
-    })
+        .collect()
 }
 
 pub fn write_human(writer: &mut impl Write, report: &DiagnosticReport) -> Result<(), CliError> {

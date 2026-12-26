@@ -231,6 +231,111 @@ time, and nodes with the effective `ARCHIVE` tag are treated as archived.
 Nodes with unrecognized `EXP_TYPE` values do not match positive `kind:` filters
 and group as missing when grouping by kind.
 
+## Saved view notes
+
+A saved view is portable, declarative data stored in an ordinary Org note. It
+is never evaluated as code: no expressions, includes, macros, source blocks,
+links or file-local variables participate in a saved view. A vault may keep
+one or more notes tagged `:exp-views:`; plain Org notes without that tag are
+ignored and remain readable without the application.
+
+Put one definition in each direct child headline of a note tagged
+`:exp-views:` (either a headline carrying the tag or a file declaring
+`#+FILETAGS: :exp-views:`). `exp-views` is a reserved schema tag literal. The
+definition headline is the view label and must be a plain note headline: no
+workflow keyword, priority, tags, planning line or child headlines. Its
+property drawer uses native Org `ID` as the stable view identity; allocate a
+UUIDv7 for a new view and keep existing IDs opaque, case-sensitive and stable
+across renames and edits.
+
+```org
+:PROPERTIES:
+:ID: 019b3f90-0000-7000-8000-000000000010
+:EXP_SCHEMA: 1
+:EXP_TYPE: note
+:END:
+#+TITLE: Saved views
+
+* Views :exp-views:
+:PROPERTIES:
+:ID: 019b3f90-0000-7000-8000-000000000011
+:EXP_TYPE: note
+:END:
+
+** This week
+:PROPERTIES:
+:ID: 019b3f90-0000-7000-8000-000000000012
+:EXP_TYPE: note
+:EXP_VIEW_SCOPE: tasks
+:EXP_VIEW_QUERY: kind:task filter:(state:NEXT OR state:ACTIVE) deadline:+7d group:state sort:-priority
+:EXP_VIEW_LAYOUT: list
+:EXP_VIEW_GROUPING: state
+:EXP_VIEW_SUBGROUPING: none
+:EXP_VIEW_ORDERING: priority
+:EXP_VIEW_DIRECTION: desc
+:EXP_VIEW_DISPLAY: priority,deadline,project
+:EXP_VIEW_NESTED: false
+:EXP_VIEW_EMPTY: false
+:EXP_VIEW_COMPLETED: all
+:EXP_VIEW_HIDDEN_COLUMNS: none
+:END:
+```
+
+| Property | Required | Canonical value and rules |
+| --- | --- | --- |
+| `ID` | yes | Non-empty, trimmed single-line stable opaque identity with no surrounding whitespace; duplicate IDs—including collisions with any non-view vault node—are diagnosed and excluded. |
+| `EXP_TYPE` | no (default `note`) | If present, must be `note`. Canonical output always writes it. |
+| `EXP_VIEW_SCOPE` | yes | `tasks` or `projects`. |
+| `EXP_VIEW_QUERY` | yes | Single-line canonical shared query language. When the query contains a `group:` or non-default `sort:` clause it must agree with the corresponding view fields; omitted clauses are supplied by the fields. |
+| `EXP_VIEW_LAYOUT` | yes | `list` or `board` for `tasks`; `list` or `timeline` for `projects`. |
+| `EXP_VIEW_GROUPING` | yes | `none`, `kind`, `state`, `priority`, `project`, `label`, `milestone`, `cycle` or `goal`. Later values are preserved for forward-compatible presentation layers; kinds not represented in the shared query language require the query to omit `group:`. |
+| `EXP_VIEW_SUBGROUPING` | no (default `none`) | `none` or `priority`. |
+| `EXP_VIEW_ORDERING` | yes | `manual`, `title`, `state`, `priority`, `deadline`, `scheduled`, `created` or `updated`. When the query contains a non-default `sort:` clause it must match this field and direction; omitted sort clauses are supplied by the fields, and `manual` or later values require the query to omit `sort:`. |
+| `EXP_VIEW_DIRECTION` | yes, except default `asc` for `manual` | `asc` or `desc` (the words `ascending` and `descending` are accepted and canonicalized). |
+| `EXP_VIEW_DISPLAY` | yes | Ordered comma-separated list of `id`, `priority`, `labels`, `project`, `milestone`, `cycle`, `scheduled`, `deadline`, `effort`, `energy`, `created`, `updated`, or `none` for an empty list. No duplicates. |
+| `EXP_VIEW_NESTED` | no (default `false`) | `true` or `false` for nested sub-tasks. |
+| `EXP_VIEW_EMPTY` | no (default `false`) | `true` or `false` for showing empty groups. |
+| `EXP_VIEW_COMPLETED` | no (default `all`) | Completed visibility window: `all`, `7d`, `30d`, `90d` or `none`. |
+| `EXP_VIEW_HIDDEN_COLUMNS` | no (default empty) | Ordered comma-separated workflow keywords to hide on boards, or `none`. Tokens contain no whitespace, control characters, `,` or `:`. No duplicates. |
+| `EXP_VIEW_ZOOM` | no | Timeline zoom: `week`, `month`, `quarter` or `year`. |
+| `EXP_VIEW_MODE` | no | Calendar mode: `month`, `week` or `agenda`. |
+
+The label is the definition headline title: non-empty, trimmed, single-line,
+at most 80 characters, and unique within the vault case-insensitively. A label
+must not carry Org headline metadata that would change how the headline parses:
+it may not begin with a workflow keyword or priority cookie (`[#A]`, `[#B]`,
+`[#C]`) and may not end with an Org tag group. Duplicate labels or IDs make
+every duplicate definition unusable and are diagnosed with locations while
+other definitions still load. Field values are enumerated literals with no
+executable or interpolated syntax.
+
+Unknown properties, including unknown `EXP_VIEW_*` properties, are preserved
+verbatim in source order. Canonical formatting writes known properties in the
+order shown in the example, writes non-default zoom and mode only when set,
+then emits preserved unknown property lines, `:END:`, and the definition's own
+body bytes. It keeps the source line ending style. Formatting is idempotent and
+parses back to the same definition, unknown fields and body. Reading a note
+never rewrites or migrates it: missing optional properties take the defaults
+above, and reads allocate no IDs.
+
+Malformed definitions are skipped individually with a path and byte range
+(rendered as `path:line` by the CLI) while valid definitions remain usable.
+Diagnostics cover missing required properties, duplicate properties, malformed
+property drawer lines (located at the offending line rather than reported as a
+missing drawer), invalid enumerated values, layout/scope mismatches, invalid
+query syntax with byte offsets, query/field disagreement, IDs colliding with
+any vault node and duplicate labels. Duplicate IDs are reported at every
+matching vault location. Labels and IDs that cannot round-trip — including
+headline metadata labels and untrimmed IDs — are rejected by validation. The
+read-only `exp views` command lists valid definitions and diagnostics;
+`exp diagnose` reports the same diagnostics. Neither writes vault bytes.
+
+Only portable definitions live in the vault. Device-local presentation
+overrides, density, collapsed state, favorites, recents, temporary filters and
+other preferences never enter this note or any other Org drawer. Future write
+commands must patch only the selected definition block using an expected
+revision.
+
 ## Declarative automation rules
 
 Automation rules are portable, non-executable data values evaluated against
@@ -374,9 +479,11 @@ Keep an epic with a workflow keyword as a headline so it stays on the agenda.
 
 ## Compatibility and migration
 
-Keep shared views and templates in version-controlled Org notes. V1 reserves
-no executable view or template syntax. Keep credentials, paths, key bindings,
-window state and index files device-local.
+Keep shared views and templates in version-controlled Org notes. Saved view
+notes use the inert property format above; templates reserve no executable
+syntax. Keep credentials, paths, key bindings, window state, display overrides
+and index files device-local. Reading saved view notes requires no migration
+and never writes files.
 
 Preserve unrecognized text, properties, blocks and formatting byte for byte
 outside edited spans. Never execute embedded code. For unsupported schema

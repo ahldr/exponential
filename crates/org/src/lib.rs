@@ -12,6 +12,7 @@ mod regions;
 mod roam;
 mod section;
 mod text;
+mod views;
 mod workflow;
 
 pub use atomic::{
@@ -37,4 +38,8 @@ pub use section::{
     Checkbox, CheckboxState, Clock, Planning, PlanningKind, Progress, Properties, Property, Section,
 };
 pub use text::Text;
+pub use views::{
+    PreservedProperty, SavedViewEntry, SavedViewsNote, format_saved_view, parse_saved_views,
+    parse_saved_views_documents,
+};
 pub use workflow::{Workflow, WorkflowKeyword};

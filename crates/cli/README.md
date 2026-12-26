@@ -32,6 +32,7 @@ exp search <TEXT> [--vault PATH] [--exclude PATH]... [--json | --format human|js
 exp query <QUERY> [--vault PATH] [--exclude PATH]... [--today YYYY-MM-DD] [--json | --format human|json]
 exp summary [<PROJECT_ID_OR_KEY>] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp context <ID_OR_KEY> [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp views [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp mcp [--vault PATH] [--exclude PATH]... --lock-dir PATH
 exp schema [--json | --format human|json]
 exp version [--json | --format human|json]
@@ -166,17 +167,19 @@ final check-to-rename race. Keep backups.
 ### Read commands
 
 - `files`: list discovered vault-relative `.org` files in deterministic order.
-- `diagnose`: report malformed Org metadata, Git conflict-marker lines,
-  Syncthing conflict-copy filenames, and duplicate IDs and `EXP_KEY`s across
-  discovered Org files. All matching conflict-copy filenames are reported,
-  including non-Org files, whose contents are not read. The scan skips `.git`,
-  excluded paths and symlinks. Findings are printed in deterministic order;
-  JSON includes vault-relative paths, one-based lines and byte spans. A
-  filename-only finding has `line: null` and an empty span at byte zero. An
-  unreadable or non-UTF-8 Org file stops the command with an I/O error. Exit
-  code `0` means the scan completed, even when findings are present; inspect
-  `count` or `diagnostics` in JSON to distinguish a clean scan. This command
-  does not resolve or modify conflicts.
+- `diagnose`: report malformed Org metadata, malformed saved-view definitions,
+  Git conflict-marker lines, Syncthing conflict-copy filenames, duplicate
+  saved-view labels and duplicate IDs (including saved-view IDs colliding with
+  other vault nodes) or `EXP_KEY`s across discovered Org files. All matching
+  conflict-copy filenames are reported, including non-Org files, whose
+  contents are not read. The scan skips `.git`, excluded paths and symlinks.
+  Findings are printed in deterministic order; JSON includes vault-relative
+  paths, one-based lines and byte spans. A filename-only finding has
+  `line: null` and an empty span at byte zero. An unreadable or non-UTF-8 Org
+  file stops the command with an I/O error. Exit code `0` means the scan
+  completed, even when findings are present; inspect `count` or `diagnostics`
+  in JSON to distinguish a clean scan. This command does not resolve or modify
+  conflicts.
 
 ### Conflict resolution
 
@@ -307,6 +310,14 @@ The application never acknowledges automatically. See [ADR 0011](../../docs/adr/
   applied. Truncated identifiers and paths are display-only; use `show` or
   inspect the source for their complete values. Lists retain their ordinary
   deterministic order, except recent activity is sorted newest first.
+- `views`: list valid portable saved-view definitions from inert Org notes
+  tagged `:exp-views:` without interpreting vault text as code. Output is
+  sorted by path and source position and includes canonical query and display
+  fields; malformed definitions and malformed property drawers are reported
+  with path, line and byte span, and duplicate labels or IDs (including view
+  IDs colliding with non-view vault nodes) are diagnosed and excluded. Reading
+  never writes vault bytes or allocates IDs. See the saved view note format in
+  [Org schema v1](../../docs/org-schema.md#saved-view-notes).
 
 ## Local MCP adapter
 

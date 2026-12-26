@@ -851,7 +851,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 Display child tasks beneath their parents in web views and compute progress from workflow states while excluding cancelled work from delivered totals; completing a parent must never complete its children implicitly. Add depth, collapse, progress and accessibility tests.
 
-** TODO Store portable saved-view definitions as inert Org notes
+** DONE Store portable saved-view definitions as inert Org notes
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f822f86c5a02
 :EXP_KEY: VIEW-14
@@ -860,6 +860,7 @@ Display child tasks beneath their parents in web views and compute progress from
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14047ca5f32][IDX-8]]
 Define and implement an inert, schema-reviewed Org note representation for shareable saved-view definitions (name, query, grouping, sort, layout/display options) with canonical round-trip formatting and stable identity; plain Org notes remain readable without the app, unknown fields preserved, and device-local overrides stay outside the vault. Add parser/round-trip/migration tests and document format in docs/org-schema.md.
+Implemented core saved-view types, validation and canonical field parsing plus Org note parser/formatter with preserved unknown properties/body, deterministic ordering, duplicate ID/label exclusion across all vault nodes and located diagnostics (including malformed property drawer lines); added read-only `exp views`, diagnose integration, schema/CLI/cloud-checkout docs and temp-vault CLI/org/core tests. Verified with `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked`.
 ** TODO Add inert Org template storage and instantiate commands with fresh IDs
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f823fce71555

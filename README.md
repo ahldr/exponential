@@ -8,8 +8,8 @@ Emacs, or give an agent the same files and commands.
 ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)); the existing egui
 macOS preview is a retired prototype kept for reference. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
-`summary`, `context`), captures inbox tasks, creates managed tasks, edits
-titles and ranks, moves subtrees within or between files, and
+`summary`, `context`, `views`), captures inbox tasks, creates managed tasks,
+edits titles and ranks, moves subtrees within or between files, and
 completes or reopens tasks with explicit revision checks, prepares separate
 conflict resolutions, manages retained move journals, and serves local MCP over
 stdio (`mcp`). The existing browser preview serves the built-in views from the
@@ -93,9 +93,10 @@ write vault or coordination files.
 Deterministic performance fixtures and the opt-in baseline harness are
 documented in [web performance](docs/web-performance.md).
 
-Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
-markers, Syncthing conflict copies and duplicate identities without changing
-files. Non-Org conflict copies are reported by filename without reading them.
+Run `exp diagnose --vault PATH` to report Org diagnostics, malformed saved-view
+definitions and duplicate identities (including saved-view ID collisions),
+Git conflict markers, and Syncthing conflict copies without changing files.
+Non-Org conflict copies are reported by filename without reading them.
 For manual conflict resolution, see [the CLI reference](crates/cli/README.md#conflict-resolution).
 For replication setup and recovery limitations, see
 [synchronisation and recovery](docs/synchronisation.md).

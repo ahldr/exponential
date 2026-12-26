@@ -9,6 +9,7 @@ mod query;
 mod query_lang;
 mod recurrence;
 mod rules;
+mod saved_view;
 mod transaction;
 
 pub use command::{Change, ChangeResult, Command, CommandName, CommandValidationError};
@@ -40,6 +41,13 @@ pub use rules::{
     ResolvedRuleAction, Rule, RuleAction, RuleActionError, RuleContext, RuleEvent, RuleId,
     RuleMatch, RulePredicate, RuleSchedule, RuleTarget, RuleTrigger, RuleTriggerInput,
     RuleValidationError, Weekday, evaluate_rules,
+};
+pub use saved_view::{
+    CalendarMode, CompletedWindow, DisplayProperty, MAX_VIEW_LABEL_CHARS, SavedView,
+    SavedViewDirection, SavedViewError, SavedViewField, SavedViewFlags, SavedViewGrouping,
+    SavedViewLayout, SavedViewOrdering, SavedViewQueryError, SavedViewScope, SavedViewSubgrouping,
+    TimelineZoom, format_display_list, format_hidden_columns, parse_bool, parse_display_list,
+    parse_hidden_columns,
 };
 pub use transaction::{
     BatchPreview, CommittedBatch, Revision, TransactionError, UndoEntry, UndoPreview, UndoResult,

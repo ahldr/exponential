@@ -5,6 +5,31 @@ use crate::regions::{Region, regions};
 use crate::section::property;
 use crate::{Document, Properties, Text, Workflow, parse};
 
+pub(crate) type IdOccurrences = HashMap<String, Vec<(String, std::ops::Range<usize>)>>;
+
+pub(crate) fn collect_id_occurrences(
+    document: &Document<'_>,
+    path: &str,
+    occurrences: &mut IdOccurrences,
+) {
+    let drawers = document.preamble.properties.iter().chain(
+        document
+            .headlines
+            .iter()
+            .filter_map(|headline| headline.section.properties.as_ref()),
+    );
+    for drawer in drawers {
+        for field in &drawer.entries {
+            if field.name.as_str().eq_ignore_ascii_case("ID") && !field.value.as_str().is_empty() {
+                occurrences
+                    .entry(field.value.as_str().to_owned())
+                    .or_default()
+                    .push((path.to_owned(), field.value.span()));
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub path: String,
@@ -25,6 +50,8 @@ pub fn diagnose(documents: &[(&str, &str)]) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let mut identities = Vec::new();
     let mut counts = HashMap::new();
+    let mut view_entries = Vec::new();
+    let mut id_occurrences = IdOccurrences::new();
     for (path, source) in documents {
         if is_syncthing_conflict_copy(path) {
             diagnostics.push(Diagnostic {
@@ -35,6 +62,13 @@ pub fn diagnose(documents: &[(&str, &str)]) -> Vec<Diagnostic> {
         }
         let doc = parse(source);
         diagnose_document(path, &doc, &mut diagnostics, &mut identities, &mut counts);
+        collect_id_occurrences(&doc, path, &mut id_occurrences);
+        view_entries.extend(crate::views::parse_document(
+            path,
+            source,
+            &doc,
+            &mut diagnostics,
+        ));
     }
     for identity in identities {
         let count = counts[&(identity.kind, identity.value)];
@@ -49,6 +83,7 @@ pub fn diagnose(documents: &[(&str, &str)]) -> Vec<Diagnostic> {
             });
         }
     }
+    crate::views::diagnose_duplicates(view_entries, &mut diagnostics, &id_occurrences);
     diagnostics
 }
 
