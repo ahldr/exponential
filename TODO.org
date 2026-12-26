@@ -936,7 +936,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 Extend coordinated writer ownership and tests to the web frontend/service path while keeping CLI and daemon parity; serialize cooperating writers, honor revision checks, journals and retry ledger semantics, and test concurrent CLI/web writes with exact byte outcomes.
-** TODO Test web and RPC credentials, oversized frames, disconnects, retries and stale writes
+** DONE Test web and RPC credentials, oversized frames, disconnects, retries and stale writes
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd0f0b6b891
 :EXP_KEY: RPC-5
@@ -946,8 +946,10 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Expand the existing bad-credential, frame, disconnect, retry and stale-write tests to the HTTP/web threat cases in docs/frontend-design.md: missing or mismatched Host/Origin, wrong content type, non-bearer tokens, token-in-query rejection, oversized request/response, unknown params, read-only/stale/uncertain outcomes, loopback/CORS rejection, XSS/CSP fixtures and storage/URL/log scans. Keep tests deterministic and offline.
-*** TODO Investigate intermittent connection reset in the macOS daemon web test
+Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings`, `nix develop -c cargo test --workspace --locked`, five repeated daemon suite runs, 50 repeated `web.rs` runs and Node tests: HTTP boundary and CORS matrices, exact 65,536-byte bodies, oversized batches/responses, token-in-query rejection, malformed params, read-only refusal with unchanged bytes, hostile vault text as inert JSON, symlink read/write boundaries, CSP/nosniff/no-store asset and API headers, storage/URL/log scans, retry replay and key reuse conflicts, concurrent stale HTTP edits, HTTP uncertain outcomes and disconnect retries are covered; `/api` rejects query strings with HTTP 400 and drained rejections avoid reset races.
+*** DONE Investigate intermittent connection reset in the macOS daemon web test
 The first [[https://github.com/ahldr/exponential/actions/runs/51382818966][macOS run]] failed while reading a rejected request; a later run passed.
+Reproduced locally: rejected POST requests closed the connection while their bodies were unread, producing `ConnectionReset` on macOS. `WebServer` now drains bounded request bodies before rejecting and `/api` query strings return HTTP 400; `rejected_requests_drain_bodies_before_closing` failed with `ConnectionReset` before the fix and passed repeated runs afterward.
 
 ** TODO Add web command RPC surface with previews, batch, undo and retry/fencing semantics
 :PROPERTIES:

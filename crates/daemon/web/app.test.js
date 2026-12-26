@@ -406,6 +406,11 @@ function selectView(doc, label) {
 test("connect renders vault text as text and builds safe DOM", async () => {
   const snapshot = makeSnapshot();
   snapshot.nodes[0].title = '<img src=x onerror="boom()">';
+  snapshot.nodes[0].path = "TODO<img src=x onerror=path()>.org";
+  snapshot.nodes[0].exp_key = '"><script>boom()</script>';
+  snapshot.nodes[0].tags = ["<marquee onstart=boom()>"];
+  snapshot.nodes[0].epic = '<iframe src="javascript:boom()"></iframe>';
+  snapshot.nodes[0].deadline = "<video onerror=boom()>2026-12-24</video>";
   const { doc, server } = setup(snapshot);
   await connect({ doc, server, app: null });
 
@@ -413,8 +418,9 @@ test("connect renders vault text as text and builds safe DOM", async () => {
   assert.equal(doc.byId("reload").disabled, false);
   assert.equal(doc.byId("stale").hidden, true);
   assert.ok(allText(doc.byId("view")).includes('<img src=x onerror="boom()">'));
-  assert.equal(byTag(doc.byId("view"), "img").length, 0);
-  assert.equal(byTag(doc.byId("view"), "script").length, 0);
+  for (const tag of ["img", "script", "marquee", "iframe", "video"]) {
+    assert.equal(byTag(doc.byId("view"), tag).length, 0, `unexpected ${tag}`);
+  }
   assert.ok(doc.byId("vault-label").textContent.includes("TestVault"));
   assert.ok(doc.byId("vault-label").textContent.includes("2026-12-23"));
   assert.equal(server.state.calls[0].url, "/api");
@@ -493,6 +499,108 @@ test("saving sends the snapshot revision and reloads the updated vault", async (
   assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
   assert.equal(harness.doc.byId("edit-title").value, "Beta");
   assert.ok(harness.doc.byId("edit-status").textContent.includes("Saved"));
+});
+
+test("session tokens and vault text stay out of storage urls and DOM attributes", async () => {
+  const storage = memoryStorage();
+  const location = { href: "http://127.0.0.1:4321/" };
+  const harness = setup(makeSnapshot({ editing: true }), {
+    window: { localStorage: storage, location },
+  });
+  await connect(harness);
+  await selectView(harness.doc, "Outline");
+  await byClass(harness.doc.byId("view"), "node")[0].click();
+  harness.doc.byId("edit-title").value = "Beta";
+  harness.server.state.editResult = { changed: true, revision: "file-rev-2" };
+  harness.server.state.afterEdit = () => changedSnapshot();
+  await harness.doc.byId("save-title").click();
+  await harness.doc.byId("sidebar-toggle").click();
+
+  assert.equal(storage.data.size, 1);
+  for (const [key, value] of storage.data) {
+    assert.equal(key, "exponential.web.sidebar.TestVault");
+    assert.deepEqual(JSON.parse(value), { collapsed: true });
+    for (const forbidden of ["secret-token", "Alpha", "Beta", "TODO.org", "Vault body"]) {
+      assert.equal(key.includes(forbidden), false, `storage key leaked ${forbidden}`);
+      assert.equal(value.includes(forbidden), false, `storage value leaked ${forbidden}`);
+    }
+  }
+  assert.equal(location.href, "http://127.0.0.1:4321/");
+  for (const call of harness.server.state.calls) {
+    assert.equal(call.url, "/api");
+    assert.equal(call.url.includes("secret-token"), false);
+  }
+  for (const element of harness.doc.elements.values()) {
+    assert.equal(String(element.textContent).includes("secret-token"), false);
+    for (const [name, value] of element.attributes) {
+      assert.equal(
+        String(value).includes("secret-token"),
+        false,
+        `DOM attribute ${name} leaked token`
+      );
+    }
+  }
+  assert.equal(harness.doc.byId("token").getAttribute("value"), null);
+});
+
+test("uncertain save outcomes stay stale, preserve drafts and are never replayed", async () => {
+  const scenarios = [
+    {
+      name: "uncertain outcome",
+      status: /Connected — uncertain save/,
+      stale: /outcome is uncertain/,
+      configure(server) {
+        server.state.editError = {
+          code: -32007,
+          message: "mutation is incomplete or outcome is unknown",
+        };
+      },
+    },
+    {
+      name: "retry conflict",
+      status: /Connected — retry conflict/,
+      stale: /Retry conflict/,
+      configure(server) {
+        server.state.editError = {
+          code: -32004,
+          message: "retry key already used for a different request",
+        };
+      },
+    },
+    {
+      name: "disconnect during save",
+      status: /^Disconnected:/,
+      stale: /outcome is uncertain/,
+      configure(server) {
+        server.failNext("node.edit_title", "connection reset");
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const harness = setup(makeSnapshot({ editing: true }));
+    await connect(harness);
+    await selectView(harness.doc, "Outline");
+    await byClass(harness.doc.byId("view"), "node")[0].click();
+    harness.doc.byId("edit-title").value = "Draft";
+    scenario.configure(harness.server);
+
+    await harness.doc.byId("save-title").click();
+
+    const editCalls = () =>
+      harness.server.state.calls.filter((call) => call.request.method === "node.edit_title")
+        .length;
+    assert.equal(editCalls(), 1, scenario.name);
+    assert.equal(harness.doc.byId("edit-title").value, "Draft", scenario.name);
+    assert.equal(harness.doc.byId("stale").hidden, false, scenario.name);
+    assert.match(harness.doc.byId("stale").textContent, scenario.stale, scenario.name);
+    assert.match(harness.doc.byId("status").textContent, scenario.status, scenario.name);
+    assert.ok(allText(harness.doc.byId("view")).includes("Alpha"), scenario.name);
+
+    await harness.app.checkConnection();
+    assert.equal(editCalls(), 1, `${scenario.name} auto-retried`);
+    assert.equal(harness.doc.byId("edit-title").value, "Draft", scenario.name);
+    assert.equal(harness.doc.byId("stale").hidden, false, scenario.name);
+  }
 });
 
 test("stale edit conflict is refused, marks stale, and preserves the old view until reload", async () => {

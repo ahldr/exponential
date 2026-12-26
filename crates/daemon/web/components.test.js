@@ -293,7 +293,12 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   assert.ok(text(detail).includes("Unsupported Org block shown as source"));
 
   assert.equal(dom.safeHref("javascript:alert(1)"), null);
+  assert.equal(dom.safeHref("JaVaScRiPt:alert(1)"), null);
+  assert.equal(dom.safeHref(" javascript:alert(1)"), null);
+  assert.equal(dom.safeHref("java\nscript:alert(1)"), null);
   assert.equal(dom.safeHref("data:text/html,boom"), null);
+  assert.equal(dom.safeHref("blob:https://example.invalid/x"), null);
+  assert.equal(dom.safeHref("filesystem:https://example.invalid/x"), null);
   assert.equal(dom.safeHref("file:///etc/passwd"), null);
   assert.equal(dom.safeHref("vbscript:msgbox(1)"), null);
   assert.equal(dom.safeHref("//evil.example/x"), null);
@@ -366,10 +371,30 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
       "new Function",
       "http://",
       "https://",
+      "console.",
+      "sessionStorage",
+      "indexedDB",
+      "caches.",
+      "document.cookie",
+      "serviceWorker",
+      "WebSocket",
+      "EventSource",
+      "history.",
+      "location.href",
+      "location.search",
+      "URLSearchParams",
     ]) {
       assert.equal(source.includes(forbidden), false, `${file} contains ${forbidden}`);
     }
+    if (file !== "app.js" && file !== "boot.js") {
+      assert.equal(source.includes("localStorage"), false, `${file} uses persistent storage`);
+    }
   }
+  const app = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+  assert.ok(app.includes("exponential.web.sidebar."));
+  const boot = fs.readFileSync(path.join(__dirname, "boot.js"), "utf8");
+  assert.ok(boot.includes("exponential.web.preferences"));
+  assert.equal(boot.includes("setItem"), false);
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.equal(/url\(\s*["']?https?:/i.test(css), false);
   assert.equal(css.includes("@import"), false);

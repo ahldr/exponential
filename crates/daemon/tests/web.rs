@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -68,6 +68,29 @@ impl Drop for TempVault {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn mutation_web_server(vault: &TempVault, feed_label: &str) -> (WebServer, String) {
+    use std::os::unix::fs::DirBuilderExt;
+
+    use exponential_daemon::{ChangeFeed, VaultMutations};
+
+    let state = vault.root.join("state");
+    if !state.exists() {
+        fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    }
+    let mut registry = MethodRegistry::with_builtins();
+    let feed = ChangeFeed::new(feed_label).unwrap();
+    VaultMutations::open(&vault.root.join("org"), &state, feed)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    VaultViews::open(&vault.root.join("org"), true)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    web_server(registry)
+}
+
 fn api_request(addr: SocketAddr, token: &str, method: &str, params: Option<Value>) -> String {
     let body = match params {
         Some(params) => json!({"jsonrpc":"2.0","method":method,"params":params,"id":1}),
@@ -83,16 +106,21 @@ fn api_request(addr: SocketAddr, token: &str, method: &str, params: Option<Value
 }
 
 fn request(addr: SocketAddr, method: &str, path: &str, headers: &str, body: &str) -> String {
+    request_bytes(addr, method, path, headers, body.as_bytes())
+}
+
+fn request_bytes(addr: SocketAddr, method: &str, path: &str, headers: &str, body: &[u8]) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     write!(
         stream,
-        "{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .unwrap();
+    stream.write_all(body).unwrap();
     let mut response = String::new();
     stream.read_to_string(&mut response).unwrap();
     response
@@ -205,67 +233,108 @@ fn origin_and_token_are_required_before_any_dispatch() {
     let (server, token, calls) = server();
     let addr = server.local_addr();
     let valid = headers(addr, &token);
+    let host_line = format!("Host: {addr}\r\n");
+    let origin = format!("http://{addr}");
+    let authorization = format!("Authorization: Bearer {token}\r\n");
+    let content_type = "Content-Type: application/json\r\n";
+    let port = addr.port();
     let cases = [
+        (valid.replace(&origin, "http://evil.example"), 403),
+        (valid.replace(&origin, "null"), 403),
+        (valid.replace(&origin, &format!("https://{addr}")), 403),
+        (valid.replace(&origin, "http://evil.example"), 403),
         (
-            valid.replace(&format!("Origin: http://{addr}\r\n"), ""),
+            valid.replace(&origin, &format!("http://{addr}.evil.example")),
             403,
         ),
-        (valid.replace(&format!("http://{addr}"), "null"), 403),
-        (
-            valid.replace(&format!("http://{addr}"), "http://evil.example"),
-            403,
-        ),
-        (
-            valid.replace(&format!("http://{addr}"), &format!("https://{addr}")),
-            403,
-        ),
+        (valid.replace(&origin, &format!("http://{addr}/")), 403),
+        (valid.replace(&origin, &format!("HTTP://{addr}")), 403),
         (
             valid.replace(
-                &format!("http://{addr}"),
-                &format!("http://{addr}.evil.example"),
+                &origin,
+                &format!("http://127.0.0.1:{}", port.wrapping_add(1)),
             ),
             403,
         ),
         (
-            valid.replace(&format!("http://{addr}"), "http://127.0.0.1:1"),
-            403,
-        ),
-        (
             valid.replace(
-                &format!("Origin: http://{addr}\r\n"),
-                &format!("Origin: http://{addr}\r\nOrigin: http://{addr}\r\n"),
+                &format!("Origin: {origin}\r\n"),
+                &format!("Origin: {origin}\r\nOrigin: {origin}\r\n"),
             ),
             403,
         ),
+        (valid.replace(&format!("Origin: {origin}\r\n"), ""), 403),
+        (valid.replace(&host_line, ""), 403),
         (
-            valid.replace(&format!("Authorization: Bearer {token}\r\n"), ""),
-            401,
+            valid.replace(&host_line, &format!("Host: localhost:{port}\r\n")),
+            403,
         ),
+        (
+            valid.replace(&host_line, &format!("Host: {addr}.evil.example\r\n")),
+            403,
+        ),
+        (
+            valid.replace(&host_line, &format!("Host: {addr}\r\nHost: {addr}\r\n")),
+            403,
+        ),
+        (valid.replace(&authorization, ""), 401),
         (valid.replace(&token, "wrong-token"), 401),
         (valid.replace("Bearer ", "Basic "), 401),
+        (valid.replace("Bearer ", "bearer "), 401),
+        (
+            valid.replace(&authorization, "Authorization: Bearer \r\n"),
+            401,
+        ),
         (
             valid.replace(
-                &format!("Authorization: Bearer {token}\r\n"),
-                &format!("Authorization: Bearer {token}\r\nAuthorization: Bearer {token}\r\n"),
+                &authorization,
+                &format!("Authorization: Bearer {token} extra\r\n"),
             ),
             401,
         ),
-        (valid.replace("application/json", "text/plain"), 415),
         (
             valid.replace(
-                "Content-Type: application/json\r\n",
-                "Content-Type: application/json\r\nContent-Type: application/json\r\n",
+                &authorization,
+                &format!("Authorization: Bearer cookie-{token}\r\n"),
+            ),
+            401,
+        ),
+        (
+            valid.replace(&authorization, &format!("Cookie: token={token}\r\n")),
+            401,
+        ),
+        (
+            valid.replace(&authorization, &format!("{authorization}{authorization}")),
+            401,
+        ),
+        (valid.replace(content_type, ""), 415),
+        (
+            valid.replace(
+                content_type,
+                "Content-Type: application/json; charset=utf-8\r\n",
             ),
             415,
         ),
         (
-            valid.replace(&format!("Host: {addr}"), "Host: evil.example"),
-            403,
+            valid.replace(content_type, "Content-Type: Application/JSON\r\n"),
+            415,
+        ),
+        (
+            valid.replace(content_type, "Content-Type: text/plain\r\n"),
+            415,
+        ),
+        (
+            valid.replace(content_type, &format!("{content_type}{content_type}")),
+            415,
         ),
     ];
     for (headers, expected) in cases {
         let response = request(addr, "POST", "/api", &headers, MUTATION);
         assert_eq!(status(&response), expected, "{headers:?}: {response}");
+        assert!(
+            !response.to_ascii_lowercase().contains("access-control"),
+            "{headers:?}: {response}"
+        );
     }
     let preflight = request(addr, "OPTIONS", "/api", &valid, "");
     assert_eq!(status(&preflight), 404);
@@ -338,13 +407,72 @@ fn api_bounds_bodies_and_preserves_rpc_semantics() {
     let (server, token, calls) = server();
     let addr = server.local_addr();
     let headers = headers(addr, &token);
-    let oversized = " ".repeat(65_537);
-    assert_eq!(
-        status(&request(addr, "POST", "/api", &headers, &oversized)),
-        413
+    let ping = r#"{"jsonrpc":"2.0","method":"system.ping","id":1}"#;
+    let exact = format!("{ping}{}", " ".repeat(65_536 - ping.len()));
+    let response = request_bytes(addr, "POST", "/api", &headers, exact.as_bytes());
+    assert_eq!(status(&response), 200);
+    assert!(response.contains(r#""status":"ok""#));
+    let oversized = format!("{ping}{}", " ".repeat(65_537 - ping.len()));
+    let response = request_bytes(addr, "POST", "/api", &headers, oversized.as_bytes());
+    assert_eq!(status(&response), 413);
+    assert!(
+        response
+            .to_ascii_lowercase()
+            .contains("cache-control: no-store")
     );
-    let invalid = request(addr, "POST", "/api", &headers, "{");
-    assert!(invalid.contains(r#""code":-32700"#));
+    assert!(
+        response
+            .to_ascii_lowercase()
+            .contains("x-content-type-options: nosniff")
+    );
+    let invalid_json = request(addr, "POST", "/api", &headers, "{");
+    assert!(invalid_json.contains(r#""code":-32700"#));
+    let lowercase = invalid_json.to_ascii_lowercase();
+    assert!(lowercase.contains("content-type: application/json"));
+    assert!(lowercase.contains("cache-control: no-store"));
+    assert!(lowercase.contains("x-content-type-options: nosniff"));
+    let invalid_utf8 = request_bytes(addr, "POST", "/api", &headers, b"{\xff}");
+    assert!(invalid_utf8.contains(r#""code":-32700"#));
+    for malformed in [
+        "42",
+        "{}",
+        r#"{"jsonrpc":"1.0","method":"system.ping","id":1}"#,
+        r#"{"jsonrpc":"2.0","method":"system.ping","extra":true,"id":1}"#,
+        r#"{"jsonrpc":"2.0","method":"system.ping","params":1,"id":1}"#,
+    ] {
+        let response = request(addr, "POST", "/api", &headers, malformed);
+        let body = json_body(&response);
+        assert_eq!(body["error"]["code"], -32600, "{malformed}: {body}");
+    }
+    let malformed_batch = request(addr, "POST", "/api", &headers, r#"[42,"bad"]"#);
+    let batch = json_body(&malformed_batch);
+    assert_eq!(batch.as_array().unwrap().len(), 2);
+    assert_eq!(batch[0]["error"]["code"], -32600);
+    assert_eq!(batch[1]["error"]["code"], -32600);
+    let mut oversized_batch =
+        vec![json!({"jsonrpc":"2.0","method":"test.mutate","params":{},"id":1})];
+    oversized_batch.extend((0..64).map(|_| json!({"jsonrpc":"2.0","method":"system.ping"})));
+    let response = request(
+        addr,
+        "POST",
+        "/api",
+        &headers,
+        &Value::Array(oversized_batch).to_string(),
+    );
+    let body = json_body(&response);
+    assert_eq!(body["error"]["code"], -32600);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for (params, code) in [
+        (json!({"unexpected": true}), -32602),
+        (json!([1]), -32602),
+        (json!("scalar"), -32600),
+    ] {
+        let response = api_request(addr, &token, "system.ping", Some(params));
+        let body = json_body(&response);
+        assert_eq!(body["error"]["code"], code, "{body}");
+    }
+    let unknown = api_request(addr, &token, "missing.method", Some(json!({})));
+    assert_eq!(json_body(&unknown)["error"]["code"], -32601);
     let notification = request(
         addr,
         "POST",
@@ -353,6 +481,9 @@ fn api_bounds_bodies_and_preserves_rpc_semantics() {
         r#"{"jsonrpc":"2.0","method":"test.mutate"}"#,
     );
     assert_eq!(status(&notification), 204);
+    let lowercase = notification.to_ascii_lowercase();
+    assert!(lowercase.contains("cache-control: no-store"));
+    assert!(lowercase.contains("x-content-type-options: nosniff"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let auth = request(
         addr,
@@ -362,6 +493,145 @@ fn api_bounds_bodies_and_preserves_rpc_semantics() {
         r#"{"jsonrpc":"2.0","method":"auth.authenticate","id":2}"#,
     );
     assert!(auth.contains(r#""code":-32601"#));
+}
+
+#[test]
+fn api_rejects_query_strings_and_token_in_query_without_dispatch() {
+    let (server, token, calls) = server();
+    let addr = server.local_addr();
+    let valid = headers(addr, &token);
+    for path in [
+        format!("/api?token={token}"),
+        "/api?access_token=secret".into(),
+        "/api?token=secret&x=1".into(),
+        "/api?x=1".into(),
+        "/api?".into(),
+    ] {
+        for request_headers in [
+            valid.clone(),
+            format!("Host: {addr}\r\nOrigin: http://{addr}\r\nContent-Type: application/json\r\n"),
+        ] {
+            let response = request(addr, "POST", &path, &request_headers, MUTATION);
+            assert_eq!(status(&response), 400, "{path}: {response}");
+            assert!(!response.contains(&token), "{path}: {response}");
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let response = request(addr, "POST", "/api", &valid, MUTATION);
+    assert_eq!(status(&response), 200);
+    assert!(!response.contains(&token));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let shell = request(
+        addr,
+        "GET",
+        &format!("/?token={token}"),
+        &format!("Host: {addr}\r\n"),
+        "",
+    );
+    assert_eq!(status(&shell), 200);
+    assert!(!shell.contains(&token));
+}
+
+#[test]
+fn method_and_path_boundaries_reject_without_dispatch() {
+    let (server, token, calls) = server();
+    let addr = server.local_addr();
+    let valid = headers(addr, &token);
+    let cases: [(&str, &str, &str); 16] = [
+        ("GET", "/api", ""),
+        ("PUT", "/api", MUTATION),
+        ("PATCH", "/api", MUTATION),
+        ("DELETE", "/api", MUTATION),
+        ("HEAD", "/", ""),
+        ("POST", "/", MUTATION),
+        ("POST", "/api/", MUTATION),
+        ("POST", "//api", MUTATION),
+        ("POST", "/api/../api", MUTATION),
+        ("POST", "/%61pi", MUTATION),
+        ("POST", "/api%3ftoken=secret", MUTATION),
+        ("GET", "/app.js/..", ""),
+        ("GET", "/fonts/../app.js", ""),
+        ("GET", "/fonts/%2e%2e/app.js", ""),
+        ("GET", "/tasks/a/b", ""),
+        ("GET", "/..", ""),
+    ];
+    for (method, path, body) in cases {
+        let response = request(addr, method, path, &valid, body);
+        assert_eq!(status(&response), 404, "{method} {path}: {response}");
+        assert!(
+            !response.to_ascii_lowercase().contains("access-control"),
+            "{method} {path}: {response}"
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn rejected_requests_drain_bodies_before_closing() {
+    let (server, token, calls) = server();
+    let addr = server.local_addr();
+    let body = format!("{MUTATION}{}", " ".repeat(60_000));
+    let valid = headers(addr, &token);
+    let host = format!("Host: {addr}");
+    let origin = format!("Origin: http://{addr}");
+    let auth = format!("Authorization: Bearer {token}");
+    let content_type = "Content-Type: application/json";
+    let cases = [
+        (
+            format!("Host: evil.example\r\n{origin}\r\n{auth}\r\n{content_type}\r\n"),
+            403,
+        ),
+        (
+            format!("{host}\r\nOrigin: http://evil.example\r\n{auth}\r\n{content_type}\r\n"),
+            403,
+        ),
+        (
+            format!("{host}\r\n{origin}\r\nAuthorization: Bearer wrong\r\n{content_type}\r\n"),
+            401,
+        ),
+        (
+            format!("{host}\r\n{origin}\r\n{auth}\r\nContent-Type: text/plain\r\n"),
+            415,
+        ),
+        (format!("{host}\r\n{origin}\r\n{auth}\r\n"), 415),
+    ];
+    for (headers, expected) in cases {
+        for _ in 0..4 {
+            let response = request(addr, "POST", "/api", &headers, &body);
+            assert_eq!(status(&response), expected, "{headers}");
+            assert!(!response.contains(&token));
+        }
+    }
+    let response = request(addr, "POST", "/api?token=secret", &valid, &body);
+    assert_eq!(status(&response), 400);
+    let oversized = format!("{MUTATION}{}", " ".repeat(65_537 - MUTATION.len()));
+    let response = request(addr, "POST", "/api", &valid, &oversized);
+    assert_eq!(status(&response), 413);
+    let response = request(addr, "POST", "/api", &valid, MUTATION);
+    assert_eq!(status(&response), 200);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn abrupt_and_partial_disconnects_leave_service_healthy() {
+    let (server, token, calls) = server();
+    let addr = server.local_addr();
+    let valid = headers(addr, &token);
+    let mut partial = TcpStream::connect(addr).unwrap();
+    partial.write_all(b"POST /api HTTP/1.1\r\nHost: ").unwrap();
+    drop(partial);
+    let mut full = TcpStream::connect(addr).unwrap();
+    write!(
+        full,
+        "POST /api HTTP/1.1\r\n{valid}Content-Length: {}\r\nConnection: close\r\n\r\n{MUTATION}",
+        MUTATION.len()
+    )
+    .unwrap();
+    drop(full);
+    let response = request(addr, "POST", "/api", &valid, MUTATION);
+    assert_eq!(status(&response), 200);
+    assert!(response.contains(r#""ok":true"#));
+    assert!(calls.load(Ordering::SeqCst) >= 1);
 }
 
 #[test]
@@ -395,6 +665,173 @@ fn api_batches_match_rpc_order_and_bound_oversized_results() {
     assert_eq!(body["id"], "large");
     assert_eq!(body["error"]["code"], -32008);
     assert!(large.len() < 1024 * 1024 + 512);
+
+    let mixed = request(
+        addr,
+        "POST",
+        "/api",
+        &headers,
+        r#"[{"jsonrpc":"2.0","method":"test.large","id":"big"},{"jsonrpc":"2.0","method":"system.ping","id":"small"}]"#,
+    );
+    assert_eq!(status(&mixed), 200);
+    let body = json_body(&mixed);
+    assert_eq!(body[0]["id"], "big");
+    assert_eq!(body[0]["error"]["code"], -32008);
+    assert_eq!(body[1]["id"], "small");
+    assert_eq!(body[1]["result"]["status"], "ok");
+}
+
+#[test]
+fn hostile_vault_text_stays_json_data_and_responses_do_not_leak_tokens_or_bodies() {
+    let vault = TempVault::new("hostile-content");
+    let hostile_title = "</script><img src=x onerror=alert(1)>";
+    let source = format!(
+        "#+TITLE: <script>alert('title')</script>\n* TODO {hostile_title} :ops:\n:PROPERTIES:\n:ID: hostile-1\n:EXP_KEY: XSS-1\n:END:\nbodyleak <script>alert(2)</script> [[javascript:alert(3)][click]] [[data:text/html,boom][data]] [[file:///etc/passwd][file]]\n"
+    );
+    vault.write("hostile.org", &source);
+    let mut registry = MethodRegistry::with_builtins();
+    VaultViews::open(&vault.root, false)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    let (server, token) = web_server(registry);
+    let addr = server.local_addr();
+
+    for (method, params) in [
+        ("vault.snapshot", Some(json!({"today": "2026-12-23"}))),
+        (
+            "view.query",
+            Some(json!({"view": "list", "today": "2026-12-23"})),
+        ),
+        (
+            "search.query",
+            Some(json!({"query": "bodyleak", "today": "2026-12-23"})),
+        ),
+        ("node.detail", Some(json!({"id": "hostile-1"}))),
+    ] {
+        let response = api_request(addr, &token, method, params);
+        assert_eq!(status(&response), 200, "{method}: {response}");
+        let (response_headers, body) = response.split_once("\r\n\r\n").unwrap();
+        let lowercase = response_headers.to_ascii_lowercase();
+        assert!(
+            lowercase.contains("content-type: application/json"),
+            "{method}"
+        );
+        assert!(lowercase.contains("cache-control: no-store"), "{method}");
+        assert!(
+            lowercase.contains("x-content-type-options: nosniff"),
+            "{method}"
+        );
+        assert!(!response.contains(&token), "{method}");
+        let parsed: Value = serde_json::from_str(body).unwrap();
+        assert!(parsed.get("result").is_some(), "{method}: {parsed}");
+        if method != "search.query" {
+            assert!(!body.contains("bodyleak"), "{method}: {body}");
+        } else {
+            assert!(body.contains("bodyleak"), "{method}: {body}");
+        }
+        if method == "vault.snapshot" {
+            let nodes = parsed["result"]["nodes"].as_array().unwrap();
+            assert_eq!(nodes[0]["title"], hostile_title);
+        }
+        if method == "node.detail" {
+            assert_eq!(parsed["result"]["node"]["title"], hostile_title);
+        }
+    }
+    let unauthorized = request(
+        addr,
+        "POST",
+        "/api",
+        &format!(
+            "Host: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer wrong\r\nContent-Type: application/json\r\n"
+        ),
+        r#"{"jsonrpc":"2.0","method":"vault.snapshot","id":1}"#,
+    );
+    assert_eq!(status(&unauthorized), 401);
+    assert!(!unauthorized.contains(&token));
+    assert!(!unauthorized.contains("bodyleak"));
+    let shell = request(addr, "GET", "/", &format!("Host: {addr}\r\n"), "");
+    assert_eq!(status(&shell), 200);
+    assert!(!shell.contains(&token));
+    assert!(!shell.contains("bodyleak"));
+    assert!(!shell.contains(hostile_title));
+}
+
+#[test]
+fn read_only_service_refuses_unregistered_mutations_without_writing() {
+    let vault = TempVault::new("read-only-http");
+    let source =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO Before\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+    vault.write("tasks.org", source);
+    let before = fs::read(vault.root.join("tasks.org")).unwrap();
+    let mut registry = MethodRegistry::with_builtins();
+    VaultViews::open(&vault.root, false)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    let (server, token) = web_server(registry);
+    let addr = server.local_addr();
+    let revision = exponential_org::FileRevision::from_bytes(source.as_bytes()).to_string();
+    for (method, params) in [
+        ("mutations.retry_scope", json!({})),
+        (
+            "node.edit_title",
+            json!({
+                "retry_scope": "scope",
+                "retry_key": "edit-1",
+                "id": "task-1",
+                "expected_revision": revision,
+                "title": "After",
+            }),
+        ),
+    ] {
+        let response = api_request(addr, &token, method, Some(params));
+        assert_eq!(
+            json_body(&response)["error"]["code"],
+            -32601,
+            "{method}: {response}"
+        );
+    }
+    let capabilities = api_request(addr, &token, "system.capabilities", None);
+    assert_eq!(json_body(&capabilities)["result"]["editing"], false);
+    assert_eq!(fs::read(vault.root.join("tasks.org")).unwrap(), before);
+}
+
+#[test]
+fn daemon_sources_do_not_log_requests_tokens_or_vault_content() {
+    fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                collect(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    collect(&source_root, &mut files);
+    assert!(!files.is_empty());
+    for path in files {
+        let source = fs::read_to_string(&path).unwrap();
+        for forbidden in [
+            "println!",
+            "eprintln!",
+            "print!",
+            "eprint!",
+            "dbg!",
+            "tracing::",
+            "log::",
+        ] {
+            assert!(
+                !source.contains(forbidden),
+                "{} contains logging macro {forbidden}",
+                path.display()
+            );
+        }
+    }
 }
 
 #[test]
@@ -1249,4 +1686,361 @@ fn browser_duplicate_id_edit_is_refused_without_writing() {
         fs::read_to_string(vault.root.join("org/b.org")).unwrap(),
         second
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn web_retry_keys_replay_receipts_and_reject_malformed_or_reused_requests() {
+    use exponential_org::FileRevision;
+
+    const BEFORE: &str =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO Before\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+    const AFTER: &str =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO After\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+    const EXTERNAL: &str =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO External\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+
+    let vault = TempVault::new("web-retry");
+    vault.write("org/tasks.org", BEFORE);
+    let (server, token) = mutation_web_server(&vault, "web-retry");
+    let addr = server.local_addr();
+    let snapshot = json_body(&api_request(
+        addr,
+        &token,
+        "vault.snapshot",
+        Some(json!({"today": "2026-12-23"})),
+    ));
+    let revision = snapshot["result"]["files"][0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        revision,
+        FileRevision::from_bytes(BEFORE.as_bytes()).to_string()
+    );
+    let scope_response = json_body(&api_request(
+        addr,
+        &token,
+        "mutations.retry_scope",
+        Some(json!({})),
+    ));
+    let scope = scope_response["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let malformed = json!({
+        "retry_scope": scope,
+        "retry_key": "edit-1",
+        "id": "task-1",
+        "expected_revision": revision,
+        "title": " After ",
+    });
+    let response = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(malformed),
+    ));
+    assert_eq!(response["error"]["code"], -32602);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        BEFORE
+    );
+
+    let params = json!({
+        "retry_scope": scope,
+        "retry_key": "edit-1",
+        "id": "task-1",
+        "expected_revision": revision,
+        "title": "After",
+        "actor_label": "Alice",
+    });
+    let first = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(params.clone()),
+    ));
+    assert_eq!(first["result"]["changed"], true, "{first}");
+    assert_eq!(first["result"]["path"], "tasks.org");
+    assert_eq!(first["result"]["id"], "task-1");
+    assert_eq!(first["result"]["actor"], "shared-rpc-credential");
+    assert_eq!(first["result"]["actor_label"], "Alice");
+    assert_eq!(
+        first["result"]["revision"],
+        FileRevision::from_bytes(AFTER.as_bytes()).to_string()
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        AFTER
+    );
+
+    let replay = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(params.clone()),
+    ));
+    assert_eq!(replay["result"], first["result"]);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        AFTER
+    );
+
+    let mut different = params.clone();
+    different["title"] = json!("Different");
+    let mismatched = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(different),
+    ));
+    assert_eq!(mismatched["error"]["code"], -32004);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        AFTER
+    );
+
+    fs::write(vault.root.join("org/tasks.org"), EXTERNAL).unwrap();
+    let replay_after_external = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(params.clone()),
+    ));
+    assert_eq!(replay_after_external["result"], first["result"]);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        EXTERNAL
+    );
+
+    let stale = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(json!({
+            "retry_scope": scope,
+            "retry_key": "edit-2",
+            "id": "task-1",
+            "expected_revision": revision,
+            "title": "Stale",
+        })),
+    ));
+    assert_eq!(stale["error"]["code"], -32003);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        EXTERNAL
+    );
+
+    drop(server);
+    let (restarted, restarted_token) = mutation_web_server(&vault, "web-retry-restarted");
+    let restarted_addr = restarted.local_addr();
+    let restarted_scope = json_body(&api_request(
+        restarted_addr,
+        &restarted_token,
+        "mutations.retry_scope",
+        Some(json!({})),
+    ));
+    assert_eq!(restarted_scope["result"]["retry_scope"], scope);
+    let replayed = json_body(&api_request(
+        restarted_addr,
+        &restarted_token,
+        "node.edit_title",
+        Some(params),
+    ));
+    assert_eq!(replayed["result"], first["result"]);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        EXTERNAL
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn web_concurrent_edits_serialize_and_stale_revision_writes_zero_bytes() {
+    use std::sync::Barrier;
+    use std::thread;
+
+    use exponential_org::FileRevision;
+
+    const BEFORE: &str =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO Before\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+    let vault = TempVault::new("web-concurrent");
+    vault.write("org/tasks.org", BEFORE);
+    let (server, token) = mutation_web_server(&vault, "web-concurrent");
+    let addr = server.local_addr();
+    let scope = json_body(&api_request(
+        addr,
+        &token,
+        "mutations.retry_scope",
+        Some(json!({})),
+    ))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
+    let barrier = Arc::new(Barrier::new(2));
+    let handles: Vec<_> = (0..2)
+        .map(|index| {
+            let barrier = Arc::clone(&barrier);
+            let token = token.clone();
+            let scope = scope.clone();
+            let revision = revision.clone();
+            thread::spawn(move || {
+                barrier.wait();
+                let response = api_request(
+                    addr,
+                    &token,
+                    "node.edit_title",
+                    Some(json!({
+                        "retry_scope": scope,
+                        "retry_key": format!("parallel-{index}"),
+                        "id": "task-1",
+                        "expected_revision": revision,
+                        "title": format!("After-{index}"),
+                    })),
+                );
+                assert_eq!(status(&response), 200, "{response}");
+                (index, json_body(&response))
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let success: Vec<_> = outcomes
+        .iter()
+        .filter(|(_, body)| body.get("result").is_some())
+        .collect();
+    let conflicts: Vec<_> = outcomes
+        .iter()
+        .filter(|(_, body)| body["error"]["code"] == -32003)
+        .collect();
+    assert_eq!((success.len(), conflicts.len()), (1, 1), "{outcomes:?}");
+    let winner = success[0].0;
+    assert_eq!(success[0].1["result"]["changed"], true);
+    let expected = BEFORE.replace("Before", &format!("After-{winner}"));
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        expected
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn web_disconnect_during_retry_keyed_edit_applies_once() {
+    use exponential_org::FileRevision;
+
+    const BEFORE: &str =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO Before\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+    const AFTER: &str =
+        "#+TITLE: Tasks\n#+TODO: TODO | DONE\n* TODO After\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+    let vault = TempVault::new("web-disconnect");
+    vault.write("org/tasks.org", BEFORE);
+    let (server, token) = mutation_web_server(&vault, "web-disconnect");
+    let addr = server.local_addr();
+    let scope = json_body(&api_request(
+        addr,
+        &token,
+        "mutations.retry_scope",
+        Some(json!({})),
+    ))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let params = json!({
+        "retry_scope": scope,
+        "retry_key": "disconnect-1",
+        "id": "task-1",
+        "expected_revision": FileRevision::from_bytes(BEFORE.as_bytes()).to_string(),
+        "title": "After",
+    });
+    let body = json!({
+        "jsonrpc": "2.0",
+        "method": "node.edit_title",
+        "params": params,
+        "id": 1,
+    })
+    .to_string();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    write!(
+        stream,
+        "POST /api HTTP/1.1\r\n{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        headers(addr, &token),
+        body.len()
+    )
+    .unwrap();
+    stream.flush().unwrap();
+    drop(stream);
+    let retried = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(params.clone()),
+    ));
+    assert_eq!(retried["result"]["changed"], true, "{retried}");
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        AFTER
+    );
+    let replayed = json_body(&api_request(addr, &token, "node.edit_title", Some(params)));
+    assert_eq!(replayed["result"], retried["result"]);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        AFTER
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn web_title_edit_refuses_symlinked_org_target_and_leaves_outside_file() {
+    use std::os::unix::fs::symlink;
+
+    use exponential_org::FileRevision;
+
+    let vault = TempVault::new("web-symlink-edit");
+    let outside = TempVault::new("web-symlink-outside");
+    let outside_source = "#+TITLE: Outside\\n#+TODO: TODO | DONE\\n* TODO Outside\\n:PROPERTIES:\\n:ID: task-1\\n:END:\\n";
+    outside.write("secret.org", outside_source);
+    fs::create_dir(vault.root.join("org")).unwrap();
+    let link = vault.root.join("org/tasks.org");
+    symlink(outside.root.join("secret.org"), &link).unwrap();
+    let (server, token) = mutation_web_server(&vault, "web-symlink-edit");
+    let addr = server.local_addr();
+    let scope = json_body(&api_request(
+        addr,
+        &token,
+        "mutations.retry_scope",
+        Some(json!({})),
+    ))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let response = json_body(&api_request(
+        addr,
+        &token,
+        "node.edit_title",
+        Some(json!({
+            "retry_scope": scope,
+            "retry_key": "symlink-edit",
+            "id": "task-1",
+            "expected_revision": FileRevision::from_bytes(outside_source.as_bytes()).to_string(),
+            "title": "Changed",
+        })),
+    ));
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(
+        fs::read_to_string(outside.root.join("secret.org")).unwrap(),
+        outside_source
+    );
+    let snapshot = json_body(&api_request(
+        addr,
+        &token,
+        "vault.snapshot",
+        Some(json!({"today": "2026-12-23"})),
+    ));
+    assert_eq!(snapshot["result"]["files"], json!([]));
 }

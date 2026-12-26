@@ -234,7 +234,11 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
     assert_eq!(status(&css_headers), 200);
     assert!(css_headers.contains("text/css"));
     assert!(css_headers.contains("no-store"));
+    assert!(css_headers.contains("nosniff"));
+    assert!(css_headers.contains("referrer-policy: no-referrer"));
+    assert!(css_headers.contains("cross-origin-resource-policy: same-origin"));
     assert!(css_headers.contains("default-src 'none'"));
+    assert!(css_headers.contains("frame-ancestors 'none'"));
     let css = text(&css_body);
     for expected in [
         "@font-face",
@@ -296,7 +300,20 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         assert_eq!(status(&headers), 200, "{path}");
         assert!(headers.contains(expected_type), "{path} content type");
         assert!(headers.contains("no-store"), "{path} no-store");
+        assert!(headers.contains("nosniff"), "{path} nosniff");
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{path} referrer"
+        );
+        assert!(
+            headers.contains("cross-origin-resource-policy: same-origin"),
+            "{path} CORP"
+        );
         assert!(headers.contains("font-src 'self'"), "{path} CSP");
+        assert!(
+            headers.contains("frame-ancestors 'none'"),
+            "{path} frame CSP"
+        );
         let source = text(&body);
         for forbidden in [
             "innerHTML",
@@ -325,6 +342,11 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         assert_eq!(status(headers), 200, "{path}");
         assert!(headers.contains("font/woff2"), "{path} content type");
         assert!(headers.contains("no-store"), "{path} no-store");
+        assert!(headers.contains("nosniff"), "{path} nosniff");
+        assert!(
+            headers.contains("cross-origin-resource-policy: same-origin"),
+            "{path} CORP"
+        );
         assert!(body.len() >= minimum, "{path} size");
         assert_eq!(&body[..4], b"wOF2", "{path} WOFF2 magic");
     }

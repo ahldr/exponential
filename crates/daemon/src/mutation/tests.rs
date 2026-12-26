@@ -1,5 +1,5 @@
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
@@ -10,7 +10,7 @@ use exponential_index::Index;
 use exponential_org::FileRevision;
 
 use super::*;
-use crate::{AuthToken, RpcServer, ServerConfig, UNAUTHORIZED};
+use crate::{AuthToken, MethodRegistry, RpcServer, ServerConfig, UNAUTHORIZED};
 
 const BEFORE: &str = "#+TITLE: Fixture\r\n* TODO Before :tag:\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\n#+BEGIN_SRC sh\r\n# leave untouched\r\n#+END_SRC\r\n";
 const AFTER: &str = "#+TITLE: Fixture\r\n* TODO After :tag:\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\n#+BEGIN_SRC sh\r\n# leave untouched\r\n#+END_SRC\r\n";
@@ -64,6 +64,43 @@ impl Drop for Vault {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+fn web_server(vault: &Vault) -> (crate::WebServer, String) {
+    let service = vault.service();
+    let mut registry = MethodRegistry::new();
+    service.feed.register(&mut registry).unwrap();
+    service.register(&mut registry).unwrap();
+    let token = crate::WebToken::generate().unwrap();
+    let secret = token.expose().to_owned();
+    let server = crate::WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
+    (server, secret)
+}
+
+fn http_edit(addr: SocketAddr, token: &str, method: &str, params: Value) -> Value {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "method": method,
+        "params": params,
+        "id": 1,
+    })
+    .to_string();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /api HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    let status: u16 = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert_eq!(status, 200, "{response}");
+    serde_json::from_str(body).unwrap()
 }
 
 fn request(scope: String) -> EditTitleRequest {
@@ -469,8 +506,12 @@ fn interruption_after_receipt_returns_success_without_reapplying() {
 }
 
 fn run_until_interrupted(vault: &Vault, stage: &str) {
+    run_child_until_interrupted(vault, stage, "mutation::tests::interruption_child");
+}
+
+fn run_child_until_interrupted(vault: &Vault, stage: &str, test_name: &str) {
     let output = process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "mutation::tests::interruption_child"])
+        .args(["--exact", test_name])
         .env("EXP_TEST_RPC_STAGE", stage)
         .env("EXP_TEST_RPC_ROOT", &vault.0)
         .output()
@@ -482,6 +523,62 @@ fn run_until_interrupted(vault: &Vault, stage: &str) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn http_interrupted_attempts_never_guess_from_source_bytes() {
+    for (stage, initial, external) in [("reserved", BEFORE, AFTER), ("written", AFTER, BEFORE)] {
+        let vault = Vault::new(&format!("http-{stage}"));
+        let scope = vault.service().scope.clone();
+        run_child_until_interrupted(&vault, stage, "mutation::tests::http_interruption_child");
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), initial);
+        let (restarted, token) = web_server(&vault);
+        let response = http_edit(
+            restarted.local_addr(),
+            &token,
+            EDIT_TITLE,
+            json!(request(scope.clone())),
+        );
+        assert_eq!(response["error"]["code"], UNCERTAIN_OUTCOME);
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), initial);
+        fs::write(vault.source(), external).unwrap();
+        let response = http_edit(
+            restarted.local_addr(),
+            &token,
+            EDIT_TITLE,
+            json!(request(scope)),
+        );
+        assert_eq!(response["error"]["code"], UNCERTAIN_OUTCOME);
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), external);
+        restarted.shutdown();
+    }
+}
+
+#[test]
+fn http_interruption_child() {
+    let Some(root) = std::env::var_os("EXP_TEST_RPC_ROOT") else {
+        return;
+    };
+    let service = VaultMutations::open(
+        &PathBuf::from(&root).join("org"),
+        &PathBuf::from(&root).join("state"),
+        ChangeFeed::new("child").unwrap(),
+    )
+    .unwrap();
+    let scope = service.scope.clone();
+    let mut registry = MethodRegistry::new();
+    service.feed.register(&mut registry).unwrap();
+    service.register(&mut registry).unwrap();
+    let token = crate::WebToken::generate().unwrap();
+    let secret = token.expose().to_owned();
+    let server = crate::WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
+    let _ = http_edit(
+        server.local_addr(),
+        &secret,
+        EDIT_TITLE,
+        json!(request(scope)),
+    );
+    panic!("expected abrupt process exit");
 }
 
 #[test]

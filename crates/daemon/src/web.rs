@@ -1,10 +1,13 @@
+use std::future::poll_fn;
 use std::net::{SocketAddr, TcpListener};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::to_bytes;
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -124,42 +127,134 @@ fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> 
     Some(value)
 }
 
-async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Response {
-    let headers = request.headers();
-    if single_header(headers, header::HOST) != Some(state.authority.as_str()) {
-        return StatusCode::FORBIDDEN.into_response();
+const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+enum BodyReadError {
+    TooLarge,
+    TimedOut,
+    Read,
+}
+
+async fn read_bounded_body(body: Body) -> Result<Bytes, BodyReadError> {
+    let mut body = body;
+    let mut buffer = Vec::new();
+    let mut too_large = false;
+    let read = poll_fn(|cx| {
+        loop {
+            match Pin::new(&mut body).poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Ok(data) = frame.into_data()
+                        && !too_large
+                    {
+                        if data.len() > DEFAULT_MAX_FRAME_BYTES - buffer.len() {
+                            too_large = true;
+                            buffer.clear();
+                        } else {
+                            buffer.extend_from_slice(&data);
+                        }
+                    }
+                }
+                Poll::Ready(Some(Err(_))) => return Poll::Ready(Err(BodyReadError::Read)),
+                Poll::Ready(None) => {
+                    return Poll::Ready(if too_large {
+                        Err(BodyReadError::TooLarge)
+                    } else {
+                        Ok(Bytes::from(std::mem::take(&mut buffer)))
+                    });
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    });
+    match tokio::time::timeout(REQUEST_BODY_TIMEOUT, read).await {
+        Ok(result) => result,
+        Err(_) => Err(BodyReadError::TimedOut),
     }
-    let method = request.method();
-    let path = request.uri().path();
-    if *method == Method::GET
-        && let Some(asset) = web_asset(path)
-    {
-        return asset_response(asset.content_type, asset.body);
-    }
-    if *method != Method::POST || path != "/api" {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    if single_header(headers, header::ORIGIN) != Some(state.origin.as_str()) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let authorized = single_header(headers, header::AUTHORIZATION)
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|candidate| state.token.verify(candidate));
-    if !authorized {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if single_header(headers, header::CONTENT_TYPE) != Some("application/json") {
-        return StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response();
-    }
-    let body = match tokio::time::timeout(
-        Duration::from_secs(10),
-        to_bytes(request.into_body(), DEFAULT_MAX_FRAME_BYTES),
+}
+
+async fn discard_body(body: Body) {
+    let mut body = body;
+    let drain = poll_fn(|cx| {
+        loop {
+            match Pin::new(&mut body).poll_frame(cx) {
+                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Ready(Some(Err(_)) | None) => return Poll::Ready(()),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    });
+    let _ = tokio::time::timeout(REQUEST_BODY_TIMEOUT, drain).await;
+}
+
+fn status_response(status: StatusCode) -> Response {
+    (
+        status,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
     )
-    .await
-    {
-        Ok(Ok(body)) => body,
-        Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-        Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        .into_response()
+}
+
+async fn reject(request: Request, status: StatusCode) -> Response {
+    discard_body(request.into_body()).await;
+    status_response(status)
+}
+
+async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Response {
+    let (method, path, has_query, host_ok, origin_ok, authorized, content_type_ok) = {
+        let headers = request.headers();
+        let method = request.method().clone();
+        let path = request.uri().path().to_owned();
+        let has_query = request.uri().query().is_some();
+        let host_ok = single_header(headers, header::HOST) == Some(state.authority.as_str());
+        let origin_ok = single_header(headers, header::ORIGIN) == Some(state.origin.as_str());
+        let authorized = single_header(headers, header::AUTHORIZATION)
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|candidate| state.token.verify(candidate));
+        let content_type_ok =
+            single_header(headers, header::CONTENT_TYPE) == Some("application/json");
+        (
+            method,
+            path,
+            has_query,
+            host_ok,
+            origin_ok,
+            authorized,
+            content_type_ok,
+        )
+    };
+    if !host_ok {
+        return reject(request, StatusCode::FORBIDDEN).await;
+    }
+    if method == Method::GET {
+        if let Some(asset) = web_asset(&path) {
+            discard_body(request.into_body()).await;
+            return asset_response(asset.content_type, asset.body);
+        }
+        return reject(request, StatusCode::NOT_FOUND).await;
+    }
+    if method != Method::POST || path != "/api" {
+        return reject(request, StatusCode::NOT_FOUND).await;
+    }
+    if has_query {
+        return reject(request, StatusCode::BAD_REQUEST).await;
+    }
+    if !origin_ok {
+        return reject(request, StatusCode::FORBIDDEN).await;
+    }
+    if !authorized {
+        return reject(request, StatusCode::UNAUTHORIZED).await;
+    }
+    if !content_type_ok {
+        return reject(request, StatusCode::UNSUPPORTED_MEDIA_TYPE).await;
+    }
+    let body = match read_bounded_body(request.into_body()).await {
+        Ok(body) => body,
+        Err(BodyReadError::TooLarge) => return status_response(StatusCode::PAYLOAD_TOO_LARGE),
+        Err(BodyReadError::TimedOut) => return status_response(StatusCode::REQUEST_TIMEOUT),
+        Err(BodyReadError::Read) => return status_response(StatusCode::BAD_REQUEST),
     };
     let response = match std::str::from_utf8(&body) {
         Ok(line) => match serde_json::from_str(line) {
@@ -175,11 +270,12 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
             [
                 (header::CONTENT_TYPE, "application/json"),
                 (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             ],
             body,
         )
             .into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
+        None => status_response(StatusCode::NO_CONTENT),
     }
 }
 
