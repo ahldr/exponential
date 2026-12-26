@@ -1,6 +1,6 @@
 # 0013. Use an embedded Neovim daemon for desktop Vim motions
 
-**Status:** Proposed
+**Status:** Superseded by [0015](0015-web-first-local-frontend.md)
 
 ## Context
 

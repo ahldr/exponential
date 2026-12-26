@@ -1,6 +1,6 @@
 # 0005. Make desktop navigation modal and command-driven
 
-**Status:** Accepted
+**Status:** Accepted; amended for the web frontend by [0015](0015-web-first-local-frontend.md)
 
 ## Context
 

@@ -1,6 +1,6 @@
 # 0004. Prototype an immediate-mode GUI
 
-**Status:** Proposed; adoption depends on the prototype
+**Status:** Superseded by [0015](0015-web-first-local-frontend.md)
 
 ## Context
 

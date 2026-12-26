@@ -4,13 +4,17 @@ A single-user, local-first project manager for personal projects and everyday li
 Keep your work in plain Org files. Plan it on a board, edit it in
 Emacs, or give an agent the same files and commands.
 
-**Status:** The macOS preview shows the project backlog. The `exp` CLI
+**Status:** The web-first local frontend is the implementation path
+([ADR 0015](docs/adr/0015-web-first-local-frontend.md)); the existing egui
+macOS preview is a retired prototype kept for reference. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`), captures inbox tasks, creates managed tasks, edits
 titles and ranks, moves subtrees within or between files, and
 completes or reopens tasks with explicit revision checks. The CLI can also
-prepare a separate conflict resolution and manage retained move journals; the
-preview is read-only.
+prepare a separate conflict resolution and manage retained move journals.
+The existing browser preview serves the built-in views from the local service;
+the full web shell, paged reads and editing are tracked by `WEB-6`–`WEB-14`,
+`RPC-6` and `VIM-12`.
 
 ## Roadmap
 
@@ -23,18 +27,20 @@ dependencies and platform requirements.
    add validation, preview, batch and undo; dogfood those operations on a
    temporary backlog copy. Preserve the existing Org-file and recovery
    guarantees.
-2. **Make the desktop usable end to end.** Verify the current views and
-   modal input on macOS, then add task details, persistent editing, keyboard
-   commands and configurable board workflows. Current native keyboard
-   acceptance targets the US English layout.
+2. **Build the web-first local frontend.** Complete S0–S2 in the
+   [web frontend design guide](docs/frontend-design.md): bundled shell, paged
+   reads, keyboard engine and command palette, safe capture and editing with
+   drafts, previews, batch, undo and browser acceptance checks. The egui and
+   Neovim prototype is retired.
 3. **Connect local automation and agents.** Complete retry-safe, attributable
    mutations and coordinated writes, then expose the shared commands through
    MCP and verify agent workflows. Keep the CLI usable without the service.
 4. **Build personal planning.** Add agenda and review views, milestones,
-   goals, capacity planning, reminders and related-note navigation.
-5. **Extend to other surfaces.** Connect the local browser frontend, add
-   macOS capture and notifications, and build the Android offline client
-   after device and accessibility evaluation.
+   goals, capacity planning, reminders and related-note navigation in the web
+   frontend.
+5. **Extend to optional surfaces.** Add a thin macOS helper after the web
+   MVP, evaluate the Android path and offline client after device evidence,
+   and add the optional installable PWA shell.
 6. **Package and prove recovery.** Ship supported clients with installation
    guidance, platform checks and a fresh-device restore from Org files.
    Evaluate optional semantic search separately against representative data.
@@ -42,10 +48,10 @@ dependencies and platform requirements.
 ## Start here
 
 ```sh
-just run       # Open the macOS backlog preview
-just test-ui   # Run GUI tests headlessly
-just test-ui-snapshots  # Compare screenshots on Linux
-just test-ui-system     # Drive a real preview window on virtual Linux X11
+just run       # Open the retired macOS backlog prototype
+just test-ui   # Run prototype GUI tests headlessly
+just test-ui-snapshots  # Compare prototype screenshots on Linux
+just test-ui-system     # Drive the prototype window on virtual Linux X11
 just check     # Check formatting, build, lint and test the workspace
 ```
 
@@ -71,9 +77,11 @@ domain command discovery. See [the CLI reference](crates/cli/README.md) for the
 JSON envelope and exit codes.
 
 The embeddable local TCP and browser preview services are described in the
-[JSON-RPC reference](crates/daemon/README.md). The browser preview shows the
-built-in vault views, reports disconnects and stale edits, and supports
-revision-checked title edits when started with a private coordination directory.
+[JSON-RPC reference](crates/daemon/README.md). The browser preview is the
+starting point for the web-first local frontend ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)).
+It shows the built-in vault views, reports disconnects and stale edits, and
+supports revision-checked title edits when started with a private coordination
+directory.
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing
@@ -93,9 +101,14 @@ Callers must poll or wait on the watcher and request a full rescan after a
 disconnection or suspected silently missed events. The CLI currently rebuilds
 its read-only index rather than running a persistent watcher.
 
-## macOS GUI preview
+## Retired macOS GUI prototype
 
-`just run` builds the preview with a snapshot of `TODO.org`. Run it again
+The egui preview in `crates/gui` is a retired prototype
+([ADR 0015](docs/adr/0015-web-first-local-frontend.md)). It remains documented
+for historical reference and its automated checks, not as the frontend target.
+The web-first frontend is served by the local service on loopback.
+
+`just run` builds the prototype with a snapshot of `TODO.org`. Run it again
 after changing the backlog to refresh the snapshot. To inspect an Org vault
 instead, run `nix develop -c cargo run -p exponential-gui -- --vault PATH`.
 The preview reads the vault without modifying it.
@@ -209,13 +222,14 @@ Use a temporary copy when testing the CLI.
 | [0001](docs/adr/0001-local-first-single-user.md) | Accepted | Single-user, offline native clients; locally served browser and API |
 | [0002](docs/adr/0002-org-mode-as-source-of-truth.md) | Accepted | Org files own current state; revision-checked edits and a disposable SQLite index |
 | [0003](docs/adr/0003-rust-workspace.md) | Accepted | Shared Rust domain core, separate Org and index crates, and platform adapters |
-| [0004](docs/adr/0004-immediate-mode-gui.md) | Proposed | Prototype egui on macOS and web; evaluate input, accessibility and Android separately |
-| [0005](docs/adr/0005-command-driven-interaction.md) | Accepted | Modal desktop navigation and shared named commands for equivalent inputs |
+| [0004](docs/adr/0004-immediate-mode-gui.md) | Superseded | Prototype egui on macOS and web; superseded by [0015](docs/adr/0015-web-first-local-frontend.md) |
+| [0005](docs/adr/0005-command-driven-interaction.md) | Accepted | Modal desktop navigation and shared named commands for equivalent inputs; web key map amended by 0015 |
 | [0006](docs/adr/0006-external-synchronisation.md) | Accepted | Git or Syncthing replication, local writer coordination and conflict detection |
 | [0007](docs/adr/0007-agent-interfaces.md) | Accepted | Offline CLI, authenticated local APIs and validated declarative automation |
 | [0008](docs/adr/0008-org-roam-interoperability.md) | Accepted | Interoperate with Org Agenda and Org-roam using native IDs, links and planning |
 | [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
 | [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
 | [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |
-| [0013](docs/adr/0013-neovim-motion-daemon.md) | Proposed | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback |
+| [0013](docs/adr/0013-neovim-motion-daemon.md) | Superseded | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback; superseded by [0015](docs/adr/0015-web-first-local-frontend.md) |
 | [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |
+| [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments |
