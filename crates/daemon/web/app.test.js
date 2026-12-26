@@ -891,3 +891,31 @@ test("mutation shell controls stay disabled with accurate reasons", async () => 
   assert.equal(editable.doc.byId("stale").getAttribute("data-kind"), "stale");
   assert.match(editable.doc.byId("new-task").getAttribute("title"), /Reload the stale view/i);
 });
+
+test("pointer controls dispatch the same named commands with explicit targets and parity", async () => {
+  const harness = setup(makeSnapshot({ editing: true }));
+  await connect(harness);
+  assert.equal(harness.app.state.domainParity.missingFromRegistry.length, 0);
+  assert.equal(harness.app.engine.getContext().targetKind, "triage");
+
+  await selectView(harness.doc, "Outline");
+  const viewCommand = harness.app.state.commandLog.find(
+    (entry) => entry.commandId === "view.select" && entry.source === "pointer"
+  );
+  assert.ok(viewCommand);
+  assert.equal(viewCommand.target.viewId, "outline");
+
+  await byClass(harness.doc.byId("view"), "node")[0].click();
+  const selectCommand = harness.app.state.commandLog.find(
+    (entry) => entry.commandId === "selection.activate" && entry.source === "pointer"
+  );
+  assert.ok(selectCommand);
+  assert.deepEqual(selectCommand.target.ids, ["task-1"]);
+
+  await harness.doc.byId("save-title").click();
+  const editCommand = harness.app.state.commandLog.find(
+    (entry) => entry.commandId === "node.edit_title" && entry.source === "pointer"
+  );
+  assert.ok(editCommand);
+  assert.deepEqual(editCommand.target.ids, ["task-1"]);
+});

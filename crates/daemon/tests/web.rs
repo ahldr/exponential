@@ -456,6 +456,59 @@ fn browser_assets_expose_views_disconnect_and_safe_dom_handling() {
 }
 
 #[test]
+fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
+    let (server, _, _) = server();
+    let addr = server.local_addr();
+    let html = request(addr, "GET", "/", &format!("Host: {addr}\r\n"), "");
+    assert_eq!(status(&html), 200);
+    for asset in ["commands.js", "keys.js", "palette.js", "help.js", "app.js"] {
+        assert!(
+            html.contains(&format!("src=\"/{asset}\"")),
+            "missing script {asset}"
+        );
+    }
+    for (path, needle) in [
+        ("/commands.js", "SHARED_DOMAIN_COMMANDS"),
+        ("/keys.js", "createKeyEngine"),
+        ("/palette.js", "createPaletteModel"),
+        ("/help.js", "buildHelpModel"),
+    ] {
+        let response = request(addr, "GET", path, &format!("Host: {addr}\r\n"), "");
+        assert_eq!(status(&response), 200);
+        assert!(response.contains("text/javascript"));
+        assert!(response.contains("no-store"));
+        assert!(response.contains("script-src 'self'"));
+        assert!(response.contains(needle), "{path} missing {needle}");
+        for forbidden in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+            "http://",
+            "https://",
+            "accesskey",
+        ] {
+            assert!(
+                !response.contains(forbidden),
+                "{path} must not contain {forbidden}"
+            );
+        }
+    }
+    assert_eq!(
+        status(&request(
+            addr,
+            "GET",
+            "/keys.js",
+            &format!("Host: {addr}\r\nOrigin: http://{addr}\r\n"),
+            ""
+        )),
+        200
+    );
+}
+
+#[test]
 fn browser_snapshot_serves_shared_query_views_and_detects_external_changes() {
     let vault = TempVault::new("snapshot");
     vault.write(

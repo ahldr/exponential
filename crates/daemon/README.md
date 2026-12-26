@@ -27,6 +27,40 @@ restore and per-vault device-local collapsed preference. Shell buttons whose
 feature is not wired yet stay disabled with an explicit reason. Vault text is
 always rendered through text nodes and allowlisted links, never markup.
 
+The browser preview includes the shared key-engine layer from
+`docs/frontend-design.md` §2.7. `commands.js` holds the command registry,
+contract mapping for the eight shared domain command names, browser-reserved
+chord list and conflict reasons. `keys.js` provides US-layout chord
+normalization, context/mode focus stacks, counts, two-key sequences, focus
+restoration locators, device-local remappable bindings with conflict checks,
+and the DOM event adapter with input and IME composition suppression.
+`palette.js` generates the accessible command palette model with ranking,
+disabled reasons, nested pages and recents, and `help.js` generates shortcut
+help with effective bindings, context differences, disabled reasons, remap
+entry and browser-conflict fallbacks. The preview wires `Mod+K`, `:`, `?`,
+navigation, selection, layout toggle, title editing and reload to the same
+named commands used by pointer controls; the `:` command line routes `:view`,
+`:query`, `:reload`, `:undo`, `:redo`, `:map` and `:unmap` through the shared
+parser and named commands, and invalid lines announce an inline error without
+fuzzy-matching a command. The built-in Inbox task queue maps to the Triage
+scope (`s` schedules, `1`/`2`/`3` triage commands, `h` snoozes, `a` archives);
+a notification-Inbox view uses the separate Inbox scope (`u`, `Alt+U`, `h`
+snooze and `Backspace` dismissal) with no Triage commands leaking across.
+On board cards, task focus adds `h` reminder and `Shift+M` milestone actions
+while `x` stays row selection; task detail and Peek use the full task scope
+where `x` completes/reopens and disabled reasons are announced. Palette and
+Help trap focus, make background content inert while open, and restore focus to
+the active item or opener; the palette footer hint group is focusable but not
+an activation target, so Enter on it never runs a command. Commands whose
+pickers or mutations are not implemented yet remain visible with an explicit
+disabled reason rather than writing to the vault. The key-engine API validates
+JSON keymap export/import with file/context errors; its user-facing file-pick
+dialog remains follow-up work. Remaps are device-local and never written to
+Org. Native input, IME composition, dead keys, AltGraph and browser-reserved
+chords are never intercepted as shortcuts. Cancelled dirty title edits keep a
+recoverable draft in page memory for the session and announce that scope
+honestly; they are not persisted to browser storage or the vault.
+
 The browser preview is read-only by default. On macOS, pass a private,
 device-local coordination directory outside the vault with `--lock-dir PATH` to
 enable revision-checked title edits through the same `VaultMutations` API as
@@ -63,6 +97,15 @@ light, compact, mobile and 2x DPR viewports. `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
 fonts/license/notice and route boundaries.
 
+Key-engine checks also run with `node --check` on
+`crates/daemon/web/commands.js`, `keys.js`, `palette.js` and `help.js`, and
+`node --test` on `crates/daemon/web/vim.test.js` and
+`crates/daemon/web/web-keys.test.js`. Those tests cover key modes, sequences,
+counts, remap conflicts, IME suppression, palette, help, disabled reasons and
+focus restoration with a minimal DOM/fetch harness; real browser shortcut
+conflicts, native screen-reader behavior and live IME/clipboard input remain
+platform verification items.
+
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of
 the TCP credential. The embedding application must transfer it to the user
@@ -79,8 +122,10 @@ through a proxy or to untrusted local users.
 The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
 return HTTP 204. Authentication is per request, so `auth.authenticate` is not
 available over HTTP. Error envelopes and method registration otherwise match
-the TCP protocol below. Assets (`/`, `/app.js` and `/app.css`) are bundled in the
-daemon binary. The egui preview is not bundled or served by this initial service.
+the TCP protocol below. Assets (`/`, `/app.js`, `/app.css`, `/boot.js`,
+`/dom.js` and the shell modules, `/commands.js`, `/keys.js`, `/palette.js`,
+`/help.js` and the local fonts) are bundled in the daemon binary. The egui
+preview is not bundled or served by this initial service.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
 read methods `system.capabilities`, `view.query`, `node.detail`,

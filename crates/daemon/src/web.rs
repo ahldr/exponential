@@ -203,6 +203,22 @@ fn web_asset(path: &str) -> Option<WebAsset> {
             content_type: "text/javascript; charset=utf-8",
             body: include_bytes!("../web/app.js"),
         },
+        "/commands.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/commands.js"),
+        },
+        "/keys.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/keys.js"),
+        },
+        "/palette.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/palette.js"),
+        },
+        "/help.js" => WebAsset {
+            content_type: "text/javascript; charset=utf-8",
+            body: include_bytes!("../web/help.js"),
+        },
         "/boot.js" => WebAsset {
             content_type: "text/javascript; charset=utf-8",
             body: include_bytes!("../web/boot.js"),

@@ -672,7 +672,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
 Provide web delete and duplicate/paste commands analogous to the old dd/p workflow: delete removes the selected subtree only after validating structure and IDs and requires confirmation/preview for risky or large selections; duplicate or copy creates an independent copy with fresh UUIDv7 IDs for every copied node and no duplicate IDs or links, preserving metadata and unrelated bytes. Keep clipboard text copy separate from structural duplicate; refuse unsupported layouts, duplicate IDs, stale revisions and cross-file placeholders. Record undoable history with exact before/after bytes and add preview/byte-diff/undo tests.
 
-** TODO Add the web key engine, command registry and keyboard-help parity
+** DONE Add the web key engine, command registry and keyboard-help parity
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f81cb3d76ff5
 :EXP_KEY: VIM-12
@@ -680,6 +680,7 @@ Provide web delete and duplicate/paste commands analogous to the old dd/p workfl
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Build the browser key engine and command registry from docs/frontend-design.md: context stack (list/board/detail/peek/palette/editor/modal), single-key/sequence/modifier maps for global/navigation/views/create/edit/status-priority-dates-labels-move/bulk/undo/help, counts/prefix display, remappable bindings with conflict detection, browser-reserved conflict list, generated shortcut help and command-palette integration, disabled/unavailable announcements and IME composition/input suppression. Every key/menu/pointer path dispatches the same named command with explicit target; add DOM-harness unit tests and parity checks against shared command names; no brand shortcuts copied.
+Verified 2026-12-26: added crates/daemon/web/commands.js, keys.js, palette.js and help.js with the context/mode stack, counts/sequences, strict single-key preference predicate, composed/key-code IME gate, remap validation with canonical reserved chords/scopes/unknown-unmap errors, separate Triage and notification-Inbox scopes with built-in task-Inbox mapped to Triage, targetKind/backlog/board-task wiring with x selection on boards and disabled consumption on detail/Peek, focus-trapped inert palette/help overlays (non-activating palette footer, slash focus from Help Close), command-line :view/:query/:reload/:undo/:redo/:map/:unmap routing, session title drafts with stale-gated commit, pending clearing on pointer/focus/input, accessible palette, generated help and native-control-safe DOM adapter; wired Mod+K, :, ?, navigation, selection, layout, title editing and reload through the same named commands in app.js/index.html and served the assets from web.rs. Passed node --check, node --test on app.test.js/vim.test.js/web-keys.test.js (39 tests), cargo fmt --check, clippy -D warnings and cargo test --workspace --locked. Manual real-browser IME/screen-reader/shortcut-conflict checks and the user-facing remap/file-pick dialogs remain follow-up work (VIM-5/platform verification).
 ** TODO Add web cross-file refile, subtree extraction and inlining
 :PROPERTIES:
 :ID: 01a2b341-86f4-7dce-b021-d54a7b5ce3fb

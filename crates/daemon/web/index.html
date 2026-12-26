@@ -13,6 +13,10 @@
   <script src="/views.js" defer></script>
   <script src="/surfaces.js" defer></script>
   <script src="/dom.js" defer></script>
+  <script src="/commands.js" defer></script>
+  <script src="/keys.js" defer></script>
+  <script src="/palette.js" defer></script>
+  <script src="/help.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -303,6 +307,7 @@
             <div id="filter-bar" class="exp-filter-bar" role="region" aria-label="Active filters" hidden></div>
 
             <p id="view-query" class="exp-view-query"></p>
+            <p id="mode-indicator" class="exp-mode-indicator" aria-live="off">NORMAL</p>
 
             <div id="view" class="exp-view" aria-live="off"></div>
 
@@ -334,5 +339,19 @@
     <div id="live-polite" class="exp-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="live-assertive" class="exp-visually-hidden" role="alert" aria-live="assertive" aria-atomic="true"></div>
   </div>
+  <div id="palette-layer" role="dialog" aria-modal="true" aria-label="Command palette" hidden>
+    <label for="palette-input">Commands</label>
+    <input id="palette-input" type="text" role="combobox" aria-expanded="false" aria-controls="palette-listbox" aria-autocomplete="list" aria-activedescendant="" autocomplete="off" maxlength="120">
+    <ul id="palette-listbox" role="listbox" aria-label="Commands"></ul>
+    <div id="palette-footer" tabindex="0" role="group" aria-label="Palette footer hints">↑↓ Navigate · ↵ Run · Tab Complete · Esc Close <button id="palette-close" type="button">Close</button></div>
+    <p id="palette-status" role="status"></p>
+  </div>
+  <div id="help-layer" role="dialog" aria-modal="true" aria-label="Keyboard help" hidden>
+    <label for="help-search">Search shortcuts</label>
+    <input id="help-search" type="search" autocomplete="off" maxlength="120">
+    <div id="help-content"></div>
+    <button id="help-close" type="button">Close</button>
+  </div>
+  <p id="announcer" role="status" aria-live="polite"></p>
 </body>
 </html>
