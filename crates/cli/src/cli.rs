@@ -12,6 +12,7 @@ use crate::{
     output::OutputFormat,
     read::{ContextRequest, ListRequest, QueryRequest, SearchRequest, ShowRequest},
     summary::SummaryRequest,
+    template::{TemplatePreviewRequest, TemplateValidateRequest},
 };
 
 pub const USAGE: &str = "\
@@ -23,6 +24,9 @@ Usage:
   exp capture [--json | --format human|json] VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
   exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
   exp create-task [--json | --format human|json] VAULT LOCK_DIR FILE REVISION STATE TITLE [--json | --format human|json]
+  exp template-validate [TEMPLATE_ID_OR_KEY] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp template-preview TEMPLATE_ID_OR_KEY FILE TITLE [STATE] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp template-instantiate [--json | --format human|json] VAULT LOCK_DIR TEMPLATE_ID_OR_KEY FILE REVISION TITLE [STATE] [--json | --format human|json]
   exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
   exp complete [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
   exp reopen [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
@@ -59,6 +63,9 @@ pub enum Invocation {
     Capture(Vec<OsString>),
     EditTitle(Vec<OsString>),
     CreateTask(Vec<OsString>),
+    TemplateValidate(TemplateValidateRequest),
+    TemplatePreview(TemplatePreviewRequest),
+    TemplateInstantiate(Vec<OsString>),
     SetRank(Vec<OsString>),
     Complete(Vec<OsString>),
     Reopen(Vec<OsString>),
@@ -94,6 +101,9 @@ impl Invocation {
             Self::Capture(_) => Some("capture"),
             Self::EditTitle(_) => Some("edit-title"),
             Self::CreateTask(_) => Some("create-task"),
+            Self::TemplateValidate(_) => Some("template-validate"),
+            Self::TemplatePreview(_) => Some("template-preview"),
+            Self::TemplateInstantiate(_) => Some("template-instantiate"),
             Self::SetRank(_) => Some("set-rank"),
             Self::Complete(_) => Some("complete"),
             Self::Reopen(_) => Some("reopen"),
@@ -218,6 +228,31 @@ pub fn parse_args(
             &mut iter,
             format,
             Invocation::CreateTask,
+        ),
+        Some("template-validate") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "template-validate",
+                allow_today: false,
+                positional: PositionalArg::Optional,
+            },
+            &mut iter,
+            format,
+            |parsed| {
+                Invocation::TemplateValidate(TemplateValidateRequest {
+                    files: parsed.files,
+                    selector: parsed.positional,
+                })
+            },
+        ),
+        Some("template-preview") => parse_template_preview(&mut iter, format),
+        Some("template-instantiate") => parse_mutation_command(
+            "template-instantiate",
+            6,
+            7,
+            true,
+            &mut iter,
+            format,
+            Invocation::TemplateInstantiate,
         ),
         Some("set-rank") => parse_mutation_command(
             "set-rank",
@@ -801,6 +836,111 @@ fn parse_mcp_args(
                 excludes,
             },
             lock_dir,
+        }),
+    })
+}
+
+fn parse_template_preview(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    mut format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let name = "template-preview";
+    let fail = |error, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
+        format: resolve_error_format(format, remaining),
+        command: Some(name),
+        error,
+    };
+    let mut vault = None;
+    let mut excludes = Vec::new();
+    let mut positional = Vec::new();
+    let mut options_ended = false;
+    while let Some(arg) = iter.next() {
+        let option = arg.to_string_lossy();
+        if !options_ended {
+            if matches!(option.as_ref(), "--help" | "-h") {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
+                });
+            }
+            if option.as_ref() == "--" {
+                options_ended = true;
+                continue;
+            }
+            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return Err(fail(error, iter.as_slice(), format)),
+            }
+            match option.as_ref() {
+                "--vault" if vault.is_none() => {
+                    let path = next_path(iter, "--vault")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    vault = Some(path);
+                    continue;
+                }
+                "--vault" => {
+                    return Err(fail(
+                        CliError::usage("specify --vault only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                "--exclude" => {
+                    let path = next_path(iter, "--exclude")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    let normalized = files::normalize_exclude(path)
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    excludes.push(normalized);
+                    continue;
+                }
+                raw if raw.starts_with('-') => {
+                    return Err(fail(
+                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let text = arg.to_str().ok_or_else(|| {
+            fail(
+                CliError::usage(format!("non-UTF-8 argument {option:?}")),
+                iter.as_slice(),
+                format,
+            )
+        })?;
+        positional.push(text.to_owned());
+    }
+    if !(3..=4).contains(&positional.len()) {
+        return Err(fail(
+            CliError::usage(format!(
+                "{name} requires TEMPLATE FILE TITLE [STATE]\n{USAGE}"
+            )),
+            &[],
+            format,
+        ));
+    }
+    let state = if positional.len() == 4 {
+        positional.pop()
+    } else {
+        None
+    };
+    let title = positional.pop().expect("three positionals");
+    let file = positional.pop().expect("three positionals");
+    let template = positional.pop().expect("three positionals");
+    Ok(ParsedInvocation {
+        format: format.unwrap_or_default(),
+        invocation: Invocation::TemplatePreview(TemplatePreviewRequest {
+            files: FilesRequest {
+                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+                excludes,
+            },
+            template,
+            file,
+            title,
+            state,
         }),
     })
 }

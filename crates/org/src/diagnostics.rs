@@ -256,6 +256,14 @@ fn diagnose_properties<'a>(
                 "malformed managed property value",
             );
         }
+        if name == "EXP_TEMPLATE" && path != crate::TEMPLATE_FILE {
+            push(
+                diagnostics,
+                path,
+                field.name,
+                "EXP_TEMPLATE is only allowed in templates.org",
+            );
+        }
     }
 }
 
@@ -274,6 +282,7 @@ pub(crate) fn valid_property_value(name: &str, value: &str) -> bool {
         .contains(&value),
         "EXP_RANK" => !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric()),
         "EXP_ENERGY" => ["low", "medium", "high"].contains(&value),
+        "EXP_TEMPLATE" => ["task", "project", "note"].contains(&value),
         "ROAM_ALIASES" | "ROAM_ALIASES+" => crate::parse_roam_aliases(value).is_ok(),
         _ => true,
     }

@@ -11,6 +11,7 @@ mod outline;
 mod regions;
 mod roam;
 mod section;
+mod template;
 mod text;
 mod views;
 mod workflow;
@@ -36,6 +37,10 @@ pub use outline::{Document, Headline, Priority, parse};
 pub use roam::{RoamAliasError, parse_roam_aliases, section_roam_aliases};
 pub use section::{
     Checkbox, CheckboxState, Clock, Planning, PlanningKind, Progress, Properties, Property, Section,
+};
+pub use template::{
+    InstancedLink, InstancedNode, InstancedTemplate, TEMPLATE_FILE, TemplateDefinition,
+    TemplateError, TemplateKind, instance_template, parse_template_file,
 };
 pub use text::Text;
 pub use views::{

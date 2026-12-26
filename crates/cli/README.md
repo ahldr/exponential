@@ -2,8 +2,8 @@
 
 Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
 tasks, creating tasks, editing titles and ranks, completing or reopening tasks,
-moving subtrees within or between files, preparing separate conflict
-resolutions, and serving local MCP over stdio. For plain-file and standalone use in a cloud, remote or read-only
+instantiating inert Org templates, moving subtrees within or between files,
+preparing separate conflict resolutions, and serving local MCP over stdio. For plain-file and standalone use in a cloud, remote or read-only
 checkout, see [cloud and remote checkouts](../../docs/cloud-checkouts.md).
 
 ## Commands
@@ -72,6 +72,33 @@ lone CRs, and `# Local Variables:` footers. It does not create files, infer a
 state, or place the task under an existing parent. Stale revisions and pending
 move journals exit with code 5; invalid paths, states and titles exit with
 code 3.
+
+`template-validate`, `template-preview` and `template-instantiate` operate on
+inert template definitions in vault-root `templates.org` as specified in
+[Org schema v1](../docs/org-schema.md#inert-org-templates). Definitions are
+`EXP_TYPE: note` top-level headlines with `ID`, optional `EXP_KEY`,
+`EXP_TEMPLATE: task|project|note` and one example-block payload subtree; they
+and their payloads are never indexed as tasks or notes. `template-validate`
+checks the whole file, or one exact `ID`/`EXP_KEY` selector, and lists
+definitions, node/link counts and payload byte sizes. `template-preview`
+validates the template, destination file and destination workflow and returns
+candidate fresh UUIDv7 IDs, internal `id:` link rewrites, exact inserted bytes
+and the append edit plus before/after revisions without writing.
+`template-instantiate` is a coordinated mutation with the same positional
+`VAULT LOCK_DIR` convention as `create-task`: it requires the destination's
+current revision, appends one top-level subtree at EOF, allocates fresh UUIDv7
+IDs for every copied node, strips the validation-only payload `#+TODO:`
+preamble, rewrites payload-local `id:` links in active content including
+non-literal blocks while preserving literal blocks, rejects external or
+unresolved ID links, file metadata directives in the payload body,
+`EXP_KEY`/`EXP_PARENT` in payloads, malformed layouts, stale revisions and
+ambiguous selectors with zero writes, and never changes `templates.org`. Task
+templates accept an optional declared active `[STATE]` override; project and note templates reject it. Payload keywords and
+headline interpretation must match the destination workflow, and existing
+destination bytes, line-ending style and formatting are preserved except for
+the appended bytes. JSON reports include `created`, `rewritten_links`,
+`edit` (`byte_start`, `byte_end`, `removed`, `inserted`, `line`),
+`before_revision`, `after_revision`, `before_bytes` and `after_bytes`.
 
 `edit-title` changes a headline title. The title must be a nonempty, trimmed
 single line without NUL and must not be interpreted as another headline field
@@ -454,12 +481,13 @@ already have executed. The server does not retry requests or send
 notifications.
 
 `tools/list` exposes the read-only tools `files`, `diagnose`, `file_revision`,
-`list`, `show`, `search`, `query`, `summary`, `context`, `git_links` and
-`copy_branch`, the `retry_scope` tool, and the mutation tools `capture`,
-`create_task`, `edit_title`, `set_rank`, `complete`, `reopen`, `refile` and
-`move`. Read tools share the CLI's query, index, Org diagnostic, bounded
-context, local Git link and branch-name semantics. Vault text is
-returned as data and is never evaluated or executed. Successful tool results
+`list`, `show`, `search`, `query`, `summary`, `context`, `git_links`,
+`copy_branch`, `template_validate` and `template_preview`, the `retry_scope`
+tool, and the mutation tools `capture`, `create_task`, `edit_title`,
+`set_rank`, `complete`, `reopen`, `refile`, `move` and
+`template_instantiate`. Read tools share the CLI's query, index, Org
+diagnostic, bounded context, local Git link and branch-name semantics. Vault
+text is returned as data and is never evaluated or executed. Successful tool results
 contain `content` text and matching `structuredContent`; execution failures
 set `isError: true` with `structuredContent.error` containing `code`, `message`
 and `exit_code`. Malformed JSON-RPC, unknown tools and invalid tool parameters
@@ -496,8 +524,12 @@ not share a coordination directory with another active server.
 Mutation limitations match the CLI: metadata-safe replacement is currently
 macOS-only, and `move` retains a move journal that blocks later writes until
 reconciled and acknowledged with the CLI `move-*` commands using the same
-coordination directory. This adapter does not expose conflict resolution,
-move-journal recovery, archive/delete, previews, undo, batches or change feeds.
+coordination directory. `template_validate` and `template_preview` are
+read-only tools; `template_instantiate` uses the same shared template
+validation and retry-scoped coordinated write as the CLI and accepts an
+optional declared active `state` for task templates. This adapter does not
+expose conflict resolution, move-journal recovery, archive/delete, batch
+previews, undo, batches or change feeds.
 When a mutation outcome is uncertain, stop and inspect files before retrying.
 
 ## Output formats

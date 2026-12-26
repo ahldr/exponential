@@ -862,7 +862,7 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14047ca5f32][IDX-8]]
 Define and implement an inert, schema-reviewed Org note representation for shareable saved-view definitions (name, query, grouping, sort, layout/display options) with canonical round-trip formatting and stable identity; plain Org notes remain readable without the app, unknown fields preserved, and device-local overrides stay outside the vault. Add parser/round-trip/migration tests and document format in docs/org-schema.md.
 Implemented core saved-view types, validation and canonical field parsing plus Org note parser/formatter with preserved unknown properties/body, deterministic ordering, duplicate ID/label exclusion across all vault nodes and located diagnostics (including malformed property drawer lines); added read-only `exp views`, diagnose integration, schema/CLI/cloud-checkout docs and temp-vault CLI/org/core tests. Verified with `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo test --workspace --locked`.
-** TODO Add inert Org template storage and instantiate commands with fresh IDs
+** DONE Add inert Org template storage and instantiate commands with fresh IDs
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f823fce71555
 :EXP_KEY: VIEW-15
@@ -872,6 +872,7 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Add inert Org template notes and validation/preview/instantiate commands: templates are never executed or indexed as tasks, instantiation creates fresh UUIDv7 IDs/deep copies for the instance, preserves unrelated bytes, rewrites only explicit internal links per documented policy and leaves template bytes unchanged. Cover task/project/note templates, previews, stale revisions and malformed template refusal; integrate with web picker later.
+Verified on temporary vaults: inert templates.org task/project/note definitions stay out of list/search/index counts, preview reports candidate UUIDv7 IDs and exact append bytes without writing, instantiate creates fresh UUIDv7 IDs/deep copies with internal id: link rewriting inside non-literal/nested blocks, strips payload #+TODO preambles, refuses payload body file directives, CRLF/Unicode preservation, stale/malformed/ambiguous refusal with zero writes and unchanged template bytes via CLI, org and MCP tests; MCP rejects invalid expected_revision before retry reservation and index ID lookup failures propagate as I/O errors; formatting, clippy and workspace tests passed. Web picker integration and multi-file project templates remain out of scope.
 ** TODO Add a web roadmap timeline for projects and milestones
 :PROPERTIES:
 :ID: 01a2b341-86f4-7259-be87-2ff6b0c202b4

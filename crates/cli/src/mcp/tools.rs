@@ -19,6 +19,10 @@ use crate::read::{
     run_query, run_search, run_show,
 };
 use crate::summary::{SummaryRequest, run as run_summary};
+use crate::template::{
+    self, TemplatePlanReport, TemplatePreviewRequest, TemplateValidateReport,
+    TemplateValidateRequest,
+};
 use crate::{capture, create_task, date, diagnose, mutate};
 
 const ACTOR: &str = "mcp-stdio";
@@ -138,6 +142,12 @@ pub(super) fn call(server: &mut Server, name: &str, arguments: Value) -> Result<
                 "retry_scope": server.ledger.scope
             })))
         }
+        "template_validate" => run_template_validate_tool(server, parse_args(name, arguments)?),
+        "template_preview" => run_template_preview_tool(server, parse_args(name, arguments)?),
+        "template_instantiate" => call_mutation(
+            server,
+            parse_args::<TemplateInstantiateArgs>(name, arguments)?,
+        ),
         "capture" => call_mutation(server, parse_args::<CaptureArgs>(name, arguments)?),
         "create_task" => call_mutation(server, parse_args::<CreateTaskArgs>(name, arguments)?),
         "edit_title" => call_mutation(server, parse_args::<EditTitleArgs>(name, arguments)?),
@@ -576,6 +586,122 @@ fn mutation_args(server: &Server) -> Vec<OsString> {
 fn encode_report<T: Serialize>(report: &T) -> Result<Value, CliError> {
     serde_json::to_value(report)
         .map_err(|error| CliError::io(format!("cannot encode mutation result: {error}")))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateValidateArgs {
+    #[serde(default)]
+    selector: Option<String>,
+}
+
+fn run_template_validate_tool(
+    server: &Server,
+    args: TemplateValidateArgs,
+) -> Result<Value, RpcError> {
+    if let Some(selector) = &args.selector {
+        validate_selector_field(selector, "selector").map_err(RpcError::invalid_params)?;
+    }
+    let report: TemplateValidateReport = match template::validate(&TemplateValidateRequest {
+        files: server.files.clone(),
+        selector: args.selector,
+    }) {
+        Ok(report) => report,
+        Err(error) => return Ok(error_tool_result(&StructuredError::from_cli(error))),
+    };
+    read_result(
+        serde_json::to_value(report)
+            .map_err(|error| CliError::io(format!("cannot encode template validation: {error}"))),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TemplatePreviewArgs {
+    template: String,
+    file: String,
+    title: String,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+fn run_template_preview_tool(
+    server: &Server,
+    args: TemplatePreviewArgs,
+) -> Result<Value, RpcError> {
+    validate_bounded_text(&args.template, "template", 256).map_err(RpcError::invalid_params)?;
+    validate_file_path(&args.file, "file").map_err(RpcError::invalid_params)?;
+    validate_title(&args.title).map_err(RpcError::invalid_params)?;
+    validate_optional_state(args.state.as_deref()).map_err(RpcError::invalid_params)?;
+    let report: TemplatePlanReport = match template::preview(&TemplatePreviewRequest {
+        files: server.files.clone(),
+        template: args.template,
+        file: args.file,
+        title: args.title,
+        state: args.state,
+    }) {
+        Ok(report) => report,
+        Err(error) => return Ok(error_tool_result(&StructuredError::from_cli(error))),
+    };
+    read_result(
+        serde_json::to_value(report)
+            .map_err(|error| CliError::io(format!("cannot encode template preview: {error}"))),
+    )
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TemplateInstantiateArgs {
+    retry_scope: String,
+    retry_key: String,
+    #[serde(default)]
+    actor_label: Option<String>,
+    template: String,
+    file: String,
+    expected_revision: String,
+    title: String,
+    #[serde(default)]
+    state: Option<String>,
+}
+
+impl MutationArgs for TemplateInstantiateArgs {
+    const TOOL: &'static str = "template_instantiate";
+
+    fn retry_scope(&self) -> &str {
+        &self.retry_scope
+    }
+
+    fn retry_key(&self) -> &str {
+        &self.retry_key
+    }
+
+    fn actor_label(&self) -> Option<&str> {
+        self.actor_label.as_deref()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
+        validate_bounded_text(&self.template, "template", 256)?;
+        validate_file_path(&self.file, "file")?;
+        validate_revision(&self.expected_revision, "expected_revision")?;
+        validate_optional_state(self.state.as_deref())?;
+        validate_title(&self.title)
+    }
+
+    fn execute(&self, server: &Server) -> Result<Value, CliError> {
+        let mut args = mutation_args(server);
+        args.extend([
+            self.template.clone().into(),
+            self.file.clone().into(),
+            self.expected_revision.clone().into(),
+            self.title.clone().into(),
+        ]);
+        if let Some(state) = &self.state {
+            args.push(state.clone().into());
+        }
+        let report = template::instantiate(&args)?;
+        encode_report(&report)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]

@@ -9,11 +9,12 @@ Emacs, or give an agent the same files and commands.
 macOS preview is a retired prototype kept for reference. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`, `views`), captures inbox tasks, creates managed tasks,
-edits titles and ranks, moves subtrees within or between files, and
-completes or reopens tasks with explicit revision checks, prepares separate
-conflict resolutions, manages retained move journals, derives read-only local
-Git links and branch-name suggestions (`git-links`, `copy-branch`), and serves
-local MCP over stdio (`mcp`). The existing browser preview serves the built-in views from the
+edits titles and ranks, validates, previews and instantiates inert Org
+templates, moves subtrees within or between files, and completes or reopens
+tasks with explicit revision checks, prepares separate conflict resolutions,
+manages retained move journals, derives read-only local Git links and
+branch-name suggestions (`git-links`, `copy-branch`), and serves local MCP over
+stdio (`mcp`). The existing browser preview serves the built-in views from the
 local service; the full web shell, paged reads and editing are tracked by
 `WEB-6`–`WEB-14`, `RPC-6` and `VIM-12`.
 

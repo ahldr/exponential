@@ -141,6 +141,7 @@ conflicting parents and cycles. Keep unresolved references visible.
 | `EXP_PARENT` | Raw external parent ID. No filename or second copy of the parent. |
 | `EXP_RANK` | Optional case-sensitive ASCII alphanumeric sort key for manual board order. |
 | `EXP_ENERGY` | `low`, `medium` or `high`. The nearest explicit value wins. |
+| `EXP_TEMPLATE` | Inert template definition kind: `task`, `project` or `note`. Only on top-level `EXP_TYPE: note` headlines in `templates.org`. |
 
 Only energy inherits among `EXP_` properties: local value, physical ancestors,
 then file drawer. Tags and energy do not cross external parent links. Other
@@ -477,13 +478,111 @@ to preserve meaning. For example, keep `:health:` when extracting the run.
 On inlining, restore heading depth and remove the now-redundant external parent.
 Keep an epic with a workflow keyword as a headline so it stays on the agenda.
 
+## Inert Org templates
+
+Templates are data-only Org notes, never executable code, template languages or
+active work. They live in a vault-root `templates.org` file. Each template
+definition is a top-level headline with a property drawer declaring a required
+unique `ID`, `EXP_TYPE: note`, `EXP_TEMPLATE: task|project|note`, and an optional
+unique `EXP_KEY` selector:
+
+```org
+* Weekly review template
+:PROPERTIES:
+:ID: 01a2ad65-f003-7316-97ed-f82500000001
+:EXP_KEY: TPL-WEEKLY
+:EXP_TYPE: note
+:EXP_TEMPLATE: task
+:END:
+#+BEGIN_EXAMPLE
+* TODO Weekly review :routine:
+SCHEDULED: <2026-12-28 Mon +1w>
+:PROPERTIES:
+:ID: template-local-task
+:EFFORT: 0:45
+:END:
+- [ ] Review inbox
+#+END_EXAMPLE
+```
+
+The `templates.org` preamble must not declare a file property drawer. Every
+headline in the file is a top-level definition and has no child headlines.
+A definition has no planning line and no body outside one Org example block,
+apart from blank lines. Missing, duplicate or misordered example blocks,
+malformed drawers or properties, and any other layout are refused with
+`templates.org:<line>` diagnostics. Definitions are indexed as neither work nor
+notes: their titles, IDs, keys and opaque example payloads never appear in
+search, lists, boards, agendas or task counts.
+
+The example-block payload is one complete level-one Org subtree. It may start
+with one optional `#+TODO:` declaration used only to interpret the payload's
+workflow keywords; that declaration is validation-only and is stripped from
+instantiated output. The rest of the payload preamble must be blank. After the
+root headline, the payload body may contain Org block delimiters
+(`#+BEGIN_*`/`#+END_*` or dynamic `#+BEGIN:`/`#+END:`), but other `#+` file
+metadata or keyword directives (for example `#+FILETAGS:` or `#+TITLE:`) are
+refused outside literal blocks and are never copied. Payload nodes follow
+schema v1 except that `EXP_PARENT`, `EXP_KEY`, `EXP_TEMPLATE`, `EXP_SCHEMA` and
+additive `ID+` are refused. IDs in
+the payload are template-local symbols: they must be unique but are never
+reused on instantiation. Every task node needs a workflow keyword; a task
+template root must use an active keyword, a project template root must declare
+`EXP_TYPE: project`, and a note template root must be an unkeyworded note.
+
+Only Org `id:` links in copied payload lines outside literal blocks are
+rewritten. That includes active content inside non-literal blocks such as
+`QUOTE`, `CENTER`, special or nested blocks; literal blocks (`SRC`, `EXAMPLE`,
+`EXPORT`, `COMMENT` and `VERSE`) are left byte for byte. Every such link target
+must match an ID defined by a node in the same payload; the link target is
+replaced with that node's fresh instance ID while keeping the link description
+and surrounding bytes. Links to external or
+unresolved IDs are refused, as are links introduced by the instance title that
+target nodes not created by the instance. Other links (including `https:` and
+`attachment:` links), literal blocks and unknown Org syntax are copied byte for
+byte. Relations to nodes outside the template are added after instantiation;
+no placeholder language or external ID rewriting exists.
+
+Instantiating a template into an existing vault-relative `.org` file requires
+that destination file's complete revision and a private coordination directory
+outside the vault. The destination must be a discovered regular Org file other
+than `templates.org`, with supported workflow declarations, no diagnostics,
+UTF-8 BOM, lone CR or `Local Variables:` footer. Every copied headline keyword
+must be declared by the destination workflow with matching terminal semantics,
+and parsing the result with that workflow must not reinterpret any copied
+headline. For task templates an optional state override must name a declared
+active destination workflow keyword and replaces only the root keyword.
+
+Instantiation allocates fresh UUIDv7 `ID` values for every copied headline,
+replacing existing payload `ID` values or inserting an `ID` property where
+missing, and inserts `EXP_TYPE: task` on an untyped task template root. It
+never reuses or copies a template definition ID, payload local ID or key, and
+no created ID may collide with an existing indexed vault ID. All other
+properties, children, planning lines, drawers, LOGBOOKs, body text, checklists,
+tabs, Unicode and line endings in the copied subtree are preserved. The root
+headline title is replaced with the required plain-text title input: nonempty,
+trimmed, single-line, at most 4096 bytes, no control characters, and refused if
+it would parse as headline metadata, tags, priority or a link to a non-created
+node. Template bytes are never modified.
+
+The instantiated subtree is appended at the destination end at top level,
+without touching existing bytes. If a nonempty destination does not end in a
+newline, its existing EOF line-ending style is inserted before the subtree.
+The payload's own line endings and formatting are otherwise preserved without
+normalization. Validation and preview are read-only; preview reports candidate
+fresh UUIDv7 IDs, rewritten links, candidate hashes and the exact append edit
+(byte offset, removed bytes and inserted bytes). Instantiation allocates fresh
+UUIDv7 IDs, rechecks the destination revision before writing, leaves zero
+writes on stale, ambiguous or malformed input, and reports the committed IDs,
+link rewrites, exact inserted bytes and resulting revision.
+
 ## Compatibility and migration
 
 Keep shared views and templates in version-controlled Org notes. Saved view
-notes use the inert property format above; templates reserve no executable
-syntax. Keep credentials, paths, key bindings, window state, display overrides
-and index files device-local. Reading saved view notes requires no migration
-and never writes files.
+notes use the inert property format above; templates live in `templates.org`
+using the [Inert Org templates](#inert-org-templates) format. V1 reserves no
+executable view or template syntax. Keep credentials, paths, key bindings,
+window state, display overrides and index files device-local. Reading saved
+view notes requires no migration and never writes files.
 
 Preserve unrecognized text, properties, blocks and formatting byte for byte
 outside edited spans. Never execute embedded code. For unsupported schema

@@ -25,6 +25,28 @@ impl<'a> Workflow<'a> {
         }
     }
 
+    pub fn declaration(&self) -> Option<String> {
+        match self {
+            Self::Default => Some("#+TODO: TODO | DONE\n".to_owned()),
+            Self::Declared(keywords) => {
+                let active = keywords
+                    .iter()
+                    .filter(|keyword| !keyword.terminal)
+                    .map(|keyword| keyword.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let terminal = keywords
+                    .iter()
+                    .filter(|keyword| keyword.terminal)
+                    .map(|keyword| keyword.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                Some(format!("#+TODO: {active} | {terminal}\n"))
+            }
+            Self::Unsupported => None,
+        }
+    }
+
     pub fn terminal(&self, name: &str) -> Option<bool> {
         match self {
             Self::Default => match name {
