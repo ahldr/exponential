@@ -1167,6 +1167,7 @@ dependencies = [
  "exponential-index",
  "exponential-org",
  "exponential-retry",
+ "flate2",
  "getrandom 0.4.4",
  "serde",
  "serde_json",

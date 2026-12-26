@@ -1,6 +1,6 @@
 # Index and agenda benchmark
 
-**Task:** IDX-6  
+**Task:** IDX-6
 **Environment:** Apple M1, 16 GB RAM, macOS 27.3 (26C62), pinned Nix
 toolchain; release build, local process, 19 December 2026.
 
@@ -37,3 +37,7 @@ current CLI rebuilds its in-memory index on each read, so its end-to-end
 latency is not the query-only time above. The repeated identical synthetic
 tasks do not represent all real vaults; results are single-machine measurements
 without memory profiling, latency percentiles or a performance target.
+
+Both this example and the [web performance harness](web-performance.md)
+generate their fixtures through `exponential_index::fixtures`. The mixed
+Unicode/CRLF fixture and browser/service budget checks live in that harness.

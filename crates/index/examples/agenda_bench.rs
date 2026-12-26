@@ -1,23 +1,27 @@
 use std::time::Instant;
 
-use exponential_index::{Index, local_date_from_ymd};
+use exponential_index::fixtures::{Fixture, FixtureKind, MIXED_FILE_COUNT, MIXED_TASKS_PER_FILE};
+use exponential_index::local_date_from_ymd;
 
-const TASKS: usize = 10_000;
 const RUNS: usize = 3;
 const QUERY_RUNS: usize = 10;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = local_date_from_ymd(2026, 12, 19).ok_or("invalid date")?;
-    for (label, per_file) in [("large", TASKS), ("fragmented", 10)] {
-        let files = fixture(per_file);
-        let bytes: usize = files.iter().map(|(_, source)| source.len()).sum();
+    for (label, kind) in [
+        ("large", FixtureKind::TasksOneFile),
+        ("fragmented", FixtureKind::TasksThousandFiles),
+    ] {
+        let fixture = Fixture::generate(kind);
         println!(
-            "{label}: {} files, {TASKS} tasks, {bytes} bytes",
-            files.len()
+            "{label}: {} files, {} tasks, {} bytes",
+            fixture.files.len(),
+            10_000,
+            fixture.total_bytes()
         );
         for run in 1..=RUNS {
             let start = Instant::now();
-            let index = Index::from_files(files.iter().map(|(p, s)| (p.as_str(), s.as_str())))?;
+            let index = index_fixture(&fixture)?;
             println!(
                 "  run {run} build: {:.3} ms",
                 start.elapsed().as_secs_f64() * 1000.0
@@ -44,20 +48,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    let mixed = Fixture::generate(FixtureKind::Mixed);
+    let start = Instant::now();
+    let index = index_fixture(&mixed)?;
+    println!(
+        "mixed: {} files, {} tasks, {} bytes, build: {:.3} ms, {} nodes",
+        mixed.files.len(),
+        MIXED_FILE_COUNT * MIXED_TASKS_PER_FILE,
+        mixed.total_bytes(),
+        start.elapsed().as_secs_f64() * 1000.0,
+        index.all_nodes()?.len()
+    );
     Ok(())
 }
 
-fn fixture(per_file: usize) -> Vec<(String, String)> {
-    (0..TASKS / per_file)
-        .map(|file| {
-            let mut source = String::new();
-            for id in file * per_file..(file + 1) * per_file {
-                let day = if id % 2 == 0 { "19" } else { "26" };
-                source.push_str(&format!(
-                    "* TODO Task {id} :work:\nSCHEDULED: <2026-12-{day}> DEADLINE: <2026-12-{day}>\n:PROPERTIES:\n:ID: task-{id}\n:END:\nNotes for task {id}.\n"
-                ));
-            }
-            (format!("file-{file}.org"), source)
-        })
-        .collect()
+fn index_fixture(
+    fixture: &Fixture,
+) -> Result<exponential_index::Index, Box<dyn std::error::Error>> {
+    Ok(exponential_index::Index::from_files(
+        fixture
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.source.as_str())),
+    )?)
 }

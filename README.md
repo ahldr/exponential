@@ -88,6 +88,8 @@ supports revision-checked title edits when started with a private coordination
 directory. Embedded services can also register the bounded read methods
 `system.capabilities`, `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` through `VaultViews`; they never write vault files.
+Deterministic performance fixtures and the opt-in baseline harness are
+documented in [web performance](docs/web-performance.md).
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, Git conflict
 markers, Syncthing conflict copies and duplicate identities without changing

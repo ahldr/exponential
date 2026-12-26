@@ -1,6 +1,7 @@
 //! Deleting the index must never lose project state, including board order and relationships.
 
 mod eval;
+pub mod fixtures;
 mod hash;
 mod ingest;
 mod query;
