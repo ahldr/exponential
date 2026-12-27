@@ -47,6 +47,9 @@ function allCapabilities(overrides = {}) {
     "exportMarkdown",
     "move",
     "rank",
+    "promote",
+    "demote",
+    "reorder",
     "fold",
     "bodyEdit",
     "goRoutes",
@@ -254,6 +257,10 @@ test("default key map covers global, navigation, views, create, task and help sc
   assert.equal(commandAt("m o", "global"), "task.createSiblingBelow");
   assert.equal(commandAt("m Shift+O", "global"), "task.createSiblingAbove");
   assert.equal(commandAt("z a", "view"), "fold.toggle");
+  assert.equal(commandAt("< <", "view"), "node.promote_subtree");
+  assert.equal(commandAt("> >", "view"), "node.demote_subtree");
+  assert.equal(commandAt("Alt+Shift+J", "view"), "node.reorder_subtree");
+  assert.equal(commandAt("Alt+Shift+K", "view"), "node.reorder_subtree");
   assert.equal(commandAt("j", "view"), "motion.next");
   assert.equal(commandAt("ArrowDown", "view"), "motion.next");
   assert.equal(commandAt("g g", "view"), "motion.first");

@@ -140,6 +140,134 @@
     return base;
   }
 
+  function groupCollapseKey(label) {
+    return `group:${String(label)}`;
+  }
+
+  function nodeCollapseKey(node) {
+    return `node:${node && node.id ? String(node.id) : nodeKey(node)}`;
+  }
+
+  function isCollapsed(display, key) {
+    const normalized = normalizeDisplay(display);
+    return normalized.collapsed.includes(key);
+  }
+
+  function toggleCollapsed(display, key) {
+    const normalized = normalizeDisplay(display);
+    const next = normalized.collapsed.slice();
+    const index = next.indexOf(key);
+    if (index >= 0) next.splice(index, 1);
+    else next.push(key);
+    return { ...normalized, collapsed: next.slice(0, 200) };
+  }
+
+  function nodeHierarchy(nodes) {
+    const list = (Array.isArray(nodes) ? nodes : []).filter(Boolean);
+    const ids = new Map();
+    for (const node of list) {
+      if (node.id) ids.set(String(node.id), nodeKey(node));
+    }
+    const stacks = new Map();
+    const entries = new Map();
+    for (const node of list) {
+      const key = nodeKey(node);
+      const path = String(node.path || "");
+      const level = Number.isFinite(Number(node.level)) ? Number(node.level) : 1;
+      const stack = stacks.get(path) || [];
+      while (stack.length > 0 && stack[stack.length - 1].level >= level) stack.pop();
+      const derivedParent = stack.length > 0 ? stack[stack.length - 1].key : null;
+      const explicitParent =
+        node.parent_id && ids.has(String(node.parent_id)) ? ids.get(String(node.parent_id)) : null;
+      const parentKey = explicitParent || derivedParent;
+      stack.push({ key, level });
+      stacks.set(path, stack);
+      entries.set(key, {
+        key,
+        node,
+        parentKey: parentKey && parentKey !== key ? parentKey : null,
+        children: [],
+      });
+    }
+    for (const entry of entries.values()) {
+      if (!entry.parentKey) continue;
+      const parent = entries.get(entry.parentKey);
+      if (parent) parent.children.push(entry.key);
+      else entry.parentKey = null;
+    }
+    return entries;
+  }
+
+  function descendantKeys(hierarchy, key) {
+    const result = new Set();
+    const queue = [key];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      const entry = hierarchy.get(current);
+      if (!entry) continue;
+      for (const child of entry.children) {
+        if (result.has(child)) continue;
+        result.add(child);
+        queue.push(child);
+      }
+    }
+    return result;
+  }
+
+  function visibleSectionNodes(nodes, display) {
+    const normalized = normalizeDisplay(display);
+    const collapsed = new Set(normalized.collapsed);
+    const hierarchy = nodeHierarchy(nodes);
+    const hiddenByCollapsedAncestor = (key) => {
+      const seen = new Set();
+      let current = hierarchy.get(key);
+      while (current && current.parentKey && !seen.has(current.parentKey)) {
+        seen.add(current.parentKey);
+        const parent = hierarchy.get(current.parentKey);
+        if (!parent) break;
+        if (collapsed.has(nodeCollapseKey(parent.node))) return true;
+        current = parent;
+      }
+      return false;
+    };
+    const result = [];
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node) continue;
+      const key = nodeKey(node);
+      const entry = hierarchy.get(key);
+      if (hiddenByCollapsedAncestor(key)) continue;
+      result.push({
+        node,
+        key,
+        collapsed: collapsed.has(nodeCollapseKey(node)),
+        hasChildren: Boolean(entry && entry.children.length > 0),
+        parentKey: entry ? entry.parentKey : null,
+        childKeys: entry ? entry.children.slice() : [],
+      });
+    }
+    return result;
+  }
+
+  function pruneCollapsed(display, sections) {
+    const normalized = normalizeDisplay(display);
+    const valid = new Set();
+    for (const section of Array.isArray(sections) ? sections : []) {
+      const nodes = Array.isArray(section && section.nodes) ? section.nodes : [];
+      if (section && section.label !== null && section.label !== undefined && nodes.length > 0) {
+        valid.add(groupCollapseKey(section.label));
+      }
+      for (const node of nodes) valid.add(nodeCollapseKey(node));
+    }
+    const collapsed = [];
+    for (const key of normalized.collapsed) {
+      if (valid.has(key) && !collapsed.includes(key)) collapsed.push(key);
+    }
+    const changed =
+      collapsed.length !== normalized.collapsed.length ||
+      collapsed.some((key, index) => key !== normalized.collapsed[index]);
+    return { display: { ...normalized, collapsed }, changed };
+  }
+
   function displayHasOverrides(display) {
     const normalized = normalizeDisplay(display);
     if (normalized.group !== null || normalized.sort !== null || normalized.direction !== null) return true;
@@ -1204,6 +1332,14 @@
     DISPLAY_SORT_OPTIONS,
     defaultDisplay,
     normalizeDisplay,
+    groupCollapseKey,
+    nodeCollapseKey,
+    isCollapsed,
+    toggleCollapsed,
+    nodeHierarchy,
+    descendantKeys,
+    visibleSectionNodes,
+    pruneCollapsed,
     displayHasOverrides,
     quoteTerm,
     quoteFilterValue,

@@ -9,8 +9,9 @@ use exponential_core::{
 use exponential_index::VaultConfig;
 use exponential_org::{
     CheckboxState, Edit, EditTarget, FileRevision, PlanningKind,
-    RelationshipKind as OrgRelationship, Section, append_capture, append_task, edit, parse,
-    refile_subtree, refile_subtree_to_checked,
+    RelationshipKind as OrgRelationship, ReorderPlacement, Section, append_capture, append_task,
+    demote_subtree, edit, parse, promote_subtree, refile_subtree, refile_subtree_to_checked,
+    reorder_subtree,
 };
 use serde_json::{Map, Value, json};
 
@@ -318,6 +319,28 @@ pub fn plan_in_snapshot(
             parent,
             expected_revisions,
         } => plan_set_parent(snapshot, base, id, parent, expected_revisions),
+        Spec::PromoteSubtree {
+            id,
+            expected_revisions,
+        } => plan_promote_demote(snapshot, base, method, id, expected_revisions, -1),
+        Spec::DemoteSubtree {
+            id,
+            expected_revisions,
+        } => plan_promote_demote(snapshot, base, method, id, expected_revisions, 1),
+        Spec::ReorderSubtree {
+            id,
+            before,
+            after,
+            expected_revisions,
+        } => plan_reorder_subtree(
+            snapshot,
+            base,
+            method,
+            id,
+            before.as_deref(),
+            after.as_deref(),
+            expected_revisions,
+        ),
         Spec::SetPriority {
             id,
             priority,
@@ -692,6 +715,84 @@ fn plan_transition(
         snapshot,
         method,
         vec![(&target.path, after)],
+        extras,
+        PlanAction::Write,
+    ))
+}
+
+fn plan_promote_demote(
+    snapshot: &Snapshot,
+    base: &BTreeMap<String, FileRevision>,
+    method: &'static str,
+    id: &str,
+    expected_revisions: &BTreeMap<String, String>,
+    delta: isize,
+) -> Result<Plan, CommandError> {
+    let target = locate_headline(snapshot, id)?;
+    check_expected(snapshot, base, expected_revisions, &[&target.path])?;
+    let source = snapshot.file(&target.path)?;
+    let after = if delta < 0 {
+        promote_subtree(source, source, EditTarget::Id(id))
+    } else {
+        demote_subtree(source, source, EditTarget::Id(id))
+    }
+    .map_err(edit_error)?;
+    let mut extras = Map::new();
+    extras.insert("id".into(), json!(id));
+    Ok(make_plan(
+        snapshot,
+        method,
+        vec![(&target.path, after)],
+        extras,
+        PlanAction::Write,
+    ))
+}
+
+fn plan_reorder_subtree(
+    snapshot: &Snapshot,
+    base: &BTreeMap<String, FileRevision>,
+    method: &'static str,
+    id: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+    expected_revisions: &BTreeMap<String, String>,
+) -> Result<Plan, CommandError> {
+    let target = locate_headline(snapshot, id)?;
+    let anchor_id = before.or(after).ok_or_else(|| {
+        CommandError::invalid_params("node.reorder_subtree requires exactly one of before or after")
+    })?;
+    let anchor = locate_headline(snapshot, anchor_id)?;
+    if target.path != anchor.path {
+        return Err(CommandError::invalid_params(
+            "reorder target and anchor must be in the same Org file",
+        ));
+    }
+    check_expected(snapshot, base, expected_revisions, &[&target.path])?;
+    let source = snapshot.file(&target.path)?;
+    let placement = if before.is_some() {
+        ReorderPlacement::Before
+    } else {
+        ReorderPlacement::After
+    };
+    let updated = reorder_subtree(
+        source,
+        source,
+        EditTarget::Id(id),
+        EditTarget::Id(anchor_id),
+        placement,
+    )
+    .map_err(edit_error)?;
+    let mut extras = Map::new();
+    extras.insert("id".into(), json!(id));
+    if let Some(before) = before {
+        extras.insert("before".into(), json!(before));
+    } else if let Some(after) = after {
+        extras.insert("after".into(), json!(after));
+    }
+    Ok(make_plan(
+        snapshot,
+        method,
+        vec![(&target.path, updated)],
         extras,
         PlanAction::Write,
     ))

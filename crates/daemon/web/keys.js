@@ -1443,6 +1443,10 @@
       if (command.id === "node.set_rank") {
         args.direction = binding.chord.includes("Shift+J") ? "down" : "up";
       }
+      if (command.id === "node.reorder_subtree") {
+        if (binding.chord.includes("Alt+Shift+J")) args.direction = "down";
+        else if (binding.chord.includes("Alt+Shift+K")) args.direction = "up";
+      }
       const dispatched = dispatchPayload(command.id, target, {
         args,
         count: appliedCount,

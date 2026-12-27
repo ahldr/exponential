@@ -135,9 +135,11 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` rather than full snapshots; it fails closed to a labelled
 snapshot fallback with a named message when a service lacks those reads.
 Navigation, search, filtering, saved views, theme/density changes and
-diagnostics send no mutation RPCs and write no vault bytes; paged title editing
-and its session undo/redo are the only vault writes, enabled only when the
-service advertises editing (and history for undo/redo).
+diagnostics send no mutation RPCs and write no vault bytes; paged title editing,
+in-file structure edits (promote/demote depth, sibling reorder and same-file
+subtree moves) and their session undo/redo are the vault writes, enabled only
+when the service advertises editing and the corresponding methods (and history
+for undo/redo).
 The paged workspace and legacy snapshot fallback
 provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
@@ -157,7 +159,7 @@ write, stale edits keep text and offer
 Reload latest and Copy mine, and stale or lost-reply outcomes preserve the
 draft without automatic replay or a second vault state. Read-only services
 (`editing: false`), read-only snapshots and unmanaged nodes without an Org ID
-refuse title edits without preview/mutation RPCs or writes; other paged
+refuse title edits without preview/mutation RPCs or writes; other field
 mutations remain disabled.
 Drafts are device-local per vault in both paged and fallback title editors,
 stored in versioned browser storage with required base revisions, a default
@@ -180,8 +182,13 @@ only in-memory labels/revisions/byte sizes while exact before/after bytes stay
 in the daemon history, new mutations clear redo, external edits or multi-file
 revision mismatches refuse with named paths and zero writes, delete eviction
 warns in `#history-feedback`, and `Ctrl+R` remains browser reload. See
-[web session undo and redo](docs/web-history.md). Other field UI remains
-separate tickets. Keyboard shortcuts have a device-local editor with
+[web session undo and redo](docs/web-history.md). In-file structure edits use
+shared validated commands for promote/demote depth, sibling reorder and
+same-file subtree moves with preview, exact byte preservation, stale/read-only
+refusals and session undo; device-local folding persists per view, keyboard,
+palette and drag/drop share the same named commands, and cross-file moves stay
+in VIM-13, as documented in [web structure edits](docs/web-structure.md). Other
+field UI remains separate tickets. Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

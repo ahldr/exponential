@@ -2121,6 +2121,34 @@ svg {
   color: var(--text-tertiary);
 }
 
+.exp-row-fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.exp-row-fold:hover,
+.exp-row-fold:focus-visible {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.exp-row[data-dragging="true"],
+.exp-card[data-dragging="true"] {
+  box-shadow: var(--shadow-3);
+}
+
+.exp-row[data-drop-target],
+.exp-card[data-drop-target] {
+  border-color: var(--accent);
+}
+
 .exp-row:hover .exp-row-grip,
 .exp-row:focus-within .exp-row-grip {
   visibility: visible;
