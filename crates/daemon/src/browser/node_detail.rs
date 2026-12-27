@@ -221,14 +221,16 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
     let effective_tags = summary.tags.clone();
     let vault_name = cap_text(&views.name, &mut truncated);
     let output_path = cap_text(&indexed.path, &mut truncated);
+    let (capture_state, active_states, workflow_supported) = super::capture_metadata(source_text);
     Ok(json!({
         "vault": vault_name,
         "node": summary,
         "file": FileRecord {
             path: cap_text(&indexed.path, &mut truncated),
             revision: cap_text(&file_revision, &mut truncated),
-            capture_state: None,
-            active_states: Vec::new(),
+            capture_state,
+            active_states,
+            workflow_supported,
         },
         "location": {
             "path": output_path,

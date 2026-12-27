@@ -70,8 +70,17 @@
     return out;
   }
 
+  function hasExplicitWorkflowMetadata(file) {
+    if (!file || typeof file !== "object") return false;
+    return (
+      Object.prototype.hasOwnProperty.call(file, "capture_state") ||
+      Object.prototype.hasOwnProperty.call(file, "active_states") ||
+      Object.prototype.hasOwnProperty.call(file, "workflow_supported")
+    );
+  }
+
   function inferCaptureState(path, nodes, file) {
-    if (file && Object.prototype.hasOwnProperty.call(file, "capture_state")) {
+    if (hasExplicitWorkflowMetadata(file)) {
       return file.capture_state === "INBOX" || file.capture_state === "TODO"
         ? file.capture_state
         : null;
@@ -87,8 +96,9 @@
   }
 
   function inferActiveStates(path, nodes, file, captureState) {
-    if (file && Array.isArray(file.active_states) && file.active_states.length > 0) {
-      return uniqueStrings(file.active_states);
+    if (hasExplicitWorkflowMetadata(file)) {
+      if (Array.isArray(file.active_states)) return uniqueStrings(file.active_states);
+      return captureState ? [captureState] : [];
     }
     const pathNodes = (Array.isArray(nodes) ? nodes : []).filter(
       (node) => node && String(node.path || "") === String(path || "")
@@ -103,9 +113,17 @@
     return [];
   }
 
+  function inferWorkflowSupported(file, explicit, captureState, activeStates) {
+    if (file && typeof file.workflow_supported === "boolean") return file.workflow_supported;
+    if (!explicit) return true;
+    return captureState !== null || activeStates.length > 0;
+  }
+
   function fileMetadata(file, nodes) {
     const path = file && typeof file.path === "string" ? file.path : String(file || "");
+    const explicit = hasExplicitWorkflowMetadata(file);
     const captureState = inferCaptureState(path, nodes, file);
+    const activeStates = inferActiveStates(path, nodes, file, captureState);
     return {
       path,
       revision:
@@ -113,7 +131,13 @@
           ? String(file.revision)
           : null,
       capture_state: captureState,
-      active_states: inferActiveStates(path, nodes, file, captureState),
+      active_states: activeStates,
+      workflow_supported: inferWorkflowSupported(
+        file,
+        explicit,
+        captureState,
+        activeStates
+      ),
     };
   }
 
@@ -200,12 +224,19 @@
     const keyword = resultingKeyword(fields);
     if (mode === "capture") {
       if (!keyword) {
+        const unsupported = fields.file.workflow_supported === false;
         return {
           mode,
           keyword: null,
           valid: false,
-          error: "Destination workflow has no active INBOX or TODO state; choose another file.",
-          text: `Destination: ${destination} · workflow does not accept quick capture.`,
+          error: unsupported
+            ? "Destination workflow is unsupported; choose another file."
+            : "Destination workflow has no active INBOX or TODO state; choose another file.",
+          text: `Destination: ${destination} · ${
+            unsupported
+              ? "unsupported workflow; choose another file."
+              : "workflow does not accept quick capture."
+          }`,
         };
       }
       return {
@@ -217,12 +248,17 @@
       };
     }
     if (!keyword) {
+      const unsupported = fields.file.workflow_supported === false;
       return {
         mode,
         keyword: null,
         valid: false,
-        error: "Destination workflow has no active states; choose another file.",
-        text: `Destination: ${destination} · no active workflow state.`,
+        error: unsupported
+          ? "Destination workflow is unsupported; choose another file."
+          : "Destination workflow has no active states; choose another file.",
+        text: `Destination: ${destination} · ${
+          unsupported ? "unsupported workflow." : "no active workflow state."
+        }`,
       };
     }
     return {

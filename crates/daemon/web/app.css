@@ -4992,6 +4992,21 @@ svg {
   border-top: 1px solid var(--border-subtle);
 }
 
+.exp-composer-footer-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.exp-composer-footer-summary .exp-composer-destination-preview {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  overflow-wrap: anywhere;
+}
+
 .exp-composer-actions {
   display: flex;
   align-items: center;

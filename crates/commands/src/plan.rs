@@ -166,13 +166,23 @@ pub fn plan_in_snapshot(
                 Some(id) => id.clone(),
                 None => uuid::Uuid::now_v7().to_string(),
             };
-            if !snapshot
+            if let Some(existing) = snapshot
                 .index
                 .nodes_by_id(&generated_id)
                 .map_err(|error| CommandError::unavailable(error.to_string()))?
-                .is_empty()
+                .first()
             {
-                return Err(CommandError::conflict("generated task ID already exists"));
+                let existing_source = snapshot.file(&existing.path)?;
+                let offset = existing.byte_start.min(existing_source.len());
+                let line = existing_source.as_bytes()[..offset]
+                    .iter()
+                    .filter(|&&byte| byte == b'\n')
+                    .count()
+                    + 1;
+                return Err(CommandError::conflict(format!(
+                    "generated task ID already exists at {}:{}",
+                    existing.path, line
+                )));
             }
             let entity_type =
                 EntityType::new(EntityKind::Task, Some(state_obj.clone())).map_err(|error| {

@@ -410,8 +410,15 @@ modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 bundled in the daemon binary.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
-read methods `system.capabilities`, `view.query`, `node.detail`,
-`search.query` and `diagnostics.list` for embedded services. Every read call
+read methods `system.capabilities`, `vault.files`, `view.query`, `node.detail`,
+`search.query` and `diagnostics.list` for embedded services. `vault.files` is
+the bounded destination-metadata index (per-file path, revision,
+`capture_state`, `active_states`, `workflow_supported`, plus
+`snapshot_revision` and `today`) capped at 4,096 files and 512 KiB; it never
+returns nodes, views or file bodies, and over-limit requests fail with
+`-32008`. Snapshot, view and node-detail file records always include
+`capture_state` (nullable), `active_states` (possibly empty) and
+`workflow_supported` so custom or unsupported empty workflows are explicit. Every read call
 is authoritative: it enumerates the Org files, reads their bytes and computes
 their content revisions before consulting the per-`VaultViews` derived read
 cache. Unchanged vaults reuse the cached parsed outline, in-memory SQLite/FTS
@@ -465,9 +472,15 @@ still returns `-32602` even when `known_revision` matches.
   `search_total_max`, `search_query_bytes`, `query_bytes`, `query_depth`,
   `detail_items_max`, `detail_text_chars`, `batch_items`, `body_bytes`,
   `preview_bytes`, `history_entries`, `history_bytes`). Flags reflect live
-  registered methods; `editing` requires both `mutations.retry_scope` and
-  `node.edit_title`. Mutation limits are exposed through this registered
-  handler as well as the fallback registry handler.
+  registered methods; `editing` requires `mutations.retry_scope` plus a
+  registered mutation method (`node.edit_title`, `inbox.capture` or
+  `node.create`). Mutation limits are exposed through this registered handler
+  as well as the fallback registry handler.
+- **`vault.files`** — optional `today` (`YYYY-MM-DD`); no other parameters.
+  Returns `vault`, `snapshot_revision`, `today` and sorted `files` metadata
+  (`path`, `revision`, `capture_state`, `active_states`,
+  `workflow_supported`) without nodes, views or file bodies. Bounded to 4,096
+  files and 512 KiB, rejecting larger metadata responses with `-32008`.
 - **`view.query`** — parameters: exactly one of `view` (built-in view id) or
   `query` (shared canonical query string, ≤ 8,192 bytes, nesting ≤ 16);
   optional `group` (`kind`, `state`, `priority`, `none`), `sort` (`title`,
@@ -812,8 +825,9 @@ object with:
 
 `node.create` and `inbox.capture` use the shared Org append rules: fresh managed
 IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
-`[#A]`/`[#B]`/`[#C]` priority, and a repeated identical top-level capture
-returns `changed: false`. Snapshot/view file records expose
+`[#A]`/`[#B]`/`[#C]` priority, a duplicate managed ID conflicts with the
+existing `path:line`, and a repeated identical top-level capture returns
+`changed: false`. Snapshot/view file records expose
 `capture_state` and `active_states` for destination previews. `node.set_tags` edits local
 headline tags only and refuses adding `ARCHIVE` to a node with children like
 `node.archive`. Completing, reopening and `node.set_workflow_state` share the

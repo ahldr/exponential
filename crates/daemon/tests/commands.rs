@@ -2899,6 +2899,28 @@ fn create_command_accepts_optional_priority_and_records_undo() {
         )
     );
     assert!(created["undo_token"].is_string());
+    let duplicate = client.call(
+        "command.preview",
+        json!({
+            "command": "node.create",
+            "params": {
+                "path": "tasks.org",
+                "state": "TODO",
+                "title": "Duplicate call",
+                "priority": "high",
+                "id": id,
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            },
+        }),
+    );
+    assert_eq!(duplicate["error"]["code"], -32003, "{duplicate}");
+    assert!(
+        duplicate["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tasks.org:2"),
+        "{duplicate}"
+    );
     let undone = client.result(
         "history.undo",
         request(&scope, "undo-create-priority", "history.undo", json!({})),

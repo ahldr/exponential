@@ -26,36 +26,90 @@ test("title validation trims Unicode whitespace and rejects blank, metadata, con
   assert.equal(Composer.validateTitle("Café ☕").ok, true);
 });
 
-test("capture destination metadata prefers INBOX, falls back to TODO and reports missing or unsupported files", () => {
+test("capture destination metadata honors explicit workflow fields and infers only legacy snapshots", () => {
   const inbox = Composer.fileMetadata(
-    { path: "inbox.org", revision: "rev-inbox" },
-    [{ path: "inbox.org", keyword: "INBOX" }, { path: "inbox.org", keyword: "TODO" }]
+    {
+      path: "inbox.org",
+      revision: "rev-inbox",
+      capture_state: "INBOX",
+      active_states: ["INBOX", "TODO"],
+      workflow_supported: true,
+    },
+    []
   );
   assert.equal(inbox.capture_state, "INBOX");
   assert.deepEqual(inbox.active_states, ["INBOX", "TODO"]);
-  const noteOnly = Composer.fileMetadata(
+  assert.equal(inbox.workflow_supported, true);
+
+  const legacy = Composer.fileMetadata(
     { path: "notes.org", revision: "rev-notes" },
     [{ path: "notes.org", keyword: null }]
   );
-  assert.equal(noteOnly.capture_state, "TODO");
-  const explicit = Composer.fileMetadata(
-    { path: "custom.org", revision: "rev-custom", capture_state: null, active_states: ["OPEN"] },
+  assert.equal(legacy.capture_state, "TODO");
+  assert.equal(legacy.workflow_supported, true);
+  const legacyInbox = Composer.fileMetadata(
+    { path: "legacy.org", revision: "rev-legacy" },
+    [{ path: "legacy.org", keyword: "INBOX" }]
+  );
+  assert.equal(legacyInbox.capture_state, "INBOX");
+  assert.deepEqual(legacyInbox.active_states, ["INBOX"]);
+
+  const emptyCustom = Composer.fileMetadata(
+    {
+      path: "custom.org",
+      revision: "rev-custom",
+      capture_state: null,
+      active_states: ["OPEN", "REVIEW"],
+      workflow_supported: true,
+    },
+    [{ path: "custom.org", keyword: "TODO" }, { path: "custom.org", keyword: "INBOX" }]
+  );
+  assert.equal(emptyCustom.capture_state, null);
+  assert.deepEqual(emptyCustom.active_states, ["OPEN", "REVIEW"]);
+  assert.equal(emptyCustom.workflow_supported, true);
+  const unsupported = Composer.fileMetadata(
+    {
+      path: "unsupported.org",
+      revision: "rev-unsupported",
+      capture_state: null,
+      active_states: [],
+      workflow_supported: false,
+    },
+    [{ path: "unsupported.org", keyword: "TODO" }]
+  );
+  assert.equal(unsupported.capture_state, null);
+  assert.deepEqual(unsupported.active_states, []);
+  assert.equal(unsupported.workflow_supported, false);
+  assert.equal(
+    Composer.destinationSummary({ destination: "unsupported.org", file: unsupported }).error,
+    "Destination workflow is unsupported; choose another file."
+  );
+  assert.equal(
+    Composer.destinationSummary({ destination: "custom.org", file: emptyCustom }).error,
+    "Destination workflow has no active INBOX or TODO state; choose another file."
+  );
+
+  const todo = Composer.fileMetadata(
+    {
+      path: "tasks.org",
+      revision: "rev-tasks",
+      capture_state: "TODO",
+      active_states: ["TODO"],
+      workflow_supported: true,
+    },
     []
   );
-  assert.equal(explicit.capture_state, null);
-  assert.deepEqual(explicit.active_states, ["OPEN"]);
-
   assert.equal(
     Composer.destinationSummary({ destination: "inbox.org", file: inbox }).text,
     "Destination: inbox.org · Goes to INBOX"
   );
   assert.equal(
-    Composer.destinationSummary({ destination: "notes.org", file: noteOnly }).text,
+    Composer.destinationSummary({ destination: "notes.org", file: legacy }).text,
     "Destination: notes.org · Goes to TODO"
   );
   assert.equal(
-    Composer.destinationSummary({ destination: "custom.org", file: explicit }).valid,
-    false
+    Composer.destinationSummary({ destination: "tasks.org", file: todo }).text,
+    "Destination: tasks.org · Goes to TODO"
   );
   assert.equal(
     Composer.destinationSummary({ destination: "", file: null }).error,

@@ -479,7 +479,15 @@ function createServer(options = {}) {
         params.id &&
         (state.snapshot.nodes.some((node) => node.id === params.id) || source.includes(`:ID: ${params.id}\n`))
       ) {
-        return { error: rpcError(-32003, "generated task ID already exists") };
+        const existing = state.snapshot.nodes.find((node) => node.id === params.id);
+        const existingPath = (existing && existing.path) || path;
+        const existingLine = (existing && existing.line) || 1;
+        return {
+          error: rpcError(
+            -32003,
+            `generated task ID already exists at ${existingPath}:${existingLine}`
+          ),
+        };
       }
       const file = state.snapshot.files.find((entry) => entry.path === path);
       const active = file && Array.isArray(file.active_states) ? file.active_states : ["TODO"];
@@ -640,6 +648,7 @@ function createServer(options = {}) {
             undo: true,
             methods: [
               "vault.snapshot",
+              "vault.files",
               "mutations.retry_scope",
               "node.edit_title",
               "inbox.capture",
@@ -660,20 +669,51 @@ function createServer(options = {}) {
           count: 0,
           diagnostics: [],
         });
-      case "view.query":
+      case "view.query": {
+        if (
+          request.params &&
+          request.params.known_revision === state.snapshot.snapshot_revision
+        ) {
+          return rpcResponse({
+            unchanged: true,
+            snapshot_revision: state.snapshot.snapshot_revision,
+            today: "2026-12-27",
+          });
+        }
+        const hidden = Boolean(options.hideInboxFromView);
+        const files = hidden
+          ? state.snapshot.files.filter((file) => file.path !== "inbox.org")
+          : state.snapshot.files;
+        const nodes = hidden
+          ? state.snapshot.nodes.filter((node) => node.path !== "inbox.org")
+          : state.snapshot.nodes;
         return rpcResponse({
           snapshot_revision: state.snapshot.snapshot_revision,
           known_revision: state.snapshot.snapshot_revision,
           today: "2026-12-27",
-          files: state.snapshot.files,
+          files,
           query: "archived:false",
-          total: state.snapshot.nodes.length,
-          returned: state.snapshot.nodes.length,
+          total: nodes.length,
+          returned: nodes.length,
           has_more: false,
           grouped: false,
-          nodes: state.snapshot.nodes,
+          nodes,
+        });
+      }
+      case "vault.files":
+        if (options.filesError) {
+          return rpcError(-32008, options.filesError);
+        }
+        return rpcResponse({
+          vault: "TestVault",
+          snapshot_revision: state.snapshot.snapshot_revision,
+          today: "2026-12-27",
+          files: state.snapshot.files,
         });
       case "vault.snapshot":
+        if (options.snapshotTooLarge) {
+          return rpcError(-32008, "response too large; request may have executed");
+        }
         if (
           request.params &&
           request.params.known_revision === state.snapshot.snapshot_revision
@@ -1207,7 +1247,7 @@ test("managed property path allocates a fresh UUIDv7 ID and sends state and prio
 });
 
 
-test("paged editing services capture through vault.snapshot destination metadata, preview/apply and view.query refresh", async () => {
+test("paged editing services capture through bounded vault.files destination metadata, preview/apply and view.query refresh", async () => {
   const server = createServer({
     capabilities: {
       protocol_version: 1,
@@ -1222,7 +1262,7 @@ test("paged editing services capture through vault.snapshot destination metadata
         "node.detail",
         "search.query",
         "diagnostics.list",
-        "vault.snapshot",
+        "vault.files",
         "mutations.retry_scope",
         "node.edit_title",
         "inbox.capture",
@@ -1697,4 +1737,364 @@ test("missing default destination prompts for an existing file; TODO destination
   assert.match(feedback, /Captured “Existing target” in tasks\.org \(TODO\)/);
   assert.equal(feedback.includes("Review in Triage"), false);
   assert.equal(harness.doc.byId("composer-review-triage"), null);
+});
+
+const PAGED_EDITING_CAPABILITIES = Object.freeze({
+  protocol_version: 1,
+  vault: "TestVault",
+  vault_id: "vault-paged",
+  editing: true,
+  previews: true,
+  undo: true,
+  methods: [
+    "system.capabilities",
+    "view.query",
+    "node.detail",
+    "search.query",
+    "diagnostics.list",
+    "vault.files",
+    "mutations.retry_scope",
+    "node.edit_title",
+    "inbox.capture",
+    "node.create",
+    "command.preview",
+    "history.undo",
+    "history.redo",
+  ],
+  limits: { view_page_default: 50, history_entries: 200, history_bytes: 20 * 1024 * 1024 },
+});
+
+test("paged capture uses bounded vault.files metadata when full snapshot exceeds the response limit and inbox.org is outside the current view", async () => {
+  const server = createServer({
+    snapshotTooLarge: true,
+    hideInboxFromView: true,
+    capabilities: PAGED_EDITING_CAPABILITIES,
+  });
+  const harness = setup(server);
+  await connect(harness);
+  assert.equal(harness.app.state.mode, "paged");
+  assert.equal(harness.doc.byId("new-task").disabled, false);
+
+  openViaKey(harness);
+  await settle();
+  assert.equal(countSent(harness.client, "vault.files"), 1);
+  assert.equal(countSent(harness.client, "vault.snapshot"), 0);
+  const destination = harness.doc.byId("composer-destination");
+  assert.ok(destination);
+  assert.equal(destination.value, "inbox.org");
+  const optionValues = allElements(
+    destination,
+    (node) => node.tagName === "OPTION"
+  ).map((node) => node.value);
+  assert.ok(optionValues.includes("inbox.org"));
+  assert.ok(allText(harness.doc.byId("composer-footer")).includes("Goes to INBOX"));
+  typeTitle(harness, "Outside view capture");
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "inbox.capture"), 1);
+  assert.equal(countSent(harness.client, "vault.snapshot"), 0);
+  assert.equal(server.state.writes, 1);
+  assert.ok(server.state.contents["inbox.org"].includes("* INBOX Outside view capture\r\n"));
+  assert.equal(harness.app.engine.topLayer(), null);
+});
+
+test("bounded metadata failures surface the real error without a partial destination list", async () => {
+  const server = createServer({
+    filesError: "vault file metadata failed: response too large",
+    capabilities: PAGED_EDITING_CAPABILITIES,
+  });
+  const harness = setup(server);
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  assert.equal(harness.doc.byId("composer-error").hidden, false);
+  assert.match(
+    harness.doc.byId("composer-error").textContent,
+    /Could not load vault files: vault file metadata failed: response too large/
+  );
+  assert.equal(harness.app.state.captureFiles.length, 0);
+  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  typeTitle(harness, "No partial list");
+  pressModEnter(harness);
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "inbox.capture"), 0);
+  assert.equal(server.state.writes, 0);
+});
+
+test("external edits while the composer is open mark the view stale without overwriting snapshotRevision, block submit and reconcile on Reload", async () => {
+  const server = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
+  const harness = setup(server);
+  await connect(harness);
+  await harness.app.navigate("/triage");
+  await settle();
+  const loadedRevision = harness.app.state.snapshotRevision;
+  assert.equal(loadedRevision, "snap-1");
+  openViaKey(harness);
+  await settle();
+  assert.equal(harness.app.state.snapshotRevision, loadedRevision);
+  assert.ok(allText(harness.doc.byId("composer-footer")).includes("Goes to INBOX"));
+
+  // Another tab edits inbox.org after this tab loaded the view and opened the composer.
+  server.state.snapshot.snapshot_revision = "snap-2";
+  server.state.snapshot.files.find((file) => file.path === "inbox.org").revision = "rev-inbox-2";
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(harness.app.state.snapshotRevision, loadedRevision);
+  assert.equal(harness.doc.byId("stale").hidden, false);
+  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.equal(harness.doc.byId("composer-recovery").hidden, false);
+  assert.equal(harness.doc.byId("composer-reload").hidden, false);
+  assert.match(harness.doc.byId("composer-status").textContent, /Reload/i);
+
+  typeTitle(harness, "After external edit");
+  pressModEnter(harness);
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "inbox.capture"), 0);
+
+  await harness.doc.byId("composer-reload").click();
+  await settle();
+  assert.equal(harness.doc.byId("stale").hidden, true);
+  assert.equal(harness.app.state.snapshotRevision, "snap-2");
+  assert.equal(harness.doc.byId("composer-submit").disabled, false);
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  const apply = harness.client.sent.find((entry) => entry.method === "inbox.capture");
+  assert.ok(apply);
+  assert.equal(apply.params.expected_revisions["inbox.org"], "rev-inbox-2");
+  assert.equal(server.state.writes, 1);
+});
+
+test("metadata snapshot revision mismatch on composer open marks stale instead of advancing the workspace revision", async () => {
+  const server = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
+  const harness = setup(server);
+  await connect(harness);
+  assert.equal(harness.app.state.snapshotRevision, "snap-1");
+  server.state.snapshot.snapshot_revision = "snap-meta-2";
+  server.state.snapshot.files.find((file) => file.path === "inbox.org").revision = "rev-meta-2";
+  openViaKey(harness);
+  await settle();
+  assert.equal(harness.app.state.snapshotRevision, "snap-1");
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(harness.doc.byId("stale").hidden, false);
+  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.equal(harness.doc.byId("composer-recovery").hidden, false);
+  assert.match(harness.doc.byId("composer-status").textContent, /Reload/i);
+  await harness.app.checkConnection();
+  assert.equal(harness.app.state.snapshotRevision, "snap-1");
+  assert.equal(harness.app.state.stale, true);
+});
+
+test("held metadata refresh preserves focus and selection and revalidates a stale resume-draft offer", async () => {
+  const storage = memoryStorage();
+  storage.setItem(
+    "exponential.web.drafts.vault-paged",
+    JSON.stringify({
+      schema: "exponential.web.drafts",
+      schemaVersion: 1,
+      drafts: [
+        {
+          id: "capture:new:capture",
+          kind: "capture",
+          target: "new",
+          field: "capture",
+          content: "Resume me",
+          fields: { destination: "inbox.org" },
+          base_revisions: { "inbox.org": "rev-inbox-1" },
+          created_at: 1798372800000,
+          updated_at: 1798372800000,
+          expires_at: 1798372800000 + 7 * 24 * 60 * 60 * 1000,
+        },
+      ],
+    })
+  );
+  const server = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
+  const harness = setup(server, { storage });
+  await connect(harness);
+  assert.match(allText(harness.doc.byId("drafts-list")), /Resume draft/);
+  // Change the authoritative file revision while the metadata fetch is held.
+  server.state.snapshot.files.find((file) => file.path === "inbox.org").revision = "rev-inbox-2";
+  const gate = createGate("vault.files", "before");
+  server.state.gates.push(gate);
+  openViaKey(harness);
+  await gate.entered;
+  assert.ok(harness.doc.byId("composer-resume-offer"));
+  const destination = harness.doc.byId("composer-destination");
+  destination.focus();
+  assert.equal(harness.doc.activeElement, destination);
+  gate.release();
+  await settle();
+  assert.equal(
+    allElements(harness.doc.byId("modal-root"), (node) => node.id === "composer-resume-offer")[0] ||
+      allElements(harness.doc.byId("modal-root"), (node) => node.getAttribute && node.getAttribute("id") === "composer-resume-offer")[0],
+    undefined
+  );
+  assert.equal(harness.app.state.composer.resumeDraftId, null);
+  assert.equal(harness.doc.activeElement.getAttribute("id"), "composer-destination");
+  assert.match(allText(harness.doc.byId("drafts-list")), /Based on an older revision/);
+
+  // A fresh composer preserves title focus and selection across a held metadata refresh.
+  const freshServer = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
+  const fresh = setup(freshServer);
+  await connect(fresh);
+  const freshGate = createGate("vault.files", "before");
+  freshServer.state.gates.push(freshGate);
+  openViaKey(fresh);
+  await freshGate.entered;
+  const title = fresh.doc.byId("composer-title");
+  title.focus();
+  fresh.doc.byId("composer-title").value = "Focus text";
+  fresh.doc.byId("composer-title").emit("input", { target: fresh.doc.byId("composer-title") });
+  fresh.doc.byId("composer-title").setSelectionRange(2, 4, "forward");
+  freshGate.release();
+  await settle();
+  assert.equal(fresh.doc.activeElement.getAttribute("id"), "composer-title");
+  assert.equal(fresh.doc.byId("composer-title").selectionStart, 2);
+  assert.equal(fresh.doc.byId("composer-title").selectionEnd, 4);
+  assert.ok(allText(fresh.doc.byId("composer-footer")).includes("Goes to INBOX"));
+});
+
+test("managed lost reply reconciles by confirmed ID, disables duplicate submit and offers Open task", async () => {
+  const storage = memoryStorage();
+  const server = createServer();
+  const harness = setup(server, { storage });
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  harness.doc.byId("composer-properties-toggle").click();
+  await settle();
+  selectValue(harness.doc.byId("composer-priority"), "high");
+  typeTitle(harness, "Lost managed");
+  const loseGate = createGate("node.create", "lose-after");
+  server.state.gates.push(loseGate);
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "node.create"), 1);
+  assert.equal(server.state.writes, 1);
+  assert.equal(harness.doc.byId("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
+  const createdNode = server.state.snapshot.nodes.find((node) => node.title === "Lost managed");
+  assert.ok(createdNode && createdNode.id);
+
+  await harness.doc.byId("composer-reload").click();
+  await settle();
+  assert.equal(harness.app.state.stale, false);
+  assert.match(harness.doc.byId("composer-status").textContent, /Possible match: inbox\.org:\d+/);
+  assert.match(harness.doc.byId("composer-status").textContent, /already exists/);
+  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.equal(harness.doc.byId("composer-open-match").hidden, false);
+  pressModEnter(harness);
+  await harness.doc.byId("composer-submit").click();
+  await settle();
+  assert.equal(countSent(harness.client, "node.create"), 1);
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(server.state.writes, 1);
+  assert.equal(
+    (server.state.contents["inbox.org"].match(/Lost managed/g) || []).length,
+    1
+  );
+
+  await harness.doc.byId("composer-open-match").click();
+  await settle();
+  assert.equal(harness.app.engine.topLayer(), null);
+  assert.equal(harness.doc.byId("modal-root").children.length, 0);
+  const envelope = JSON.parse(storage.getItem("exponential.web.drafts.vault-1") || "null");
+  assert.ok(
+    envelope === null || envelope.drafts.every((draft) => draft.kind !== "capture")
+  );
+});
+
+test("managed duplicate preview error carries path:line and reconciliation disables resubmit", async () => {
+  const server = createServer();
+  const harness = setup(server);
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  harness.doc.byId("composer-properties-toggle").click();
+  await settle();
+  selectValue(harness.doc.byId("composer-priority"), "low");
+  typeTitle(harness, "Duplicate managed");
+  harness.app.state.composer.managedId = "task-inbox";
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.create"), 0);
+  assert.equal(server.state.writes, 0);
+  assert.match(
+    harness.doc.byId("composer-status").textContent,
+    /Possible match: inbox\.org:2 \(task already exists; no duplicate created\)/
+  );
+  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.equal(harness.doc.byId("composer-open-match").hidden, false);
+  pressModEnter(harness);
+  await settle();
+  assert.equal(countSent(harness.client, "node.create"), 0);
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  await harness.doc.byId("composer-open-match").click();
+  await settle();
+  assert.equal(harness.app.engine.topLayer(), null);
+});
+
+test("capture-only paged capabilities without node.edit_title still allow New task and capture", async () => {
+  const capabilities = {
+    protocol_version: 1,
+    vault: "TestVault",
+    vault_id: "vault-capture-only",
+    editing: true,
+    previews: true,
+    undo: true,
+    methods: [
+      "system.capabilities",
+      "view.query",
+      "node.detail",
+      "search.query",
+      "diagnostics.list",
+      "vault.files",
+      "mutations.retry_scope",
+      "inbox.capture",
+      "node.create",
+      "command.preview",
+      "history.undo",
+      "history.redo",
+    ],
+    limits: { view_page_default: 50, history_entries: 200, history_bytes: 20 * 1024 * 1024 },
+  };
+  const server = createServer({ capabilities });
+  const harness = setup(server);
+  await connect(harness);
+  assert.equal(harness.app.state.mode, "paged");
+  assert.equal(harness.doc.byId("new-task").disabled, false);
+  assert.match(harness.doc.byId("new-task").getAttribute("title"), /Create a task/i);
+  openViaKey(harness);
+  await settle();
+  typeTitle(harness, "Capture only");
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "inbox.capture"), 1);
+  assert.equal(server.state.writes, 1);
+  assert.ok(server.state.contents["inbox.org"].includes("* INBOX Capture only\r\n"));
+});
+
+test("inline composer errors outside failed phase remain visible", async () => {
+  const server = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
+  const harness = setup(server);
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  harness.app.state.captureFiles.find((file) => file.path === "inbox.org").revision = null;
+  harness.app.state.workspace.files = [];
+  harness.app.state.vaultFileRevisions = {};
+  typeTitle(harness, "Missing revision");
+  pressModEnter(harness);
+  await settle();
+  assert.equal(harness.doc.byId("composer-error").hidden, false);
+  assert.match(harness.doc.byId("composer-error").textContent, /Cannot find the current file revision/);
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(harness.doc.byId("composer-submit").disabled, false);
 });

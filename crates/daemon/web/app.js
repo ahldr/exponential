@@ -498,7 +498,7 @@ function createApp(options) {
   }
 
   function vaultEditingAllowed() {
-    if (isPaged()) return pagedTitleEditingEnabled();
+    if (isPaged()) return pagedWritableService();
     return Boolean(state.snapshot && state.snapshot.editing);
   }
 
@@ -530,17 +530,36 @@ function createApp(options) {
     return pagedTitleEditingEnabled() || pagedCaptureServiceEnabled();
   }
 
-  function composerPending() {
+  function composerMutationPending() {
     const composer = state.composer;
     return Boolean(
-      composer &&
+      (composer &&
         (composer.pending ||
           composer.phase === "pending" ||
           composer.phase === "saving" ||
-          composer.phase === "acknowledged" ||
-          composer.reloading) ||
+          composer.phase === "acknowledged")) ||
         (commandDispatcher && commandDispatcher.isPending("composer"))
     );
+  }
+
+  function composerPending() {
+    const composer = state.composer;
+    return Boolean(
+      composerMutationPending() || (composer && composer.reloading)
+    );
+  }
+
+  function composerGlobalBlockReason() {
+    if (state.serviceUnavailable) {
+      return "Local service unavailable; start the service and retry.";
+    }
+    if (!state.connected) {
+      return "Disconnected; reconnect and reload before creating a task.";
+    }
+    if (state.stale) {
+      return "Reload the current vault before creating a task; this view is stale.";
+    }
+    return null;
   }
 
   function pagedEditingAdvertised() {
@@ -581,10 +600,13 @@ function createApp(options) {
     if (isConflictsRoute()) {
       return "Read-only conflicts view: creating tasks is not available.";
     }
-    if (isPaged() && !pagedTitleEditingEnabled()) {
-      return "Vault is read-only; creating tasks is disabled.";
-    }
-    if (!isPaged() && !(state.snapshot && state.snapshot.editing)) {
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      const methods = Array.isArray(caps.methods) ? caps.methods : [];
+      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+        return "Vault is read-only; creating tasks is disabled.";
+      }
+    } else if (!(state.snapshot && state.snapshot.editing)) {
       return "Vault is read-only; creating tasks is disabled.";
     }
     if (!state.connected) {
@@ -1593,7 +1615,9 @@ function createApp(options) {
       return revisions;
     }
     for (const [path] of baseEntries) {
-      const revision = currentRevisionForPath(path);
+      const captureFile = composerFileFor(path);
+      const revision =
+        (captureFile && captureFile.revision) || currentRevisionForPath(path);
       if (!revision) return null;
       revisions[path] = revision;
     }
@@ -3082,6 +3106,7 @@ function createApp(options) {
               ? "connected"
               : "connecting";
     renderConnectionChrome();
+    if (composerOpen()) updateComposerUi();
   }
 
   function setTitleFeedback(message) {
@@ -3145,6 +3170,7 @@ function createApp(options) {
     renderConnectionChrome();
     updateEditPanel();
     renderDrafts();
+    if (composerOpen()) updateComposerUi();
     syncEngineState();
   }
 
@@ -4241,7 +4267,7 @@ function createApp(options) {
       await refreshSnapshot();
       commandDispatcher.reconcile();
       clearHistoryFeedback();
-      if (!composerPending() || (state.composer && state.composer.blocked)) {
+      if (!composerMutationPending() || composerBlocked()) {
         await syncCaptureStateAfterReload();
       }
       syncEngineState();
@@ -12549,7 +12575,7 @@ function createApp(options) {
 
   async function loadCaptureFileIndex(options) {
     const config = options || {};
-    if (!Modules.composer) return { entries: [], error: null };
+    if (!Modules.composer) return { entries: [], error: null, nodes: [] };
     let entries = null;
     let error = null;
     let nodes = null;
@@ -12561,14 +12587,29 @@ function createApp(options) {
     } else {
       const caps = state.capabilities || {};
       const methods = Array.isArray(caps.methods) ? caps.methods : [];
-      if (methods.includes("vault.snapshot")) {
+      if (!methods.includes("vault.files")) {
+        error = "This service does not expose bounded vault file metadata (vault.files).";
+        entries = [];
+      } else {
         try {
-          const snapshot = await rpc("vault.snapshot", { today: localIsoDate() });
-          if (snapshot && Array.isArray(snapshot.files)) {
-            entries = Modules.composer.fileEntriesFromSnapshot(snapshot);
-            nodes = Array.isArray(snapshot.nodes) ? snapshot.nodes.slice() : [];
-            updateVaultFileRevisions(snapshot.files);
-            if (snapshot.snapshot_revision) state.snapshotRevision = snapshot.snapshot_revision;
+          const result = await rpc("vault.files", { today: localIsoDate() });
+          if (result && Array.isArray(result.files)) {
+            entries = Modules.composer.fileEntriesFromSnapshot({ files: result.files });
+            const metadataRevision =
+              result.snapshot_revision || result.known_revision || null;
+            if (
+              metadataRevision &&
+              state.snapshotRevision &&
+              metadataRevision !== state.snapshotRevision
+            ) {
+              setStale(
+                "The vault state or local date changed. Reload to show current data; the views below may be stale."
+              );
+              setStatus("Connected — vault changed");
+            }
+          } else {
+            error = "Vault file metadata response is malformed.";
+            entries = [];
           }
         } catch (caught) {
           error =
@@ -12577,17 +12618,19 @@ function createApp(options) {
               : caught && caught.message
                 ? caught.message
                 : "cannot read vault files";
+          entries = [];
         }
       }
     }
-    if (!entries) entries = fallbackCaptureEntries();
+    if (!isPaged() && !entries) entries = fallbackCaptureEntries();
+    if (isPaged() && !entries) entries = [];
     state.captureFiles = entries;
     if (nodes) state.captureNodes = nodes;
     else if (!isPaged() && state.snapshot && Array.isArray(state.snapshot.nodes)) {
       state.captureNodes = state.snapshot.nodes.slice();
     }
     if (config.merge) mergeCaptureFiles(entries, state.captureNodes);
-    if (Array.isArray(state.captureFiles)) {
+    if (!isPaged() && Array.isArray(state.captureFiles)) {
       updateVaultFileRevisions(
         state.captureFiles.map((entry) => ({ path: entry.path, revision: entry.revision }))
       );
@@ -12600,9 +12643,6 @@ function createApp(options) {
 
   function updateCaptureRevision(path, revision) {
     if (!path || !revision) return;
-    const map = { ...(state.vaultFileRevisions || {}) };
-    map[path] = String(revision);
-    state.vaultFileRevisions = map;
     const entries = Array.isArray(state.captureFiles) ? state.captureFiles : [];
     const file = entries.find((entry) => entry.path === path);
     if (file) file.revision = String(revision);
@@ -12696,13 +12736,21 @@ function createApp(options) {
       composer.phase = "reconciled";
       const match = findComposerPossibleMatch(composer);
       composer.possibleMatch = match;
+      const managedExisting = Boolean(
+        match && composer.submitted && composer.submitted.mode === "managed" && match.kind === "id"
+      );
+      composer.existingMatch = managedExisting;
       composer.notice = match
-        ? `Possible match: ${match.path}:${match.line}`
+        ? managedExisting
+          ? `Possible match: ${match.path}:${match.line} (task already exists; no duplicate created).`
+          : `Possible match: ${match.path}:${match.line}`
         : "Task may exist; inspect the file before trying again.";
       composer.error = "";
       announceAssertive(
         match
-          ? `Possible match: ${match.path}:${match.line}. Review the file before retrying.`
+          ? managedExisting
+            ? `Task already exists at ${match.path}:${match.line}; duplicate submit disabled. Open the task or discard the draft.`
+            : `Possible match: ${match.path}:${match.line}. Review the file before retrying.`
           : "Reloaded current files. The task may exist; inspect the file before trying again."
       );
     } else if (wasBlocked) {
@@ -12829,8 +12877,10 @@ function createApp(options) {
       composer.blocked ||
         composer.stale ||
         composer.retryGate ||
+        composer.existingMatch ||
         (composer.uncertain && !composer.reconciled) ||
-        (composer.phase === "refresh-failed" && !composer.reconciled)
+        (composer.phase === "refresh-failed" && !composer.reconciled) ||
+        composerGlobalBlockReason()
     );
   }
 
@@ -12856,6 +12906,9 @@ function createApp(options) {
     }
     if (current.phase === "reconciled") {
       return current.notice || "Reloaded current files; review before submitting.";
+    }
+    if (current.existingMatch) {
+      return current.notice || "Task already exists; duplicate submit disabled.";
     }
     if (current.phase === "failed") {
       return current.error || "Save refused.";
@@ -12937,16 +12990,29 @@ function createApp(options) {
       ui.missing.textContent = missingText;
       ui.missing.hidden = !missingText;
     }
+    const globalBlock = composerGlobalBlockReason();
+    const statusText =
+      globalBlock &&
+      !["pending", "saving", "acknowledged", "stale", "uncertain", "retry-conflict", "refresh-failed"].includes(
+        composer.phase
+      ) &&
+      !composer.existingMatch
+        ? globalBlock
+        : composerStatusText(composer);
     if (ui.status) {
-      ui.status.textContent = composerStatusText(composer);
+      ui.status.textContent = statusText;
       ui.status.setAttribute("data-saving", String(Boolean(savingVisible)));
     }
     if (ui.error) {
-      const message =
-        composer.titleError ||
-        composer.destinationError ||
-        (composer.phase === "failed" ? composer.error : "") ||
-        "";
+      let message = composer.titleError || composer.destinationError || "";
+      if (!message && composer.error) {
+        const superseded =
+          statusText === composer.error ||
+          ["stale", "uncertain", "retry-conflict", "refresh-failed", "failed"].includes(
+            composer.phase
+          );
+        if (!superseded) message = composer.error;
+      }
       ui.error.textContent = message;
       ui.error.hidden = !message;
       if (typeof ui.error.setAttribute === "function") {
@@ -12955,15 +13021,23 @@ function createApp(options) {
     }
     if (ui.draftStatus) ui.draftStatus.textContent = composerDraftStatusText(composer);
     if (ui.recovery) {
+      const openMatchVisible = Boolean(
+        composer.possibleMatch && composer.possibleMatch.id
+      );
       const showRecovery =
         blocked ||
+        openMatchVisible ||
         composer.phase === "stale" ||
         composer.phase === "uncertain" ||
         composer.phase === "retry-conflict" ||
         composer.phase === "refresh-failed";
       ui.recovery.hidden = !showRecovery;
+      if (ui.openMatch) {
+        ui.openMatch.hidden = !openMatchVisible;
+        ui.openMatch.disabled = false;
+      }
       if (ui.reloadButton) {
-        ui.reloadButton.hidden = !showRecovery;
+        ui.reloadButton.hidden = !showRecovery || openMatchVisible;
         ui.reloadButton.disabled = Boolean(composer.reloading);
       }
       if (ui.copyButton) {
@@ -13111,6 +13185,7 @@ function createApp(options) {
       blocked: false,
       reconciled: false,
       reloading: false,
+      existingMatch: false,
       possibleMatch: null,
       submitted: null,
       confirmClose: false,
@@ -13126,7 +13201,7 @@ function createApp(options) {
       ui: null,
     };
     state.composer = composer;
-    state.captureFiles = fallbackCaptureEntries();
+    state.captureFiles = isPaged() ? [] : fallbackCaptureEntries();
     if (isPaged() && !composerFileFor(composer.destination)) {
       reconcileComposerDestination(composer);
     } else {
@@ -13167,17 +13242,31 @@ function createApp(options) {
     loadCaptureFileIndex({ updateComposer: true }).then((result) => {
       if (!composerOpen() || state.composer !== composer) return;
       composer.loading = false;
-      if (result && result.error && !composer.destination) {
-        composer.notice = "Could not refresh vault files; using the current view.";
+      if (result && result.error) {
+        composer.error = `Could not load vault files: ${result.error}`;
+        composer.notice = "";
+      } else if (
+        composer.error &&
+        composer.error.startsWith("Could not load vault files:")
+      ) {
+        composer.error = "";
       }
       reconcileComposerDestination(composer);
-      if (!composer.resumeDraftId && !composer.title) {
+      renderDrafts();
+      if (composer.resumeDraftId) {
+        const offered = (state.drafts || []).find(
+          (draft) => draft.id === composer.resumeDraftId
+        );
+        if (!offered || draftStatus(offered) !== "current") {
+          composer.resumeDraftId = null;
+        }
+      }
+      if (!composer.title && !composer.resumeDraftId) {
         const existing = (state.drafts || []).find(
           (entry) => entry && entry.kind === "capture" && draftStatus(entry) === "current"
         );
         if (existing) composer.resumeDraftId = existing.id;
       }
-      state.modalFocusKey = "composer:title";
       renderComposerModal();
       syncBackgroundInert();
       syncComposerLayer();
@@ -13294,6 +13383,43 @@ function createApp(options) {
     return state.snapshot || true;
   }
 
+  function managedDuplicateMatch(error, composer) {
+    if (
+      !composer ||
+      !composer.submitted ||
+      composer.submitted.mode !== "managed" ||
+      !composer.managedId
+    ) {
+      return null;
+    }
+    const message =
+      error && typeof error.message === "string"
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : "";
+    const located = /generated task ID already exists at ([^\s:]+):(\d+)/.exec(message);
+    if (located) {
+      return {
+        kind: "id",
+        id: composer.managedId,
+        path: located[1],
+        line: Number(located[2]) || 0,
+        title: composer.submitted.title || composer.title,
+      };
+    }
+    if (/generated task ID already exists/i.test(message)) {
+      return {
+        kind: "id",
+        id: composer.managedId,
+        path: composer.submitted.destination,
+        line: 0,
+        title: composer.submitted.title || composer.title,
+      };
+    }
+    return null;
+  }
+
   function handleComposerFeedback(feedback) {
     if (!composerOpen()) return;
     const composer = state.composer;
@@ -13321,15 +13447,30 @@ function createApp(options) {
       composer.pending = false;
       composer.acknowledged = false;
       composer.savingVisible = false;
-      composer.stale = true;
-      composer.blocked = true;
-      composer.error = "This file changed. Your draft is here.";
-      flushCaptureDraft();
-      setStale(
-        "Stale capture conflict: This file changed. Your draft is here. Reload before creating again."
-      );
-      setStatus("Connected — stale capture conflict");
-      announceAssertive("This file changed. Your draft is here.");
+      const duplicate = managedDuplicateMatch(feedback.error, composer);
+      if (duplicate) {
+        composer.stale = false;
+        composer.blocked = false;
+        composer.existingMatch = true;
+        composer.possibleMatch = duplicate;
+        composer.phase = "reconciled";
+        composer.notice = `Possible match: ${duplicate.path}:${duplicate.line} (task already exists; no duplicate created).`;
+        composer.error = "";
+        flushCaptureDraft();
+        announceAssertive(
+          `Task already exists at ${duplicate.path}:${duplicate.line}; duplicate submit disabled. Open the task or discard the draft.`
+        );
+      } else {
+        composer.stale = true;
+        composer.blocked = true;
+        composer.error = "This file changed. Your draft is here.";
+        flushCaptureDraft();
+        setStale(
+          "Stale capture conflict: This file changed. Your draft is here. Reload before creating again."
+        );
+        setStatus("Connected — stale capture conflict");
+        announceAssertive("This file changed. Your draft is here.");
+      }
     } else if (phase === "retry-conflict") {
       composer.pending = false;
       composer.acknowledged = false;
@@ -13722,6 +13863,7 @@ function createApp(options) {
     const previousSelectionEnd =
       previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
     modalRoot.replaceChildren();
+    composer.ui = { resumeOffer: null, stateSelect: null, prioritySelect: null };
     const layer = element("div", "exp-picker-layer exp-composer-layer");
     const scrim = element("div", "exp-scrim");
     scrim.setAttribute("aria-hidden", "true");
@@ -13938,9 +14080,6 @@ function createApp(options) {
     missing.setAttribute("role", "alert");
     missing.hidden = true;
     destinationRow.append(missing);
-    const preview = element("p", "exp-composer-destination-preview");
-    preview.setAttribute("id", "composer-destination-preview");
-    destinationRow.append(preview);
     body.append(destinationRow);
     const propertiesToggle = register(
       element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-composer-properties-toggle", ""),
@@ -14053,17 +14192,46 @@ function createApp(options) {
     reloadButton.setAttribute("id", "composer-reload");
     reloadButton.setAttribute("data-focus-key", "composer:reload");
     reloadButton.addEventListener("click", () => reloadComposerTarget());
+    const openMatch = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Open task");
+    openMatch.type = "button";
+    openMatch.setAttribute("id", "composer-open-match");
+    openMatch.setAttribute("data-focus-key", "composer:open-match");
+    openMatch.hidden = true;
+    openMatch.addEventListener("click", () => {
+      const match = composer.possibleMatch;
+      if (!match || !match.id) return;
+      clearCaptureDraft();
+      closeComposer({ restoreFocus: false });
+      if (isPaged()) {
+        navigate(Modules.workspace.idPath(match.id));
+      } else {
+        const node = currentNodes().find(
+          (candidate) => candidate && candidate.id && String(candidate.id) === String(match.id)
+        );
+        if (node) {
+          selectNode(node);
+          if (!focusNodeByKey(nodeKey(node))) focusActiveOrView();
+        } else {
+          announce("Task is not in the current view after reload.");
+        }
+      }
+    });
     const copyButton = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Copy text");
     copyButton.type = "button";
     copyButton.setAttribute("id", "composer-copy");
     copyButton.addEventListener("click", () => copyText(composer.title || "", "Capture text"));
-    recovery.append(reloadButton, copyButton);
+    recovery.append(openMatch, reloadButton, copyButton);
     body.append(recovery);
     dialog.append(body);
     const footer = element("div", "exp-composer-footer");
+    footer.setAttribute("id", "composer-footer");
+    const preview = element("p", "exp-composer-destination-preview");
+    preview.setAttribute("id", "composer-destination-preview");
+    const footerSummary = element("div", "exp-composer-footer-summary");
     const draftStatus = element("span", "exp-field-hint exp-composer-draft-status");
     draftStatus.setAttribute("id", "composer-draft-status");
     draftStatus.setAttribute("role", "status");
+    footerSummary.append(preview, draftStatus);
     const actions = element("div", "exp-form-actions exp-composer-actions");
     const cancel = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel");
     cancel.type = "button";
@@ -14077,7 +14245,7 @@ function createApp(options) {
     submit.setAttribute("id", "composer-submit");
     submit.addEventListener("click", () => submitComposer());
     actions.append(cancel, submit);
-    footer.append(draftStatus, actions);
+    footer.append(footerSummary, actions);
     dialog.append(footer);
     composer.ui = {
       dialog,
@@ -14089,6 +14257,7 @@ function createApp(options) {
       status,
       error,
       recovery,
+      openMatch,
       reloadButton,
       copyButton,
       draftStatus,
@@ -14629,7 +14798,7 @@ function createApp(options) {
       if (failed) return false;
       commandDispatcher.reconcile();
       clearHistoryFeedback();
-      if (!composerPending() || (state.composer && state.composer.blocked)) {
+      if (!composerMutationPending() || composerBlocked()) {
         await syncCaptureStateAfterReload();
       }
       syncEngineState();

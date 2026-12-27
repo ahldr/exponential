@@ -27,6 +27,7 @@ mod search_snippets;
 mod view_query;
 
 const SNAPSHOT_METHOD: &str = "vault.snapshot";
+const VAULT_FILES_METHOD: &str = "vault.files";
 const CAPABILITIES_METHOD: &str = "system.capabilities";
 const VIEW_QUERY_METHOD: &str = "view.query";
 const NODE_DETAIL_METHOD: &str = "node.detail";
@@ -36,6 +37,8 @@ const SNAPSHOT_REVISION_DOMAIN: &[u8] = b"exponential.vault-snapshot.v1";
 const READ_CACHE_MAX_FILES: usize = 4096;
 const READ_CACHE_MAX_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 const READ_CACHE_MAX_DAYS: usize = 8;
+const VAULT_FILES_MAX_COUNT: usize = 4096;
+const VAULT_FILES_MAX_BYTES: usize = 512 * 1024;
 
 pub struct VaultViews {
     vault: VaultConfig,
@@ -95,10 +98,9 @@ struct SnapshotReport {
 struct FileRecord {
     path: String,
     revision: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     capture_state: Option<&'static str>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     active_states: Vec<String>,
+    workflow_supported: bool,
 }
 
 #[derive(Serialize)]
@@ -151,6 +153,13 @@ struct SnapshotParams {
     known_revision: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FilesParams {
+    #[serde(default)]
+    today: Option<String>,
+}
+
 impl VaultViews {
     pub fn open(vault: &Path, editing: bool) -> Result<Self, SyncError> {
         let root = fs::canonicalize(vault).map_err(|source| SyncError::Io {
@@ -201,6 +210,7 @@ impl VaultViews {
     pub fn register(self, registry: &mut MethodRegistry) -> Result<(), RegistryError> {
         registry.ensure_available(&[
             SNAPSHOT_METHOD,
+            VAULT_FILES_METHOD,
             CAPABILITIES_METHOD,
             VIEW_QUERY_METHOD,
             NODE_DETAIL_METHOD,
@@ -213,6 +223,10 @@ impl VaultViews {
         registry.register(SNAPSHOT_METHOD, {
             let views = Arc::clone(&views);
             move |params| views.snapshot(params)
+        })?;
+        registry.register(VAULT_FILES_METHOD, {
+            let views = Arc::clone(&views);
+            move |params| views.files(params)
         })?;
         registry.register(CAPABILITIES_METHOD, {
             let views = Arc::clone(&views);
@@ -234,6 +248,46 @@ impl VaultViews {
             let views = Arc::clone(&views);
             move |params| diagnostics_list::diagnostics_list(&views, params)
         })
+    }
+
+    fn files(&self, params: Option<Value>) -> Result<Value, RpcError> {
+        let params = match params {
+            None => FilesParams { today: None },
+            Some(Value::Object(map)) if map.is_empty() => FilesParams { today: None },
+            Some(Value::Array(items)) if items.is_empty() => FilesParams { today: None },
+            Some(value) => serde_json::from_value(value)
+                .map_err(|_| RpcError::invalid_params("expected only today"))?,
+        };
+        let today = match params.today.as_deref() {
+            Some(raw) => parse_iso_date(raw).ok_or_else(|| {
+                RpcError::invalid_params("today must be a valid YYYY-MM-DD calendar date")
+            })?,
+            None => today_utc()?,
+        };
+        let (vault, snapshot_revision) = self.read_vault_at(today)?;
+        let mut files = vault.files.clone();
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        if files.len() > VAULT_FILES_MAX_COUNT {
+            return Err(RpcError::new(
+                crate::protocol::RESPONSE_TOO_LARGE,
+                "vault file metadata exceeds the bounded file count limit",
+            ));
+        }
+        let result = json!({
+            "vault": self.name,
+            "snapshot_revision": snapshot_revision,
+            "today": format_iso_date(today),
+            "files": files,
+        });
+        let encoded =
+            serde_json::to_vec(&result).map_err(|error| unavailable(error.to_string()))?;
+        if encoded.len() > VAULT_FILES_MAX_BYTES {
+            return Err(RpcError::new(
+                crate::protocol::RESPONSE_TOO_LARGE,
+                "vault file metadata exceeds the bounded response limit",
+            ));
+        }
+        Ok(result)
     }
 
     fn snapshot(&self, params: Option<Value>) -> Result<Value, RpcError> {
@@ -287,12 +341,14 @@ impl VaultViews {
         let records: Vec<FileRecord> = disk
             .iter()
             .map(|file| {
-                let (capture_state, active_states) = capture_metadata(&file.source);
+                let (capture_state, active_states, workflow_supported) =
+                    capture_metadata(&file.source);
                 FileRecord {
                     path: file.path.clone(),
                     revision: file.revision.clone(),
                     capture_state,
                     active_states,
+                    workflow_supported,
                 }
             })
             .collect();
@@ -419,7 +475,7 @@ impl VaultViews {
     }
 }
 
-pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<String>) {
+pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<String>, bool) {
     use exponential_org::Workflow;
     let document = exponential_org::parse(source);
     let state = match &document.workflow {
@@ -430,16 +486,19 @@ pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<Strin
         Workflow::Declared(_) if document.workflow.terminal("TODO") == Some(false) => Some("TODO"),
         _ => None,
     };
-    let active = match &document.workflow {
-        Workflow::Default => vec!["TODO".to_owned()],
-        Workflow::Declared(_) => document
-            .workflow
-            .active_and_terminal()
-            .map(|(active, _)| active)
-            .unwrap_or_default(),
-        Workflow::Unsupported => Vec::new(),
+    let (active, supported) = match &document.workflow {
+        Workflow::Default => (vec!["TODO".to_owned()], true),
+        Workflow::Declared(_) => (
+            document
+                .workflow
+                .active_and_terminal()
+                .map(|(active, _)| active)
+                .unwrap_or_default(),
+            true,
+        ),
+        Workflow::Unsupported => (Vec::new(), false),
     };
-    (state, active)
+    (state, active, supported)
 }
 
 fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
@@ -604,24 +663,29 @@ mod tests {
             capture_metadata("#+TODO: INBOX TODO NEXT | DONE CANCELLED\n* INBOX One\n"),
             (
                 Some("INBOX"),
-                vec!["INBOX".to_owned(), "TODO".to_owned(), "NEXT".to_owned()]
+                vec!["INBOX".to_owned(), "TODO".to_owned(), "NEXT".to_owned()],
+                true
             )
         );
         assert_eq!(
             capture_metadata("#+TODO: TODO NEXT | DONE\n* TODO One\n"),
-            (Some("TODO"), vec!["TODO".to_owned(), "NEXT".to_owned()])
+            (
+                Some("TODO"),
+                vec!["TODO".to_owned(), "NEXT".to_owned()],
+                true
+            )
         );
         assert_eq!(
             capture_metadata("* TODO Default workflow\n"),
-            (Some("TODO"), vec!["TODO".to_owned()])
+            (Some("TODO"), vec!["TODO".to_owned()], true)
         );
         assert_eq!(
             capture_metadata("#+TODO: OPEN REVIEW | DONE\n"),
-            (None, vec!["OPEN".to_owned(), "REVIEW".to_owned()])
+            (None, vec!["OPEN".to_owned(), "REVIEW".to_owned()], true)
         );
         assert_eq!(
             capture_metadata("#+SEQ_TODO: TODO | DONE\n"),
-            (None, Vec::new())
+            (None, Vec::new(), false)
         );
     }
 

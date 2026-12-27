@@ -2343,3 +2343,124 @@ fn read_cache_serves_concurrent_requests_consistently() {
     }
     assert_eq!(vault.snapshot(), before);
 }
+
+#[test]
+fn vault_files_exposes_explicit_bounded_workflow_metadata() {
+    let vault = TempVault::new("files-metadata");
+    vault.write("custom.org", "#+TODO: OPEN REVIEW | DONE\n");
+    vault.write("unsupported.org", "#+SEQ_TODO: TODO | DONE\n");
+    vault.write("inbox.org", "#+TODO: INBOX TODO | DONE\n* INBOX Existing\n");
+    vault.write("default.org", "* TODO Default workflow\n");
+    let server = Server::from_vault(&vault, false, None);
+    let result = server.ok("vault.files", Some(json!({"today": "2026-12-23"})));
+    assert!(result.get("nodes").is_none());
+    assert!(result.get("views").is_none());
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 4);
+    let by_path = |path: &str| {
+        files
+            .iter()
+            .find(|file| file["path"] == path)
+            .unwrap_or_else(|| panic!("missing file metadata for {path}"))
+            .clone()
+    };
+    let custom = by_path("custom.org");
+    assert!(custom.as_object().unwrap().contains_key("capture_state"));
+    assert!(custom["capture_state"].is_null());
+    assert_eq!(custom["active_states"], json!(["OPEN", "REVIEW"]));
+    assert_eq!(custom["workflow_supported"], true);
+    let unsupported = by_path("unsupported.org");
+    assert!(
+        unsupported
+            .as_object()
+            .unwrap()
+            .contains_key("capture_state")
+    );
+    assert!(
+        unsupported
+            .as_object()
+            .unwrap()
+            .contains_key("active_states")
+    );
+    assert!(unsupported["capture_state"].is_null());
+    assert_eq!(unsupported["active_states"], json!([]));
+    assert_eq!(unsupported["workflow_supported"], false);
+    let inbox = by_path("inbox.org");
+    assert_eq!(inbox["capture_state"], "INBOX");
+    assert_eq!(inbox["active_states"], json!(["INBOX", "TODO"]));
+    assert_eq!(inbox["workflow_supported"], true);
+    let default = by_path("default.org");
+    assert_eq!(default["capture_state"], "TODO");
+    assert_eq!(default["active_states"], json!(["TODO"]));
+    assert_eq!(default["workflow_supported"], true);
+    let snapshot = server.ok("vault.snapshot", Some(json!({"today": "2026-12-23"})));
+    let snapshot_files = snapshot["files"].as_array().unwrap();
+    let snapshot_file = |path: &str| {
+        snapshot_files
+            .iter()
+            .find(|file| file["path"] == path)
+            .unwrap_or_else(|| panic!("missing snapshot file {path}"))
+            .clone()
+    };
+    let snapshot_custom = snapshot_file("custom.org");
+    assert!(snapshot_custom["capture_state"].is_null());
+    assert_eq!(snapshot_custom["active_states"], json!(["OPEN", "REVIEW"]));
+    assert_eq!(snapshot_custom["workflow_supported"], true);
+    let snapshot_unsupported = snapshot_file("unsupported.org");
+    assert!(snapshot_unsupported["capture_state"].is_null());
+    assert_eq!(snapshot_unsupported["active_states"], json!([]));
+    assert_eq!(snapshot_unsupported["workflow_supported"], false);
+    assert_eq!(result["snapshot_revision"], snapshot["snapshot_revision"]);
+    server.error("vault.files", Some(json!({"bogus": true})), -32602);
+    server.error("vault.files", Some(json!({"today": "not-a-date"})), -32602);
+}
+
+#[test]
+fn vault_files_metadata_stays_bounded_for_large_vaults() {
+    let vault = TempVault::new("files-large");
+    let mut source = String::from("#+TODO: TODO | DONE\n");
+    for index in 0..10_000 {
+        source.push_str(&format!("* TODO Task {index}\n"));
+    }
+    vault.write("tasks.org", &source);
+    let server = Server::from_vault(&vault, false, None);
+    let result = server.ok("vault.files", Some(json!({"today": "2026-12-23"})));
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], "tasks.org");
+    assert_eq!(files[0]["capture_state"], "TODO");
+    assert_eq!(files[0]["active_states"], json!(["TODO"]));
+    assert!(result.get("nodes").is_none());
+    assert!(serde_json::to_vec(&result).unwrap().len() < 2048);
+}
+
+#[test]
+fn capabilities_advertise_editing_for_capture_only_mutations() {
+    let vault = TempVault::new("capture-only-capabilities");
+    vault.write("inbox.org", "#+TODO: INBOX TODO | DONE\n");
+    let mut registry = MethodRegistry::with_builtins();
+    VaultViews::open(&vault.root, true)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    for method in ["mutations.retry_scope", "inbox.capture", "node.create"] {
+        registry.register(method, |_| Ok(json!({}))).unwrap();
+    }
+    let server = Server::new(registry);
+    let result = server.ok("system.capabilities", None);
+    assert_eq!(result["editing"], true);
+    assert!(
+        result["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|method| method == "vault.files")
+    );
+    assert!(
+        !result["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|method| method == "node.edit_title")
+    );
+}

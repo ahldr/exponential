@@ -177,9 +177,10 @@ palette **New task**) uses the device-local `capture.inbox_file` destination
 (default existing `inbox.org`), shows the destination and resulting keyword
 before submit, keeps State/Priority folded until requested, sends unmanaged
 `inbox.capture` appends without ID or drawer and managed `node.create` creates
-with a fresh UUIDv7 ID (optional priority), uses the shared dispatcher and
-device-local capture drafts with explicit Resume draft, and refuses read-only
-services with zero writes; see [web capture](docs/web-capture.md). See
+with a fresh UUIDv7 ID (optional priority), reads bounded `vault.files`
+workflow metadata in paged mode (never a full snapshot), uses the shared
+dispatcher and device-local capture drafts with explicit Resume draft, and
+refuses read-only services with zero writes; see [web capture](docs/web-capture.md). See
 [web command feedback](docs/web-feedback.md) and
 [web device-local drafts](docs/web-drafts.md). Applied web mutations also have
 session-local undo/redo with `Mod+Z`, `Mod+Shift+Z` and Windows/Linux `Ctrl+Y`
