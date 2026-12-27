@@ -67,10 +67,11 @@ impl SnapshotCache {
         }
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, CacheState>, CommandError> {
-        self.state
-            .lock()
-            .map_err(|_| CommandError::unavailable("planning cache lock is unavailable"))
+    fn lock(&self) -> MutexGuard<'_, CacheState> {
+        match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
     pub fn snapshot(&self, vault: &VaultConfig) -> Result<Arc<Snapshot>, CommandError> {
@@ -81,7 +82,7 @@ impl SnapshotCache {
         let cacheable =
             file_count <= self.limits.max_files && source_bytes <= self.limits.max_source_bytes;
         let (seen_generation, seen_serial) = {
-            let mut state = self.lock()?;
+            let mut state = self.lock();
             if let Some(entry) = &state.entry
                 && entry.root == root
                 && entry.source_bytes == source_bytes
@@ -99,7 +100,7 @@ impl SnapshotCache {
         if !cacheable {
             return Ok(snapshot);
         }
-        let mut state = self.lock()?;
+        let mut state = self.lock();
         if state.generation != seen_generation {
             if let Some(entry) = &state.entry
                 && entry.root == root
@@ -389,5 +390,44 @@ mod tests {
             &bytes_cache.snapshot(&config).unwrap(),
             &bytes_cache.snapshot(&config).unwrap()
         ));
+    }
+
+    #[test]
+    fn poisoned_cache_lock_recovers_cached_reads_and_writes() {
+        let cache = SnapshotCache::new();
+        let vault = TempVault::new("poison");
+        let source = "* TODO Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n";
+        vault.write("a.org", source);
+        let config = vault.config();
+        let before = cache.snapshot(&config).unwrap();
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = cache.state.lock().unwrap();
+            panic!("poison planning cache lock");
+        }));
+        assert!(poisoned.is_err());
+        assert!(Arc::ptr_eq(&before, &cache.snapshot(&config).unwrap()));
+        let spec = crate::parse_spec(
+            "node.set_priority",
+            Some(serde_json::json!({
+                "id": "alpha",
+                "priority": "high",
+                "expected_revisions": {"a.org": revision(source)},
+            })),
+        )
+        .unwrap();
+        assert_eq!(cache.preview(&config, &spec).unwrap()["changed"], true);
+        let plan = cache.plan(&config, &spec).unwrap();
+        let after = "* TODO [#A] Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n";
+        vault.write("a.org", after);
+        cache.update_after_plan(&config, &plan);
+        assert_eq!(
+            cache.snapshot(&config).unwrap().file("a.org").unwrap(),
+            after
+        );
+        cache.invalidate();
+        assert_eq!(
+            cache.snapshot(&config).unwrap().file("a.org").unwrap(),
+            after
+        );
     }
 }
