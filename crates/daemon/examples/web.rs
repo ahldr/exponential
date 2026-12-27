@@ -127,8 +127,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn encode_query_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 fn launch_url(base_url: &str, secret: &str) -> String {
-    format!("{base_url}/?token={secret}")
+    format!("{base_url}/?token={}", encode_query_value(secret))
 }
 
 fn open_browser(url: &str) -> Result<(), String> {
@@ -203,6 +215,10 @@ mod tests {
         assert_eq!(
             launch_url("http://127.0.0.1:4321", "secret"),
             "http://127.0.0.1:4321/?token=secret"
+        );
+        assert_eq!(
+            launch_url("http://127.0.0.1:4321", "a+b/c=d e"),
+            "http://127.0.0.1:4321/?token=a%2Bb%2Fc%3Dd%20e"
         );
 
         assert_eq!(

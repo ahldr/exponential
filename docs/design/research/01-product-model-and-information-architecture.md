@@ -59,7 +59,7 @@ The shell has six persistent regions. Only one connection gate exists.
 
 | Region | Contents | Persistence |
 | --- | --- | --- |
-| Connection gate | Token field, Connect, status, error. Shown before the first successful snapshot. Token is never stored in browser storage or placed in a URL (Current). | Session only |
+| Connection gate | Token field, Connect, status, error. Shown before the first successful snapshot. Token is never stored in browser storage and never placed in API or persistent URLs; a one-shot local launch `?token=` is stripped before connect per ADR 0017. | Session only |
 | Left sidebar | Vault header, primary actions, personal section, Favorites, workspace section, optional Areas/Tags, footer utilities. Collapsible to an icon rail. | Width and collapse state device-local |
 | Top bar | Sidebar toggle, history arrows (recommended), breadcrumbs, favorite star, view/entity title menu, contextual tabs region below when needed, right-side controls (counts, Filter, Display, layout, in-view search, detail panel toggle). | Nothing in vault |
 | Main region | Active view, entity page, or settings. | Route |

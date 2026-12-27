@@ -1134,6 +1134,7 @@ function makeWindow(options = {}) {
     search,
     hash: initialHash,
     href: "",
+    replaceCalls: [],
   };
   const historyCalls = [];
   function applyUrl(url) {
@@ -1146,16 +1147,27 @@ function makeWindow(options = {}) {
     location.hash = nextHash;
     location.href = `${location.origin}${location.pathname}${location.search}${location.hash}`;
   }
+  if (!options.missingLocationReplace) {
+    location.replace = function (url) {
+      location.replaceCalls.push(url);
+      if (options.failLocationReplace) throw new Error("location.replace failed");
+      applyUrl(url);
+    };
+  }
   const history = {
     pushState(stateValue, title, url) {
       historyCalls.push({ type: "pushState", url });
-      applyUrl(url);
-    },
-    replaceState(stateValue, title, url) {
-      historyCalls.push({ type: "replaceState", url });
+      if (options.failPushState) throw new Error("pushState failed");
       applyUrl(url);
     },
   };
+  if (!options.missingReplaceState) {
+    history.replaceState = function (stateValue, title, url) {
+      historyCalls.push({ type: "replaceState", url });
+      if (options.failReplaceState) throw new Error("replaceState failed");
+      if (!options.noopReplaceState) applyUrl(url);
+    };
+  }
   const storage = options.storage || memoryStorage();
   const listeners = new Map();
   let id = 0;
@@ -1379,6 +1391,146 @@ test("invalid launch token reports the normal connection error and allows manual
   assert.equal(doc.byId("status").textContent, "Connected");
   assert.equal(callsOf(server, "system.capabilities").length, 1);
   assert.equal(callsOf(server, "view.query").length, 1);
+});
+
+test("launch token on the root preserves query parameters and hash across the redirect", async () => {
+  const storage = memoryStorage();
+  const { doc, win, server, app } = await setup({
+    path: "/?filter=state%3ATODO&token=secret-token&tab=due#focus",
+    storage,
+    skipConnect: true,
+  });
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(win.location.pathname, "/my-work");
+  assert.equal(win.location.search, "?filter=state%3ATODO&tab=due");
+  assert.equal(win.location.hash, "#focus");
+  assert.equal(win.location.href.includes("secret-token"), false);
+  assert.deepEqual(
+    win.historyCalls.map((call) => call.url),
+    ["/?filter=state%3ATODO&tab=due#focus", "/my-work?filter=state%3ATODO&tab=due#focus"]
+  );
+  for (const call of win.historyCalls) assert.equal(call.url.includes("token"), false);
+  assert.equal(app.state.route.path, "/my-work");
+  assert.equal(app.state.route.filter, "state:TODO");
+  assert.ok(
+    callsOf(server, "view.query").some((call) => String(call.params && call.params.query).includes("state:TODO"))
+  );
+  for (const [key, value] of storage.data) {
+    assert.equal(key.includes("secret-token"), false);
+    assert.equal(String(value).includes("secret-token"), false);
+  }
+});
+
+test("root redirect strips token from a previously stored last route", async () => {
+  const storage = memoryStorage();
+  storage.setItem(
+    "exponential.web.last-route.vault-test-1",
+    JSON.stringify("/triage?token=secret-token&filter=state%3ATODO")
+  );
+  const { doc, win, app } = await setup({
+    path: "/",
+    storage,
+    skipConnect: true,
+  });
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(app.state.connected, true);
+  assert.equal(win.location.pathname, "/triage");
+  assert.equal(win.location.search, "?filter=state%3ATODO");
+  assert.equal(win.location.href.includes("secret-token"), false);
+  assert.equal(
+    storage.getItem("exponential.web.last-route.vault-test-1"),
+    JSON.stringify("/triage?filter=state%3ATODO")
+  );
+});
+
+test("launch token percent-decodes without turning plus into space", async () => {
+  const { doc, win, server, app } = await setup({
+    path: "/?token=a%2Bb%2Fc%3Dd%20e&x=1",
+    skipConnect: true,
+  });
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("token").value, "a+b/c=d e");
+  assert.equal(doc.byId("token").getAttribute("value"), null);
+  assert.equal(win.location.search, "?x=1");
+  assert.equal(
+    callsOf(server, "system.ping")[0].init.headers.Authorization,
+    "Bearer a+b/c=d e"
+  );
+});
+
+test("launch token fails closed and reloads a stripped URL when replaceState fails", async () => {
+  for (const scenario of [
+    { failReplaceState: true },
+    { noopReplaceState: true },
+    { missingReplaceState: true },
+  ]) {
+    const storage = memoryStorage();
+    const { doc, win, server, app } = await setup({
+      path: "/triage?filter=state%3ATODO&token=secret-token#focus",
+      storage,
+      skipConnect: true,
+      ...scenario,
+    });
+    assert.equal(app.state.attempted, false);
+    assert.equal(doc.byId("status").textContent, "Not connected");
+    assert.equal(doc.byId("token").value, "");
+    assert.equal(doc.byId("token").getAttribute("value"), null);
+    assert.deepEqual(win.location.replaceCalls, ["/triage?filter=state%3ATODO#focus"]);
+    assert.equal(win.location.pathname, "/triage");
+    assert.equal(win.location.search, "?filter=state%3ATODO");
+    assert.equal(win.location.hash, "#focus");
+    assert.equal(win.location.href.includes("secret-token"), false);
+    assert.equal(server.state.calls.length, 0);
+    for (const call of win.historyCalls) {
+      assert.equal(call.url.includes("token"), false, `history ${call.type} leaked ${call.url}`);
+    }
+
+    doc.byId("token").value = "secret-token";
+    await doc.byId("connect").click();
+    await flush();
+    assert.equal(doc.byId("status").textContent, "Connected");
+    for (const [key, value] of storage.data) {
+      assert.equal(key.includes("secret-token"), false);
+      assert.equal(String(value).includes("secret-token"), false);
+    }
+  }
+});
+
+test("launch token without history.replaceState or location.replace never auto-connects or persists", async () => {
+  const storage = memoryStorage();
+  const { doc, win, server, app } = await setup({
+    path: "/triage?filter=state%3ATODO&token=secret-token#focus",
+    storage,
+    skipConnect: true,
+    missingReplaceState: true,
+    missingLocationReplace: true,
+  });
+  assert.equal(app.state.attempted, false);
+  assert.equal(doc.byId("status").textContent, "Not connected");
+  assert.equal(doc.byId("token").value, "");
+  assert.equal(server.state.calls.length, 0);
+  assert.equal(win.location.search, "?filter=state%3ATODO&token=secret-token");
+
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(app.state.route.url.includes("secret-token"), false);
+  await app.navigate("/my-work");
+  for (const call of win.historyCalls) {
+    assert.equal(call.url.includes("token"), false, `history ${call.type} leaked ${call.url}`);
+  }
+  for (const [key, value] of storage.data) {
+    assert.equal(key.includes("secret-token"), false);
+    assert.equal(String(value).includes("secret-token"), false);
+  }
+  const storedRoutes = Array.from(storage.data.entries())
+    .filter(([key]) => key.includes(".last-route."))
+    .map(([, value]) => JSON.parse(value));
+  assert.deepEqual(storedRoutes, ["/my-work"]);
 });
 
 test("paged S1 edit attempts and reloads send zero preview or mutation RPCs", async () => {

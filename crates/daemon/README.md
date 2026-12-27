@@ -35,13 +35,25 @@ the service; EOF, closed or non-terminal stdin leaves it running, and Ctrl-C
 always stops it. The token is displayed in the terminal, not written to the
 vault or browser storage. Do not share it. Without `--open`, the token is not
 included in any URL. With `--open`, the launch URL carries the `token` query
-parameter transiently: the shell reads it on startup, fills the password field
-through its value property, removes `token` with `history.replaceState` while
-preserving the route, other query parameters and hash, and then auto-connects.
-The token therefore does not linger in the address bar or history, is never
-persisted or placed in DOM attributes, and is not sent in API URLs; invalid
-tokens show the normal connection error and manual retry remains available. The
-page keeps it in the password field until closed or cleared; it is not saved in
+parameter transiently: the shell reads it on startup, removes `token` with
+`history.replaceState` while preserving the route, other query parameters and
+hash, verifies the removal, then fills the password field through its `value`
+property and auto-connects. If `history.replaceState` throws, is missing or
+silently leaves the token in place, it does not populate the field or
+auto-connect with that token and falls
+back to `location.replace` on the stripped URL for manual entry, sanitizing
+route and last-route persistence if location replacement is unavailable. Once
+stripped, the token is not kept in the address bar or history before any RPC,
+is not placed in browser storage, DOM attributes, API URLs or service-worker
+cache, and is not logged by the service; invalid tokens show the normal
+connection error and manual retry remains available. Residual limits: the
+initial launch URL is briefly visible before deferred scripts run and may
+appear in browser session/restore internals; `open`/`xdg-open` receives it in
+process arguments visible to local process listings; a stale cached shell from
+before this change may not strip it until the shell updates or reloads; and
+reloading after stripping or restarting the service requires entering the token
+again. Treat the launch URL as sensitive and do not share it. The page keeps
+the token in the password field until closed or cleared; it is not saved in
 browser storage. Assets are bundled in the
 daemon binary with a strict no-store CSP and no remote resources. The shell
 loads local IBM Plex Sans/Mono WOFF2 fonts (weights 400/500/600 from
@@ -222,7 +234,10 @@ Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/web-feedback.test.js`,
 `crates/daemon/web/drafts.test.js`,
 `crates/daemon/web/web-drafts.test.js` and
-`crates/daemon/web/visual.test.js`. Durable draft-store tests cover per-vault
+`crates/daemon/web/visual.test.js`. `crates/daemon/tests/web_example.rs` runs
+the example with a temporary vault, closed stdin and a fake browser opener to
+cover staying alive, `system.ping`, open-failure warnings without the token URL
+and SIGINT shutdown. Durable draft-store tests cover per-vault
 records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
 reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
 reapply, vault switch reset, missing-base stale handling, clean-editor
@@ -286,11 +301,15 @@ matching the server's numeric loopback address and port, and JSON content.
 All requests require the exact Host, including the port. No CORS access is
 granted. A query string on `/api` is refused with HTTP 400, so bearer tokens are
 never accepted from URLs. The optional `--open` helper passes the token only in
-the shell's initial `/?token=...` navigation URL; the shell strips it before any
-API request, and the asset responses carry `Referrer-Policy: no-referrer`,
-`Cache-Control: no-store` and the strict CSP. Rejected requests drain their
-bounded request body before the connection closes, avoiding reset races on strict
-TCP stacks.
+the shell's initial `/?token=...` navigation URL per
+[ADR 0017](../../docs/adr/0017-local-web-launch-token.md); the shell strips it
+and verifies removal before auto-connect or any API request, fails closed if
+stripping fails, and the asset responses carry `Referrer-Policy: no-referrer`,
+`Cache-Control: no-store` and the strict CSP. The launch URL is a local secret
+with residual exposure in the initial navigation, browser session/restore
+internals and opener process arguments. Rejected requests drain their bounded
+request body before the connection closes, avoiding reset races on strict TCP
+stacks.
 Registered methods have the same authority as on TCP: only register handlers
 that the browser should be allowed to invoke. The body limit is 65,536 bytes,
 with a ten-second body-read timeout. HTTP headers and connection counts do not
