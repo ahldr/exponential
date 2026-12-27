@@ -858,11 +858,28 @@ test("toasts, banners, states, progress and live regions keep documented semanti
   for (const tag of ["ops", "docs", "bug", "writing", "home", "health", "rose", "violet"]) {
     assert.ok(dom.LABEL_COLORS.includes(dom.tagColor(tag)));
   }
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const symbolIds = new Set(
+    Array.from(html.matchAll(/<symbol id="([^"]+)"/g), (match) => match[1])
+  );
+  const assertIconUseResolves = (wrapper, label) => {
+    const use = byTag(wrapper, "use")[0];
+    assert.ok(use, `${label} renders a use element`);
+    const href = attr(use, "href");
+    assert.ok(href && href.startsWith("#"), `${label} href is local: ${href}`);
+    assert.ok(symbolIds.has(href.slice(1)), `${label} references existing symbol ${href}`);
+  };
   for (const keyword of ["INBOX", "TODO", "NEXT", "ACTIVE", "WAITING", "SOMEDAY", "DONE", "CANCELLED"]) {
     const glyph = dom.statusGlyph(doc, keyword);
     assert.equal(attr(glyph, "role"), "img");
     assert.match(attr(glyph, "aria-label"), new RegExp("^State: " + keyword + "$"));
+    assertIconUseResolves(glyph, `state ${keyword}`);
   }
+  for (const priority of ["A", "B", "C", "NONE"]) {
+    assertIconUseResolves(dom.priorityGlyph(doc, priority), `priority ${priority}`);
+  }
+  const checkIcon = dom.icon(doc, "check");
+  assert.equal(attr(byTag(checkIcon, "use")[0], "href"), "#i-check");
   assert.equal(dom.normalizeState({ keyword: "CUSTOM", isTerminal: true }).kind, "canceled");
   assert.equal(dom.normalizeState({ keyword: "CUSTOM", isTerminal: false }).kind, "unstarted");
   assert.equal(dom.normalizePriority("B").label, "Medium");

@@ -659,6 +659,12 @@ function assertReadingRows(report, expectedHeight, label) {
   assert.equal(unbroken.titleText.length, 90, `${label}: long 90-character title`);
   assert.equal(/\s/.test(unbroken.titleText), false, `${label}: unbroken title has no spaces`);
 
+  for (const row of report.reading.rows) {
+    assert.ok(row.statusIcon && row.statusIcon.resolves, `${label}: state glyph resolves for ${row.id}`);
+    if (!row.priorityUnset) {
+      assert.ok(row.priorityIcon && row.priorityIcon.resolves, `${label}: priority glyph resolves for ${row.id}`);
+    }
+  }
   const selected = report.reading.rows.find((row) => row.id === "fn-32");
   assert.equal(selected.state, "peek-current", `${label}: checked+Peek state`);
   assert.equal(selected.checked, true, `${label}: checked membership`);

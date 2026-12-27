@@ -501,6 +501,15 @@
     focusTarget.focus();
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  const iconHref = (node) => {
+    const use = node ? node.querySelector("use") : null;
+    if (!use) return null;
+    const href = use.getAttribute("href") || use.getAttribute("xlink:href") || "";
+    return {
+      href,
+      resolves: href.startsWith("#") && Boolean(doc.getElementById(href.slice(1))),
+    };
+  };
   const readingRows = () =>
     all(".exp-task-row").map((row) => {
       const box = row.getBoundingClientRect();
@@ -530,6 +539,8 @@
           : null,
         dateRight: dateBox ? dateBox.x + dateBox.width : null,
         priorityUnset: priorityNode ? priorityNode.getAttribute("data-unset") === "true" : null,
+        statusIcon: iconHref(statusNode),
+        priorityIcon: iconHref(priorityNode),
         checked: checkbox ? checkbox.getAttribute("aria-checked") === "true" : false,
         peekRail: getComputedStyle(row, "::before").backgroundColor,
       };

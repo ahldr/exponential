@@ -191,7 +191,8 @@
       "aria-hidden": "true",
       focusable: "false",
     });
-    svg.append(createSvg(doc, "use", { href: "#i-" + name }));
+    const href = name.startsWith("glyph-") ? "#" + name : "#i-" + name;
+    svg.append(createSvg(doc, "use", { href }));
     return svg;
   }
 
