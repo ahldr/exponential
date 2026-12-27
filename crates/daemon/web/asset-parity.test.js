@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const zlib = require("node:zlib");
 
 const policy = require("./pwa-policy.js");
 
@@ -91,4 +92,27 @@ test("served assets, PWA allowlist, shell references and perf probe list stay co
   for (const linked of ["/manifest.webmanifest", "/icons/icon.svg", "/favicon.ico", "/app.css"]) {
     assert.ok(links.includes(linked), `index.html missing link ${linked}`);
   }
+});
+
+test("bundled fonts remain WOFF2 subsets within the shell payload", () => {
+  const fonts = extractStaticAssets(readDaemonFile("src/web.rs")).filter((asset) =>
+    asset.endsWith(".woff2")
+  );
+  assert.equal(fonts.length, 6, "six bundled font weights");
+  let rawTotal = 0;
+  let gzipTotal = 0;
+  for (const asset of fonts) {
+    const bytes = fs.readFileSync(path.join(WEB_DIR, asset.slice(1)));
+    assert.equal(bytes.subarray(0, 4).toString("latin1"), "wOF2", `${asset} is WOFF2`);
+    rawTotal += bytes.length;
+    gzipTotal += zlib.gzipSync(bytes).length;
+  }
+  assert.ok(
+    rawTotal <= 150 * 1024,
+    `bundled font subsets grew to ${rawTotal} raw bytes; regenerate subsets instead of restoring full fonts`
+  );
+  assert.ok(
+    gzipTotal <= 150 * 1024,
+    `bundled font subsets grew to ${gzipTotal} gzip bytes`
+  );
 });

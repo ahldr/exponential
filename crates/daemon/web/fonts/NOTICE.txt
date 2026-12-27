@@ -1,9 +1,9 @@
 Bundled fonts
 =============
 
-IBM Plex Sans and IBM Plex Mono, WOFF2 complete fonts from the
-@ibm/plex 6.4.1 package (IBM Corp.), licensed under the SIL Open Font
-License, Version 1.1 (see OFL.txt).
+IBM Plex Sans and IBM Plex Mono, WOFF2 subsets derived from the complete
+fonts in the @ibm/plex 6.4.1 package (IBM Corp.), licensed under the SIL Open
+Font License, Version 1.1 (see OFL.txt).
 
 Bundled weights:
 - IBMPlexSans-Regular.woff2   (weight 400)
@@ -12,6 +12,13 @@ Bundled weights:
 - IBMPlexMono-Regular.woff2   (weight 400)
 - IBMPlexMono-Medium.woff2    (weight 500)
 - IBMPlexMono-SemiBold.woff2  (weight 600)
+
+Each subset keeps Latin, Latin Extended, IPA, combining diacritics,
+punctuation, currency, letterlike, arrows, mathematical, geometric-shape and
+miscellaneous-symbol glyphs (U+0000-036F, U+1E00-1EFF, U+2000-206F,
+U+20A0-20CF, U+2100-214F, U+2190-23FF, U+25A0-26FF, U+2713, U+FB00-FB06,
+U+FEFF and U+FFFD) with OpenType layout features preserved and TrueType
+hinting removed. Other scripts fall back to the local system font stack.
 
 These files are served only from the local loopback origin; no remote
 fonts or CDN requests are used.
