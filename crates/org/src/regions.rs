@@ -95,6 +95,30 @@ pub(crate) fn non_literal_lines(source: Text<'_>) -> impl Iterator<Item = Text<'
     })
 }
 
+pub(crate) fn local_variables_start(source: Text<'_>) -> Option<usize> {
+    let mut lines = source.lines();
+    while let Some((full, line)) = lines.next() {
+        if local_variables(line.value) {
+            return Some(full.span().start);
+        }
+        if let Some(block) = Block::opening(line) {
+            if !skip_block(block, &mut lines) {
+                return None;
+            }
+            continue;
+        }
+        if let Some(name) = drawer_name(line) {
+            if name.eq_ignore_ascii_case("END") {
+                continue;
+            }
+            if !skip_drawer(&mut lines) {
+                return None;
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn local_variables(line: &str) -> bool {
     let line = line.trim_start_matches([' ', '\t']);
     let line = line.strip_prefix('#').map_or(line, str::trim_start);

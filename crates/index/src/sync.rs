@@ -424,6 +424,9 @@ fn normalize_exclude(path: PathBuf) -> Result<PathBuf, SyncError> {
             }
         }
     }
+    if normalized.as_os_str().is_empty() {
+        return Err(SyncError::InvalidExclusion { path });
+    }
     Ok(normalized)
 }
 
@@ -767,6 +770,15 @@ mod tests {
             VaultConfig::new("vault").with_excludes(["/abs/path"]),
             Err(SyncError::InvalidExclusion { .. })
         ));
+        for empty in ["", ".", "./", "././."] {
+            assert!(
+                matches!(
+                    VaultConfig::new("vault").with_excludes([empty]),
+                    Err(SyncError::InvalidExclusion { .. })
+                ),
+                "accepted empty/root exclusion {empty:?}"
+            );
+        }
     }
 
     #[test]

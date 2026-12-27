@@ -17,7 +17,7 @@ fn edits_headline_fields_without_reformatting() {
         (Edit::Priority(Priority::High), "[#B]", "[#A]"),
         (Edit::Title("Straße [1/2]"), "Café [1/2]", "Straße [1/2]"),
         (Edit::Tags(":冬:méta:"), ":rust:", ":冬:méta:"),
-        (Edit::Tags(""), ":rust:", ""),
+        (Edit::Tags(""), "   :rust:", ""),
     ] {
         changed(source, target, change, &source.replace(from, to));
     }
@@ -27,6 +27,13 @@ fn edits_headline_fields_without_reformatting() {
         (Edit::Tags(":tag:"), "*\tCafé :tag:  "),
     ] {
         changed("*\tCafé  ", FIRST, change, expected);
+    }
+    for (before, after) in [
+        ("* TODO Buy milk :work:\n", "* TODO Buy milk\n"),
+        ("* TODO Buy milk   :a:b:\r\n", "* TODO Buy milk\r\n"),
+        ("*\tCafé :tag:  ", "*\tCafé  "),
+    ] {
+        changed(before, FIRST, Edit::Tags(""), after);
     }
 }
 
@@ -672,5 +679,115 @@ fn append_capture_and_append_task_enforce_structure_and_single_line_invariants()
             ":EXP_TYPE: task\n",
             ":END:\n",
         )
+    );
+}
+
+#[test]
+fn relationship_edits_insert_before_local_variables_footer_and_round_trip() {
+    use exponential_org::{RelationshipKind, parse};
+
+    for eol in ["\n", "\r\n"] {
+        let with_blank = format!(
+            "* TODO Alpha{eol}:PROPERTIES:{eol}:ID: alpha{eol}:END:{eol}Body{eol}{eol}# Local Variables:{eol}# fill-column: 80{eol}# End:{eol}"
+        );
+        let added = edit(
+            &with_blank,
+            &with_blank,
+            EditTarget::Id("alpha"),
+            Edit::AddRelationship {
+                kind: RelationshipKind::DependsOn,
+                target: "beta",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            format!(
+                "* TODO Alpha{eol}:PROPERTIES:{eol}:ID: alpha{eol}:END:{eol}Body{eol}Depends on: [[id:beta]]{eol}{eol}# Local Variables:{eol}# fill-column: 80{eol}# End:{eol}"
+            )
+        );
+        assert_eq!(parse(&added).headlines[0].section.relationships.len(), 1);
+
+        let idempotent = edit(
+            &added,
+            &added,
+            EditTarget::Id("alpha"),
+            Edit::AddRelationship {
+                kind: RelationshipKind::DependsOn,
+                target: "beta",
+            },
+        )
+        .unwrap();
+        assert_eq!(idempotent, added);
+
+        let removed = edit(
+            &added,
+            &added,
+            EditTarget::Id("alpha"),
+            Edit::RemoveRelationship {
+                kind: RelationshipKind::DependsOn,
+                target: "beta",
+            },
+        )
+        .unwrap();
+        assert_eq!(removed, with_blank);
+
+        let bare_footer = format!(
+            "* TODO Alpha{eol}:PROPERTIES:{eol}:ID: alpha{eol}:END:{eol}Local Variables:{eol}mode: org{eol}End:{eol}"
+        );
+        let added_bare = edit(
+            &bare_footer,
+            &bare_footer,
+            EditTarget::Id("alpha"),
+            Edit::AddRelationship {
+                kind: RelationshipKind::RelatedTo,
+                target: "gamma",
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            added_bare,
+            format!(
+                "* TODO Alpha{eol}:PROPERTIES:{eol}:ID: alpha{eol}:END:{eol}Related to: [[id:gamma]]{eol}Local Variables:{eol}mode: org{eol}End:{eol}"
+            )
+        );
+    }
+
+    let empty_body = "* TODO Alpha\n# Local Variables:\n# End:\n";
+    let added_empty = edit(
+        empty_body,
+        empty_body,
+        FIRST,
+        Edit::AddRelationship {
+            kind: RelationshipKind::DependsOn,
+            target: "beta",
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        added_empty,
+        "* TODO Alpha\nDepends on: [[id:beta]]\n# Local Variables:\n# End:\n"
+    );
+
+    let in_src_block = concat!(
+        "* TODO Alpha\n",
+        ":PROPERTIES:\n:ID: alpha\n:END:\n",
+        "#+BEGIN_SRC org\n",
+        "# Local Variables:\n",
+        "#+END_SRC\n",
+    );
+    let after_src = edit(
+        in_src_block,
+        in_src_block,
+        EditTarget::Id("alpha"),
+        Edit::AddRelationship {
+            kind: RelationshipKind::DependsOn,
+            target: "beta",
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        after_src,
+        format!("{in_src_block}Depends on: [[id:beta]]\n")
     );
 }

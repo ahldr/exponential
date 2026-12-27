@@ -289,7 +289,7 @@ impl HabitSpec {
         max_interval: Option<RepeatInterval>,
     ) -> Result<Self, HabitError> {
         if let Some(max) = max_interval
-            && is_shorter_interval(max, repeater.interval)
+            && is_shorter_interval(max, repeater.interval, scheduled.date())
         {
             return Err(HabitError::MaxIntervalShorterThanRepeater);
         }
@@ -725,11 +725,20 @@ fn extra_interval_date(
         (Some(max_m), Some(min_m)) if max_m > min_m => {
             let extra_months =
                 i64::try_from(max_m - min_m).map_err(|_| RepeaterError::DateOverflow)?;
-            base.add_months(extra_months)
-                .ok_or(RepeaterError::DateOverflow)
+            return base
+                .add_months(extra_months)
+                .ok_or(RepeaterError::DateOverflow);
         }
-        _ => Ok(base),
+        (Some(_), Some(_)) => return Ok(base),
+        _ => {}
     }
+    let min_end = add_calendar_steps(base, min, 1)?;
+    let max_end = add_calendar_steps(base, max, 1)?;
+    if max_end <= min_end {
+        return Ok(base);
+    }
+    let extra_days = i64::from(max_end.day_number()) - i64::from(min_end.day_number());
+    base.add_days(extra_days).ok_or(RepeaterError::DateOverflow)
 }
 
 fn to_hours(interval: RepeatInterval) -> Option<i128> {
@@ -751,14 +760,31 @@ fn to_months(interval: RepeatInterval) -> Option<i128> {
     }
 }
 
-fn is_shorter_interval(max: RepeatInterval, min: RepeatInterval) -> bool {
+fn approx_hours_scaled(interval: RepeatInterval) -> i128 {
+    if let Some(hours) = to_hours(interval) {
+        hours * 400
+    } else {
+        // 365.2425 days/year * 24 hours/day / 12 months/year * 400 = 292_194.
+        to_months(interval).expect("month or year unit") * 292_194
+    }
+}
+
+fn is_shorter_interval(max: RepeatInterval, min: RepeatInterval, anchor: LocalDate) -> bool {
     if let (Some(max_h), Some(min_h)) = (to_hours(max), to_hours(min)) {
         return max_h < min_h;
     }
     if let (Some(max_m), Some(min_m)) = (to_months(max), to_months(min)) {
         return max_m < min_m;
     }
-    false
+    match (
+        add_calendar_steps(anchor, max, 1),
+        add_calendar_steps(anchor, min, 1),
+    ) {
+        (Ok(max_end), Ok(min_end)) => max_end < min_end,
+        (Ok(_), Err(RepeaterError::DateOverflow)) => true,
+        (Err(RepeaterError::DateOverflow), Ok(_)) => false,
+        _ => approx_hours_scaled(max) < approx_hours_scaled(min),
+    }
 }
 
 fn compute_streak(history: &[LocalDate], allowed: RepeatInterval, today: LocalDate) -> u32 {
@@ -1136,6 +1162,47 @@ mod tests {
         assert_eq!(past_window.status, HabitStatus::Overdue);
         assert_eq!(past_window.streak, 0);
         assert_eq!(past_window.missed_occurrences, 1);
+    }
+
+    #[test]
+    fn mixed_unit_habit_intervals_enforce_bounds_and_first_run_window() {
+        for raw in ["+1m/2d", "+1m/27d", "+35d/1m", "+1y/52w"] {
+            let (rep, max) = parse_habit_repeater(raw).unwrap();
+            assert_eq!(
+                HabitSpec::new(PlanningTime::Date(date(2026, 12, 1)), rep, max),
+                Err(HabitError::MaxIntervalShorterThanRepeater),
+                "expected {raw} to be rejected"
+            );
+        }
+
+        // Calendar-exact mixed boundary: 30d < Jan (31d), 30d >= Feb (28d).
+        let (rep_30, max_30) = parse_habit_repeater("+1m/30d").unwrap();
+        assert_eq!(
+            HabitSpec::new(PlanningTime::Date(date(2026, 1, 1)), rep_30, max_30),
+            Err(HabitError::MaxIntervalShorterThanRepeater)
+        );
+        assert!(HabitSpec::new(PlanningTime::Date(date(2026, 2, 1)), rep_30, max_30).is_ok());
+
+        // +2d/1m with no prior completion: Dec 1 + (31d - 2d) = Dec 30.
+        let (rep_dm, max_dm) = parse_habit_repeater("+2d/1m").unwrap();
+        let dm = HabitSpec::new(PlanningTime::Date(date(2026, 12, 1)), rep_dm, max_dm).unwrap();
+        let in_window = dm.evaluate(&[], date(2026, 12, 30)).unwrap();
+        assert_eq!(in_window.status, HabitStatus::Due);
+        assert_eq!(in_window.missed_occurrences, 0);
+        let past_window = dm.evaluate(&[], date(2026, 12, 31)).unwrap();
+        assert_eq!(past_window.status, HabitStatus::Overdue);
+        assert_eq!(past_window.missed_occurrences, 1);
+
+        // +1m/45d with no prior completion: Dec 1 + (45d - 31d) = Dec 15.
+        let (rep_md, max_md) = parse_habit_repeater("+1m/45d").unwrap();
+        let md = HabitSpec::new(PlanningTime::Date(date(2026, 12, 1)), rep_md, max_md).unwrap();
+        assert_eq!(
+            md.evaluate(&[], date(2026, 12, 15)).unwrap().status,
+            HabitStatus::Due
+        );
+        let md_overdue = md.evaluate(&[], date(2026, 12, 16)).unwrap();
+        assert_eq!(md_overdue.status, HabitStatus::Overdue);
+        assert_eq!(md_overdue.missed_occurrences, 1);
     }
 
     #[test]
