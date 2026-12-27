@@ -391,6 +391,9 @@ trait MutationArgs: Serialize {
     fn retry_key(&self) -> &str;
     fn actor_label(&self) -> Option<&str>;
     fn validate(&self) -> Result<(), String>;
+    fn validate_excludes(&self, _excludes: &[PathBuf]) -> Result<(), CliError> {
+        Ok(())
+    }
     fn execute(&self, server: &Server) -> Result<Value, CliError>;
 }
 
@@ -400,6 +403,9 @@ fn call_mutation<T: MutationArgs>(server: &Server, args: T) -> Result<Value, Rpc
         return Ok(error_tool_result(&StructuredError::retry_conflict(
             "retry scope does not match; call retry_scope and inspect the vault before submitting a new mutation",
         )));
+    }
+    if let Err(error) = args.validate_excludes(&server.files.excludes) {
+        return Ok(error_tool_result(&StructuredError::from_cli(error)));
     }
     let normalized = serde_json::to_string(&NormalizedRequest {
         tool: T::TOOL,
@@ -670,6 +676,10 @@ impl MutationArgs for TemplateInstantiateArgs {
         validate_title(&self.title)
     }
 
+    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
+        files::ensure_not_excluded(Path::new(&self.file), excludes)
+    }
+
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
         let mut args = mutation_args(server);
         args.extend([
@@ -720,6 +730,10 @@ impl MutationArgs for CaptureArgs {
         validate_title(&self.title)
     }
 
+    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
+        files::ensure_not_excluded(Path::new(&self.file), excludes)
+    }
+
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
         let mut args = mutation_args(server);
         args.extend([
@@ -766,6 +780,10 @@ impl MutationArgs for CreateTaskArgs {
         validate_revision(&self.expected_revision, "expected_revision")?;
         validate_optional_state(Some(&self.state))?;
         validate_title(&self.title)
+    }
+
+    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
+        files::ensure_not_excluded(Path::new(&self.file), excludes)
     }
 
     fn execute(&self, server: &Server) -> Result<Value, CliError> {

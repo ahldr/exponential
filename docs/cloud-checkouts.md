@@ -52,10 +52,11 @@ reports Syncthing conflict-copy filenames without reading non-Org copies.
 `--exclude` is not a security boundary; exclude private paths in the
 replication tool as well.
 
-Mutation commands take the vault path positionally and do not accept
-`--exclude`; they scan the whole vault. `preview` accepts only `--vault` (not
-`--exclude`) and is read-only. A read-only checkout can be inspected with the
-read commands, while mutations require a writable vault and a coordination
+CLI mutation commands take the vault path positionally and do not accept
+`--exclude`; they scan the whole vault. By contrast, `exp mcp --exclude` hides
+excluded paths and IDs from both its read tools and its mutation tools.
+`preview` accepts only `--vault` (not `--exclude`) and is read-only. A
+read-only checkout can be inspected with the read commands, while mutations require a writable vault and a coordination
 directory outside it. `index rebuild` writes only its explicit disposable
 index file outside the vault.
 

@@ -641,25 +641,28 @@ pub fn truncate_bytes(value: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::{sync::mpsc, time::Duration};
 
     #[test]
     fn drains_large_stderr_and_truncates_large_stdout_without_deadlock() {
-        let mut command = Command::new("/bin/sh");
-        command.args([
-            "-c",
-            "i=0; while [ $i -lt 4096 ]; do printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' >&2; i=$((i+1)); done; i=0; while [ $i -lt 1024 ]; do printf 'oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo'; i=$((i+1)); done",
-        ]);
-        let started = Instant::now();
-        let output = run_bounded_command(command, Path::new("."), 4096).unwrap();
+        let (done, waited) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let mut command = Command::new("/bin/sh");
+            command.args([
+                "-c",
+                "i=0; while [ $i -lt 4096 ]; do printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' >&2; i=$((i+1)); done; i=0; while [ $i -lt 1024 ]; do printf 'oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo'; i=$((i+1)); done",
+            ]);
+            let _ = done.send(run_bounded_command(command, Path::new("."), 4096));
+        });
+        let output = waited
+            .recv_timeout(Duration::from_secs(10))
+            .expect("bounded command did not finish within watchdog timeout")
+            .unwrap();
+        worker.join().unwrap();
         assert!(output.truncated);
         assert_eq!(output.stdout.len(), 4096);
         assert!(output.stdout.iter().all(|&byte| byte == b'o'));
         assert_eq!(output.stderr.len(), MAX_STDERR_BYTES);
         assert!(output.stderr.bytes().all(|byte| byte == b'e'));
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "bounded process took too long"
-        );
     }
 }

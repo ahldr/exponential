@@ -1222,6 +1222,7 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
     const PUBLIC_DEST_ID: &str = "0190f0f0-0000-7000-8000-000000000003";
     const SECRET_ID: &str = "0190f0f0-0000-7000-8000-000000000004";
     const SECRET_PARENT_ID: &str = "0190f0f0-0000-7000-8000-000000000005";
+    const NEIGHBOR_ID: &str = "0190f0f0-0000-7000-8000-000000000006";
 
     let tasks = format!(
         "#+TITLE: Tasks\n* TODO Parent\n:PROPERTIES:\n:ID: {PUBLIC_PARENT_ID}\n:END:\n* TODO Child\n:PROPERTIES:\n:ID: {PUBLIC_CHILD_ID}\n:END:\n"
@@ -1246,6 +1247,8 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
     let secret = format!(
         "#+TITLE: Secret\n* TODO Secret parent\n:PROPERTIES:\n:ID: {SECRET_PARENT_ID}\n:END:\n* TODO Secret child\n:PROPERTIES:\n:ID: {SECRET_ID}\n:END:\n* TODO Colliding child\n:PROPERTIES:\n:ID: {PUBLIC_CHILD_ID}\n:END:\n"
     );
+    let neighbor =
+        format!("#+TITLE: Neighbor\n* TODO Neighbor\n:PROPERTIES:\n:ID: {NEIGHBOR_ID}\n:END:\n");
     let tasks_revision = FileRevision::from_bytes(tasks.as_bytes()).to_string();
     let other_revision = FileRevision::from_bytes(other.as_bytes()).to_string();
     let secret_revision = FileRevision::from_bytes(secret.as_bytes()).to_string();
@@ -1255,16 +1258,34 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
             ("tasks.org", tasks.as_str()),
             ("other.org", other.as_str()),
             ("secret/a.org", secret.as_str()),
+            ("secret2/public.org", neighbor.as_str()),
         ],
-        &["secret"],
+        &["./secret"],
     );
     let scope = fixture.retry_scope();
 
     let files = fixture.tool("files", json!({}));
     assert_eq!(
         files["structuredContent"]["files"],
-        json!(["other.org", "tasks.org", "templates.org"])
+        json!([
+            "other.org",
+            "secret2/public.org",
+            "tasks.org",
+            "templates.org"
+        ])
     );
+    for tool in ["show", "context"] {
+        let visible = fixture.tool(tool, json!({ "selector": PUBLIC_CHILD_ID }));
+        assert_eq!(visible["isError"], false, "{tool}: {visible}");
+        assert_eq!(
+            visible["structuredContent"]["node"]["path"], "tasks.org",
+            "{tool}: {visible}"
+        );
+        assert_eq!(
+            visible["structuredContent"]["node"]["title"], "Child",
+            "{tool}: {visible}"
+        );
+    }
     let secret_revision_read = fixture.tool("file_revision", json!({ "path": "secret/a.org" }));
     assert_eq!(
         secret_revision_read["isError"], true,
@@ -1298,6 +1319,18 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
         "validation_error"
     );
     let preview_error = preview_excluded["structuredContent"]["error"].clone();
+    let missing_template_preview = fixture.tool(
+        "template_preview",
+        json!({
+            "template": "missing-template",
+            "file": "secret/a.org",
+            "title": "Blocked"
+        }),
+    );
+    assert_eq!(
+        missing_template_preview["structuredContent"]["error"], preview_error,
+        "{missing_template_preview}"
+    );
 
     let rejected = vec![
         (
@@ -1427,6 +1460,39 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
             );
         }
     }
+    let stale_rejected = fixture.tool(
+        "capture",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "rejected-capture-stale",
+            "file": "secret/a.org",
+            "expected_revision": secret_revision,
+            "title": "Blocked"
+        }),
+    );
+    assert_eq!(stale_rejected["isError"], true, "{stale_rejected}");
+    assert_eq!(
+        stale_rejected["structuredContent"]["error"]["code"],
+        "validation_error"
+    );
+    let reused_after_rejection = fixture.tool(
+        "capture",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "rejected-capture-stale",
+            "file": "other.org",
+            "expected_revision": FileRevision::from_bytes(b"stale").to_string(),
+            "title": "Stale"
+        }),
+    );
+    assert_eq!(
+        reused_after_rejection["isError"], true,
+        "{reused_after_rejection}"
+    );
+    assert_eq!(
+        reused_after_rejection["structuredContent"]["error"]["code"], "conflict",
+        "{reused_after_rejection}"
+    );
     assert_eq!(
         fs::read_to_string(fixture.path("secret/a.org")).unwrap(),
         secret
@@ -1456,7 +1522,7 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
             "template_instantiate",
             json!({
                 "retry_scope": scope,
-                "retry_key": "visible-template",
+                "retry_key": "rejected-template",
                 "template": "tpl-exclude-task",
                 "file": "tasks.org",
                 "expected_revision": tasks_revision,
@@ -1475,7 +1541,7 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
             "capture",
             json!({
                 "retry_scope": scope,
-                "retry_key": "visible-capture",
+                "retry_key": "rejected-capture",
                 "file": "other.org",
                 "expected_revision": other_revision,
                 "title": "Captured"
@@ -1489,7 +1555,7 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
             "create_task",
             json!({
                 "retry_scope": scope,
-                "retry_key": "visible-create",
+                "retry_key": "rejected-create",
                 "file": "tasks.org",
                 "expected_revision": tasks_revision,
                 "state": "TODO",
