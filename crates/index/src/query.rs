@@ -334,7 +334,7 @@ pub(crate) fn attachments_in_file(
 }
 
 pub(crate) fn search(conn: &Connection, query: &str) -> Result<Vec<IndexedNode>, IndexError> {
-    let Some(match_expr) = fts_query(query) else {
+    let Some(match_expr) = format_fts_terms(query.split_whitespace()) else {
         return Ok(Vec::new());
     };
     search_fts(conn, &match_expr)
@@ -344,15 +344,10 @@ pub(crate) fn search_terms(
     conn: &Connection,
     terms: &[String],
 ) -> Result<Vec<IndexedNode>, IndexError> {
-    let clauses: Vec<String> = terms
-        .iter()
-        .filter(|term| !term.trim().is_empty())
-        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-        .collect();
-    if clauses.is_empty() {
+    let Some(match_expr) = format_fts_terms(terms.iter().map(String::as_str)) else {
         return Ok(Vec::new());
-    }
-    search_fts(conn, &clauses.join(" "))
+    };
+    search_fts(conn, &match_expr)
 }
 
 pub(crate) fn search_fts(
@@ -369,17 +364,18 @@ pub(crate) fn search_fts(
     fetch_nodes(conn, &sql, params![match_expr])
 }
 
-fn fts_query(raw: &str) -> Option<String> {
-    let tokens: Vec<String> = raw
-        .split_whitespace()
-        .filter(|token| !token.is_empty())
-        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
-        .collect();
-    if tokens.is_empty() {
-        None
-    } else {
-        Some(tokens.join(" "))
+pub(crate) fn format_fts_terms<'a>(terms: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut clauses = Vec::new();
+    for term in terms {
+        if term.trim().is_empty() {
+            continue;
+        }
+        if term.contains('\0') {
+            return None;
+        }
+        clauses.push(format!("\"{}\"", term.replace('"', "\"\"")));
     }
+    (!clauses.is_empty()).then(|| clauses.join(" "))
 }
 
 fn fetch_nodes<P: rusqlite::Params>(

@@ -1,11 +1,14 @@
-use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use exponential_core::{EntityKind, LocalDate, LocalDateTime, LocalTime, PlanningTime};
-use exponential_org::{Document, Headline, PlanningKind, Priority, Section, parse};
+use exponential_core::{EntityKind, LocalDate, PlanningTime};
+use exponential_org::{PlanningKind, TEMPLATE_FILE, parse};
+
+use crate::ingest::{dedupe_tags, effective_tags, planning_value, priority_char, property};
+pub use crate::timestamp::local_date_from_ymd;
+use crate::timestamp::parse_org_timestamp;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
@@ -148,20 +151,6 @@ pub fn today_utc() -> LocalDate {
     LocalDate::from_day_number(days)
 }
 
-pub fn local_date_from_ymd(year: i32, month: u8, day: u8) -> Option<LocalDate> {
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
-        return None;
-    }
-    let y = i64::from(year) - i64::from(month <= 2);
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let m = i64::from(month);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + i64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = i32::try_from(era * 146_097 + doe - 719_468).ok()?;
-    Some(LocalDate::from_day_number(days))
-}
-
 fn discover_org_files(root: &Path) -> Result<Vec<PathBuf>, VaultLoadError> {
     let mut pending = vec![PathBuf::new()];
     let mut files = Vec::new();
@@ -197,6 +186,9 @@ fn discover_org_files(root: &Path) -> Result<Vec<PathBuf>, VaultLoadError> {
 }
 
 fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
+    if path == TEMPLATE_FILE {
+        return Vec::new();
+    }
     let document = parse(source);
     let file_title = document
         .titles
@@ -205,77 +197,82 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
         .unwrap_or("");
     let file_tags = dedupe_tags(document.file_tags.iter().map(|tag| tag.as_str()));
     let mut current_epic = String::new();
+    let mut skipped_template = vec![false; document.headlines.len()];
+    let mut nodes = Vec::with_capacity(document.headlines.len() + 1);
 
-    let mut nodes: Vec<Node> = document
-        .headlines
-        .iter()
-        .enumerate()
-        .map(|(index, headline)| {
-            let status = headline.keyword.map(|kw| kw.as_str().to_owned());
-            let is_terminal = headline
-                .keyword
-                .and_then(|kw| document.workflow.terminal(kw.as_str()));
-            let kind = match property(&headline.section, "EXP_TYPE") {
-                Some(explicit) => EntityKind::parse(explicit),
-                None => Some(if status.is_some() {
-                    EntityKind::Task
-                } else {
-                    EntityKind::Note
-                }),
-            };
-            if headline.level == 1 {
-                if kind != Some(EntityKind::Task) {
-                    current_epic = headline.title.as_str().to_owned();
-                } else {
-                    current_epic.clear();
-                }
-            }
-            let epic = if !current_epic.is_empty() {
-                current_epic.clone()
-            } else if !file_title.is_empty() {
-                file_title.to_owned()
-            } else if multi_file {
-                path.to_owned()
+    for (index, headline) in document.headlines.iter().enumerate() {
+        skipped_template[index] = property(&headline.section, "EXP_TEMPLATE").is_some()
+            || headline
+                .parent
+                .is_some_and(|parent| skipped_template[parent]);
+        if skipped_template[index] {
+            continue;
+        }
+
+        let status = headline.keyword.map(|kw| kw.as_str().to_owned());
+        let is_terminal = headline
+            .keyword
+            .and_then(|kw| document.workflow.terminal(kw.as_str()));
+        let kind = match property(&headline.section, "EXP_TYPE") {
+            Some(explicit) => EntityKind::parse(explicit),
+            None => Some(if status.is_some() {
+                EntityKind::Task
             } else {
-                "Backlog".to_owned()
-            };
-            let tags = effective_tags(&document, index, &file_tags);
-            let archived = tags.iter().any(|tag| tag == "ARCHIVE");
-            let byte_start = headline.source.span().start;
-            let id = property(&headline.section, "ID")
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("source:{path}:{byte_start}"));
-            let priority = headline
-                .priority
-                .map(|(priority, _)| priority_char(priority));
-            let scheduled = planning_value(&headline.section, PlanningKind::Scheduled)
-                .and_then(parse_org_timestamp);
-            let deadline = planning_value(&headline.section, PlanningKind::Deadline)
-                .and_then(parse_org_timestamp);
-
-            Node {
-                id,
-                path: path.to_owned(),
-                byte_start,
-                title: headline.title.as_str().to_owned(),
-                status,
-                is_terminal,
-                key: property(&headline.section, "EXP_KEY")
-                    .unwrap_or_default()
-                    .to_owned(),
-                kind,
-                priority,
-                tags,
-                archived,
-                scheduled,
-                deadline,
-                rank: property(&headline.section, "EXP_RANK").map(str::to_owned),
-                body: headline.section.source.as_str().to_owned(),
-                level: headline.level,
-                epic,
+                EntityKind::Note
+            }),
+        };
+        if headline.level == 1 {
+            if kind != Some(EntityKind::Task) {
+                current_epic = headline.title.as_str().to_owned();
+            } else {
+                current_epic.clear();
             }
-        })
-        .collect();
+        }
+        let epic = if !current_epic.is_empty() {
+            current_epic.clone()
+        } else if !file_title.is_empty() {
+            file_title.to_owned()
+        } else if multi_file {
+            path.to_owned()
+        } else {
+            "Backlog".to_owned()
+        };
+        let tags = effective_tags(&document, index, &file_tags);
+        let archived = tags.iter().any(|tag| tag == "ARCHIVE");
+        let byte_start = headline.source.span().start;
+        let id = property(&headline.section, "ID")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("source:{path}:{byte_start}"));
+        let priority = headline
+            .priority
+            .map(|(priority, _)| priority_char(priority));
+        let scheduled = planning_value(&headline.section, PlanningKind::Scheduled)
+            .and_then(parse_org_timestamp);
+        let deadline =
+            planning_value(&headline.section, PlanningKind::Deadline).and_then(parse_org_timestamp);
+
+        nodes.push(Node {
+            id,
+            path: path.to_owned(),
+            byte_start,
+            title: headline.title.as_str().to_owned(),
+            status,
+            is_terminal,
+            key: property(&headline.section, "EXP_KEY")
+                .unwrap_or_default()
+                .to_owned(),
+            kind,
+            priority,
+            tags,
+            archived,
+            scheduled,
+            deadline,
+            rank: property(&headline.section, "EXP_RANK").map(str::to_owned),
+            body: headline.section.source.as_str().to_owned(),
+            level: headline.level,
+            epic,
+        });
+    }
 
     if let Some(id) = property(&document.preamble, "ID") {
         let tags = file_tags;
@@ -318,141 +315,10 @@ fn parse_document(path: &str, source: &str, multi_file: bool) -> Vec<Node> {
     nodes
 }
 
-fn effective_tags(document: &Document<'_>, index: usize, file_tags: &[String]) -> Vec<String> {
-    let mut chain = Vec::new();
-    let mut cursor = Some(index);
-    while let Some(current) = cursor {
-        chain.push(&document.headlines[current]);
-        cursor = document.headlines[current].parent;
-    }
-    chain.reverse();
-    let iter = file_tags.iter().map(String::as_str).chain(
-        chain
-            .into_iter()
-            .flat_map(|headline: &Headline<'_>| headline.tags.iter().map(|tag| tag.as_str())),
-    );
-    dedupe_tags(iter)
-}
-
-fn dedupe_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for tag in tags {
-        if seen.insert(tag) {
-            out.push(tag.to_owned());
-        }
-    }
-    out
-}
-
-fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
-    section
-        .properties
-        .as_ref()?
-        .entries
-        .iter()
-        .find(|entry| entry.name.as_str().eq_ignore_ascii_case(name))
-        .map(|entry| entry.value.as_str())
-        .filter(|value| !value.is_empty())
-}
-
-fn planning_value<'a>(section: &Section<'a>, kind: PlanningKind) -> Option<&'a str> {
-    section
-        .planning
-        .iter()
-        .find(|entry| entry.kind == kind)
-        .map(|entry| entry.timestamp.as_str())
-}
-
-fn priority_char(priority: Priority) -> char {
-    match priority {
-        Priority::High => 'A',
-        Priority::Normal => 'B',
-        Priority::Low => 'C',
-    }
-}
-
-fn parse_org_timestamp(raw: &str) -> Option<PlanningTime> {
-    let rest = raw.trim().strip_prefix('<')?;
-    let end = rest.find('>')?;
-    let inner = &rest[..end];
-    let date = parse_ymd(inner.get(..10)?)?;
-    let tail = &inner[10..];
-    if tail.is_empty() {
-        return Some(PlanningTime::Date(date));
-    }
-    if !tail.starts_with([' ', '\t']) {
-        return None;
-    }
-    for token in tail.split_whitespace() {
-        if looks_like_time(token) {
-            let time = parse_hh_mm(&token[..5])?;
-            return Some(PlanningTime::DateTime(LocalDateTime { date, time }));
-        }
-    }
-    Some(PlanningTime::Date(date))
-}
-
-fn parse_ymd(slice: &str) -> Option<LocalDate> {
-    let bytes = slice.as_bytes();
-    if bytes.len() != 10 || !slice.is_ascii() || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let year = parse_digits(&slice[0..4])? as i32;
-    let month = parse_digits(&slice[5..7])? as u8;
-    let day = parse_digits(&slice[8..10])? as u8;
-    local_date_from_ymd(year, month, day)
-}
-
-fn looks_like_time(token: &str) -> bool {
-    let bytes = token.as_bytes();
-    bytes.len() >= 5
-        && bytes[0].is_ascii_digit()
-        && bytes[1].is_ascii_digit()
-        && bytes[2] == b':'
-        && bytes[3].is_ascii_digit()
-        && bytes[4].is_ascii_digit()
-        && (bytes.len() == 5 || bytes[5] == b'-')
-}
-
-fn parse_hh_mm(slice: &str) -> Option<LocalTime> {
-    let hour = parse_digits(&slice[0..2])?;
-    let minute = parse_digits(&slice[3..5])?;
-    if hour >= 24 || minute >= 60 {
-        return None;
-    }
-    LocalTime::from_minutes((hour * 60 + minute) as u16)
-}
-
-fn parse_digits(slice: &str) -> Option<u32> {
-    if slice.is_empty() || !slice.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    slice.parse::<u32>().ok()
-}
-
-fn days_in_month(year: i32, month: u8) -> u8 {
-    match month {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if is_leap_year(year) {
-                29
-            } else {
-                28
-            }
-        }
-        _ => 0,
-    }
-}
-
-fn is_leap_year(year: i32) -> bool {
-    (year.rem_euclid(4) == 0 && year.rem_euclid(100) != 0) || year.rem_euclid(400) == 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use exponential_core::{LocalDateTime, LocalTime};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
