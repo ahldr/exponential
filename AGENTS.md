@@ -96,7 +96,7 @@ as the source of truth; report active tasks, checks, blockers and unmerged work.
   reads. Pass time and other external inputs in.
 - `crates/org` owns source spans, parsing, edits and filesystem reconciliation.
   `crates/index` owns derived SQLite state. Neither owns workflow policy.
-- `crates/cli`, `crates/daemon` and `crates/gui` adapt shared operations. Keep
+- `crates/cli` and `crates/daemon` adapt shared operations. Keep
   commands usable offline. A CLI working on a checkout must not need a daemon,
   Emacs, an existing database or a user account.
 - Bind local services to loopback. Keep authentication material out of the
@@ -167,9 +167,8 @@ Keep tests independent of external network services and personal vaults.
 
 ### Tier 3: Headless UI tests
 
-Exercise the real view with a small, fixed Org fixture. For egui, use
-`egui_kittest` to send keys and clicks and query the accessibility tree.
-Assert visible content, focus, selection or emitted commands. Prefer labels
+Exercise the real view with a small, fixed Org fixture through its DOM
+harness. Assert visible content, focus, selection or emitted commands. Prefer labels
 and roles over coordinates. Keep these tests in the normal workspace suite
 without a display, GPU renderer or sleeps.
 

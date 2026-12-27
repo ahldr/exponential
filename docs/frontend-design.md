@@ -1030,8 +1030,8 @@ use slow `known_revision` probes or a quiet change cursor.
 The S0–S5 slices, primary tickets, deliverables and exit acceptance are defined once in §1.6; the roadmap is dependency-ordered and MVP = S0–S2 complete. Not in MVP (S0–S2): insights, dashboards, saved rules/templates, ICS/CSV export, Git linking, PWA install, macOS helper, native Android app, mobile browser support, semantic search, MCP changes, multi-vault UI, notification centre and conflict-resolution UI. Each is a later slice or paused; none blocks S0–S2.
 
 Migration and rollout: ADR 0015 accepted; S0 fixtures/contract tests; S1 read
-path behind the existing `WebServer` while egui remains untouched until retired
-by ADR; S2 mutations gated by `system.capabilities` so read-only previews stay
+path behind the existing `WebServer` after the retired egui prototype was removed;
+S2 mutations gated by `system.capabilities` so read-only previews stay
 safe; asset versions hashed with update prompt and no mixed-version shell.
 Existing tokens from the preview are not persisted, so upgrades re-prompt.
 Rollback = serve previous bundled asset version; vault format unchanged inside

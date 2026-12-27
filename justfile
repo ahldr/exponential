@@ -4,12 +4,6 @@ set positional-arguments
 default:
     @just --list
 
-alias gui := run
-
-# Open the native backlog preview.
-run:
-    nix develop -c cargo run --locked -p exponential-gui
-
 # Run exp, e.g. `just cli files --vault "My notes" --exclude archive`.
 cli +args:
     nix develop -c cargo run --quiet --locked --bin exp -- "$@"
@@ -41,18 +35,6 @@ lint:
 # Run the workspace tests, optionally filtered by name.
 test *args:
     nix develop -c cargo test --workspace --locked "$@"
-
-# Run GUI tests headlessly, optionally filtered by name.
-test-ui *args:
-    nix develop -c cargo test --locked -p exponential-gui "$@"
-
-# Compare UI screenshots with the Linux software renderer.
-test-ui-snapshots:
-    nix develop .#ui -c cargo test --locked -p exponential-gui --features ui-snapshots --lib visual_snapshots
-
-# Drive the GUI executable on a virtual Linux display.
-test-ui-system:
-    nix develop .#ui -c xvfb-run -a -s '-screen 0 1280x900x24' bash crates/gui/tests/native_smoke.sh
 
 # Run the workspace checks without modifying source files.
 check: fmt-check build lint test

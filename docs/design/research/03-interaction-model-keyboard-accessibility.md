@@ -8,7 +8,7 @@ Research appendix; `docs/frontend-design.md` is normative.
 
 Supplements: [03b — keyboard shortcuts and command palette](03b-keyboard-shortcuts-and-command-palette.md) and [03c — editing, accessibility, state and tests](03c-editing-accessibility-state-tests.md). Where bindings conflict, 03b wins; 03c covers editing, feedback and test detail.
 
-Related decisions: [ADR 0004](../../adr/0004-immediate-mode-gui.md), [ADR 0005](../../adr/0005-command-driven-interaction.md), [ADR 0006](../../adr/0006-external-synchronisation.md), [ADR 0007](../../adr/0007-agent-interfaces.md), [ADR 0009](../../adr/0009-progressive-org-schema.md), [ADR 0011](../../adr/0011-retain-move-journals.md), [ADR 0012](../../adr/0012-fence-uncertain-rpc-retries.md), the [Org schema v1](../../org-schema.md), and [UI verification](../../ui-verification.md).
+Related decisions: [ADR 0004](../../adr/0004-immediate-mode-gui.md), [ADR 0005](../../adr/0005-command-driven-interaction.md), [ADR 0006](../../adr/0006-external-synchronisation.md), [ADR 0007](../../adr/0007-agent-interfaces.md), [ADR 0009](../../adr/0009-progressive-org-schema.md), [ADR 0011](../../adr/0011-retain-move-journals.md), [ADR 0012](../../adr/0012-fence-uncertain-rpc-retries.md), the [Org schema v1](../../org-schema.md).
 
 ## 0. Evidence, baseline and constraints
 

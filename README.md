@@ -4,9 +4,9 @@ A single-user, local-first project manager for personal projects and everyday li
 Keep your work in plain Org files. Plan it on a board, edit it in
 Emacs, or give an agent the same files and commands.
 
-**Status:** The web-first local frontend is the implementation path
-([ADR 0015](docs/adr/0015-web-first-local-frontend.md)); the existing egui
-macOS preview is a retired prototype kept for reference. The `exp` CLI
+**Status:** The web-first local frontend is the only desktop frontend
+([ADR 0015](docs/adr/0015-web-first-local-frontend.md)); the retired native
+egui prototype has been removed. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`, `views`), captures inbox tasks, creates managed tasks,
 edits titles and ranks, validates the vault (`validate`), rebuilds a disposable
@@ -40,8 +40,8 @@ dependencies and platform requirements.
 2. **Build the web-first local frontend.** Complete S0–S2 in the
    [web frontend design guide](docs/frontend-design.md): bundled shell, paged
    reads, keyboard engine and command palette, safe capture and editing with
-   drafts, previews, batch, undo and browser acceptance checks. The egui and
-   Neovim prototype is retired.
+   drafts, previews, batch, undo and browser acceptance checks. The native
+   egui and Neovim prototype has been removed.
 3. **Connect local automation and agents.** Complete retry-safe, attributable
    mutations and coordinated writes, then expose the shared commands through
    MCP and verify agent workflows. Keep the CLI usable without the service.
@@ -61,15 +61,12 @@ dependencies and platform requirements.
 ```sh
 just web       # Open the local web workspace in the browser
 just web PATH  # Open the local web workspace for a vault path
-just run       # Open the retired macOS backlog prototype
-just test-ui   # Run prototype GUI tests headlessly
-just test-ui-snapshots  # Compare prototype screenshots on Linux
-just test-ui-system     # Drive the prototype window on virtual Linux X11
 just check     # Check formatting, build, lint and test the workspace
 ```
 
 Run `just` to list all recipes. Each recipe uses the pinned Nix environment.
-If you only have Nix installed, use `nix develop -c just run`.
+If you only have Nix installed, use `nix develop -c just <recipe>`, for example
+`nix develop -c just web`.
 
 List `.org` files in the current directory tree, or select a vault explicitly:
 
@@ -218,98 +215,6 @@ PATH` rebuilds a disposable SQLite index outside the vault, and `exp validate`,
 `exp preview`, `exp apply`, `exp batch`, `exp undo` and `exp redo` provide the
 offline validation, byte-diff, edit-parity and history loop without a daemon;
 see [the CLI reference](crates/cli/README.md#validation-index-rebuild-preview-batch-and-undo).
-
-## Retired macOS GUI prototype
-
-The egui preview in `crates/gui` is a retired prototype
-([ADR 0015](docs/adr/0015-web-first-local-frontend.md)). It remains documented
-for historical reference and its automated checks, not as the frontend target.
-The web-first frontend is served by the local service on loopback.
-
-`just run` builds the prototype with a snapshot of `TODO.org`. Run it again
-after changing the backlog to refresh the snapshot. To inspect an Org vault
-instead, run `nix develop -c cargo run -p exponential-gui -- --vault PATH`.
-The preview reads the vault without modifying it.
-
-Click a tab, press `Space` + `1`–`5` (`1` Inbox, `2` Backlog, `3` Outline, `4`
-List, `5` Board), or use `gt`/`gT` to cycle views. Inbox shows `INBOX` tasks;
-the other views exclude archived headlines. Backlog groups tasks by top-level
-heading, Outline includes file-level notes when present (using the relative path
-when a file has no title), plus headline notes and other headlines, List shows
-tasks, and Board groups tasks by workflow state. When a `#+TODO` sequence
-introduces a custom keyword, reorders standard keywords or changes which
-keywords are terminal, Board shows the declared keywords as columns, including
-empty states. Across multiple files, Board reads workflows in vault path order
-and adds each keyword the first time it appears. Scroll sideways when the
-columns exceed the window width.
-
-Scroll with a mouse or trackpad to browse without changing selection.
-Click a row or card to select it in place. Desktop Vim motions are driven by an
-embedded, memory-only headless Neovim daemon when `nvim` is on `PATH` (with an
-automatic built-in fallback, selectable via `--vim-backend=auto|nvim|builtin` or
-`EXPONENTIAL_VIM_BACKEND`). Bare `1`–`9` act as Vim counts (`5j`, `12G`), `j`/`k`
-and arrows move vertically, `gg`/`G`, `Ctrl-d`/`Ctrl-u` and `H`/`M`/`L` jump
-within views, and `h`/`l` navigate Board columns and Outline hierarchy.
-Scrolling occurs only when needed to reveal a new keyboard target. The preview
-supports navigation only.
-It bundles IBM Plex Sans for proportional text and IBM Plex Mono for metadata;
-the font assets are licensed under the SIL Open Font License.
-
-The mode indicator starts at Normal alongside the active motion engine badge
-(`NVIM` or `BUILTIN`) and any pending key sequence. `v` enters Visual
-navigation (`o` flips the anchor), `/` and `?` open live incremental title
-search (narrowing visible items and highlighting matches as you type, with
-`Up`/`Down` or `Ctrl-j`/`Ctrl-k` to step through matches before pressing Enter,
-`n`/`N` to cycle matches, and Escape to clear the filter), `:` opens commands
-(`inbox`, `backlog`, `outline`, `list`, `board`); type part of a command name
-and press Tab to complete a match; press Tab again to cycle matches. `:map x j`
-remaps a single key for the current session at the start of a navigation
-command, including after a count (`2x` moves down twice). A sequence such as
-`gg` uses its original keys after the first keystroke. `:unmap x` removes the
-mapping. Unmap a key before assigning it again. Keys `1`–`9` start or extend
-counts, and `0` extends an existing count. The key reference shows current
-bindings and supports arrow-key and Page Up / Page Down scrolling. `i` opens
-an unsaved scratch draft. Pressing Escape from Insert enters Draft Normal mode
-for Vim text motions on the draft; a second Escape returns to Normal and
-discards the draft.
-Enter submits search or commands; Escape while typing search cancels and
-restores the prior selection. Visual mode selects an inclusive range in the
-current view; move with Vim motions or click an endpoint. Press `v` or Escape to
-cancel it. Changing views also cancels the range and active search filter.
-Persistent editing is not implemented. Shortcuts are suppressed while typing or
-composing text.
-
-Further Vim features work on both engines: relative line numbers (`Space n` or
-`:set rnu`/`:set nornu`), `zz`/`zt`/`zb` scroll alignment, `{`/`}` and `[[`/`]]`
-section jumps, marks (`ma`, `'a`) with `Ctrl-o`/`Ctrl-i` jump history, `*`/`#`
-word search with highlighting, `yy`/`Y`/Visual `y` copying titles to the
-clipboard (`Space y` copies the task ID), Which-Key hints for pending prefixes,
-`:42`/`:$` line jumps, `:noh`, `:marks`, `:reg`, `:q` and a key reference on
-`Space ?`, `g?`, `F1` or `:help`. Macros (`qa`…`q`, `@a`) and draft Visual mode, text
-objects and `.` repeat need the Neovim backend. The built-in engine covers the
-navigation subset and is the fallback for browser builds and machines without
-`nvim`.
-
-### Automated GUI checks
-
-`just test-ui` runs the GUI unit and integration tests and exercises the real
-egui view with keyboard and mouse events against fixed Org fixtures. It needs
-no display or GPU and also runs in `just test`.
-
-On Linux, `just test-ui-snapshots` compares fixed-size backlog, board and
-live-search screenshots using the pinned Nix shell's Mesa software Vulkan
-driver. `just test-ui-system` launches the GUI executable against a temporary
-vault on an Xvfb display. The system check uses US QWERTY keys to read a task
-ID from the clipboard, navigate to the next task and exit with `:q`. It also
-checks that the vault file stays byte-for-byte unchanged. GitHub Actions runs
-both checks on pushes to `master` and pull requests.
-
-For an intended visual change, review `*.new.png` and `*.diff.png` under
-`crates/gui/tests/snapshots/` or download them from the failed CI run. Run
-`UPDATE_SNAPSHOTS=1 just test-ui-snapshots` on Linux to refresh the expected
-PNGs, then rerun the comparison and commit the reviewed baselines. These
-checks cover routine preview changes. Native macOS IME and VoiceOver still
-need platform acceptance checks.
 
 In an interactive `nix develop` shell, run `cargo build --workspace --locked`.
 See [AGENTS.md](AGENTS.md) for development checks.

@@ -12,7 +12,7 @@ Evidence labels:
 - **Observed**: public screenshots, product documentation, marketing tokens and
   the shipped client stylesheet of the benchmark issue tracker, reviewed
   2026-12-24. No benchmark assets, icons, copy, colors or CSS are copied.
-- **Current**: existing Exponential GUI theme (`crates/gui/src/theme.rs`) and
+- **Current**: existing Exponential theme values (from the removed native prototype) and
   browser preview (`crates/daemon/web/app.css`, `index.html`).
 - **Recommended**: decisions in this specification.
 
@@ -31,10 +31,10 @@ Baseline audit:
 
 | Surface | Current state | Decision |
 | --- | --- | --- |
-| `crates/gui/src/theme.rs` | IBM Plex Sans/Mono; 10.5–18 px type; near-black `#0e1014`; blue `#709cff`; AA-tested palette | Keep fonts, dark tone and blue family. Evolve into the tokens below; no native egui change is required by this file |
+| Removed native prototype theme | IBM Plex Sans/Mono; 10.5–18 px type; near-black `#0e1014`; blue `#709cff`; AA-tested palette | Keep fonts, dark tone and blue family. Evolve into the tokens below in CSS; the prototype implementation is removed |
 | `crates/daemon/web/app.css` | Minimal `system-ui`, `currentColor` borders, 0.4–0.5 rem padding, `72rem` main | Superseded by this system; preserve `[hidden]{display:none!important}` |
 | `crates/daemon/web/index.html` | Semantic sections, token gate, `#tabs[role=tablist]`, `#status`, `#stale`, `#edit-panel` | Keep IDs and roles during migration; add `.exp-*` classes and ARIA state |
-| Assets | Fonts bundled in `crates/gui/assets/fonts/` | Serve local WOFF2/TTF copies under the web asset directory; no CDN or remote fetch |
+| Assets | Prototype font assets removed with the native GUI | Serve local WOFF2/TTF copies under the web asset directory; no CDN or remote fetch |
 
 Non-negotiable visual rules:
 

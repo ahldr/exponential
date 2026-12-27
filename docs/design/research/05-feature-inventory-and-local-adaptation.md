@@ -12,7 +12,7 @@ update feeds, releases, desktop and mobile apps). The benchmark product is refer
 neutrally as "the benchmark issue tracker" or "the benchmark product".
 **Repository sources:** `AGENTS.md`, `README.md`, `docs/org-schema.md`,
 `docs/adr/0001`–`0014`, `docs/synchronisation.md`, `docs/index-benchmark.md`,
-`docs/ui-verification.md`, `crates/daemon/README.md`, `crates/cli/README.md`,
+`crates/daemon/README.md`, `crates/cli/README.md`,
 and all of `TODO.org` at commit `b777fd0`. Companion research documents in
 `docs/design/research/` (`01-product-model-and-information-architecture.md`,
 `02-visual-design-system.md`, `03-interaction-model-keyboard-accessibility.md`,

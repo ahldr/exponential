@@ -356,8 +356,7 @@ Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
-bundled in the daemon binary. The egui preview is not bundled or served by this initial
-service.
+bundled in the daemon binary.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
 read methods `system.capabilities`, `view.query`, `node.detail`,

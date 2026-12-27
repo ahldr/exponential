@@ -40,11 +40,11 @@ mutation or CRDT/OT layer.
 ### Fate of the prototype and ADRs 0004 and 0013
 
 Supersede ADR 0004: do not adopt egui/eframe/wgpu as the product frontend.
-The existing egui preview is a retired prototype kept as historical reference
-and test fixture only. Freeze it with no new feature work; remove or archive it
-after the web MVP is established. Its completed visual and view/test work
-(`GUI-1`, `GUI-2`, `GUI-6`, `VIM-1`, `VIM-2`, `VIEW-1`) is reference material to
-port, not a dependency for web tickets. `GUI-3`, `GUI-4` and `GUI-5` are
+The egui preview was a retired prototype; its implementation, assets and
+native checks have been removed from the workspace, leaving this decision and
+ADR 0004/0013 as historical reference only. Its completed visual and view/test
+work (`GUI-1`, `GUI-2`, `GUI-6`, `VIM-1`, `VIM-2`, `VIEW-1`) remains reference
+material, not a dependency for web tickets. `GUI-3`, `GUI-4` and `GUI-5` are
 cancelled or merged into the web path.
 
 Supersede ADR 0013: the embedded Neovim motion daemon is retired from the
@@ -238,8 +238,8 @@ automation in Linux CI for routes, keyboard, multi-tab, reload, offline network
 log and CSP, plus automated accessibility checks and contrast fixtures. Run
 manual macOS screen-reader and real-IME/clipboard checks with a recorded
 protocol per release; unavailable platform checks are recorded unverified, not
-passed. Native egui screenshot/system checks remain historical and are not
-acceptance for the web frontend. Performance budgets and fixtures are owned by
+passed. Native egui screenshot/system checks were removed with the prototype
+and are not acceptance for the web frontend. Performance budgets and fixtures are owned by
 `WEB-8`; security tests cover the guide's verification matrix.
 
 ### Roadmap and backlog disposition
@@ -289,8 +289,8 @@ the detailed slice and disposition tables.
 - **Keep egui/Neovim as the primary frontend:** rejected after failed manual
   UX review and because it duplicates input/accessibility maintenance while
   the loopback service and shared commands already support one local web client.
-  Freezing it preserves accepted history and reference tokens without carrying
-  prototype dependencies forward.
+  Removing it preserves accepted history and recorded token decisions without
+  carrying prototype dependencies forward.
 - **Server-rendered pages:** rejected because dense keyboard-first views,
   peeking, selection and local state need a client store and key engine; a
   bundled static SPA keeps the Rust service thin and avoids a second template

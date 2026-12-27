@@ -4,7 +4,6 @@ members = [
     "crates/commands",
     "crates/core",
     "crates/daemon",
-    "crates/gui",
     "crates/index",
     "crates/org",
     "crates/retry",
