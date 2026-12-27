@@ -11624,6 +11624,16 @@ function createApp(options) {
     if (!config.initial) rememberLastRoute(route.url);
   }
 
+  function hasPagedRouteError(route) {
+    if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
+      return Boolean(state.viewError);
+    }
+    if (route.kind === "detail" || route.kind === "key") return Boolean(state.detailError);
+    if (route.kind === "search") return Boolean(state.search.error);
+    if (route.kind === "conflicts") return Boolean(state.diagnostics.error);
+    return false;
+  }
+
   async function reloadCurrentRoute() {
     if (!isPaged()) return reloadVault();
     setTitleFeedback("");
@@ -11667,22 +11677,14 @@ function createApp(options) {
       } else {
         await handleRoute({ reason: "reload", reload: true });
       }
-      let routeError = false;
-      if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
-        routeError = Boolean(state.viewError);
-      } else if (route.kind === "detail" || route.kind === "key") {
-        routeError = Boolean(state.detailError);
-      } else if (route.kind === "search") {
-        routeError = Boolean(state.search.error);
-      } else if (route.kind === "conflicts") {
-        routeError = Boolean(state.diagnostics.error);
-      }
+      const routeError = hasPagedRouteError(route);
       const failed = !state.connected || !readOk || Boolean(state.reloadError) || routeError;
       if (failed) {
         setStale("Reload failed; showing the last loaded vault data. It may be stale. Use Reload to retry.");
         if (state.connected) setStatus("Connected — reload failed");
         else setStatus(`Disconnected: ${state.reloadError || "reload failed"}`);
       } else {
+        commandDispatcher.reconcile();
         state.stale = false;
         state.staleReason = "";
         state.editNotice = "";
@@ -11776,6 +11778,9 @@ function createApp(options) {
     await handleRoute({ initial: true });
     if (state.mode !== "paged") return;
     if (state.connected) {
+      if (!titleEditorActive() && !hasPagedRouteError(state.route || route)) {
+        commandDispatcher.reconcile();
+      }
       setStatus("Connected");
       applyPagedChrome();
       renderPagedFilterBar();

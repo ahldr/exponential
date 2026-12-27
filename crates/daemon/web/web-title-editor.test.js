@@ -682,12 +682,20 @@ function createGate(method, mode) {
 
 function createClient(server, options = {}) {
   const gates = options.gates || [];
+  const failures = options.failures || [];
   const sent = [];
   return {
     sent,
+    failures,
     async fetch(url, init) {
       const request = JSON.parse(init.body);
       sent.push({ method: request.method, params: request.params ? clone(request.params) : null });
+      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
+      if (failure) {
+        failure.used = true;
+        if (failure.transport) throw new Error(failure.message || "network error");
+        return rpcError(failure.code, failure.message, failure.data);
+      }
       const gate = gates.find((entry) => entry.method === request.method && !entry.used);
       if (gate) gate.used = true;
       if (gate && gate.mode === "before") {
@@ -1339,6 +1347,7 @@ async function setupPagedEditing(options = {}) {
     pathname: options.pathname || "/tasks",
     storage: options.storage,
     gates: options.gates || [],
+    failures: options.failures || [],
     innerWidth: options.innerWidth,
   });
   await connect(harness);
@@ -1624,6 +1633,144 @@ test("paged stale commit keeps the draft, Reload latest refreshes the view, and 
   assert.equal(apply[0].params.title, "Paged draft");
   assert.ok(allText(view).includes("Paged draft"));
   assert.match(doc.byId("edit-status").textContent, /file-rev-paged-3/);
+});
+
+test("paged explicit reload reconciles transport and uncertain save outcomes so a new save is allowed", async () => {
+  for (const [name, failure] of [
+    ["transport drop", { method: "node.edit_title", transport: true, message: "connection reset" }],
+    [
+      "uncertain rpc",
+      {
+        method: "node.edit_title",
+        code: -32007,
+        message: "mutation is incomplete or outcome is unknown",
+      },
+    ],
+  ]) {
+    const harness = await setupPagedEditing({ failures: [failure] });
+    const doc = harness.doc;
+    const view = doc.byId("view");
+    const rowOpen = byClass(rowForPaged(doc), "node")[0];
+    await rowOpen.click();
+    await settle();
+    keydown(doc, view, "KeyE", { key: "e" });
+    await settle();
+    const input = doc.byId("edit-title");
+    typeInto(doc, input, "Uncertain paged title");
+    keydown(doc, input, "Enter", { key: "Enter" });
+    await settle();
+    await settle();
+    assert.equal(harness.app.state.commandFeedback.phase, "uncertain", name);
+    assert.equal(harness.app.state.stale, true, name);
+    assert.equal(doc.byId("stale").hidden, false, name);
+    assert.equal(countSent(harness.client, "node.edit_title"), 1, name);
+    assert.equal(harness.server.state.writes, 0, name);
+
+    const reloaded = await harness.app.reloadCurrentRoute();
+    await settle();
+    assert.equal(reloaded, true, name);
+    assert.equal(harness.app.state.stale, false, name);
+    assert.equal(doc.byId("stale").hidden, true, name);
+    assert.equal(doc.byId("status").textContent, "Connected", name);
+
+    typeInto(doc, input, "Recovered paged title");
+    keydown(doc, input, "Enter", { key: "Enter", metaKey: true });
+    await settle();
+    await settle();
+    await settle();
+    assert.equal(countSent(harness.client, "node.edit_title"), 2, name);
+    assert.equal(harness.server.state.writes, 1, name);
+    assert.equal(harness.server.state.pagedNode.title, "Recovered paged title", name);
+    assert.equal(harness.app.state.commandFeedback.phase, "confirmed", name);
+    assert.ok(allText(view).includes("Recovered paged title"), name);
+  }
+});
+
+test("paged reconnect after a successful initial load reconciles an uncertain save", async () => {
+  const harness = await setupPagedEditing({
+    failures: [
+      {
+        method: "node.edit_title",
+        code: -32007,
+        message: "mutation is incomplete or outcome is unknown",
+      },
+    ],
+  });
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Uncertain paged title");
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+  keydown(doc, input, "Escape", { key: "Escape" });
+  await settle();
+
+  await doc.byId("connect").click();
+  await settle();
+  assert.equal(harness.app.state.mode, "paged");
+  assert.equal(harness.app.state.stale, false);
+  assert.equal(doc.byId("status").textContent, "Connected");
+
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  typeInto(doc, doc.byId("edit-title"), "Recovered paged title");
+  keydown(doc, doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "node.edit_title"), 2);
+  assert.equal(harness.server.state.writes, 1);
+  assert.equal(harness.server.state.pagedNode.title, "Recovered paged title");
+  assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
+  assert.ok(allText(view).includes("Recovered paged title"));
+});
+
+test("failed paged reload keeps the uncertain save locked", async () => {
+  const harness = await setupPagedEditing({
+    failures: [
+      {
+        method: "node.edit_title",
+        code: -32007,
+        message: "mutation is incomplete or outcome is unknown",
+      },
+    ],
+  });
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Uncertain paged title");
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
+
+  const failure = { method: "view.query", transport: true, message: "connection reset" };
+  harness.client.failures.push(failure);
+  const reloaded = await harness.app.reloadCurrentRoute();
+  await settle();
+  assert.equal(failure.used, true);
+  assert.equal(reloaded, false);
+  assert.equal(harness.app.state.stale, true);
+
+  harness.app.state.connected = true;
+  harness.app.state.stale = false;
+  const blocked = await harness.app.saveTitle();
+  assert.equal(blocked.kind, "blocked");
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
 });
 
 test("paged drafts hydrate and recover from device storage by revision and reject stale revisions", async () => {
