@@ -57,16 +57,19 @@ until the vault identity resets the session history.
   service capability, stale view, pending save/history step, nothing to
   undo/redo, and evicted or oversized delete warnings.
 - Global `Mod+Z`, `Mod+Shift+Z` and non-mac `Mod+Y` resolve before native
-  control shortcut suppression, so they work while focus is on board cards,
-  topbar buttons, checkboxes, group headers or other native controls, but stay
-  suppressed on controls inside open palette, help, modal or editor overlays;
-  the native-control path inspects the matched binding without dispatching and
+  control shortcut suppression, so they work while focus is on topbar buttons,
+  checkboxes, group headers or other native controls, but stay suppressed on
+  controls inside open palette, help, modal or editor overlays; the
+  native-control path inspects the matched binding without dispatching and
   only invokes it when the command is `edit.undo`/`edit.redo`, so a VIM-5 remap
-  of these chords to another command never fires from a native control;
-  editable inputs and IME composition still keep native undo/redo. Undo/redo
-  are disabled with `Finish or cancel the active edit before changing history.`
-  while an inline title editor is open, so Enter cannot re-apply an undone
-  title and native field undo continues to work inside the editor.
+  of these chords to another command never fires from a native control.
+  Board cards and list rows are application item controls rather than native
+  controls, so all global shortcuts, including a remapped `Mod+Z`, dispatch
+  from them like from the view surface. Editable inputs and IME composition
+  still keep native undo/redo. Undo/redo are disabled with `Finish or cancel
+  the active edit before changing history.` while an inline title editor is
+  open, so Enter cannot re-apply an undone title and native field undo
+  continues to work inside the editor.
 - Capability gating uses `system.capabilities`: the service must advertise
   `editing: true`, `undo: true` and the registered `history.undo` /
   `history.redo` methods (plus `mutations.retry_scope` through the existing
@@ -165,7 +168,8 @@ and uncertain-undo-plus-other-tab-mutation reload, oversized unrecorded change
 key forgetting, external edits, missing-file and multi-file refusal, paged and
 fallback refresh, replaced retry-scope reload, capability/read-only gating,
 focused board-card/topbar-button undo/redo on mac and Windows/Linux, overlay
-suppression, active-editor blocking, Mod+Z remapping away from edit.undo,
+suppression, active-editor blocking, Mod+Z remapping away from edit.undo on
+native controls and board cards,
 Ctrl+R non-interception, editable/IME guards, minimal title response history
 synthesis, persistent delete eviction/oversized warnings, focusable accessible
 disabled controls with reasons and palette/Help/registry parity. The Rust

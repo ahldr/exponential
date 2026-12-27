@@ -2033,7 +2033,7 @@ test("oversized unrecorded changed mutations still forget the history retry key"
   assert.equal(app.state.history.undoCount(), 0);
 });
 
-test("remapping Mod+Z away from edit.undo does not fire the remapped command from native controls", async () => {
+test("remapping Mod+Z away from edit.undo stays off native controls and dispatches from board cards", async () => {
   const server = createServer();
   const harness = setup(server);
   const { doc, app } = harness;
@@ -2064,13 +2064,23 @@ test("remapping Mod+Z away from edit.undo does not fire the remapped command fro
   card.focus();
   const cardLogBefore = app.state.commandLog.length;
   const fromCard = keydown(doc, card, "KeyZ", { key: "z", metaKey: true });
-  assert.equal(fromCard.defaultPrevented, false);
-  assert.equal(app.state.commandLog.length, cardLogBefore);
+  assert.equal(fromCard.defaultPrevented, true);
+  assert.equal(app.state.commandLog.length, cardLogBefore + 1);
+  assert.equal(
+    app.state.commandLog[app.state.commandLog.length - 1].commandId,
+    "help.open"
+  );
+  assert.equal(doc.byId("help-layer").hidden, false);
   assert.equal(server.state.title, "Beta");
   assert.equal(countSent(server, "history.undo"), 0);
+  keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(doc.byId("help-layer").hidden, true);
 
+  const viewLogBefore = app.state.commandLog.length;
   const fromView = keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   assert.equal(fromView.defaultPrevented, true);
+  assert.equal(app.state.commandLog.length, viewLogBefore + 1);
   assert.equal(
     app.state.commandLog[app.state.commandLog.length - 1].commandId,
     "help.open"
