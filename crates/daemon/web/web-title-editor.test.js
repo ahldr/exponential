@@ -211,6 +211,7 @@ class FakeDocument {
       ["app-shell", "div", {}],
       ["connection-pill", "div", {}],
       ["banner-region", "div", {}],
+      ["title-feedback", "p", { hidden: true }],
       ["connection-gate", "section", { hidden: false }],
       ["sidebar", "nav", {}],
       ["sidebar-toggle", "button", {}],
@@ -223,6 +224,7 @@ class FakeDocument {
       ["export-csv", "button", { disabled: true }],
       ["export-markdown", "button", { disabled: true }],
       ["peek-region", "div", {}],
+      ["peek-toggle", "button", {}],
       ["modal-root", "div", {}],
       ["toast-viewport", "div", {}],
       ["announcer", "p", {}],
@@ -756,6 +758,22 @@ function setup(server, options = {}) {
   const clock = createClock();
   const client = createClient(server, options);
   let retryCounter = 0;
+  const listeners = new Map();
+  const historyCalls = [];
+  const pathname = options.pathname || "/";
+  const location = {
+    origin: "http://127.0.0.1:4321",
+    pathname,
+    search: "",
+    href: `http://127.0.0.1:4321${pathname}`,
+  };
+  const updateLocation = (url) => {
+    const text = String(url);
+    const index = text.indexOf("?");
+    location.pathname = index < 0 ? text : text.slice(0, index);
+    location.search = index < 0 ? "" : text.slice(index);
+    location.href = `${location.origin}${text}`;
+  };
   const win = {
     navigator: {
       platform: "MacIntel",
@@ -772,9 +790,29 @@ function setup(server, options = {}) {
         return `retry-${retryCounter}`;
       },
     },
+    location,
+    historyCalls,
+    history: {
+      pushState(state, title, url) {
+        historyCalls.push({ type: "pushState", url });
+        updateLocation(url);
+      },
+      replaceState(state, title, url) {
+        historyCalls.push({ type: "replaceState", url });
+        updateLocation(url);
+      },
+    },
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    emit(type, event) {
+      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
+    },
   };
+  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
   if (options.storage) win.localStorage = options.storage;
-  if (options.pathname) win.location = { pathname: options.pathname, href: `http://127.0.0.1:4321${options.pathname}` };
   const app = createApp({
     document: doc,
     window: win,
@@ -1301,6 +1339,7 @@ async function setupPagedEditing(options = {}) {
     pathname: options.pathname || "/tasks",
     storage: options.storage,
     gates: options.gates || [],
+    innerWidth: options.innerWidth,
   });
   await connect(harness);
   return { ...harness, server };
@@ -1381,6 +1420,7 @@ test("paged row editor previews and applies with the view file revision, refresh
     /^Save accepted; refreshing/
   );
   assert.equal(doc.byId("announcer").textContent.includes("Saved"), false);
+  assert.equal(doc.byId("title-feedback").hidden, true);
   refreshGate.release();
   await settle();
   await settle();
@@ -1388,6 +1428,10 @@ test("paged row editor previews and applies with the view file revision, refresh
   assert.equal(inlineEditorFor(doc, "row"), null);
   assert.ok(allText(view).includes("Paged renamed"));
   assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  assert.equal(doc.byId("title-feedback").getAttribute("role"), "status");
+  assert.equal(doc.byId("title-feedback").getAttribute("aria-live"), "polite");
+  assert.match(doc.byId("title-feedback").textContent, /file-rev-paged-2/);
   assert.equal(doc.byId("announcer").textContent, "Saved.");
   assert.equal(harness.app.engine.getLayers().length, 0);
   assert.ok(doc.activeElement.classList.contains("node"));
@@ -1449,6 +1493,8 @@ test("paged board card editor commits through view.query and returns focus to th
   assert.equal(inlineEditorFor(doc, "board-card"), null);
   assert.ok(doc.activeElement.classList.contains("exp-board-card"));
   assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  assert.match(doc.byId("title-feedback").textContent, /file-rev-paged-2/);
 });
 
 test("paged peek inline editor uses the detail revision, refreshes peek and view, and restores peek focus", async () => {
@@ -1491,6 +1537,8 @@ test("paged peek inline editor uses the detail revision, refreshes peek and view
   assert.ok(allText(view).includes("Peek renamed"));
   assert.ok(doc.activeElement.classList.contains("exp-peek-title"));
   assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  assert.match(doc.byId("title-feedback").textContent, /file-rev-paged-2/);
 });
 
 test("paged detail inline editor uses the detail model revision, refreshes through node.detail and restores title focus", async () => {
@@ -1522,6 +1570,8 @@ test("paged detail inline editor uses the detail model revision, refreshes throu
   assert.ok(allText(view).includes("Detail renamed"));
   assert.ok(doc.activeElement.classList.contains("exp-detail-title"));
   assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  assert.match(doc.byId("title-feedback").textContent, /file-rev-paged-2/);
 });
 
 test("paged stale commit keeps the draft, Reload latest refreshes the view, and explicit resubmit uses the refreshed revision", async () => {
@@ -1837,4 +1887,144 @@ test("read-only refresh closes the live inline editor and direct commit refuses 
   assert.equal(countSent(raced.client, "command.preview"), 0);
   assert.equal(countSent(raced.client, "node.edit_title"), 0);
   assert.match(raced.doc.byId("announcer").textContent, /read-only/i);
+});
+
+test("Peek close, scrim, Open, toolbar toggle and peek.close command are blocked while editing a paged Peek title", async () => {
+  const harness = await setupPagedEditing({ innerWidth: 900 });
+  const doc = harness.doc;
+  const peekButton = byClass(rowForPaged(doc), "exp-row-peek")[0];
+  await peekButton.click();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.peekOpen, true);
+  const peek = allElements(
+    doc.byId("peek-region"),
+    (node) => node.classList && node.classList.contains("exp-peek")
+  )[0];
+  assert.ok(peek);
+  keydown(doc, peek, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Peek draft");
+  const assertPeekEditing = (label) => {
+    assert.equal(harness.app.state.peekOpen, true, label);
+    assert.ok(harness.app.state.inlineEditor, label);
+    assert.equal(harness.app.state.inlineEditor.surface, "peek", label);
+    assert.equal(harness.app.engine.topLayer().kind, "editor", label);
+    assert.ok(
+      harness.app.engine.getLayers().some((layer) => layer.kind === "peek"),
+      label
+    );
+    const editor = inlineEditorFor(doc, "peek");
+    assert.ok(editor, label);
+    assert.ok(
+      allElements(doc.byId("peek-region"), (node) => node === editor).length === 1,
+      label
+    );
+    assert.equal(input.value, "Peek draft", label);
+    assert.equal(doc.activeElement, input, label);
+    assert.match(doc.byId("announcer").textContent, /Finish or cancel title editing/, label);
+  };
+
+  const close = allElements(
+    doc.byId("peek-region"),
+    (node) => node.classList && node.classList.contains("exp-peek-close")
+  )[0];
+  assert.ok(close);
+  await close.click();
+  await settle();
+  assertPeekEditing("close button");
+
+  const scrim = allElements(
+    doc.byId("peek-region"),
+    (node) => node.classList && node.classList.contains("exp-scrim")
+  )[0];
+  assert.ok(scrim);
+  await scrim.click();
+  await settle();
+  assertPeekEditing("narrow scrim");
+
+  const open = allElements(
+    doc.byId("peek-region"),
+    (node) => node.classList && node.classList.contains("exp-peek-open")
+  )[0];
+  assert.ok(open);
+  await open.click();
+  await settle();
+  assert.equal(harness.app.state.route.path, "/tasks");
+  assert.equal(harness.app.state.detail, null);
+  assertPeekEditing("Open button");
+
+  await doc.byId("peek-toggle").click();
+  await settle();
+  assertPeekEditing("toolbar toggle");
+
+  await harness.app.executeCommand(
+    "peek.close",
+    { kind: "layer", ids: [], count: 1 },
+    { source: "palette", args: {} }
+  );
+  await settle();
+  assertPeekEditing("peek.close command");
+
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+});
+
+test("popstate route changes are blocked and restore the previous URL while editing paged detail or Peek", async () => {
+  const detailRun = await setupPagedEditing();
+  await detailRun.app.navigate("/tasks/task-paged");
+  await settle();
+  await settle();
+  const detailView = detailRun.doc.byId("view");
+  keydown(detailRun.doc, detailView, "KeyE", { key: "e" });
+  await settle();
+  const detailInput = detailRun.doc.byId("edit-title");
+  typeInto(detailRun.doc, detailInput, "Detail popstate draft");
+  assert.equal(detailRun.app.state.route.path, "/tasks/task-paged");
+  detailRun.win.location.pathname = "/tasks";
+  detailRun.win.location.search = "";
+  detailRun.win.location.href = "http://127.0.0.1:4321/tasks";
+  detailRun.win.emit("popstate", {});
+  await settle();
+  assert.equal(detailRun.app.state.route.path, "/tasks/task-paged");
+  assert.equal(detailRun.win.location.pathname, "/tasks/task-paged");
+  assert.ok(detailRun.app.state.detail);
+  assert.ok(detailRun.app.state.inlineEditor);
+  assert.equal(detailRun.app.state.inlineEditor.surface, "detail");
+  assert.equal(detailRun.app.engine.topLayer().kind, "editor");
+  assert.equal(detailInput.value, "Detail popstate draft");
+  assert.ok(inlineEditorFor(detailRun.doc, "detail"));
+  assert.match(detailRun.doc.byId("announcer").textContent, /Finish or cancel title editing/);
+  assert.equal(countSent(detailRun.client, "node.edit_title"), 0);
+
+  const peekRun = await setupPagedEditing();
+  const peekButton = byClass(rowForPaged(peekRun.doc), "exp-row-peek")[0];
+  await peekButton.click();
+  await settle();
+  await settle();
+  const peek = allElements(
+    peekRun.doc.byId("peek-region"),
+    (node) => node.classList && node.classList.contains("exp-peek")
+  )[0];
+  keydown(peekRun.doc, peek, "KeyE", { key: "e" });
+  await settle();
+  const peekInput = peekRun.doc.byId("edit-title");
+  typeInto(peekRun.doc, peekInput, "Peek popstate draft");
+  assert.equal(peekRun.app.state.route.path, "/tasks");
+  peekRun.win.location.pathname = "/board";
+  peekRun.win.location.search = "";
+  peekRun.win.location.href = "http://127.0.0.1:4321/board";
+  peekRun.win.emit("popstate", {});
+  await settle();
+  assert.equal(peekRun.app.state.route.path, "/tasks");
+  assert.equal(peekRun.win.location.pathname, "/tasks");
+  assert.equal(peekRun.app.state.peekOpen, true);
+  assert.ok(peekRun.app.state.inlineEditor);
+  assert.equal(peekRun.app.state.inlineEditor.surface, "peek");
+  assert.equal(peekRun.app.engine.topLayer().kind, "editor");
+  assert.equal(peekInput.value, "Peek popstate draft");
+  assert.ok(inlineEditorFor(peekRun.doc, "peek"));
+  assert.match(peekRun.doc.byId("announcer").textContent, /Finish or cancel title editing/);
+  assert.equal(countSent(peekRun.client, "node.edit_title"), 0);
 });

@@ -131,8 +131,11 @@ commands or commit early. `command.preview` runs before `node.edit_title` with
 the captured view/detail file revision and a fresh retry key, pending state
 suppresses duplicate sends with a delayed `Saving…` label, confirmed
 file-revision feedback is shown only after the authoritative `view.query`,
-`node.detail`/peek or snapshot refresh confirms it, selection is locked while
-editing, Esc cannot cancel a pending write, stale edits keep text and offer
+`node.detail`/peek or snapshot refresh confirms it (paged surfaces render it
+in the visible polite `#title-feedback` status banner), selection, Peek
+close/open controls and `popstate` route changes are locked while editing
+(blocked `popstate` restores the prior URL), Esc cannot cancel a pending
+write, stale edits keep text and offer
 Reload latest and Copy mine, and stale or lost-reply outcomes preserve the
 draft without automatic replay or a second vault state. Read-only services
 (`editing: false`), read-only snapshots and unmanaged nodes without an Org ID

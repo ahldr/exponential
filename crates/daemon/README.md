@@ -138,9 +138,12 @@ file revision and a fresh retry key, Esc restores the authoritative title and
 keeps a local draft, and stale conflicts keep the draft with an explicit
 Reload latest/Copy mine action. Confirmed file-revision feedback appears only
 after the authoritative `view.query`, `node.detail`/peek or snapshot refresh
-succeeds, preserving selection, focus, text selection and scroll. Selection
-changes are blocked while editing, and Esc cannot cancel a pending or
-awaiting-refresh save. Cancelled dirty title edits flush a recoverable draft to
+succeeds, preserving selection, focus, text selection and scroll; paged edits
+show the confirmed revision in the visible polite `#title-feedback` banner.
+Selection changes, Peek close/Open controls and `popstate` route changes are
+blocked while editing (blocked `popstate` restores the prior URL and a
+detached Peek/detail surface closes/resets the editor), and Esc cannot cancel
+a pending or awaiting-refresh save. Cancelled dirty title edits flush a recoverable draft to
 device-local vault-keyed draft storage (or session memory when storage is
 unavailable) and never write draft text to the vault. Paged drafts hydrate from
 `view.query` file revisions or `node.detail` model revisions; drafts based on
@@ -226,9 +229,11 @@ Browser asset checks can be run with `node --check` on each script under
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
 fresh retry keys, delayed pending and duplicate suppression, refresh-gated
 confirmation and revision feedback, Esc draft restore, stale Reload latest/
-Copy mine and selection/focus preservation, read-only/no-ID and paged S1 zero
-RPC refusals, and peek/detail surface hosting; the Rust `web_coordination`
-integration test verifies exact temp-vault byte diffs. Durable draft-store tests cover per-vault
+Copy mine and selection/focus preservation, visible paged `#title-feedback`
+revision status, Peek close/scrim/Open/toggle/palette-close blocking,
+`popstate` URL restoration, read-only/no-ID and paged S1 zero RPC refusals,
+and peek/detail surface hosting; the Rust `web_coordination` integration test
+verifies exact temp-vault byte diffs. Durable draft-store tests cover per-vault
 records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
 reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
 reapply, vault switch reset, missing-base stale handling, clean-editor

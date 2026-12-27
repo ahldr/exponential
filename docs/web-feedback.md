@@ -20,16 +20,24 @@ preserving a local draft. Read-only snapshots, read-only paged capabilities,
 unmanaged nodes without an Org ID and unsupported targets refuse without
 opening an editor, sending preview/mutation RPCs, or writing bytes.
 
-Paged rows/cards capture the file revision from the loaded `view.query`/search
-view response (`workspace.files`); peek and detail capture `node.detail` model
-revisions. After an acknowledged apply the editor refreshes through the same
-paged read paths (`view.query`, `node.detail`, current peek frame) while
-preserving selection, focus, text selection and scroll, and shows confirmed
-file-revision feedback only after that refresh succeeds. Selection changes
-(row/card clicks, checkboxes, navigation and view/layout changes) are blocked
-while the inline editor is open so the captured node ID cannot be retargeted.
-`Esc` is ignored while a save is pending or awaiting refresh and cannot cancel
-a write that the dispatcher is still confirming.
+Paged rows/cards capture the file revision from the loaded `view.query` paged
+view response (`workspace.files`); search results do not open the title editor.
+Peek and detail capture `node.detail` model revisions. After an acknowledged
+apply the editor refreshes through the same paged read paths (`view.query`,
+`node.detail`, current peek frame) while preserving selection, focus, text
+selection and scroll, and shows confirmed file-revision feedback only after
+that refresh succeeds. On paged surfaces the confirmed copy (including the
+refreshed file revision) is rendered in the visible polite `#title-feedback`
+status banner in `#banner-region`; the fallback panel also shows it in the
+visible field status. Selection changes (row/card clicks, checkboxes,
+navigation, view/layout changes, Peek close/open controls, palette
+Peek actions and `popstate` route changes) are blocked while the inline editor
+is open so the captured node ID cannot be retargeted; a blocked `popstate`
+restores the previous URL with `history.pushState` (or the test-double
+location). `Esc` is ignored while a save is pending or awaiting refresh and
+cannot cancel a write that the dispatcher is still confirming. A detached
+Peek/detail model invalidates and closes/replaces the editor rather than
+falling back to a workspace row.
 
 Conflict dialogs beyond the inline stale copy, other field editors and undo
 history remain in their own tickets (VIM-4, VIM-8). Durable device-local drafts
@@ -166,10 +174,13 @@ and revision feedback; paged `view.query`/`node.detail` refresh with focus,
 selection, text selection and scroll preservation; Esc restore with local
 draft retention; stale draft retention plus Reload latest/Copy mine and
 refreshed-revision resubmit on both paged and fallback targets; selection
-clicks/checkbox blocking during edits; pending/awaiting-refresh Esc
-suppression; focus retention after failed preview through emulated browser
-blur-on-disable; paged draft hydration/recovery and stale rejection; read-only
-refresh closing the live editor and direct commit refusal; read-only and no-ID
+clicks/checkbox blocking during edits; Peek close/scrim/Open/toolbar/
+`peek.close` blocking during Peek edits; blocked `popstate` route changes with
+previous-URL restoration for detail and Peek edits; pending/awaiting-refresh
+Esc suppression; focus retention after failed preview through emulated browser
+blur-on-disable; paged draft hydration/recovery and stale rejection; visible
+paged revision feedback in `#title-feedback` after refresh; read-only refresh
+closing the live editor and direct commit refusal; read-only and no-ID
 refusals; peek/detail surface primitives; and zero preview/mutation calls on
 read-only paged rows, cards, peek and detail.
 
