@@ -766,7 +766,7 @@ bearer token on HTTP. The
 base registry also answers `system.capabilities` with no parameters, reporting
 `protocol` (`"2.0"`), flags (`editing`, `previews`, `undo`, `notifications`,
 `search`, `changeFeed`), registered `methods` and basic limits; the `VaultViews`
-handler adds `protocol_version` (`1`), `asset_version`, `vault_id`, `vault` and
+handler instead reports `protocol_version` (`1`), `asset_version`, `vault_id`, `vault` and
 the fuller limits described under Web read methods. Flags are derived from the
 registered methods, so a read-only registry reports editing, previews and undo
 as false. Methods not registered by the embedder return `-32601`.

@@ -136,7 +136,8 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 snapshot fallback with a named message when a service lacks those reads.
 Navigation, search, filtering, saved views, theme/density changes and
 diagnostics send no mutation RPCs and write no vault bytes; paged title editing
-is the only write and only when the service advertises the editing capability.
+and its session undo/redo are the only vault writes, enabled only when the
+service advertises editing (and history for undo/redo).
 The paged workspace and legacy snapshot fallback
 provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
