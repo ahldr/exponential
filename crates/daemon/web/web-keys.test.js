@@ -4,226 +4,25 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
-
-class FakeElement {
-  constructor(tagName, id, doc) {
-    this.tagName = tagName.toUpperCase();
-    this.id = id || "";
-    this.doc = doc;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.classList = {
-      add: (...classes) => {
-        const current = this.className ? this.className.split(" ") : [];
-        for (const name of classes) {
-          if (!current.includes(name)) current.push(name);
-        }
-        this.className = current.join(" ");
-      },
-      contains: (name) => this.className.split(" ").includes(name),
-    };
-  }
-
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  append(...nodes) {
-    this.children.push(...nodes);
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(type, list.filter((entry) => entry !== listener));
-  }
-
-  focus() {
-    if (this.doc) this.doc.activeElement = this;
-  }
-
-  async click() {
-    for (const listener of this.listeners.get("click") || []) {
-      await listener({ type: "click", target: this });
-    }
-  }
-
-  emit(type, event) {
-    for (const listener of this.listeners.get(type) || []) listener(event);
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-      ["view", "div", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["announcer", "p", {}],
-    ]) {
-      const element = new FakeElement(tag, id, this);
-      Object.assign(element, initial);
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    return new FakeElement(tagName, "", this);
-  }
-
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(type, list.filter((entry) => entry !== listener));
-  }
-
-  emit(type, event) {
-    for (const listener of this.listeners.get(type) || []) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
+const {
+  allElements,
+  allText,
+  createDocument,
+  domEvent,
+} = require("./test-helpers/dom.js");
+const {
+  createMockServer,
+  makeNode,
+  makeSnapshot,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
 function snapshot(title = "Alpha") {
-  return {
-    vault: "TestVault",
-    snapshot_revision: "snap-1",
-    today: "2026-12-23",
-    editing: true,
-    files: [{ path: "TODO.org", revision: "file-rev-1" }],
+  return makeSnapshot({
     nodes: [
-      {
-        path: "TODO.org",
-        line: 2,
-        byte_start: 10,
-        byte_end: 20,
-        level: 1,
-        id: "task-1",
-        parent_id: null,
-        parent_is_external: false,
-        title,
-        kind: "task",
-        keyword: "TODO",
-        is_terminal: false,
-        priority: "A",
-        exp_key: "T-1",
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
-        tags: ["ops"],
-        archived: false,
-        epic: "Work",
-      },
-      {
-        path: "TODO.org",
-        line: 5,
-        byte_start: 40,
-        byte_end: 50,
-        level: 2,
-        id: "task-2",
-        parent_id: "task-1",
-        parent_is_external: false,
-        title: "Beta",
-        kind: "task",
-        keyword: "TODO",
-        is_terminal: false,
-        priority: "B",
-        exp_key: "T-2",
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
-        tags: [],
-        archived: false,
-        epic: "Work",
-      },
-      {
-        path: "TODO.org",
-        line: 8,
-        byte_start: 70,
-        byte_end: 80,
-        level: 1,
-        id: "task-3",
-        parent_id: null,
-        parent_is_external: false,
-        title: "Gamma",
-        kind: "task",
-        keyword: "TODO",
-        is_terminal: false,
-        priority: "C",
-        exp_key: "T-3",
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
-        tags: [],
-        archived: false,
-        epic: "Work",
-      },
+      makeNode({ id: "task-1", title, line: 2, byte_start: 10, byte_end: 20, priority: "A", exp_key: "T-1", tags: ["ops"] }),
+      makeNode({ id: "task-2", title: "Beta", line: 5, byte_start: 40, byte_end: 50, level: 2, parent_id: "task-1", priority: "B", exp_key: "T-2", tags: [] }),
+      makeNode({ id: "task-3", title: "Gamma", line: 8, byte_start: 70, byte_end: 80, priority: "C", exp_key: "T-3", tags: [] }),
     ],
     views: [
       {
@@ -265,101 +64,39 @@ function snapshot(title = "Alpha") {
         ],
       },
     ],
-  };
+  });
 }
 
 function createServer() {
-  const state = { snapshot: snapshot(), calls: [], editParams: null };
-  return {
-    state,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      state.calls.push(request);
-      const respond = (result) => ({
-        ok: true,
-        status: 200,
-        async json() {
-          return { jsonrpc: "2.0", result, id: 1 };
-        },
-      });
-      switch (request.method) {
-        case "system.ping":
-          return respond({ status: "ok" });
-        case "system.commands":
-          return respond({
-            commands: [
-              "node.create",
-              "node.set_workflow_state",
-              "node.set_parent",
-              "node.set_rank",
-              "relationship.add",
-              "node.edit_title",
-              "node.archive",
-              "node.delete",
-            ],
-          });
-        case "mutations.retry_scope":
-          return respond({ retry_scope: "scope-1" });
-        case "vault.snapshot":
-          return respond(state.snapshot);
-        case "node.edit_title":
-          state.editParams = request.params;
-          state.snapshot = snapshot(request.params.title);
-          return respond({ changed: true, revision: "file-rev-2" });
-        default:
-          return {
-            ok: true,
-            status: 200,
-            async json() {
-              return {
-                jsonrpc: "2.0",
-                error: { code: -32601, message: "method not found" },
-                id: 1,
-              };
-            },
-          };
-      }
+  return createMockServer(snapshot(), {
+    commands: [
+      "node.create",
+      "node.set_workflow_state",
+      "node.set_parent",
+      "node.set_rank",
+      "relationship.add",
+      "node.edit_title",
+      "node.archive",
+      "node.delete",
+    ],
+    capabilities: {
+      methods: [
+        "system.capabilities",
+        "vault.snapshot",
+        "mutations.retry_scope",
+        "node.create",
+        "node.edit_title",
+        "history.undo",
+      ],
     },
-  };
-}
-
-function domEvent(target, code, extras = {}) {
-  return {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
+    handlers: {
+      "vault.snapshot": (_request, state) => rpcResponse(state.snapshot),
     },
-    getModifierState: extras.getModifierState,
-  };
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
+  });
 }
 
 async function setup(options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const server = createServer();
   let retry = 0;
   const app = createApp({

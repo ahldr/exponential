@@ -532,6 +532,9 @@ function createMockServer(snapshot, options = {}) {
         }
         return rpcResponse(state.snapshot);
       case "command.preview": {
+        if (!capabilitiesPayload().methods.includes("command.preview")) {
+          return rpcError(-32601, "method not found");
+        }
         if (state.previewError) {
           return rpcError(state.previewError.code, state.previewError.message);
         }
