@@ -96,7 +96,6 @@ function createApp(options) {
   const layoutListButton = doc.querySelector("#layout-list");
   const layoutBoardButton = doc.querySelector("#layout-board");
   const viewSearchButton = doc.querySelector("#view-search");
-  const saveViewButton = doc.querySelector("#save-view");
   const peekToggleButton = doc.querySelector("#peek-toggle");
   const peekRegion = doc.querySelector("#peek-region");
   const modalRoot = doc.querySelector("#modal-root");
@@ -105,6 +104,9 @@ function createApp(options) {
   const helpTrigger = doc.querySelector("#help-trigger");
   const favoriteViewButton = doc.querySelector("#favorite-view");
   const viewOverflowButton = doc.querySelector("#view-overflow");
+  const viewMenu = doc.querySelector("#view-menu");
+  const viewMenuExport = doc.querySelector("#view-menu-export");
+  const viewExportMenu = doc.querySelector("#view-export-menu");
 
   const route = detectRoute(win);
 
@@ -170,6 +172,8 @@ function createApp(options) {
     displayOverrides: {},
     displayModal: null,
     saveViewModal: null,
+    viewMenuOpen: false,
+    viewMenuSubmenu: false,
     savedViews: [],
     pagedDiagnostics: null,
     pagedDiagnosticsError: null,
@@ -928,6 +932,238 @@ function createApp(options) {
       if (!button) continue;
       button.disabled = !enabled;
       button.setAttribute("title", title);
+    }
+  }
+
+  function nodeWithin(node, container) {
+    if (!node || !container) return false;
+    if (node === container) return true;
+    if (typeof container.contains === "function") return container.contains(node);
+    let current = node;
+    while (current) {
+      if (current === container) return true;
+      current = current.parentNode || null;
+    }
+    return false;
+  }
+
+  function menuItemsFor(name) {
+    if (name === "view-export") {
+      return [exportCsvButton, exportMarkdownButton].filter(
+        (button) => button && !button.disabled && !button.hidden
+      );
+    }
+    return [viewMenuExport].filter((button) => button && !button.disabled && !button.hidden);
+  }
+
+  function menuReturnTarget(triggerId) {
+    return {
+      surface: "view",
+      viewId: state.route ? state.route.viewId || state.route.name || null : null,
+      itemId: null,
+      triggerId,
+      fieldId: null,
+      fallbackOrder: ["heading", "primaryAction"],
+    };
+  }
+
+  function menuLayerOpen(name) {
+    if (!engine || typeof engine.topLayer !== "function") return false;
+    const top = engine.topLayer();
+    return Boolean(
+      top &&
+        top.kind === "picker" &&
+        top.data &&
+        (name ? top.data.menu === name : top.data.menu === "view" || top.data.menu === "view-export")
+    );
+  }
+
+  function positionViewMenu() {
+    if (!viewMenu || !viewOverflowButton) return;
+    viewMenu.setAttribute("data-placement", "below");
+    viewMenu.setAttribute("data-align", "start");
+    const anchorRect =
+      typeof viewOverflowButton.getBoundingClientRect === "function"
+        ? viewOverflowButton.getBoundingClientRect()
+        : null;
+    const menuRect =
+      typeof viewMenu.getBoundingClientRect === "function" ? viewMenu.getBoundingClientRect() : null;
+    if (!anchorRect || !menuRect || !anchorRect.width || !menuRect.width) return;
+    const viewportWidth = Number(win && win.innerWidth) || 0;
+    const viewportHeight = Number(win && win.innerHeight) || 0;
+    if (
+      viewportHeight &&
+      anchorRect.bottom + 4 + menuRect.height > viewportHeight - 8 &&
+      anchorRect.top - 4 - menuRect.height >= 8
+    ) {
+      viewMenu.setAttribute("data-placement", "above");
+    }
+    if (
+      viewportWidth &&
+      anchorRect.left + menuRect.width > viewportWidth - 8 &&
+      anchorRect.right - menuRect.width >= 8
+    ) {
+      viewMenu.setAttribute("data-align", "end");
+    }
+  }
+
+  function openViewMenu(options) {
+    const config = options || {};
+    if (!viewMenu || !viewOverflowButton) return;
+    state.viewMenuOpen = true;
+    state.viewMenuSubmenu = false;
+    viewMenu.hidden = false;
+    if (viewExportMenu) viewExportMenu.hidden = true;
+    if (viewMenuExport) viewMenuExport.setAttribute("aria-expanded", "false");
+    viewOverflowButton.setAttribute("aria-expanded", "true");
+    updateExportControls();
+    positionViewMenu();
+    if (!menuLayerOpen("view")) {
+      if (engine) {
+        engine.openLayer({
+          kind: "picker",
+          scope: "modal",
+          returnTarget: menuReturnTarget("view-overflow"),
+          data: { menu: "view" },
+        });
+      }
+    }
+    if (config.focus === false) return;
+    const items = menuItemsFor("view");
+    if (items.length > 0) {
+      const target = config.focusLast ? items[items.length - 1] : items[0];
+      if (typeof target.focus === "function") target.focus();
+    } else if (typeof viewMenu.focus === "function") {
+      if (typeof viewMenu.setAttribute === "function" && !viewMenu.getAttribute("tabindex")) {
+        viewMenu.setAttribute("tabindex", "-1");
+      }
+      viewMenu.focus();
+    }
+  }
+
+  function openViewExportSubmenu(options) {
+    const config = options || {};
+    if (!state.viewMenuOpen || !viewExportMenu || !viewMenuExport) return;
+    state.viewMenuSubmenu = true;
+    viewExportMenu.hidden = false;
+    viewMenuExport.setAttribute("aria-expanded", "true");
+    if (!menuLayerOpen("view-export") && engine) {
+      engine.openLayer({
+        kind: "picker",
+        scope: "modal",
+        returnTarget: menuReturnTarget("view-menu-export"),
+        data: { menu: "view-export" },
+      });
+    }
+    if (config.focus === false) return;
+    const items = menuItemsFor("view-export");
+    if (items.length > 0) {
+      const target = config.focusLast ? items[items.length - 1] : items[0];
+      if (typeof target.focus === "function") target.focus();
+    } else if (typeof viewExportMenu.focus === "function") {
+      viewExportMenu.focus();
+    }
+  }
+
+  function closeViewExportSubmenu(options) {
+    const config = options || {};
+    if (!state.viewMenuSubmenu) return;
+    state.viewMenuSubmenu = false;
+    if (viewExportMenu) viewExportMenu.hidden = true;
+    if (viewMenuExport) viewMenuExport.setAttribute("aria-expanded", "false");
+    if (config.closeLayer !== false && engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "picker" && top.data && top.data.menu === "view-export") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    if (config.restoreFocus !== false && viewMenuExport && typeof viewMenuExport.focus === "function") {
+      viewMenuExport.focus();
+    }
+  }
+
+  function closeViewMenu(options) {
+    const config = options || {};
+    if (!state.viewMenuOpen) return;
+    state.viewMenuOpen = false;
+    state.viewMenuSubmenu = false;
+    if (viewMenu) viewMenu.hidden = true;
+    if (viewExportMenu) viewExportMenu.hidden = true;
+    if (viewMenuExport) viewMenuExport.setAttribute("aria-expanded", "false");
+    if (viewOverflowButton) viewOverflowButton.setAttribute("aria-expanded", "false");
+    if (config.closeLayers !== false && engine) {
+      let top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      while (top && top.kind === "picker" && top.data && (top.data.menu === "view" || top.data.menu === "view-export")) {
+        engine.closeLayer({ restoreFocus: false });
+        top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      }
+    }
+    if (config.restoreFocus !== false && viewOverflowButton && typeof viewOverflowButton.focus === "function") {
+      viewOverflowButton.focus();
+    }
+  }
+
+  function handleViewMenuKeydown(event) {
+    if (!event || !viewOverflowButton) return;
+    if (!state.viewMenuOpen) {
+      if (
+        event.target === viewOverflowButton &&
+        !viewOverflowButton.disabled &&
+        (event.key === "ArrowDown" || event.key === "ArrowUp")
+      ) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        openViewMenu({ focusLast: event.key === "ArrowUp" });
+      }
+      return;
+    }
+    const key = event.key;
+    const menuName = state.viewMenuSubmenu ? "view-export" : "view";
+    const items = menuItemsFor(menuName);
+    const currentIndex = items.indexOf(doc.activeElement);
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (items.length === 0) {
+        if (menuName === "view" && viewMenuExport && typeof viewMenuExport.focus === "function") {
+          viewMenuExport.focus();
+        }
+        return;
+      }
+      let next;
+      if (currentIndex < 0) next = key === "ArrowDown" ? 0 : items.length - 1;
+      else next = (currentIndex + (key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+      if (typeof items[next].focus === "function") items[next].focus();
+      return;
+    }
+    if (key === "Home" || key === "End") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (items.length > 0) {
+        const target = key === "Home" ? items[0] : items[items.length - 1];
+        if (typeof target.focus === "function") target.focus();
+      }
+      return;
+    }
+    if (key === "ArrowRight" && menuName === "view") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      openViewExportSubmenu();
+      return;
+    }
+    if (key === "ArrowLeft" && menuName === "view-export") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      closeViewExportSubmenu({ restoreFocus: true });
+      return;
+    }
+    if (key === "Tab") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      closeViewMenu({ restoreFocus: true });
+      return;
+    }
+    if (
+      (key === "Enter" || key === " " || key === "Spacebar") &&
+      menuName === "view" &&
+      doc.activeElement === viewMenuExport
+    ) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      openViewExportSubmenu();
     }
   }
 
@@ -1969,7 +2205,9 @@ function createApp(options) {
   }
 
   function updateModeIndicator(label) {
-    if (modeIndicator && label) modeIndicator.textContent = label;
+    if (!modeIndicator || !label) return;
+    modeIndicator.textContent = label;
+    modeIndicator.setAttribute("data-pending", String(label !== "NORMAL"));
   }
 
   function focusNodeByKey(key) {
@@ -3270,6 +3508,15 @@ function createApp(options) {
           });
           return;
         }
+        const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+        if (top && top.kind === "picker" && top.data && top.data.menu) {
+          if (top.data.menu === "view-export") {
+            closeViewExportSubmenu({ closeLayer: false, restoreFocus: false, closeLayers: false });
+          } else {
+            closeViewMenu({ closeLayer: false, closeLayers: false, restoreFocus: false });
+          }
+          return;
+        }
         if (isPaged()) {
           closeModal({
             restoreFocus: config.source !== "key",
@@ -4028,8 +4275,9 @@ function createApp(options) {
       favoriteViewButton.setAttribute("title", "Favorites are not available yet");
     }
     if (viewOverflowButton) {
-      viewOverflowButton.disabled = true;
-      viewOverflowButton.setAttribute("title", "View actions are not available in the S1 read-only workspace");
+      viewOverflowButton.disabled = false;
+      viewOverflowButton.setAttribute("title", "More view actions");
+      viewOverflowButton.setAttribute("aria-expanded", String(Boolean(state.viewMenuOpen)));
     }
     if (filterToggle) {
       filterToggle.disabled = !hasView;
@@ -4054,11 +4302,6 @@ function createApp(options) {
       const enabled = !conflictsRoute && state.connected && methods.includes("search.query");
       viewSearchButton.disabled = !enabled;
       viewSearchButton.setAttribute("title", enabled ? "Search vault (/)" : "Search requires the search.query read method.");
-    }
-    if (saveViewButton) {
-      saveViewButton.hidden = !(hasView && dirty);
-      saveViewButton.disabled = !(hasView && dirty);
-      saveViewButton.setAttribute("title", dirty ? "Save current view on this device (Alt-V)" : "Save view requires a filter or display change");
     }
     if (peekToggleButton) {
       const enabled = state.connected && Boolean(hasView || state.detail || state.workspace);
@@ -4177,12 +4420,17 @@ function createApp(options) {
       filterFocused && typeof active.selectionDirection === "string" ? active.selectionDirection : undefined;
     filterBar.hidden = false;
     filterBar.replaceChildren();
+    const queryText = state.workspace.query ? String(state.workspace.query) : "";
+    if (queryText) {
+      filterBar.append(element("span", "exp-filter-query", `View query: ${queryText}`));
+    }
     const input = element("input", "exp-input exp-filter-input");
     input.type = "search";
     input.id = "view-filter-input";
     input.value = state.filterText || "";
     input.placeholder = "Filter title, ID, key or shared clause…";
     input.setAttribute("aria-label", "Filter this view");
+    input.setAttribute("aria-describedby", "view-query");
     input.setAttribute("autocomplete", "off");
     input.setAttribute("maxlength", "240");
     input.addEventListener("compositionstart", () => {
@@ -5968,6 +6216,7 @@ function createApp(options) {
   function openDisplayDialog() {
     if (!isPaged() || !state.workspace) return;
     if (!modalRoot) return;
+    closeViewMenu({ restoreFocus: false });
     state.displayModal = { kind: "display" };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({
@@ -5998,6 +6247,7 @@ function createApp(options) {
       return;
     }
     if (!modalRoot) return;
+    closeViewMenu({ restoreFocus: false });
     state.saveViewModal = { kind: "save-view", spec, value: "" };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({
@@ -7894,6 +8144,7 @@ function createApp(options) {
     state.route = route;
     state.filterText = route.filter || "";
     if (pathChanged) {
+      closeViewMenu({ restoreFocus: false });
       state.viewError = null;
       state.detailError = null;
       state.detail = null;
@@ -8274,11 +8525,6 @@ function createApp(options) {
       if (isPaged()) pointerInvoke("search.open");
     });
   }
-  if (saveViewButton && typeof saveViewButton.addEventListener === "function") {
-    saveViewButton.addEventListener("click", () => {
-      if (isPaged()) pointerInvoke("view.save");
-    });
-  }
   if (peekToggleButton && typeof peekToggleButton.addEventListener === "function") {
     peekToggleButton.addEventListener("click", () => {
       if (isPaged()) pointerInvoke("peek.toggle");
@@ -8357,6 +8603,7 @@ function createApp(options) {
   ]) {
     if (!button || typeof button.addEventListener !== "function") continue;
     button.addEventListener("click", () => {
+      closeViewMenu({ restoreFocus: true });
       const target = {
         kind: "view",
         viewId: state.activeView,
@@ -8366,6 +8613,38 @@ function createApp(options) {
         count: Math.max(1, state.selectedKeys.length),
       };
       dispatchPointerCommand(commandId, target, {});
+    });
+  }
+  if (viewOverflowButton && typeof viewOverflowButton.addEventListener === "function") {
+    viewOverflowButton.addEventListener("click", () => {
+      if (state.viewMenuOpen) closeViewMenu({ restoreFocus: true });
+      else openViewMenu();
+    });
+  }
+  if (viewMenuExport && typeof viewMenuExport.addEventListener === "function") {
+    viewMenuExport.addEventListener("click", () => {
+      if (!state.viewMenuOpen) return;
+      if (state.viewMenuSubmenu) closeViewExportSubmenu({ restoreFocus: true });
+      else openViewExportSubmenu();
+    });
+  }
+  if (typeof doc.addEventListener === "function") {
+    doc.addEventListener("keydown", handleViewMenuKeydown);
+    doc.addEventListener("click", (event) => {
+      if (!state.viewMenuOpen || !event) return;
+      const target = event.target;
+      if (
+        nodeWithin(target, viewMenu) ||
+        nodeWithin(target, viewOverflowButton)
+      ) {
+        return;
+      }
+      closeViewMenu({ restoreFocus: false });
+    });
+  }
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("resize", () => {
+      if (state.viewMenuOpen) positionViewMenu();
     });
   }
   if (sidebarToggle && appShell) {

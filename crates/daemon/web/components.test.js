@@ -194,9 +194,15 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     "src=\"/export.js\"",
     "src=\"/conflicts.js\"",
     "src=\"/app.js\"",
+    "id=\"view-overflow\"",
+    "id=\"view-menu\"",
+    "id=\"view-menu-export\"",
+    "id=\"view-export-menu\"",
     "id=\"export-csv\"",
     "id=\"export-markdown\"",
     "id=\"export-warning\"",
+    "id=\"view-query\"",
+    "id=\"modal-root\"",
   ];
   for (const expected of required) assert.ok(html.includes(expected), `missing ${expected}`);
   assert.ok(html.indexOf("id=\"personal\"") < 0);
@@ -222,13 +228,11 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     ["search-trigger", /search query API/],
     ["help-trigger", /not available/i],
     ["favorite-view", /not available/i],
-    ["view-overflow", /not available/i],
     ["filter-toggle", /not available/i],
     ["display-toggle", /not available/i],
     ["layout-list", /view queries/i],
     ["layout-board", /view queries/i],
     ["view-search", /paged queries/i],
-    ["save-view", /not available/i],
     ["peek-toggle", /detail reads/i],
     ["new-task", /composer/i],
   ]) {
@@ -239,6 +243,23 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     assert.ok(title, `${id} missing reason title`);
     assert.match(title[1], reasonPattern, `${id} title reason`);
   }
+  const overflow = html.match(/<button[^>]*id="view-overflow"[^>]*>/);
+  assert.ok(overflow);
+  assert.equal(/\bdisabled\b/.test(overflow[0]), false, "view overflow menu must be reachable");
+  assert.match(overflow[0], /aria-haspopup="menu"/);
+  assert.match(overflow[0], /aria-expanded="false"/);
+  assert.match(overflow[0], /aria-controls="view-menu"/);
+  assert.equal(html.includes("id=\"save-view\""), false, "unavailable Save view stays out of the toolbar");
+  const menuStart = html.indexOf("id=\"view-menu\"");
+  const exportStart = html.indexOf("id=\"view-export-menu\"");
+  const csvIndex = html.indexOf("id=\"export-csv\"");
+  const markdownIndex = html.indexOf("id=\"export-markdown\"");
+  assert.ok(menuStart > 0 && exportStart > menuStart && csvIndex > exportStart && markdownIndex > csvIndex);
+  const exportRegion = html.slice(exportStart, html.indexOf("</div>", markdownIndex));
+  assert.match(exportRegion, /role="menu"/);
+  assert.match(exportRegion, /id="export-csv"[^>]*role="menuitem"[^>]*aria-describedby="export-warning"/);
+  assert.match(exportRegion, /id="export-markdown"[^>]*role="menuitem"[^>]*aria-describedby="export-warning"/);
+  assert.equal((html.match(/Exports leave the protected vault/g) || []).length >= 2, true);
 
   for (const id of ["i-mark", "i-plus", "i-search", "i-help", "i-refresh", "i-filter", "i-sliders", "i-sort", "i-command"]) {
     assert.ok(html.includes(`id="${id}"`), `missing symbol ${id}`);
@@ -479,6 +500,8 @@ test("task row uses native focusable buttons with selection states and overflow"
   const priority = byClass(open, "exp-priority-glyph")[0];
   assert.equal(attr(priority, "aria-label"), "Priority: Medium");
   assert.equal(attr(priority, "data-level"), "medium");
+  assert.ok(row.classList.contains("exp-row-has-actions"));
+  assert.ok(row.classList.contains("exp-row-has-two-actions"));
   const tags = byClass(open, "exp-label");
   assert.equal(tags.length, 2);
   assert.ok(text(open).includes("+1"));
@@ -511,6 +534,22 @@ test("task row uses native focusable buttons with selection states and overflow"
   assert.ok(byClass(blank, "exp-row-title")[0].className.includes("is-blank"));
   assert.equal(attr(blankOpen, "aria-pressed"), "false");
   assert.equal(attr(blank, "data-state"), "rest");
+  const blankPriority = byClass(blankOpen, "exp-row-priority")[0];
+  assert.equal(attr(blankPriority, "data-unset"), "true");
+  assert.equal(attr(blankPriority, "aria-hidden"), "true");
+  assert.equal(attr(blankPriority, "role"), null);
+  assert.equal(attr(blankOpen, "aria-label").includes("priority"), false);
+
+  const low = dom.taskRow(doc, {
+    id: "task-low",
+    title: "Low priority task",
+    keyword: "TODO",
+    priority: "C",
+  });
+  const lowOpen = byClass(low, "exp-row-open")[0];
+  assert.equal(attr(byClass(lowOpen, "exp-row-priority")[0], "data-level"), "low");
+  assert.ok(byClass(lowOpen, "exp-status-glyph")[0], "low priority keeps the workflow silhouette");
+  assert.match(attr(lowOpen, "aria-label"), /Low priority/);
 });
 
 test("board column and card primitives expose labels, drop states and empty placeholders", async () => {
@@ -1049,7 +1088,13 @@ test("design tokens define dark, light and dense values with AA contrast minima"
     ".exp-sidebar",
     ".exp-nav-item",
     ".exp-view-header",
+    ".exp-view-heading",
+    ".exp-menu",
+    ".exp-menu-item",
+    ".exp-submenu",
+    ".exp-menu-warning",
     ".exp-filter-bar",
+    ".exp-filter-query",
     ".exp-filter-chip",
     ".exp-tab",
     ".exp-drawer-scrim",
@@ -1088,6 +1133,18 @@ test("design tokens define dark, light and dense values with AA contrast minima"
   }
   assert.equal(css.includes(".ttf"), false);
   assert.ok(css.includes(".exp-banner[data-kind=\"stale\"]"));
+  // Reading row geometry: actions reserve space without hover/focus reflow, the
+  // Peek rail lives off box-shadow, and the focus outline stays independent.
+  assert.match(css, /\.exp-row\.exp-row-has-actions[^}]*grid-template-columns:\s*24px minmax\(0, 1fr\) 26px/);
+  assert.match(css, /\.exp-row-actions[^}]*pointer-events:\s*none/);
+  assert.match(css, /\.exp-row:hover \.exp-row-actions[^}]*pointer-events:\s*auto/);
+  assert.match(css, /\.exp-row-grip[^}]*visibility:\s*hidden/);
+  assert.match(css, /\.exp-row\[data-state="peek-current"\]::before[^}]*content:/);
+  assert.match(css, /\.exp-row-open:focus-visible[^}]*outline-width:/);
+  assert.match(css, /\.exp-row-priority\[data-unset="true"\][^}]*visibility:\s*hidden/);
+  assert.match(css, /\.exp-row-date[^}]*font-variant-numeric:\s*tabular-nums/);
+  assert.match(css, /\.exp-filter-bar:empty[^}]*display:\s*none/);
+  assert.match(css, /\.exp-view-query:empty[^}]*display:\s*none/);
 });
 
 test("boot applies vault-keyed preferences only through the active vault pointer", () => {

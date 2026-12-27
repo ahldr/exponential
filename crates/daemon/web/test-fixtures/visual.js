@@ -149,6 +149,105 @@
     bar.append(ExpDom.h(doc, "span", { class: "exp-peek-header-spacer" }));
     bar.append(ExpDom.button(doc, { label: "Clear", size: "sm", variant: "ghost" }));
   }
+  function renderReading() {
+    const container = ExpDom.h(doc, "div", { class: "exp-list" });
+    const groups = [
+      {
+        label: "Field notes",
+        rows: [
+          {
+            id: "fn-32",
+            key: "FN-32",
+            title: "Check tide tables for Saturday",
+            keyword: "NEXT",
+            priority: "A",
+            tags: ["writing", "field"],
+            deadline: "2026-12-27",
+            selected: true,
+            rowState: "peek-current",
+          },
+          {
+            id: "fn-33",
+            key: "FN-33",
+            title: "Print the estuary map with the new hide and footpath marked",
+            keyword: "TODO",
+            priority: "C",
+            deadline: "2026-12-28",
+          },
+          {
+            id: "fn-34",
+            key: "FN-34",
+            title:
+              "Pack spare batteries and check the headlamp charge before the night crossing to the far hide and back",
+            keyword: "TODO",
+          },
+        ],
+      },
+      {
+        label: "House repairs",
+        rows: [
+          {
+            id: "hr-08",
+            key: "HR-08",
+            title: "Measure the kitchen window",
+            keyword: "NEXT",
+            priority: "B",
+            deadline: "2026-12-29",
+          },
+          {
+            id: "hr-09",
+            key: "HR-09",
+            title: "Pack spare batteries",
+            keyword: "TODO",
+            deadline: "2026-12-30",
+          },
+        ],
+      },
+    ];
+    for (const group of groups) {
+      const section = ExpDom.h(doc, "section", { class: "exp-group" });
+      section.append(ExpDom.groupHeader(doc, { label: group.label, count: group.rows.length }));
+      const list = ExpDom.h(doc, "div", {
+        class: "nodes exp-group-list",
+        role: "list",
+        "aria-label": group.label,
+      });
+      for (const task of group.rows) {
+        const row = ExpDom.taskRow(doc, task, {
+          rowId: `reading-${task.id}`,
+          onOpen: () => {},
+          onToggleSelect: () => {},
+          onPeek: () => {},
+          onOverflow: () => {},
+        });
+        if (task.selected) row.classList.add("is-checked");
+        row.setAttribute("data-selected", String(Boolean(task.selected)));
+        list.append(row);
+      }
+      section.append(list);
+      container.append(section);
+    }
+    view.append(container);
+    view.setAttribute("role", "region");
+    if (params.get("menu") === "open" || params.get("menu") === "export") {
+      const overflow = doc.querySelector("#view-overflow");
+      const menu = doc.querySelector("#view-menu");
+      const exportMenu = doc.querySelector("#view-export-menu");
+      const exportItem = doc.querySelector("#view-menu-export");
+      if (overflow) overflow.setAttribute("aria-expanded", "true");
+      if (menu) menu.hidden = false;
+      if (params.get("menu") === "export") {
+        if (exportItem) exportItem.setAttribute("aria-expanded", "true");
+        if (exportMenu) {
+          exportMenu.hidden = false;
+          const csv = doc.querySelector("#export-csv");
+          const md = doc.querySelector("#export-markdown");
+          if (csv) csv.disabled = false;
+          if (md) md.disabled = false;
+        }
+      }
+    }
+  }
   function renderDetail() {
     const detail = ExpDom.detailPage(doc, {
       key: "CORE-12",
@@ -260,6 +359,7 @@
 
   try {
   if (mode === "board") renderBoard();
+  else if (mode === "reading") renderReading();
   else if (mode === "detail") renderDetail();
   else if (mode === "peek") renderPeek();
   else if (mode === "palette") renderPalette();
@@ -281,7 +381,15 @@
   );
   await document.fonts.ready;
   await new Promise((resolve) => setTimeout(resolve, 100));
-  const focusTarget = mode === "list" ? doc.querySelector(".exp-row-open") : null;
+  const menuFocusTarget =
+    mode === "reading" && params.get("menu") === "export"
+      ? doc.querySelector("#export-csv")
+      : mode === "reading" && params.get("menu") === "open"
+        ? doc.querySelector("#view-menu-export")
+        : null;
+  const focusTarget =
+    menuFocusTarget ||
+    ((mode === "list" || mode === "reading") ? doc.querySelector(".exp-row-open") : null);
   if (focusTarget) focusTarget.focus();
 
   const q = (selector) => doc.querySelector(selector);
@@ -321,9 +429,58 @@
     focusTarget.focus();
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  const readingRows = () =>
+    all(".exp-task-row").map((row) => {
+      const box = row.getBoundingClientRect();
+      const titleNode = row.querySelector(".exp-row-title");
+      const titleBox = titleNode ? titleNode.getBoundingClientRect() : null;
+      const actionsNode = row.querySelector(".exp-row-actions");
+      const actionsBox = actionsNode ? actionsNode.getBoundingClientRect() : null;
+      const dateNode = row.querySelector(".exp-row-date");
+      const dateBox = dateNode ? dateNode.getBoundingClientRect() : null;
+      const checkbox = row.querySelector(".exp-row-checkbox");
+      return {
+        id: row.getAttribute("data-id"),
+        state: row.getAttribute("data-state"),
+        height: box.height,
+        title: titleBox ? { x: titleBox.x, width: titleBox.width } : null,
+        actions: actionsBox
+          ? {
+              x: actionsBox.x,
+              width: actionsBox.width,
+              opacity: getComputedStyle(actionsNode).opacity,
+            }
+          : null,
+        dateRight: dateBox ? dateBox.x + dateBox.width : null,
+        priorityUnset: row.querySelector(".exp-row-priority")
+          ? row.querySelector(".exp-row-priority").getAttribute("data-unset") === "true"
+          : null,
+        checked: checkbox ? checkbox.getAttribute("aria-checked") === "true" : false,
+        peekRail: getComputedStyle(row, "::before").backgroundColor,
+      };
+    });
+  const readingReport =
+    mode === "reading"
+      ? {
+          heading: {
+            title: rect("#view-title"),
+            count: rect("#view-count"),
+            menuButton: rect("#view-overflow"),
+          },
+          groupTitles: boxes(".exp-group-header-title"),
+          rows: readingRows(),
+          menu: q("#view-menu") && !q("#view-menu").hidden ? rect("#view-menu") : null,
+          exportMenu:
+            q("#view-export-menu") && !q("#view-export-menu").hidden
+              ? rect("#view-export-menu")
+              : null,
+          menuText: q("#view-export-menu") ? q("#view-export-menu").textContent : "",
+        }
+      : null;
   const report = {
     mode,
     errors,
+    reading: readingReport,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
     document: {
       scrollWidth: doc.documentElement.scrollWidth,

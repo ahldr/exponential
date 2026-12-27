@@ -277,14 +277,38 @@
             <header id="view-header" class="exp-view-header" aria-label="View header">
               <div class="exp-view-title-group">
                 <svg class="exp-icon exp-view-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-list"/></svg>
-                <h2 id="view-title" class="exp-view-title"></h2>
-                <span id="view-count" class="exp-view-count" aria-hidden="true"></span>
+                <div class="exp-view-heading">
+                  <h2 id="view-title" class="exp-view-title"></h2>
+                  <span id="view-count" class="exp-view-count" aria-hidden="true"></span>
+                </div>
                 <button id="favorite-view" class="exp-icon-btn exp-icon-btn-24" type="button" aria-label="Favorite view" aria-pressed="false" title="Favorites are not available yet" disabled>
                   <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-favorite"/></svg>
                 </button>
-                <button id="view-overflow" class="exp-icon-btn exp-icon-btn-24" type="button" aria-label="View actions" aria-haspopup="menu" title="View actions are not available yet" disabled>
-                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-more-horizontal"/></svg>
-                </button>
+                <div class="exp-menu-anchor">
+                  <button id="view-overflow" class="exp-icon-btn exp-icon-btn-24" type="button" aria-label="More view actions" aria-haspopup="menu" aria-expanded="false" aria-controls="view-menu" title="More view actions">
+                    <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-more-horizontal"/></svg>
+                  </button>
+                  <div id="view-menu" class="exp-menu" role="menu" aria-label="View actions" tabindex="-1" hidden>
+                    <div class="exp-menu-anchor">
+                      <button id="view-menu-export" class="exp-menu-item" type="button" role="menuitem" aria-haspopup="menu" aria-expanded="false" aria-controls="view-export-menu">
+                        <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-file"/></svg>
+                        <span class="exp-menu-item-label">Export</span>
+                        <svg class="exp-icon exp-icon-12 exp-menu-caret" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="12" height="12"><use href="#i-chevron-right"/></svg>
+                      </button>
+                      <div id="view-export-menu" class="exp-menu exp-submenu" role="menu" aria-label="Export" aria-labelledby="view-menu-export" tabindex="-1" hidden>
+                        <p class="exp-menu-warning" role="presentation">Exports leave the protected vault. Downloaded files are no longer protected by the vault, and exporting does not change vault files.</p>
+                        <button id="export-csv" class="exp-menu-item" type="button" role="menuitem" aria-label="Export view as CSV" aria-describedby="export-warning" title="Export view or selected items as CSV; exports leave the protected vault" disabled>
+                          <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-file"/></svg>
+                          <span class="exp-menu-item-label">CSV</span>
+                        </button>
+                        <button id="export-markdown" class="exp-menu-item" type="button" role="menuitem" aria-label="Export view as Markdown" aria-describedby="export-warning" title="Export view or selected items as Markdown; exports leave the protected vault" disabled>
+                          <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-copy"/></svg>
+                          <span class="exp-menu-item-label">Markdown</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div id="tabs" class="exp-tabs" role="tablist" aria-label="Vault views"></div>
@@ -310,19 +334,8 @@
                 <button id="view-search" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Search this view" title="In-view search requires paged queries" disabled>
                   <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-search"/></svg>
                 </button>
-                <button id="save-view" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Save view" title="Saving views is not available yet" disabled hidden>
-                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-save-view"/></svg>
-                </button>
                 <button id="peek-toggle" class="exp-icon-btn exp-toolbar-btn" type="button" aria-label="Toggle detail panel" aria-expanded="false" title="Peek is not available until detail reads are wired" disabled>
                   <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-panel-right"/></svg>
-                </button>
-                <button id="export-csv" class="exp-btn exp-btn-ghost exp-toolbar-btn" type="button" aria-label="Export view as CSV" aria-describedby="export-warning" title="Export view or selected items as CSV; exports leave the protected vault" disabled>
-                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-file"/></svg>
-                  <span class="exp-toolbar-label">CSV</span>
-                </button>
-                <button id="export-markdown" class="exp-btn exp-btn-ghost exp-toolbar-btn" type="button" aria-label="Export view as Markdown" aria-describedby="export-warning" title="Export view or selected items as Markdown; exports leave the protected vault" disabled>
-                  <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-copy"/></svg>
-                  <span class="exp-toolbar-label">Markdown</span>
                 </button>
               </div>
             </header>

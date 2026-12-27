@@ -166,6 +166,18 @@ const server = http.createServer((request, response) => {
   response.end(fs.readFileSync(path.join(WEB_DIR, entry[0])));
 });
 
+async function evaluate(expression) {
+  const evaluated = await cdp.send("Runtime.evaluate", {
+    expression,
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (evaluated.exceptionDetails) {
+    throw new Error(`evaluation failed: ${evaluated.exceptionDetails.text}`);
+  }
+  return evaluated.result ? evaluated.result.value : null;
+}
+
 let baseUrl = null;
 const ready = new Promise((resolve) => {
   server.listen(0, "127.0.0.1", () => {
@@ -606,6 +618,160 @@ test("headless Chrome verifies board geometry, detail columns and responsive ref
   assert.ok(tiny.report.document.scrollWidth <= tiny.report.document.clientWidth);
   approx(tiny.report.rects.palette.width, 320, 0.5, "mobile palette width");
   approx(tiny.report.rects.palette.height, 844, 0.5, "mobile palette height");
+});
+
+test("headless Chrome records §2.9 reading fixture evidence and stable row geometry across hover and focus", { timeout: 120000 }, async () => {
+  await ready;
+  const dark = await measure(
+    "reading-dark-1440x900",
+    new URLSearchParams({ mode: "reading", theme: "dark", density: "comfortable" })
+  );
+  assert.ok(dark.report.document.scrollWidth <= dark.report.document.clientWidth, "no horizontal page scroll");
+  assert.equal(dark.report.reading.rows.length, 5);
+  for (const row of dark.report.reading.rows) approx(row.height, 40, 0.5, "reading comfortable row");
+  const titleXs = dark.report.reading.rows.map((row) => row.title.x);
+  for (const x of titleXs) approx(x, titleXs[0], 0.5, "first title glyph aligns across groups");
+  const dateRights = dark.report.reading.rows
+    .filter((row) => row.dateRight !== null)
+    .map((row) => row.dateRight);
+  assert.ok(dateRights.length >= 4);
+  for (const right of dateRights) approx(right, dateRights[0], 0.5, "last date digit aligns across rows");
+  const selectedRow = dark.report.reading.rows.find((row) => row.id === "fn-32");
+  assert.equal(selectedRow.state, "peek-current");
+  assert.equal(selectedRow.checked, true);
+  assert.notEqual(selectedRow.peekRail, "rgba(0, 0, 0, 0)");
+  assert.equal(selectedRow.priorityUnset, false);
+  assert.equal(dark.report.reading.rows.filter((row) => row.priorityUnset).length, 2);
+  assert.equal(dark.report.focus.active, true);
+  assert.equal(dark.report.focus.outlineStyle, "solid");
+  assert.equal(dark.report.focus.outlineWidth, "2px");
+  approx(dark.report.rects.viewHeader.height, 48, 0.5, "reading header height");
+  assert.ok(dark.report.reading.heading.title.x < dark.report.reading.heading.count.x, "view name and count stay together");
+
+  const lightDense = await measure(
+    "reading-light-dense-1280x800",
+    new URLSearchParams({ mode: "reading", theme: "light", density: "dense" }),
+    { width: 1280, height: 800 }
+  );
+  assert.ok(lightDense.report.document.scrollWidth <= lightDense.report.document.clientWidth);
+  approx(lightDense.report.rects.viewHeader.height, 44, 0.5, "dense reading header");
+  for (const row of lightDense.report.reading.rows) approx(row.height, 32, 0.5, "reading dense row");
+  const denseTitleXs = lightDense.report.reading.rows.map((row) => row.title.x);
+  for (const x of denseTitleXs) approx(x, denseTitleXs[0], 0.5, "dense first title glyph aligns");
+
+  const menu = await measure(
+    "reading-menu-dark-1440x900",
+    new URLSearchParams({ mode: "reading", theme: "dark", menu: "export" })
+  );
+  assert.ok(menu.report.reading.menu, "view overflow menu should be visible");
+  assert.ok(menu.report.reading.exportMenu, "export submenu should be visible");
+  assert.ok(menu.report.reading.menuText.includes("Exports leave the protected vault"));
+  assert.ok(menu.report.reading.menu.x >= 0 && menu.report.reading.menu.y >= 0);
+  assert.ok(menu.report.reading.menu.x + menu.report.reading.menu.width <= 1440);
+  assert.ok(menu.report.reading.menu.y + menu.report.reading.menu.height <= 900);
+  const anchor = menu.report.reading.heading.menuButton;
+  assert.ok(menu.report.reading.menu.y >= anchor.y + anchor.height, "menu opens at its anchor below the trigger");
+  assert.equal(menu.report.focus.active, true);
+  assert.equal(menu.report.focus.outlineStyle, "solid");
+  assert.equal(menu.report.focus.outlineWidth, "2px");
+
+  const zoom = await measure(
+    "reading-menu-zoom-720x450",
+    new URLSearchParams({ mode: "reading", theme: "dark", menu: "export" }),
+    { width: 720, height: 450 }
+  );
+  assert.ok(zoom.report.document.scrollWidth <= zoom.report.document.clientWidth, "200% zoom page does not scroll horizontally");
+  const focusedRect = await evaluate(`(() => {
+    const node = document.activeElement;
+    if (!node || !node.getBoundingClientRect) return null;
+    const box = node.getBoundingClientRect();
+    return { x: box.x, y: box.y, width: box.width, height: box.height, id: node.id };
+  })()`);
+  assert.ok(focusedRect, "menu focus remains reachable at 200% zoom");
+  assert.ok(focusedRect.x >= 0 && focusedRect.y >= 0);
+  assert.ok(focusedRect.x + focusedRect.width <= 720.5, "focused menu item is not obscured horizontally");
+  assert.ok(focusedRect.y + focusedRect.height <= 450.5, "focused menu item is not obscured vertically");
+
+  const narrow = await measure(
+    "reading-narrow-900x720",
+    new URLSearchParams({ mode: "reading", theme: "dark" }),
+    { width: 900, height: 720 }
+  );
+  assert.ok(narrow.report.document.scrollWidth <= narrow.report.document.clientWidth);
+  for (const row of narrow.report.reading.rows) approx(row.height, 40, 0.5, "narrow reading row");
+
+  // Stable title/row geometry across hover and focus at fixed width.
+  await measure(
+    "reading-geometry-1280x800",
+    new URLSearchParams({ mode: "reading", theme: "dark" }),
+    { width: 1280, height: 800, screenshot: false }
+  );
+  const measureTarget = (index) =>
+    evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll(".exp-task-row"));
+      const row = rows[${index}];
+      const title = row.querySelector(".exp-row-title").getBoundingClientRect();
+      const box = row.getBoundingClientRect();
+      const actions = row.querySelector(".exp-row-actions");
+      const active = document.activeElement;
+      return {
+        id: row.getAttribute("data-id"),
+        title: { x: title.x, width: title.width },
+        row: { x: box.x, y: box.y, width: box.width, height: box.height },
+        actionsOpacity: actions ? getComputedStyle(actions).opacity : null,
+        activeId: active && active.getAttribute ? active.getAttribute("data-id") || active.className : null,
+        outline: row.querySelector(".exp-row-open")
+          ? getComputedStyle(row.querySelector(".exp-row-open")).outlineStyle
+          : null,
+        outlineWidth: row.querySelector(".exp-row-open")
+          ? getComputedStyle(row.querySelector(".exp-row-open")).outlineWidth
+          : null,
+      };
+    })()`);
+  const before = await measureTarget(1);
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: before.row.x + before.row.width / 2,
+    y: before.row.y + before.row.height / 2,
+  });
+  await delay(100);
+  const hovered = await measureTarget(1);
+  approx(hovered.title.x, before.title.x, 0.5, "hover keeps title x");
+  approx(hovered.title.width, before.title.width, 0.5, "hover keeps title width");
+  approx(hovered.row.height, before.row.height, 0.5, "hover keeps row height");
+  assert.equal(hovered.actionsOpacity, "1");
+  assert.equal(hovered.activeId, before.activeId, "hover never chooses a keyboard target");
+
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await evaluate('document.querySelectorAll(".exp-row-open")[1].focus()');
+  await delay(60);
+  const focused = await measureTarget(1);
+  assert.equal(focused.outline, "solid");
+  assert.equal(focused.outlineWidth, "2px");
+  approx(focused.title.x, before.title.x, 0.5, "focus keeps title x");
+  approx(focused.title.width, before.title.width, 0.5, "focus keeps title width");
+  approx(focused.row.height, before.row.height, 0.5, "focus keeps row height");
+  assert.equal(focused.actionsOpacity, "1", "focus reveals reserved row actions");
+
+  await evaluate('document.querySelectorAll(".exp-row-open")[0].focus()');
+  await delay(60);
+  const combined = await evaluate(`(() => {
+    const row = document.querySelectorAll(".exp-task-row")[0];
+    const open = row.querySelector(".exp-row-open");
+    const checkbox = row.querySelector(".exp-row-checkbox");
+    return {
+      state: row.getAttribute("data-state"),
+      rail: getComputedStyle(row, "::before").backgroundColor,
+      checked: checkbox ? checkbox.getAttribute("aria-checked") : null,
+      outline: getComputedStyle(open).outlineStyle,
+      outlineWidth: getComputedStyle(open).outlineWidth,
+    };
+  })()`);
+  assert.equal(combined.state, "peek-current");
+  assert.notEqual(combined.rail, "rgba(0, 0, 0, 0)");
+  assert.equal(combined.checked, "true");
+  assert.equal(combined.outline, "solid");
+  assert.equal(combined.outlineWidth, "2px");
 });
 
 test("headless Chrome verifies peek, palette and state surface geometry", { timeout: 120000 }, async () => {

@@ -295,9 +295,12 @@ class FakeDocument {
       ["layout-list", "button", { disabled: true }],
       ["layout-board", "button", { disabled: true }],
       ["view-search", "button", { disabled: true }],
-      ["save-view", "button", { disabled: true, hidden: true }],
       ["export-csv", "button", { disabled: true }],
       ["export-markdown", "button", { disabled: true }],
+      ["export-warning", "p", {}],
+      ["view-menu", "div", { hidden: true }],
+      ["view-menu-export", "button", {}],
+      ["view-export-menu", "div", { hidden: true }],
       ["peek-toggle", "button", { disabled: true }],
       ["peek-region", "div", {}],
       ["modal-root", "div", {}],
@@ -305,7 +308,7 @@ class FakeDocument {
       ["search-trigger", "button", { disabled: true }],
       ["help-trigger", "button", { disabled: true }],
       ["favorite-view", "button", { disabled: true }],
-      ["view-overflow", "button", { disabled: true }],
+      ["view-overflow", "button", {}],
       ["banner-region", "div", {}],
       ["live-polite", "div", {}],
       ["live-assertive", "div", {}],
@@ -327,6 +330,29 @@ class FakeDocument {
     navLink.setAttribute("class", "exp-nav-item");
     navLink.textContent = "Triage";
     sidebar.append(navLink);
+    const viewMenu = this.elements.get("view-menu");
+    const viewMenuExport = this.elements.get("view-menu-export");
+    const viewExportMenu = this.elements.get("view-export-menu");
+    const exportCsv = this.elements.get("export-csv");
+    const exportMarkdown = this.elements.get("export-markdown");
+    const exportAnchor = new FakeElement("div", this, "");
+    exportAnchor.setAttribute("class", "exp-menu-anchor");
+    exportAnchor.append(viewMenuExport, viewExportMenu);
+    viewExportMenu.append(exportCsv, exportMarkdown);
+    viewMenu.append(exportAnchor);
+    const overflowAnchor = new FakeElement("div", this, "");
+    overflowAnchor.setAttribute("class", "exp-menu-anchor");
+    overflowAnchor.append(this.elements.get("view-overflow"), viewMenu);
+    viewMenuExport.setAttribute("role", "menuitem");
+    viewMenuExport.setAttribute("aria-haspopup", "menu");
+    viewMenuExport.setAttribute("aria-expanded", "false");
+    viewMenuExport.setAttribute("aria-controls", "view-export-menu");
+    exportCsv.setAttribute("role", "menuitem");
+    exportMarkdown.setAttribute("role", "menuitem");
+    viewExportMenu.setAttribute("role", "menu");
+    viewExportMenu.setAttribute("tabindex", "-1");
+    viewMenu.setAttribute("role", "menu");
+    viewMenu.setAttribute("tabindex", "-1");
   }
   createElement(tag) {
     return new FakeElement(tag, this, "");
@@ -1479,6 +1505,9 @@ test("in-view filter sends shared view.query requests, preserves filter in URL a
   const { doc, server, app, win } = await setup({ path: "/tasks" });
   const input = doc.byId("filter-bar").querySelector("#view-filter-input");
   assert.ok(input, "filter input missing");
+  assert.ok(allText(doc.byId("filter-bar")).includes("View query: kind:task archived:false"));
+  assert.equal(input.getAttribute("aria-describedby"), "view-query");
+  assert.match(doc.byId("view-query").textContent, /kind:task archived:false/);
   input.value = "Launch";
   input.emit("input", { target: input });
   const enter = input.emit("keydown", { key: "Enter" });
@@ -1912,8 +1941,8 @@ test("saved device views validate labels, persist device-locally, query view.que
   filterInput.value = "priority:B";
   filterInput.emit("keydown", { key: "Enter" });
   await flush();
-  assert.equal(doc.byId("save-view").hidden, false);
-  await doc.byId("save-view").click();
+  doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "KeyV", { altKey: true, key: "v" });
   await flush();
   const modal = doc.byId("modal-root");
   const input = modal.querySelector("#save-view-label");
@@ -2360,6 +2389,133 @@ test("paged workspace exports displayed or selected rows locally without RPC wri
   assert.ok(!downloads[1].text.includes("Plan launch"));
   assert.equal(server.state.calls.length, callsBefore);
   assert.equal(server.state.mutations.length, 0);
+});
+
+test("view overflow menu is keyboard accessible, returns focus and keeps export parity", async () => {
+  const downloads = [];
+  const confirmations = [];
+  const doc = new FakeDocument();
+  const win = makeWindow({ path: "/tasks" });
+  const server = createPagedServer({});
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: server.fetch,
+    schedule: () => ({ cancel() {} }),
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+    confirm(message) {
+      confirmations.push(message);
+      return true;
+    },
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+  });
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  const overflow = doc.byId("view-overflow");
+  const menu = doc.byId("view-menu");
+  const exportItem = doc.byId("view-menu-export");
+  const exportMenu = doc.byId("view-export-menu");
+  const csv = doc.byId("export-csv");
+  const markdown = doc.byId("export-markdown");
+  assert.equal(overflow.disabled, false);
+  assert.equal(menu.hidden, true);
+  assert.equal(exportMenu.hidden, true);
+  assert.equal(overflow.getAttribute("aria-expanded"), "false");
+
+  await overflow.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(overflow.getAttribute("aria-expanded"), "true");
+  assert.equal(doc.activeElement, exportItem);
+  assert.equal(exportMenu.hidden, true);
+
+  keydown(doc, exportItem, "ArrowRight", { key: "ArrowRight" });
+  assert.equal(exportMenu.hidden, false);
+  assert.equal(exportItem.getAttribute("aria-expanded"), "true");
+  assert.equal(doc.activeElement, csv);
+  keydown(doc, csv, "ArrowDown", { key: "ArrowDown" });
+  assert.equal(doc.activeElement, markdown);
+  keydown(doc, markdown, "ArrowUp", { key: "ArrowUp" });
+  assert.equal(doc.activeElement, csv);
+
+  keydown(doc, csv, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(menu.hidden, false);
+  assert.equal(exportMenu.hidden, true);
+  assert.equal(exportItem.getAttribute("aria-expanded"), "false");
+  assert.equal(doc.activeElement, exportItem);
+  keydown(doc, exportItem, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(menu.hidden, true);
+  assert.equal(overflow.getAttribute("aria-expanded"), "false");
+  assert.equal(doc.activeElement, overflow);
+  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL");
+
+  // Open from the keyboard, activate CSV from More -> Export, and compare with the named command.
+  overflow.focus();
+  keydown(doc, overflow, "ArrowDown", { key: "ArrowDown" });
+  assert.equal(menu.hidden, false);
+  assert.equal(doc.activeElement, exportItem);
+  keydown(doc, exportItem, "ArrowRight", { key: "ArrowRight" });
+  assert.equal(doc.activeElement, csv);
+  const callsBefore = server.state.calls.length;
+  await csv.click();
+  await flush();
+  assert.equal(menu.hidden, true);
+  assert.equal(exportMenu.hidden, true);
+  assert.equal(doc.activeElement, overflow);
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0], /Exports leave the protected vault/);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-list-2026-12-23.csv");
+  assert.equal(server.state.calls.length, callsBefore);
+  await app.executeCommand("view.exportCsv", { kind: "view" }, { source: "key" });
+  await flush();
+  assert.equal(downloads.length, 2);
+  assert.deepEqual(downloads[1], downloads[0]);
+
+  await overflow.click();
+  assert.equal(doc.activeElement, exportItem);
+  keydown(doc, exportItem, "ArrowRight", { key: "ArrowRight" });
+  await markdown.click();
+  await flush();
+  assert.equal(downloads.length, 3);
+  assert.equal(downloads[2].filename, "exponential-list-2026-12-23.md");
+  await app.executeCommand("view.exportMarkdown", { kind: "view" }, { source: "key" });
+  await flush();
+  assert.equal(downloads.length, 4);
+  assert.deepEqual(downloads[3], downloads[2]);
+  assert.equal(server.state.calls.length, callsBefore);
+  assert.equal(server.state.mutations.length, 0);
+
+  // Escape closes submenu focus cleanly, and outside clicks dismiss without stealing focus.
+  await overflow.click();
+  keydown(doc, exportItem, "ArrowRight", { key: "ArrowRight" });
+  doc.emit("click", { target: doc.body });
+  assert.equal(menu.hidden, true);
+  assert.equal(exportMenu.hidden, true);
+  assert.equal(overflow.getAttribute("aria-expanded"), "false");
+
+  // Menu placement opens below/start and flips above/end at viewport edges.
+  win.innerWidth = 1280;
+  win.innerHeight = 800;
+  overflow.getBoundingClientRect = () => ({ left: 1200, right: 1224, top: 760, bottom: 784, width: 24, height: 24 });
+  menu.getBoundingClientRect = () => ({ width: 216, height: 180 });
+  await overflow.click();
+  assert.equal(menu.getAttribute("data-placement"), "above");
+  assert.equal(menu.getAttribute("data-align"), "end");
+  overflow.getBoundingClientRect = () => ({ left: 40, right: 64, top: 60, bottom: 84, width: 24, height: 24 });
+  await overflow.click();
+  assert.equal(menu.hidden, true);
+  await overflow.click();
+  assert.equal(menu.getAttribute("data-placement"), "below");
+  assert.equal(menu.getAttribute("data-align"), "start");
+  keydown(doc, exportItem, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(menu.hidden, true);
 });
 
 test("paged /conflicts route preserves the read-only conflict centre, navigation and stale reload", async () => {

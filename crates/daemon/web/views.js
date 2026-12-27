@@ -87,7 +87,18 @@
       "aria-pressed": String(selected),
       on: opts.onOpen ? { click: (event) => opts.onOpen(item, event) } : undefined,
     });
-    openButton.append(priorityGlyph(doc, priority.level, { className: "exp-row-priority" }));
+    if (priority.level === "none") {
+      openButton.append(
+        h(doc, "span", {
+          class: "exp-priority-glyph exp-row-priority",
+          "data-level": "none",
+          "data-unset": "true",
+          "aria-hidden": "true",
+        })
+      );
+    } else {
+      openButton.append(priorityGlyph(doc, priority.level, { className: "exp-row-priority" }));
+    }
     const keyLabel = item.key || item.exp_key || (item.id ? String(item.id).slice(0, 8) : "");
     openButton.append(h(doc, "span", { class: "exp-row-key", text: keyLabel }));
     openButton.append(statusGlyph(doc, state, { className: "exp-row-status", size: 14 }));
@@ -142,6 +153,8 @@
     row.append(openButton);
 
     if (opts.onPeek || opts.onOverflow) {
+      row.classList.add("exp-row-has-actions");
+      if (opts.onPeek && opts.onOverflow) row.classList.add("exp-row-has-two-actions");
       const actions = h(doc, "span", { class: "exp-row-actions" });
       if (opts.onPeek) {
         actions.append(
@@ -177,7 +190,8 @@
   }
 
   function buildTaskRowLabel(item, title, state, priority) {
-    const parts = [title, item.key || item.exp_key || "", state.keyword || state.label, priority.label + " priority"];
+    const parts = [title, item.key || item.exp_key || "", state.keyword || state.label];
+    if (priority.level !== "none") parts.push(priority.label + " priority");
     if (item.blocked) parts.push("Blocked");
     if (item.tags && item.tags.length > 0) parts.push("Tags " + item.tags.join(", "));
     return parts.filter(Boolean).join(", ");
@@ -231,7 +245,7 @@
     });
     if (item.dragging) card.setAttribute("data-slot-height", String(item.slotHeight || ""));
     const meta = h(doc, "span", { class: "exp-card-meta" });
-    meta.append(priorityGlyph(doc, priority.level, { size: 14 }));
+    if (priority.level !== "none") meta.append(priorityGlyph(doc, priority.level, { size: 14 }));
     const keyLabel = item.key || item.exp_key || (item.id ? String(item.id).slice(0, 8) : "");
     if (keyLabel) meta.append(h(doc, "span", { class: "exp-card-key", text: keyLabel }));
     if (item.blocked) {

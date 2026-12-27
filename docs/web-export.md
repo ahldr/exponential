@@ -10,20 +10,26 @@ nodes.
 
 ## Entry points and warning
 
-- View toolbar buttons `Export view as CSV` (`#export-csv`) and
-  `Export view as Markdown` (`#export-markdown`).
+- View header **More** overflow menu (`#view-overflow`) → **Export** submenu:
+  `Export view as CSV` (`#export-csv`) and `Export view as Markdown`
+  (`#export-markdown`). The menu is keyboard-operable (`ArrowDown`/`ArrowUp`,
+  `Home`/`End`, `ArrowRight`/`ArrowLeft`, `Enter`/`Space`, `Esc` closes the
+  submenu first and returns focus to the opener on dismissal). The submenu
+  keeps the visible protected-vault warning and both items keep
+  `aria-describedby="export-warning"`.
 - Named commands `view.exportCsv` and `view.exportMarkdown` (palette, command
   line `:export csv`, `:export markdown` or `:export md`). Commands are
   capability-gated on a loaded view and use the normal browser key-engine
-  dispatch path.
+  dispatch path. Menu activation and named commands share the same command
+  path, confirmation and download payload.
 - Each export asks for explicit confirmation first. The confirmation and the
   post-export announcement both state: **Exports leave the protected vault.
   Downloaded files are no longer protected by the vault, and exporting does not
   change vault files.** Confirmation fails closed: cancelling, declining the
   browser prompt or having no confirmation mechanism available writes nothing,
   starts no download and announces the cancellation.
-- The buttons are disabled with a reason when no view/item is available or when
-  the selection matches no displayed row.
+- The export menu items are disabled with a reason when no view/item is
+  available or when the selection matches no displayed row.
 
 ## Which rows and order are exported
 
@@ -179,7 +185,9 @@ inert bodies/links, empty/skipped/duplicate nodes, row/byte/cell caps, view
 grouping/selection order, filename sanitization and the browser download
 adapter. `app.test.js` covers the confirmation warning, explicit download,
 selection scope, empty/disabled states, zero RPC calls during export and
-download-failure announcements. `cargo test -p exponential-daemon --test
+download-failure announcements. `web-workspace.test.js` covers the overflow
+menu keyboard path, submenu focus return, edge flipping and byte-for-byte
+export parity with the named commands. `cargo test -p exponential-daemon --test
 web_assets --locked` verifies `/export.js` is served locally with the strict
 asset headers.
 

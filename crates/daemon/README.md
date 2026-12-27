@@ -41,9 +41,14 @@ focus-grouping, detail/peek, snippet-range and saved-view helpers. Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
-device-local collapsed preference. In paged mode the view header wires Filter,
-Display, List/Board, Search, Save view and Peek controls; the in-view filter
-sends shared `view.query` requests and keeps the temporary filter in the URL;
+device-local collapsed preference. In paged mode the view header keeps the
+view name and count together, wires Filter, Display, List/Board, Search and
+Peek, and exposes a keyboard-accessible **More** overflow menu with the
+protected-vault warning and **Export → CSV / Markdown** items; the unsupported
+toolbar Save view control is omitted (device-local save stays available through
+`Alt-V`, the palette and the modal). The in-view filter shows the readable
+active query and temporary-filter chips, sends shared `view.query` requests
+and keeps the temporary filter in the URL;
 Display opens a focus-trapped dialog with grouping, ordering, direction and
 property toggles plus disabled unsupported options with named reasons; saved
 views, display overrides, recents and theme/density preferences stay
@@ -125,10 +130,10 @@ pending move journals still apply as described below. Other mutations,
 previews, undo and unmanaged nodes without IDs are not available from
 the bundled S1 workspace yet (WEB-14).
 
-The view header also exposes explicit **CSV** (`#export-csv`) and **Markdown**
-(`#export-markdown`) export buttons for the displayed view or current selection,
-backed by the browser-local `export.js` module and named commands
-`view.exportCsv`/`view.exportMarkdown` (plus `:export csv`,
+The view header's **More** overflow menu contains **Export → CSV**
+(`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
+current selection, backed by the browser-local `export.js` module and the same
+named commands `view.exportCsv`/`view.exportMarkdown` (plus `:export csv`,
 `:export markdown`/`:export md`). Each export asks for confirmation with a
 warning that exports leave the protected vault, generates deterministic
 UTF-8/RFC 4180 CSV with formula-prefix neutralisation or escaped inert Markdown,
@@ -192,7 +197,8 @@ flow. The visual suite requires a
 local Chrome/Chromium binary (set `CHROME_PATH` if it is not in a standard
 location); it uses headless Chrome DevTools Protocol and a local fixture server
 to capture deterministic screenshots and measure geometry at desktop, dense,
-light, compact, mobile and 2x DPR viewports. `cargo test -p exponential-daemon
+light, compact, mobile, 2x DPR and §2.9 reading fixtures (hover/focus geometry,
+menu placement and 200% zoom). `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
 fonts/license/notice and route boundaries. `cargo test -p exponential-daemon
 --test web_s1 --locked` drives the S1 shell routes, assets and paged RPC
