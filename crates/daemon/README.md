@@ -42,7 +42,12 @@ focus-grouping, detail/peek, snippet-range and saved-view helpers.
 before applying, suppresses duplicate sends, delays the `Saving…` label by
 300 ms, confirms only after a successful snapshot refresh, and keeps the draft
 for stale or uncertain outcomes without automatic replay or optimistic vault
-state. Row selection
+state. `drafts.js` stores capture and edit drafts device-locally per vault in
+browser storage with base revisions, 300 ms debounce and default seven-day
+expiry; the sidebar Drafts section renders only non-empty drafts, recovers
+current-revision edits across reload/restart, offers read-only Compare,
+Discard and Copy text for older-revision drafts and never auto-applies them.
+Tokens and vault snapshots are never persisted there. Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -120,9 +125,13 @@ disabled reason rather than writing to the vault. The key-engine API validates
 JSON keymap export/import with file/context errors; its user-facing file-pick
 dialog remains follow-up work. Remaps are device-local and never written to
 Org. Native input, IME composition, dead keys, AltGraph and browser-reserved
-chords are never intercepted as shortcuts. Cancelled dirty title edits keep a
-recoverable draft in page memory for the session and announce that scope
-honestly; they are not persisted to browser storage or the vault.
+chords are never intercepted as shortcuts. Cancelled dirty title edits flush a
+recoverable draft to device-local vault-keyed draft storage (or session memory
+when storage is unavailable) and never write draft text to the vault. Drafts
+based on older revisions show Compare, Discard and Copy text and are never
+applied automatically; stale conflicts preserve editor content and require
+explicit Reload and reapply. Capture drafts are supported by the same store
+while capture composer resume remains WEB-17.
 
 The S1 workspace is always read-only: no create, edit, archive, delete, drag,
 undo or saved-view vault write is sent, even when the service advertises
@@ -183,15 +192,21 @@ requires explicit Reload and resubmit. See
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
 `signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
-`workspace.js`, `dispatcher.js`, `dom.js`, `export.js`, `remap.js`,
+`workspace.js`, `dispatcher.js`, `drafts.js`, `dom.js`, `export.js`, `remap.js`,
 `pwa-policy.js`, `pwa.js`, `sw.js`) and
 `node --test` on `crates/daemon/web/app.test.js`,
 `crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
 `crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
 `crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`,
 `crates/daemon/web/dispatcher.test.js`,
-`crates/daemon/web/web-feedback.test.js` and
-`crates/daemon/web/visual.test.js`. The export tests cover strict CSV
+`crates/daemon/web/web-feedback.test.js`,
+`crates/daemon/web/drafts.test.js`,
+`crates/daemon/web/web-drafts.test.js` and
+`crates/daemon/web/visual.test.js`. Durable draft-store tests cover per-vault
+records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
+reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
+reapply, multi-tab stale invalidation and storage-event refresh; see
+[`docs/web-drafts.md`](../../docs/web-drafts.md). The export tests cover strict CSV
 round-trips, formula-injection payloads, Markdown escaping/inert bodies, limits,
 displayed/selection ordering and the explicit download adapter; see
 [`docs/web-export.md`](../../docs/web-export.md). The conflict-centre tests
@@ -266,8 +281,8 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/export.js`, `/conflicts.js` and the shell modules,
-`/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
+`/dispatcher.js`, `/drafts.js`, `/export.js`, `/conflicts.js` and the shell
+modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
 bundled in the daemon binary. The egui preview is not bundled or served by this initial

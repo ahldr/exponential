@@ -20,6 +20,7 @@
   <script src="/dom.js" defer></script>
   <script src="/workspace.js" defer></script>
   <script src="/dispatcher.js" defer></script>
+  <script src="/drafts.js" defer></script>
   <script src="/commands.js" defer></script>
   <script src="/keys.js" defer></script>
   <script src="/palette.js" defer></script>
@@ -254,6 +255,12 @@
           <section class="exp-sidebar-section exp-sidebar-commands" aria-label="Approved domain commands">
             <h2 class="exp-overline exp-sidebar-heading">Approved domain commands</h2>
             <ul id="commands" class="exp-command-list"></ul>
+          </section>
+
+          <section id="drafts-section" class="exp-sidebar-section exp-draft-section" aria-labelledby="sidebar-drafts-label" hidden>
+            <h2 id="sidebar-drafts-label" class="exp-overline exp-sidebar-heading">Drafts</h2>
+            <ul id="drafts-list" class="exp-draft-list" aria-label="Local drafts"></ul>
+            <div id="draft-compare" class="exp-draft-compare" role="region" aria-label="Draft comparison" hidden></div>
           </section>
         </div>
         <div class="exp-sidebar-footer">

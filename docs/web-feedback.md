@@ -7,9 +7,11 @@ legacy snapshot fallback. The S1 paged workspace remains read-only: it never
 calls the dispatcher or sends mutation/preview RPCs.
 
 Field UI beyond the existing title panel (inline row editing, conflict
-dialogs, copy-mine controls), durable device-local drafts and undo history
-remain in their own tickets (VIM-3, GUI-7 and VIM-8). This module owns the
-request state machine and feedback semantics shared by later surfaces.
+dialogs, copy-mine controls) and undo history remain in their own tickets
+(VIM-3 and VIM-8). Durable device-local drafts for the title panel are now
+provided by `drafts.js` (see [web device-local drafts](web-drafts.md)); this
+module owns the request state machine and feedback semantics shared by later
+surfaces.
 
 ## Request lifecycle
 
@@ -79,14 +81,16 @@ gets a fresh key.
 
 ## Draft preservation
 
-Dirty title input is kept in session memory and preserved across snapshot
-refresh and failed/retried Reload; the snapshot refresh never overwrites a
-dirty draft with a different authoritative title. Confirmed refresh removes
-the draft. If a refresh makes the authoritative title equal a stored draft,
-the stored draft entry is removed too so a later edit does not report a
-non-dirty ghost draft as recovered. No vault content or token is written to
-browser storage by this module, and no optimistic vault write or second vault
-state exists.
+Dirty title input is kept in session memory and, when browser storage is
+available, in the vault-keyed device-local draft store from `drafts.js`
+(300 ms debounce, base revisions and seven-day default expiry). Drafts are
+preserved across snapshot refresh and failed/retried Reload; the snapshot
+refresh never overwrites a dirty draft with a different authoritative title.
+Confirmed refresh removes the draft. If a refresh makes the authoritative
+title equal a stored draft, the stored draft entry is removed too so a later
+edit does not report a non-dirty ghost draft as recovered. Only draft records
+are persisted to browser storage; this module writes no token, vault snapshot
+or optimistic second vault state.
 
 ## Verification
 
@@ -131,8 +135,10 @@ vault.
 ## Limitations
 
 - Only the existing legacy fallback title panel is wired; field UI, inline
-  editors, conflict dialogs, Copy mine and durable 7-day drafts remain VIM-3 /
-  GUI-7 work. Undo affordance and history remain VIM-8.
+  editors, conflict dialogs and Copy mine remain VIM-3 work. Durable 7-day
+  drafts live in `drafts.js` and are documented in
+  [web device-local drafts](web-drafts.md); undo affordance and history remain
+  VIM-8.
 - The S1 paged workspace stays read-only and does not expose this dispatcher.
 - Node DOM tests prove structure, copy, request ordering and state transitions.
   Native browser transport loss, real IME, screen-reader announcements and

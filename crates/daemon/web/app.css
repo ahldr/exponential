@@ -3254,6 +3254,85 @@ svg {
   margin-top: var(--space-4);
 }
 
+.exp-draft-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exp-draft-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface-2);
+}
+
+.exp-draft-title {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.exp-draft-state {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--text-tertiary);
+}
+
+.exp-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.exp-draft-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background: var(--bg-surface-1);
+}
+
+.exp-draft-compare-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.exp-draft-label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.exp-draft-diff {
+  margin: 0;
+  padding: 6px;
+  border-radius: 6px;
+  background: var(--bg-inset);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+}
+
 .exp-edit-panel {
   margin-top: var(--space-6);
   padding: 0;

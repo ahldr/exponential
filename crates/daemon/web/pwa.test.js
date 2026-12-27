@@ -139,6 +139,7 @@ test("static asset policy is an explicit local shell allowlist with no vault or 
     "/conflicts.js",
     "/workspace.js",
     "/dispatcher.js",
+    "/drafts.js",
     "/remap.js",
     "/app.css",
     "/favicon.ico",

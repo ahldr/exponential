@@ -18,6 +18,7 @@ const Modules =
         conflicts: require("./conflicts.js"),
         workspace: require("./workspace.js"),
         dispatcher: require("./dispatcher.js"),
+        drafts: require("./drafts.js"),
       }
     : {
         commands: globalThis.ExponentialCommands,
@@ -29,6 +30,7 @@ const Modules =
         conflicts: globalThis.ExponentialConflicts,
         workspace: globalThis.ExponentialWorkspace,
         dispatcher: globalThis.ExponentialDispatcher,
+        drafts: globalThis.ExponentialDrafts,
       };
 
 function createApp(options) {
@@ -73,6 +75,9 @@ function createApp(options) {
   const connectionPill = doc.querySelector("#connection-pill");
   const sidebarToggle = doc.querySelector("#sidebar-toggle");
   const newTaskButton = doc.querySelector("#new-task");
+  const draftsSection = doc.querySelector("#drafts-section");
+  const draftsList = doc.querySelector("#drafts-list");
+  const draftsCompare = doc.querySelector("#draft-compare");
   const connectionGate = doc.querySelector("#connection-gate");
   const sidebar = doc.querySelector("#sidebar");
   const drawerScrim = doc.querySelector("#drawer-scrim");
@@ -159,6 +164,15 @@ function createApp(options) {
     domainParity: null,
     helpModel: null,
     localDrafts: new Map(),
+    editBases: new Map(),
+    drafts: [],
+    draftStore: null,
+    draftVaultKey: null,
+    draftsHydratedFor: null,
+    draftTimer: null,
+    draftTimerNodeId: null,
+    draftCompareId: null,
+    draftLoadError: null,
     mode: null,
     capabilities: null,
     workspace: null,
@@ -244,6 +258,7 @@ function createApp(options) {
   let paletteModel = null;
   let domAdapter = null;
   let platform = "non-mac";
+  let draftChannel = null;
 
   class RpcFailure extends Error {
     constructor(code, message, data) {
@@ -715,6 +730,513 @@ function createApp(options) {
     } catch (error) {
       return null;
     }
+  }
+
+  function draftVaultIdentity() {
+    const caps = state.capabilities || {};
+    return (
+      caps.vault_id ||
+      caps.vault ||
+      (state.snapshot && state.snapshot.vault) ||
+      null
+    );
+  }
+
+  function currentDraftStore() {
+    if (!Modules.drafts) return null;
+    const vault = draftVaultIdentity();
+    if (!vault) return null;
+    if (state.draftStore && state.draftVaultKey === vault) return state.draftStore;
+    state.draftVaultKey = vault;
+    state.draftStore = Modules.drafts.createDraftStore({
+      storage: storage(),
+      vault,
+      now: () => now().getTime(),
+    });
+    return state.draftStore;
+  }
+
+  function editDraftId(nodeId) {
+    return Modules.drafts.draftKey("edit", nodeId, "title");
+  }
+
+  function cancelDraftTimer() {
+    if (state.draftTimer === null) return;
+    clearScheduledTimeout(state.draftTimer);
+    state.draftTimer = null;
+    state.draftTimerNodeId = null;
+  }
+
+  function snapshotNodeForDraft(draft) {
+    if (!state.snapshot || !Array.isArray(state.snapshot.nodes) || !draft) return null;
+    if (draft.kind !== "edit") return null;
+    return state.snapshot.nodes.find((node) => itemId(node) === draft.target) || null;
+  }
+
+  function draftBaseEntries(draft) {
+    return Object.entries((draft && draft.base_revisions) || {});
+  }
+
+  function currentDraftRevisions(draft) {
+    const baseEntries = draftBaseEntries(draft);
+    if (baseEntries.length === 0) return {};
+    if (!state.snapshot) return null;
+    const revisions = {};
+    if (draft.kind === "edit") {
+      const node = snapshotNodeForDraft(draft);
+      if (!node) return null;
+      for (const [path] of baseEntries) {
+        const file =
+          path === node.path
+            ? { revision: fileRevision(node.path) }
+            : (state.snapshot.files || []).find((entry) => entry.path === path);
+        if (!file || !file.revision) return null;
+        revisions[path] = file.revision;
+      }
+      return revisions;
+    }
+    for (const [path] of baseEntries) {
+      const file = (state.snapshot.files || []).find((entry) => entry.path === path);
+      if (!file || !file.revision) return null;
+      revisions[path] = file.revision;
+    }
+    return revisions;
+  }
+
+  function draftIsStale(draft) {
+    const entries = draftBaseEntries(draft);
+    if (entries.length === 0) return false;
+    if (state.stale) return true;
+    if (draft.kind === "edit" && !snapshotNodeForDraft(draft)) return true;
+    const current = currentDraftRevisions(draft);
+    if (!current) return true;
+    return !Modules.drafts.baseRevisionsMatch(draft, current);
+  }
+
+  function draftCurrentValue(draft) {
+    if (draft.kind !== "edit") return null;
+    const node = snapshotNodeForDraft(draft);
+    return node ? node.title : null;
+  }
+
+  function hydrateSessionDrafts(drafts) {
+    for (const draft of drafts || []) {
+      if (draft.kind !== "edit" || draft.field !== "title") continue;
+      if (state.localDrafts.has(draft.target)) continue;
+      if (draftIsStale(draft)) continue;
+      const node = snapshotNodeForDraft(draft);
+      if (!node || draft.content === node.title) continue;
+      state.localDrafts.set(draft.target, draft.content);
+      state.editBases.set(draft.target, { ...draft.base_revisions });
+    }
+  }
+
+  function renderDraftCompare(draft) {
+    if (!draftsCompare) return;
+    if (!draft) {
+      draftsCompare.hidden = true;
+      if (typeof draftsCompare.replaceChildren === "function") {
+        draftsCompare.replaceChildren();
+      } else {
+        draftsCompare.children = [];
+      }
+      return;
+    }
+    draftsCompare.hidden = false;
+    const children = [];
+    const header = element("div", "exp-draft-compare-header");
+    header.append(element("strong", "", "Compare draft with current vault"));
+    const close = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Close");
+    close.type = "button";
+    close.setAttribute("data-draft-action", "close-compare");
+    close.addEventListener("click", () => {
+      state.draftCompareId = null;
+      renderDrafts();
+    });
+    header.append(close);
+    children.push(header);
+    const stale = draftIsStale(draft);
+    if (stale) {
+      children.push(
+        element(
+          "p",
+          "exp-field-hint",
+          "This draft is based on an older revision and will not be applied automatically. Reload, then reapply explicitly, or discard/copy the text."
+        )
+      );
+    }
+    const baseEntries = draftBaseEntries(draft);
+    const current = currentDraftRevisions(draft) || {};
+    if (baseEntries.length > 0) {
+      const details = baseEntries
+        .map(([path, revision]) => {
+          const nowRevision = current[path] || "(missing)";
+          return `${path}: draft ${revision} · current ${nowRevision}`;
+        })
+        .join("\n");
+      children.push(element("pre", "exp-draft-diff", details));
+    }
+    const draftLabel = element("p", "exp-draft-label", "Local draft");
+    const draftValue = element("pre", "exp-draft-diff", draft.content);
+    children.push(draftLabel, draftValue);
+    if (draft.kind === "edit") {
+      const currentValue = draftCurrentValue(draft);
+      children.push(
+        element(
+          "p",
+          "exp-draft-label",
+          "Current authoritative title"
+        ),
+        element(
+          "pre",
+          "exp-draft-diff",
+          currentValue === null
+            ? "Task not found in the current snapshot; nothing is applied automatically."
+            : currentValue
+        )
+      );
+    } else {
+      children.push(
+        element(
+          "p",
+          "exp-field-hint",
+          "Capture drafts are local text only until the capture composer submits them explicitly."
+        )
+      );
+    }
+    const actions = element("div", "exp-draft-actions");
+    const copy = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Copy text");
+    copy.type = "button";
+    copy.setAttribute("data-draft-action", "copy");
+    copy.addEventListener("click", () => copyDraftText(draft));
+    const discard = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Discard");
+    discard.type = "button";
+    discard.setAttribute("data-draft-action", "discard");
+    discard.addEventListener("click", () => discardDraft(draft));
+    actions.append(copy, discard);
+    children.push(actions);
+    if (typeof draftsCompare.replaceChildren === "function") {
+      draftsCompare.replaceChildren(...children);
+    } else {
+      draftsCompare.children = [];
+      for (const child of children) {
+        if (child && typeof child === "object") child.parentNode = draftsCompare;
+        draftsCompare.children.push(child);
+      }
+    }
+  }
+
+  function renderDrafts() {
+    if (!draftsSection || !draftsList) return;
+    const drafts = Array.isArray(state.drafts) ? state.drafts : [];
+    if (drafts.length === 0) {
+      draftsSection.hidden = true;
+      if (typeof draftsList.replaceChildren === "function") draftsList.replaceChildren();
+      state.draftCompareId = null;
+      renderDraftCompare(null);
+      return;
+    }
+    draftsSection.hidden = false;
+    const items = [];
+    for (const draft of drafts) {
+      const stale = draftIsStale(draft);
+      const item = element("li", "exp-draft-item");
+      item.setAttribute("data-draft-id", draft.id);
+      item.setAttribute("data-draft-kind", draft.kind);
+      item.setAttribute("data-draft-stale", String(stale));
+      const summary =
+        draft.kind === "edit"
+          ? `Title edit: ${draft.content}`
+          : `Capture: ${draft.content}`;
+      item.append(element("span", "exp-draft-title", summary));
+      item.append(
+        element(
+          "span",
+          "exp-draft-state",
+          stale ? "Based on an older revision" : "Draft saved locally"
+        )
+      );
+      const actions = element("div", "exp-draft-actions");
+      if (!stale && draft.kind === "edit") {
+        const recover = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Recover draft");
+        recover.type = "button";
+        recover.setAttribute("data-draft-action", "recover");
+        recover.addEventListener("click", () => recoverDraft(draft));
+        actions.append(recover);
+      }
+      if (stale) {
+        const compare = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Compare");
+        compare.type = "button";
+        compare.setAttribute("data-draft-action", "compare");
+        compare.addEventListener("click", () => {
+          state.draftCompareId = state.draftCompareId === draft.id ? null : draft.id;
+          renderDrafts();
+        });
+        actions.append(compare);
+      }
+      const copy = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Copy text");
+      copy.type = "button";
+      copy.setAttribute("data-draft-action", "copy");
+      copy.addEventListener("click", () => copyDraftText(draft));
+      actions.append(copy);
+      const discard = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Discard");
+      discard.type = "button";
+      discard.setAttribute("data-draft-action", "discard");
+      discard.addEventListener("click", () => discardDraft(draft));
+      actions.append(discard);
+      item.append(actions);
+      items.push(item);
+    }
+    if (typeof draftsList.replaceChildren === "function") {
+      draftsList.replaceChildren(...items);
+    } else {
+      draftsList.children = [];
+      for (const item of items) {
+        if (item && typeof item === "object") item.parentNode = draftsList;
+        draftsList.children.push(item);
+      }
+    }
+    const compared = draftsCompare
+      ? state.drafts.find((draft) => draft.id === state.draftCompareId)
+      : null;
+    renderDraftCompare(compared || null);
+  }
+
+  function loadStoredDrafts(options) {
+    const config = options || {};
+    const store = currentDraftStore();
+    if (!store) {
+      state.drafts = [];
+      state.draftLoadError = null;
+      renderDrafts();
+      return { ok: false, drafts: [] };
+    }
+    const result = store.load();
+    if (!result.ok) {
+      state.draftLoadError = result.error || "Device storage could not be read.";
+      state.drafts = Array.isArray(result.drafts) ? result.drafts : [];
+      renderDrafts();
+      return result;
+    }
+    state.draftLoadError = null;
+    state.drafts = result.drafts;
+    if (config.hydrate) hydrateSessionDrafts(result.drafts);
+    if (state.draftCompareId && !state.drafts.some((draft) => draft.id === state.draftCompareId)) {
+      state.draftCompareId = null;
+    }
+    renderDrafts();
+    return result;
+  }
+
+  function broadcastDraftsChanged() {
+    if (!draftChannel) return;
+    try {
+      draftChannel.postMessage({ type: "drafts-changed" });
+    } catch (error) {
+      // Cross-tab invalidation is best effort; storage events still update other tabs.
+    }
+  }
+
+  function writeEditDraftNow(node, title, options) {
+    if (!node || !Modules.drafts) return null;
+    const store = currentDraftStore();
+    if (!store) return null;
+    const config = options || {};
+    const nodeId = itemId(node);
+    const id = editDraftId(nodeId);
+    if (!title || title === node.title) {
+      store.remove(id);
+      state.editBases.delete(nodeId);
+      loadStoredDrafts({ hydrate: false });
+      broadcastDraftsChanged();
+      return null;
+    }
+    let base = null;
+    if (!config.rebase) {
+      base = state.editBases.get(nodeId) || null;
+      if (!base) {
+        const existing = state.drafts.find((draft) => draft.id === id);
+        if (existing) base = { ...existing.base_revisions };
+      }
+    }
+    if (!base) {
+      const revision = fileRevision(node.path);
+      base = revision ? { [node.path]: revision } : {};
+    }
+    state.editBases.set(nodeId, { ...base });
+    const result = store.save({
+      kind: "edit",
+      target: nodeId,
+      field: "title",
+      content: title,
+      base_revisions: base,
+    });
+    loadStoredDrafts({ hydrate: false });
+    broadcastDraftsChanged();
+    return result && result.ok ? result.draft : null;
+  }
+
+  function clearEditDraft(nodeId, expectedTitle) {
+    const store = currentDraftStore();
+    let changed = false;
+    if (store && Modules.drafts) {
+      const id = editDraftId(nodeId);
+      const existing =
+        expectedTitle !== undefined && typeof store.get === "function"
+          ? store.get("edit", nodeId, "title")
+          : null;
+      if (expectedTitle === undefined || !existing || existing.content === expectedTitle) {
+        const result = store.remove(id);
+        changed = Boolean(result && result.removed);
+      }
+    }
+    state.localDrafts.delete(nodeId);
+    state.editBases.delete(nodeId);
+    loadStoredDrafts({ hydrate: false });
+    if (changed || expectedTitle === undefined) broadcastDraftsChanged();
+  }
+
+  function ensureEditDraftStored(nodeId, title) {
+    if (!state.snapshot || !Array.isArray(state.snapshot.nodes)) return;
+    const node = state.snapshot.nodes.find((entry) => itemId(entry) === nodeId);
+    if (!node || !title || title === node.title) return;
+    if (!storage() || !currentDraftStore()) return;
+    writeEditDraftNow(node, title, {});
+  }
+
+  function preserveEditorDraftOnExternalChange() {
+    const node = selectedNode();
+    if (!node || !editTitle) return;
+    const value = editTitle.value;
+    if (!value || value === node.title) return;
+    const nodeId = itemId(node);
+    state.localDrafts.set(nodeId, value);
+    if (!state.editBases.has(nodeId)) {
+      const revision = fileRevision(node.path);
+      if (revision) state.editBases.set(nodeId, { [node.path]: revision });
+    }
+    ensureEditDraftStored(nodeId, value);
+  }
+
+  function scheduleEditDraftSave(node, title) {
+    if (!Modules.drafts || !storage() || !currentDraftStore()) return;
+    cancelDraftTimer();
+    if (!node || !title || title === node.title) return;
+    const nodeId = itemId(node);
+    state.draftTimerNodeId = nodeId;
+    state.draftTimer = scheduleTimeout(() => {
+      state.draftTimer = null;
+      state.draftTimerNodeId = null;
+      const current =
+        state.snapshot && Array.isArray(state.snapshot.nodes)
+          ? state.snapshot.nodes.find((entry) => itemId(entry) === nodeId)
+          : null;
+      if (current) writeEditDraftNow(current, title, {});
+    }, Modules.drafts.DEBOUNCE_MS);
+  }
+
+  function flushEditDraft(node, title, options) {
+    cancelDraftTimer();
+    if (!node || !Modules.drafts || !storage() || !currentDraftStore()) return null;
+    return writeEditDraftNow(node, title, options);
+  }
+
+  function cleanupMatchingStoredDrafts() {
+    if (!state.snapshot || !Array.isArray(state.snapshot.nodes) || state.drafts.length === 0) {
+      return;
+    }
+    const store = currentDraftStore();
+    let changed = false;
+    for (const draft of state.drafts.slice()) {
+      if (draft.kind !== "edit" || draft.field !== "title") continue;
+      const node = state.snapshot.nodes.find((entry) => itemId(entry) === draft.target);
+      if (!node || node.title !== draft.content) continue;
+      state.localDrafts.delete(draft.target);
+      state.editBases.delete(draft.target);
+      if (store) store.remove(draft.id);
+      state.drafts = state.drafts.filter((entry) => entry.id !== draft.id);
+      changed = true;
+    }
+    if (!changed) return;
+    if (state.draftCompareId && !state.drafts.some((draft) => draft.id === state.draftCompareId)) {
+      state.draftCompareId = null;
+    }
+    broadcastDraftsChanged();
+    renderDrafts();
+  }
+
+  function copyDraftText(draft) {
+    if (!draft) return;
+    copyText(draft.content, "Draft text");
+  }
+
+  function recoverDraft(draft) {
+    if (!draft) return;
+    if (draftIsStale(draft)) {
+      state.draftCompareId = draft.id;
+      renderDrafts();
+      announce(
+        "Draft is based on an older revision. Compare, discard or copy the text; it will not be applied automatically."
+      );
+      return;
+    }
+    if (draft.kind === "edit") {
+      if (isPaged()) {
+        announce("Draft recovery is unavailable in the read-only workspace.");
+        return;
+      }
+      const node = snapshotNodeForDraft(draft);
+      if (!node) {
+        announce("The task for this draft is not in the current snapshot.");
+        return;
+      }
+      state.localDrafts.set(itemId(node), draft.content);
+      state.editBases.set(itemId(node), { ...draft.base_revisions });
+      if (engine && engine.topLayer() && engine.topLayer().kind === "editor") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+      selectNode(node);
+      executeEditTitle(null, {});
+      return;
+    }
+    announce("Capture drafts are stored locally; capture resume is not available yet.");
+  }
+
+  function discardDraft(draft) {
+    if (!draft) return;
+    const store = currentDraftStore();
+    if (store) store.remove(draft.id);
+    state.localDrafts.delete(draft.target);
+    state.editBases.delete(draft.target);
+    if (state.draftTimerNodeId === draft.target) cancelDraftTimer();
+    if (state.draftCompareId === draft.id) state.draftCompareId = null;
+    if (draft.kind === "edit" && editTitle) {
+      const node = selectedNode();
+      const top = engine ? engine.topLayer() : null;
+      if (node && itemId(node) === draft.target) {
+        editTitle.value = node.title;
+        if (top && top.kind === "editor" && top.data) {
+          engine.updateTopLayerData({ draft: node.title, dirty: false });
+        }
+        state.editNotice = "Draft discarded.";
+      }
+    }
+    loadStoredDrafts({ hydrate: false });
+    broadcastDraftsChanged();
+    updateEditPanel();
+    announce("Draft discarded.");
+  }
+
+  function handleDraftStorageEvent(event) {
+    if (!state.draftStore) return;
+    if (event && typeof event.key === "string" && event.key !== state.draftStore.key) return;
+    loadStoredDrafts({ hydrate: false });
+  }
+
+  function handleDraftBroadcast(event) {
+    const data = event && event.data;
+    if (!data || data.type !== "drafts-changed") return;
+    loadStoredDrafts({ hydrate: false });
   }
 
   function sidebarStorageKey(vault) {
@@ -1279,6 +1801,7 @@ function createApp(options) {
     }
     renderConnectionChrome();
     updateEditPanel();
+    renderDrafts();
     syncEngineState();
   }
 
@@ -1723,8 +2246,15 @@ function createApp(options) {
     const previousDraft = editTitle ? editTitle.value : "";
     const previousDirty =
       Boolean(previousNode) && previousDraft !== "" && previousDraft !== previousNode.title;
+    const previousFiles = new Map(
+      ((state.snapshot && state.snapshot.files) || []).map((file) => [file.path, file.revision])
+    );
     state.snapshot = snapshot;
     state.editNotice = "";
+    const store = currentDraftStore();
+    const hydrateDrafts = Boolean(store && state.draftsHydratedFor !== state.draftVaultKey);
+    if (store) state.draftsHydratedFor = state.draftVaultKey;
+    loadStoredDrafts({ hydrate: hydrateDrafts });
     if (!snapshot.views.some((entry) => entry.id === state.activeView)) {
       state.activeView = snapshot.views.length > 0 ? snapshot.views[0].id : null;
     }
@@ -1746,11 +2276,20 @@ function createApp(options) {
       if (preservedDraft !== null && preservedDraft !== node.title) {
         state.localDrafts.set(id, preservedDraft);
         editTitle.value = preservedDraft;
+        if (sameNode && previousDirty && storage() && currentDraftStore()) {
+          if (!state.editBases.has(id)) {
+            const oldRevision = previousFiles.get(node.path);
+            if (oldRevision) state.editBases.set(id, { [node.path]: oldRevision });
+          }
+          writeEditDraftNow(node, preservedDraft, {});
+        }
       } else {
         if (state.localDrafts.get(id) === node.title) state.localDrafts.delete(id);
         editTitle.value = node.title;
       }
     }
+    cleanupMatchingStoredDrafts();
+    renderDrafts();
     vaultLabel.textContent = `Vault: ${snapshot.vault} · today ${snapshot.today}${
       snapshot.editing ? "" : " · read-only"
     }`;
@@ -1806,6 +2345,10 @@ function createApp(options) {
         state.capabilities = capabilities;
         state.snapshot = null;
         state.connected = true;
+        if (currentDraftStore()) {
+          state.draftsHydratedFor = state.draftVaultKey;
+          loadStoredDrafts({ hydrate: false });
+        }
         let route = currentLocationRoute();
         if (route.kind === "root") {
           const target = readLastRoute();
@@ -1884,7 +2427,7 @@ function createApp(options) {
         state.editNotice = "Save accepted; refreshing the current vault…";
       } else if (feedback.phase === "confirmed") {
         state.saving = false;
-        state.localDrafts.delete(nodeId);
+        clearEditDraft(nodeId, title);
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
         state.editNotice = unchanged
           ? "No change; reloaded current vault."
@@ -1893,6 +2436,7 @@ function createApp(options) {
       } else if (feedback.phase === "stale") {
         state.saving = false;
         state.localDrafts.set(nodeId, title);
+        ensureEditDraftStored(nodeId, title);
         setStale(
           "Stale edit conflict: This file changed. Your draft is here. The save was refused; reload before editing again."
         );
@@ -1902,6 +2446,7 @@ function createApp(options) {
       } else if (feedback.phase === "retry-conflict") {
         state.saving = false;
         state.localDrafts.set(nodeId, title);
+        ensureEditDraftStored(nodeId, title);
         setStale(
           "Retry conflict: this retry key cannot be reused for this request. Reload before starting a new edit."
         );
@@ -1911,6 +2456,7 @@ function createApp(options) {
       } else if (feedback.phase === "uncertain") {
         state.saving = false;
         state.localDrafts.set(nodeId, title);
+        ensureEditDraftStored(nodeId, title);
         state.editNotice = "We couldn’t confirm the save. Check the file before trying again.";
         if (feedback.error && feedback.error.transport) {
           state.connected = false;
@@ -1928,6 +2474,7 @@ function createApp(options) {
       } else if (feedback.phase === "refresh-failed") {
         state.saving = false;
         state.localDrafts.set(nodeId, title);
+        ensureEditDraftStored(nodeId, title);
         state.connected = false;
         const reason = feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
         setStale(
@@ -1938,6 +2485,8 @@ function createApp(options) {
         announceAssertive("Save completed, but reloading the vault failed.");
       } else if (feedback.phase === "failed") {
         state.saving = false;
+        if (title) state.localDrafts.set(nodeId, title);
+        ensureEditDraftStored(nodeId, title);
         if (feedback.error && feedback.error.transport) {
           state.connected = false;
           state.editNotice = `Save could not start: ${feedback.error.message}`;
@@ -1978,7 +2527,17 @@ function createApp(options) {
       return;
     }
     const nodeId = itemId(node);
-    if (title !== node.title) state.localDrafts.set(nodeId, title);
+    cancelDraftTimer();
+    if (title !== node.title) {
+      state.localDrafts.set(nodeId, title);
+      state.editBases.set(nodeId, { [node.path]: revision });
+      if (storage() && currentDraftStore()) {
+        writeEditDraftNow(node, title, { rebase: true });
+      }
+    } else {
+      state.localDrafts.delete(nodeId);
+      if (storage() && currentDraftStore()) clearEditDraft(nodeId);
+    }
     const outcome = await commandDispatcher.dispatch({
       command: "node.edit_title",
       targetId: nodeId,
@@ -1998,6 +2557,7 @@ function createApp(options) {
     if (outcome.kind === "blocked") {
       state.saving = false;
       state.localDrafts.set(nodeId, title);
+      ensureEditDraftStored(nodeId, title);
       state.editNotice = "We couldn’t confirm the previous save. Check the file before trying again.";
       if (state.connected) setStatus("Connected — uncertain save");
       setStale(
@@ -2110,6 +2670,7 @@ function createApp(options) {
         return;
       }
       state.editNotice = "";
+      preserveEditorDraftOnExternalChange();
       setStale(
         "The vault state or local date changed. Reload to show current data; the views below may be stale."
       );
@@ -3308,12 +3869,23 @@ function createApp(options) {
       return;
     }
     const id = itemId(node);
+    if (!state.editBases.has(id) && Modules.drafts) {
+      const stored = state.drafts.find((draft) => draft.id === editDraftId(id));
+      if (stored) {
+        state.editBases.set(id, { ...stored.base_revisions });
+      } else {
+        const revision = fileRevision(node.path);
+        if (revision) state.editBases.set(id, { [node.path]: revision });
+      }
+    }
     const top = engine ? engine.topLayer() : null;
     if (!top || top.kind !== "editor") {
       const localDraft = state.localDrafts.get(id);
       if (localDraft !== undefined) {
         editTitle.value = localDraft;
-        state.editNotice = "Recovered local draft for this session.";
+        state.editNotice = state.drafts.some((draft) => draft.id === editDraftId(id))
+          ? "Recovered local draft."
+          : "Recovered local draft for this session.";
       } else {
         editTitle.value = node.title;
         state.editNotice = "";
@@ -4151,8 +4723,15 @@ function createApp(options) {
         const draft = editTitle.value;
         const dirty = Boolean(info.dirty) || (Boolean(node) && draft !== original);
         if (node) {
-          if (dirty && draft !== original) state.localDrafts.set(itemId(node), draft);
-          else state.localDrafts.delete(itemId(node));
+          const nodeId = itemId(node);
+          if (dirty && draft !== original && draft !== "") {
+            state.localDrafts.set(nodeId, draft);
+            flushEditDraft(node, draft, {});
+          } else {
+            state.localDrafts.delete(nodeId);
+            cancelDraftTimer();
+            if (storage() && currentDraftStore()) clearEditDraft(nodeId);
+          }
         }
         editTitle.value = original;
         state.editNotice = dirty
@@ -9843,8 +10422,24 @@ function createApp(options) {
       const draft = editTitle ? editTitle.value : "";
       engine.updateTopLayerData({ draft, dirty: draft !== original });
       if (node) {
-        if (draft !== original) state.localDrafts.set(itemId(node), draft);
-        else state.localDrafts.delete(itemId(node));
+        const nodeId = itemId(node);
+        if (draft !== original && draft !== "") {
+          state.localDrafts.set(nodeId, draft);
+          if (!state.editBases.has(nodeId)) {
+            const stored = state.drafts.find((entry) => entry.id === editDraftId(nodeId));
+            if (stored) {
+              state.editBases.set(nodeId, { ...stored.base_revisions });
+            } else {
+              const revision = fileRevision(node.path);
+              if (revision) state.editBases.set(nodeId, { [node.path]: revision });
+            }
+          }
+          scheduleEditDraftSave(node, draft);
+        } else {
+          state.localDrafts.delete(nodeId);
+          cancelDraftTimer();
+          if (storage() && currentDraftStore()) clearEditDraft(nodeId);
+        }
       }
     };
     if (editTitle && typeof editTitle.addEventListener === "function") {
@@ -10090,6 +10685,21 @@ function createApp(options) {
     typeof win.ExponentialPwaController.state.serviceAvailable === "boolean"
   ) {
     state.serviceUnavailable = !win.ExponentialPwaController.state.serviceAvailable;
+  }
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("storage", handleDraftStorageEvent);
+  }
+  if (win && typeof win.BroadcastChannel === "function") {
+    try {
+      draftChannel = new win.BroadcastChannel("exponential.web.drafts");
+      if (draftChannel && typeof draftChannel.addEventListener === "function") {
+        draftChannel.addEventListener("message", handleDraftBroadcast);
+      } else if (draftChannel) {
+        draftChannel.onmessage = handleDraftBroadcast;
+      }
+    } catch (error) {
+      draftChannel = null;
+    }
   }
   applySidebarState();
   updateShellControls();

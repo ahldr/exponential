@@ -1,0 +1,128 @@
+# Device-local web drafts
+
+`crates/daemon/web/drafts.js` owns the browser draft store for capture and edit
+drafts, keyed per vault on the device. Drafts never enter Org files or sync,
+and saving a draft sends no JSON-RPC write. The legacy snapshot fallback wires
+it to the existing title field, the shared command dispatcher stays the only
+path that submits a write, and the S1 paged workspace remains read-only.
+
+## Records and storage
+
+Drafts live in `localStorage` under
+`exponential.web.drafts.<normalized-vault>` with a versioned envelope:
+
+```json
+{
+  "schema": "exponential.web.drafts",
+  "schemaVersion": 1,
+  "drafts": [
+    {
+      "id": "edit:task-1:title",
+      "kind": "edit",
+      "target": "task-1",
+      "field": "title",
+      "content": "Draft title",
+      "base_revisions": { "TODO.org": "file-rev-1" },
+      "created_at": 1798372800000,
+      "updated_at": 1798372800000,
+      "expires_at": 1798977600000
+    }
+  ]
+}
+```
+
+- `kind` is `capture` (target `new`, default field `capture`) or `edit`
+  (durable Org node ID target and field such as `title`). Capture drafts also
+  accept plain-text `fields` when a future composer needs them.
+- `content` is the draft text. Empty content is never stored; saving empty
+  content removes the entry and the sidebar section hides when no drafts
+  remain.
+- `base_revisions` maps affected vault paths to the file revisions observed
+  when the draft was created or last explicitly rebased on reapply. A draft
+  whose base revision no longer matches the current vault snapshot is stale.
+- `created_at`, `updated_at` and `expires_at` are epoch milliseconds. The
+  default retention is seven days (`expires_at = updated_at + 7 days`);
+  `createDraftStore({ retentionDays, retentionMs })` can override it for a
+  future retention preference. Expired entries are pruned on load and the key
+  is removed when nothing remains.
+- Storage holds only draft records and their base revisions. Session tokens,
+  snapshots, parsed vault replicas, search results and logs are never written.
+  Draft storage is unavailable-safe: no storage degrades to session memory.
+
+The vault key uses the same normalized identity as other device preferences
+(`capabilities.vault_id`/`capabilities.vault`, else the snapshot vault name),
+so two vaults on one browser profile keep separate drafts. Corrupt or
+unknown-schema stored drafts are not rendered and are not overwritten by a
+read; a new explicit save replaces the unreadable envelope.
+
+## Debounce and recovery
+
+- Typing in the title editor marks the session draft immediately and schedules
+  local persistence after **300 ms**. Empty input or returning to the original
+  title removes the draft immediately.
+- Explicit dismissal (`Esc` cancel) and explicit submit flush the draft before
+  closing or sending so a save inside the debounce window is not lost.
+- On connect/reload a new page instance loads non-expired drafts from storage.
+  Current-revision edit drafts hydrate the editor draft map and recover when
+  the title editor opens (`Recovered local draft.`); a restart shares the same
+  storage and recovers the same draft without writing vault bytes.
+- A confirmed save clears both session and stored drafts. If a snapshot refresh
+  shows the authoritative title already equals a stored draft, the ghost draft
+  is removed.
+- `storage` events and the optional `BroadcastChannel` notification reload the
+  drafts list in other tabs. Broadcast messages carry only a change marker, no
+  draft text or token. A dirty editor is never overwritten by another tab's
+  snapshot or draft list; external vault changes preserve the dirty editor and
+  re-persist it with its original base revision.
+
+## Stale drafts and explicit reapply
+
+The sidebar **Drafts** section appears only when non-empty. Each entry shows
+the draft text and `Draft saved locally` or `Based on an older revision`.
+
+- A draft is stale when any captured base revision differs from the current
+  snapshot, its target node is missing, or the current view is marked stale
+  after an external edit. Stale entries offer **Compare**, **Discard** and
+  **Copy text**, never a recover/apply action and never automatic submission.
+- **Compare** shows a read-only panel with the draft text, the current
+  authoritative title when available, the draft/current revision per affected
+  path and a reminder that the draft is not applied automatically. It sends
+  no RPC. **Copy text** uses the existing clipboard helper on explicit click.
+  **Discard** removes only the local draft (and resets an open editor showing
+  that draft to the current authoritative title).
+- Stale submit conflicts (`-32003`) keep both the editor content and stored
+  draft with the old base revision, send zero stale applies and require an
+  explicit **Reload** before editing again. Reload preserves the dirty editor
+  and draft. Resubmitting is a separate explicit action that re-captures the
+  fresh file revision, sends the preview/apply through the shared dispatcher,
+  and only then clears the draft on confirmed refresh.
+- Explicit **Save title** on a fresh snapshot rebases the stored draft to the
+  revision being submitted. Failed or uncertain outcomes keep the draft and
+  its submitted base until Reload reconciliation, matching
+  [web command feedback](web-feedback.md).
+
+## Tests and limits
+
+```sh
+node --check crates/daemon/web/drafts.js
+node --test crates/daemon/web/drafts.test.js
+node --test crates/daemon/web/web-drafts.test.js
+```
+
+`drafts.test.js` covers per-vault keying, capture/edit records, base revisions,
+seven-day expiry, empty removal, unavailable/corrupt storage and revision
+matching. `web-drafts.test.js` drives `createApp` with deterministic DOM,
+clock, shared fake storage, clipboard and optional shared `BroadcastChannel`,
+covering 299/300 ms debounce, zero RPC/vault writes while drafting, no token
+or snapshot persistence, empty removal, reload/restart recovery, seven-day
+expiry, external edits with Compare/Copy/Discard and no auto-apply, explicit
+Reload plus reapply, stale preview preservation, discard without vault
+changes, multi-tab stale invalidation with dirty-editor preservation and
+storage-event list refresh.
+
+Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
+are wired to an editor in this change. Inline field editors and modal conflict
+dialogs remain VIM-3/VIM-4 work and undo history remains VIM-8. Real-browser
+clipboard permission fallback, native screen-reader announcements and
+cross-browser storage/BroadcastChannel behavior remain platform verification
+rather than claimed by the Node DOM harness.

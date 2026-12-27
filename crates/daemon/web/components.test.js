@@ -389,6 +389,9 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "dom.js",
     "export.js",
     "workspace.js",
+    "dispatcher.js",
+    "drafts.js",
+    "remap.js",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");
