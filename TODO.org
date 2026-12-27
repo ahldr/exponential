@@ -270,8 +270,8 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa7e3497894][CLI-1]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :EXP_REQUIRES: corpus
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa40b6b1bde][IDX-6]]
 Evaluate optional local semantic search only after full-text search on real queries; publish corpus, gain, latency and cost evidence before any adoption, with a local model off by default that never changes exact/filter ranking. Account for device-local model cost including Android and document that no hosted embeddings are used.
 ** DONE Support grouped OR/NOT filters and closed-date windows in saved queries
@@ -296,8 +296,8 @@ Verified with core parser/evaluator tests, file-backed and in-memory SQLite inde
 :EXP_KEY: IDX-9
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14047ca5f32][IDX-8]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
@@ -533,6 +533,7 @@ software-rendered snapshots and a US QWERTY window smoke test in CI.
 :EXP_KEY: GUI-7
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb6-7243-9921-3040fa9c98e5][WEB-16]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
@@ -564,6 +565,9 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fbcc5bde410][VIM-1]]
 :EXP_KEY: VIM-3
 :EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
+Depends on: [[id:01a2b7d3-7cb6-7243-9921-3040fa9c98e5][WEB-16]]
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a1441dfa701e][VIEW-11]]
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14c22be12db][GUI-7]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
@@ -578,6 +582,8 @@ Implement the IME-safe DOM title editor on list rows, board cards, peek and deta
 :EXP_KEY: VIM-4
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb6-7243-9921-3040fa9c98e5][WEB-16]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
@@ -650,6 +656,7 @@ On task detail and peek, x completes or reopens the selected task through the sh
 :EXP_KEY: VIM-10
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14c22be12db][GUI-7]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
@@ -687,8 +694,8 @@ Verified 2026-12-26: added crates/daemon/web/commands.js, keys.js, palette.js an
 :EXP_KEY: VIM-13
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbfc6bd22a6][VIM-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9a2248d432][ORG-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f9b03d867f6][ORG-6]]
@@ -716,37 +723,33 @@ Automated Linux interaction and saved-query tests passed; native macOS interacti
 :EXP_KEY: VIEW-2
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f91d9656e22][CORE-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
-Reframe for the web board after the S2 keyboard/rank path in WEB-14: pointer drag/drop with accessible keyboard equivalents, configurable WIP limits, hidden/collapsed columns, custom workflow columns across files and persistent ordering with preview/normalization limited to the affected column. Keyboard state/rank moves stay in WEB-14 and VIEW-7; this ticket owns the P1 pointer/custom-column/hidden-column extensions, device-local column preferences and exact-byte/undo tests.
-** TODO Add editable web task details for properties, notes, checklists and relations
+Reframe for the web board after the S2 moves in WEB-18: extend existing pointer and keyboard moves with configurable WIP limits, hidden/collapsed columns, custom workflow columns across files and persistent ordering with preview/normalization limited to the affected column. Basic keyboard and pointer moves stay in WEB-18 and VIEW-7; this ticket owns the P1 custom-column/hidden-column extensions, device-local column preferences and exact-byte/undo tests.
+** TODO Edit web task properties, notes and checklists
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc6abf0be3f
 :EXP_KEY: VIEW-3
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
-Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
-Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
-Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
-Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
-Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
-Split detail work by slice: WEB-13 ships read-only detail/peek in S1; this ticket adds S2 editing of priority, tags, dates, effort, energy, title/body notes and checklist toggles through revision-checked commands with exact byte preservation, then S3 relation add/remove and derived activity from LOGBOOK/CLOSED/CLOCK/local write journal. Keep inherited tags read-only with source, never offer assignee/comment/team fields, disable missing-schema fields with reasons, and test stale/conflict/uncertain outcomes and byte diffs.
-** TODO Add web bulk operations and quick filters across views
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a1441dfa701e][VIEW-11]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
+Wire priority, tags, dates, effort, energy, body notes and checklist controls to shared commands on detail and Peek. Reuse VIM-3 for title. Keep inherited tags read-only and show their origin and disable unsupported fields with reasons. Verify keyboard and pointer parity, exact CRLF and drawer preservation, stale drafts and uncertain results per §2.9 Feedback.
+** TODO Preview and apply an explicit selection across paged views
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc7cdb55a80
 :EXP_KEY: VIEW-4
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
-Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
-Implement multi-selection (x on rows, Shift-X/range, Mod-A with >200 confirmation), bulk field/state/archive/delete actions from toolbar, palette and context menus, batch.preview/batch.apply with per-file results, stale-conflict refusal that preserves selection and preview, undo and outcome-uncertain handling. Add durable quick-filter chips/builders over the shared query language without persisting temporary filters; templates are split to VIEW-15 and its web picker integration.
+Use registered batch preview and apply commands with per-file results and preserve selection and preview on stale refusal. Implement §2.9 Selection for toolbar, palette and context menu. Exercise field, state, archive and delete previews with undo and per-item receipts. Test 201 results, collapsed groups, selection across pages, external changes and a stopped batch. Reuse existing S1 filters.
 ** TODO Add web project, goal, area and milestone views with derived progress and review periods
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fc82b9e9d21
@@ -754,7 +757,7 @@ Implement multi-selection (x on rows, Shift-X/range, Mod-A with >200 confirmatio
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Implement project/goal/area/milestone pages and rollups in the web shell, deriving progress (completed/(completed+open), cancelled excluded, zero eligible shows No tasks) and milestones (EXP_RANK then source) without writing derived state back. Replace persisted planning cycles with device-local derived review windows and disabled cycle pickers pending a schema ADR for EXP_TYPE: cycle; project health stays 'Not reported' until a separate approved update-note schema. Add rollup, cycle-free, malformed-link and membership tests.
@@ -765,7 +768,7 @@ Implement project/goal/area/milestone pages and rollups in the web shell, derivi
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Split the old calendar/timeline/dependency ticket: this ticket covers S3 month/week/agenda calendar and day panel driven by SCHEDULED, DEADLINE, milestones and repeater occurrences with local wall dates, keyboard navigation, previewed reschedule/complete actions through shared commands, and explicit empty/error/stale states. Roadmap timeline is split to VIEW-16 and dependency graph/cycle diagnostics to VIEW-17; export stays PLAN-11.
@@ -786,11 +789,12 @@ Run browser verification against a temporary vault for both keyboard and pointer
 :EXP_KEY: VIEW-8
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7989-bcf7-4701358215dc][VIEW-19]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f822f86c5a02][VIEW-14]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc543fec0ba][VIEW-2]]
-Implement Display popover options for layout, grouping, ordering/direction, property visibility, nested sub-tasks, empty groups, density, board hidden columns and limits on web views, with keyboard operation, unsupported options disabled with named reasons (IDX-8/IDX-9/schema gaps), and per-view overrides stored device-locally with reset. Saved-view definition storage follows VIEW-14 after schema review; add query/display/override tests and zero Org writes for presentation changes.
+Implement Display popover options for layout, grouping, ordering/direction, property visibility, nested sub-tasks, empty groups, density, board hidden columns and limits on web views, with keyboard operation, unsupported options disabled with named reasons (IDX-8/IDX-9/schema gaps), and per-view overrides stored device-locally with reset. Use VIEW-14 definitions as read-only defaults and test §2.9 Display; add query/display/override tests and zero Org writes for presentation changes.
 ** TODO Add web favorites, folders, recents and keyboard quick-open
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a1427a859ad0
@@ -802,7 +806,7 @@ Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
-Store favorites, one-level folders, recents and recent searches device-locally keyed by stable Org ID/vault fingerprint; implement quick-open (o plus scope), copy-link and missing-target 'Unavailable' states without writing preference metadata into Org. Add keyboard, persistence and missing-target tests.
+Test §2.9 Return for Quick-open. Store favorites, one-level folders, recents and recent searches device-locally keyed by stable Org ID/vault fingerprint; implement quick-open (o plus scope), copy-link and missing-target 'Unavailable' states without writing preference metadata into Org. Add keyboard, persistence and missing-target tests.
 ** TODO Manage web tags with inheritance-aware rename, merge and unused-tag cleanup previews
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a14348782bc6
@@ -810,36 +814,36 @@ Store favorites, one-level folders, recents and recent searches device-locally k
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Rename or merge tags across files in the web workflow with explicit handling of FILETAGS and ancestor inheritance, preview every affected span, and remove unused tags only after a reversible batch. Add byte-diff, stale and undo tests.
-** TODO Add a keyboard-owned web peek panel that preserves list and board position
+** TODO Keep the reading position through nested Peek and refresh
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a1441dfa701e
 :EXP_KEY: VIEW-11
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
-Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
-Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
-Implement the web peek as a non-routing right sheet opened by Space (p hold/tap alias) with stack back via [ or on-screen control, Esc/Space restore focus and selection to the same row/card, and full-screen behavior below 1024 px. Read-only in S1, editable after S2 through the same commands as detail; add focus, selection and announcement tests.
+Depends on: [[id:01a2b7d3-7cb5-7fa5-a8e1-e6caa618e89c][WEB-15]]
+Extend existing Peek per §2.9 Return. Cover duplicate titles, nested back, deletion and out-of-order replies on list and board. Restore focus, scroll and selection by ID. Test narrow focus trapping and desktop independent scrolling in the DOM harness. Keep edits owned by their command tickets.
 ** TODO Add the web Triage workflow for INBOX tasks with accept, schedule, duplicate, snooze and cancel
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a1450fbc61c8
 :EXP_KEY: VIEW-12
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7fb5-b2e5-6a480187b31c][VIEW-18]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc7cdb55a80][VIEW-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
-Implement the Triage intake queue /triage (INBOX tasks; notifications use /inbox per D-01) with keyboard decisions 1 accept, s schedule, 2 cancel, 3 or m m duplicate, h device-local snooze, a archive, previews/undo and distinct-from-bulk semantics. Keep queue ordering/filters and snooze device-local, never write notification or queue state to Org, disable decisions on stale/malformed workflows, and test unmanaged promotion, duplicate links, cross-file batches and undo.
+Use RPC-6 and the shared relation editor to link duplicates. Implement the Triage intake queue /triage (INBOX tasks; notifications use /inbox per D-01) with keyboard decisions 1 accept, s schedule, 2 cancel, 3 or m m duplicate, h device-local snooze, a archive, previews/undo and distinct-from-bulk semantics. Apply §2.9 Intake. Keep queue ordering/filters and snooze device-local, never write notification or queue state to Org, disable decisions on stale/malformed workflows, and test unmanaged promotion, duplicate links, cross-file batches and undo.
 ** TODO Show nested web child tasks with derived progress and completed or cancelled rollups
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a146c694e7c2
@@ -847,7 +851,7 @@ Implement the Triage intake queue /triage (INBOX tasks; notifications use /inbox
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
 Display child tasks beneath their parents in web views and compute progress from workflow states while excluding cancelled work from delivered totals; completing a parent must never complete its children implicitly. Add depth, collapse, progress and accessibility tests.
@@ -873,6 +877,26 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Add inert Org template notes and validation/preview/instantiate commands: templates are never executed or indexed as tasks, instantiation creates fresh UUIDv7 IDs/deep copies for the instance, preserves unrelated bytes, rewrites only explicit internal links per documented policy and leaves template bytes unchanged. Cover task/project/note templates, previews, stale revisions and malformed template refusal; integrate with web picker later.
 Verified on temporary vaults: inert templates.org task/project/note definitions stay out of list/search/index counts, preview reports candidate UUIDv7 IDs and exact append bytes without writing, instantiate creates fresh UUIDv7 IDs/deep copies with internal id: link rewriting inside non-literal/nested blocks, strips payload #+TODO preambles, refuses payload body file directives, CRLF/Unicode preservation, stale/malformed/ambiguous refusal with zero writes and unchanged template bytes via CLI, org and MCP tests; MCP rejects invalid expected_revision before retry reservation and index ID lookup failures propagate as I/O errors; formatting, clippy and workspace tests passed. Web picker integration and multi-file project templates remain out of scope.
+** TODO Edit web relations and inspect derived task activity
+:PROPERTIES:
+:ID: 01a2b7d3-7cb9-7fb5-b2e5-6a480187b31c
+:EXP_KEY: VIEW-18
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
+Add and remove supported links by ID from detail and Peek. Preview both targets, refuse ambiguous IDs and test undo and exact bytes. Derive activity from available LOGBOOK, CLOSED, CLOCK and local journal evidence. Label missing history and verify clearing local data leaves Org links intact.
+** TODO Refine a saved query with reversible quick filters
+:PROPERTIES:
+:ID: 01a2b7d3-7cb9-7989-bcf7-4701358215dc
+:EXP_KEY: VIEW-19
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14047ca5f32][IDX-8]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f822f86c5a02][VIEW-14]]
+Extend the WEB-13 filter field with removable chips and a keyboard builder over the shared query grammar. Test §2.9 Display with nested OR/NOT, invalid syntax, reset, paged counts and layout changes. Keep temporary filters out of saved definitions and verify zero vault writes.
 ** TODO Add a web roadmap timeline for projects and milestones
 :PROPERTIES:
 :ID: 01a2b341-86f4-7259-be87-2ff6b0c202b4
@@ -880,7 +904,6 @@ Verified on temporary vaults: inert templates.org task/project/note definitions 
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Split from VIEW-6: render the S3 project roadmap timeline with project bars from SCHEDULED to DEADLINE, milestone diamonds, goal/area grouping, zoom, unscheduled tray, derived progress and keyboard navigation/reschedule previews when the schedule command is registered. Tasks never become rows; missing dates stay unscheduled and cycles are diagnosed. Add deterministic date, grouping and preview/undo tests.
@@ -891,7 +914,6 @@ Split from VIEW-6: render the S3 project roadmap timeline with project bars from
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc934d5fd74][VIEW-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Split from VIEW-6: add the P2 dependency graph view over Depends on: relations with cycle warning badges, missing-target diagnostics and navigation to source headlines; relation creation stays in detail commands with cycle validation and no graph drag mutations. Add cycle, missing-edge and keyboard navigation tests.
@@ -934,7 +956,7 @@ Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
-Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
 Extend coordinated writer ownership and tests to the web frontend/service path while keeping CLI and daemon parity; serialize cooperating writers, honor revision checks, journals and retry ledger semantics, and test concurrent CLI/web writes with exact byte outcomes.
 ** DONE Test web and RPC credentials, oversized frames, disconnects, retries and stale writes
 :PROPERTIES:
@@ -962,7 +984,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f93f7a04269][CORE-5]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
-Expose validated shared core/Org commands through the authenticated loopback service per docs/frontend-design.md: preview/per-file byte diff and revision, apply with exact expected revisions, batch with per-item results stopping on stale conflict, undo/redo with before/after revisions, capability gating and retry_scope/retry_key/actor_label/uncertain-outcome semantics. Cover create/capture, title, workflow/complete/reopen, rank/parent/refile, relationships and archive/delete plus property/date/tag/body/checklist command needs; reject unregistered/unsafe methods, protect macOS metadata-safe writer/coordination ledger, keep CLI parity and add security/durability/conflict tests. No optimistic client writes or second vault state.
+Expose validated shared core/Org commands through the authenticated loopback service per docs/frontend-design.md: preview/per-file byte diff and revision, apply with exact expected revisions, batch with per-item results stopping on stale conflict, undo/redo with before/after revisions, capability gating and retry_scope/retry_key/actor_label/uncertain-outcome semantics. Prove capture parity against crates/cli/src/capture.rs per §2.9 Capture. Cover create/capture, title, workflow/complete/reopen, rank/parent/refile, relationships and archive/delete plus property/date/tag/body/checklist command needs; reject unregistered/unsafe methods, protect macOS metadata-safe writer/coordination ledger, keep CLI parity and add security/durability/conflict tests. No optimistic client writes or second vault state.
 
 * Agent access
 :PROPERTIES:
@@ -1042,7 +1064,7 @@ Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Implement the S3 planning views and weekly review in the web shell as saved queries plus a review route using snapshot local dates, with deterministic membership, keyboard navigation and zero Org writes on view evaluation.
@@ -1069,7 +1091,6 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 Implement personal daily capacity from EFFORT, CLOCK, EXP_ENERGY and device-local capacity configuration; show usable remaining capacity and context fit without cloning a team workload view or writing derived values to Org. Add deterministic fixture and time-boundary tests.
@@ -1080,7 +1101,6 @@ Implement personal daily capacity from EFFORT, CLOCK, EXP_ENERGY and device-loca
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
 Add the S3 deterministic review lens in the web shell for neglected goals, overdue commitments and projects without a next action, with explicit reasons and no writes; test missing-history and malformed-link cases.
@@ -1091,7 +1111,6 @@ Add the S3 deterministic review lens in the web shell for neglected goals, overd
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 Split the old PLAN-6 ticket: implement web quick date entry, Org repeater/habit creation and completion controls, and weekly summaries in S3 using local wall dates and shared planning commands. Reminders are split to PLAN-13 with PLAN-10/PLAN-12; daily note links are split to PLAN-14.
@@ -1109,7 +1128,6 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fda2486c2a7][PLAN-3]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fdb14b2b58c][PLAN-4]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc82b9e9d21][VIEW-5]]
 Depends on: [[id:01a2a527-3b31-7446-b193-bc9751b94337][IDX-9]]
@@ -1121,7 +1139,6 @@ Derive deterministic period summaries and trends from Org timestamps, workflow l
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fdb14b2b58c][PLAN-4]]
@@ -1133,7 +1150,6 @@ Rank unblocked active tasks with brief deterministic reasons, exclude waiting or
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f820c2f94ab5][PLAN-12]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe129a5e28e][RULE-2]]
@@ -1145,7 +1161,7 @@ Build the device-local notification centre at /inbox (notifications; Triage is /
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Generate deterministic iCalendar output from authoritative Org planning dates with explicit local time zone, stable event IDs and recurrence handling; do not add a hosted calendar service or wait for the full calendar view. Add parser/round-trip tests.
 
@@ -1156,7 +1172,7 @@ Generate deterministic iCalendar output from authoritative Org planning dates wi
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Implement the versioned device-local reminder/notification store and in-app generator from docs/frontend-design.md: records keyed by vault/node ID for deadlines, reminders, snooze/read/dismiss, per-source opt-in, quiet hours and deduplication; browser Notification adapter only while open with permission-denied fallback and redacted payloads. Never write notification metadata to Org; deleting store loses only derived/read state; test DST/quiet-hours/catch-up, stale snapshots and upgrade/migration boundaries. Integrates with PLAN-10/PLAN-13 and the re-scoped macOS helper.
 ** TODO Add web reminder quick-entry, editing, snooze and delivery preferences
@@ -1166,7 +1182,6 @@ Implement the versioned device-local reminder/notification store and in-app gene
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f820c2f94ab5][PLAN-12]]
 Depends on: [[id:01a2a4f7-18f0-7798-8c11-a149bbfb4366][PLAN-10]]
 Split from PLAN-6: implement h on task detail/project/note to set reminders (m h alias), reminder quick-entry parsing (4pm, tomorrow, next monday, absolute local datetime), confirmation/replacement, snooze and delivery preferences backed by the device-local store. Never edit SCHEDULED, DEADLINE or other Org bytes; only Org planning dates cross devices. Add DST, quiet-hours, catch-up and zero-Org-byte tests.
@@ -1177,7 +1192,6 @@ Split from PLAN-6: implement h on task detail/project/note to set reminders (m h
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fdde5c7fb40][PLAN-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
 Split from PLAN-6: surface daily note links and navigation to date notes from planning views without creating IDs or rewriting notes on read; follow existing Org-roam link rules and preserve unknown bytes. P2 after planning views and note navigation; add missing-note, ambiguous-link and read-only tests.
@@ -1202,7 +1216,6 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe01540d69e][RULE-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f905f180041][CORE-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
@@ -1215,7 +1228,6 @@ Keep adapted: implement declarative actions only through validated shared comman
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe129a5e28e][RULE-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fce7714cad9][RPC-3]]
 Add rule validation, previews, cycle limits, duplicate suppression and device-local execution history/watermarks; destructive actions preview exact diffs before enabling and invalid rules fail visibly without writing.
@@ -1226,7 +1238,6 @@ Add rule validation, previews, cycle limits, duplicate suppression and device-lo
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe2a3a5a33e][RULE-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb42ef0f02c][SYNC-7]]
 Test a recurring review workflow across retries, duplicate event replay, chains/loops, externally synced changes, quiet hours and missed periods; verify no stale retries and that disabling stops future runs.
@@ -1249,8 +1260,8 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f974ab59c2c][ORG-2]]
 :EXP_KEY: ROAM-2
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe573a6429f][ROAM-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Render the web backlinks and related-notes panel from Org IDs and links without promoting notes to tasks or executing blocks; bound graph queries and test missing/ambiguous links and file-level notes.
@@ -1261,7 +1272,6 @@ Render the web backlinks and related-notes panel from Org IDs and links without 
 :EXP_MODEL: openai/gpt-6-luna#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
 Keep adapted: web deep links address Org IDs and routes, never titles; optionally open the source in Emacs through org-protocol without localhost port probing. Add deep-link, focus and clipboard tests.
 ** DONE Compare scheduling and recurrence examples with Emacs Org Agenda
@@ -1297,7 +1307,6 @@ limitations without modifying a personal vault.
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fbed74bb4e2][VIM-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fe61d9f85de][ROAM-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc6abf0be3f][VIEW-3]]
@@ -1381,10 +1390,12 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
 :EXP_MODEL: openai/gpt-6-luna#medium
 :EXP_REQUIRES: browser
 :END:
+Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc04aa4ced8][VIM-5]]
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
-Expand browser verification for the canonical web key map: Mod-K, Mod-B, Mod-F, Mod-Z and redo, Ctrl-R reload risk, x selection versus detail completion, Space peek, IME composition suppression, clipboard allow/deny with fallback, macOS screen-reader smoke, multi-tab stale propagation, zoom/reflow and browser-reserved shortcut conflicts. Record supported-browser evidence and list unavailable platform checks as unverified; no egui/VIM-2 dependency.
+Record macOS VoiceOver and real IME results. Expand browser verification for the canonical web key map: Mod-K, Mod-B, Mod-F, Mod-Z and redo, Ctrl-R reload risk, x selection versus detail completion, Space peek, IME composition suppression, clipboard allow/deny with fallback, macOS screen-reader smoke, multi-tab stale propagation, zoom/reflow and browser-reserved shortcut conflicts. Record supported-browser evidence and list unavailable platform checks as unverified; no egui/VIM-2 dependency.
 ** TODO Run with internet access disabled and confirm no remote assets or second replica are needed
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff308ccbec9
@@ -1472,15 +1483,74 @@ Depends on: [[id:01a2ad65-f003-7316-97ed-f81875d093d1][WEB-7]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
 Implement the S1 read-only daily workspace per docs/frontend-design.md: routes by task ID/key, sidebar and topbar shell, the five built-in views plus detail/peek and search/filter from paged RPCs, keyboard selection/command palette/help, theme/density tokens, stale/disconnect/explicit-reload states and capability-gated affordances. Prove read paths write zero bytes, query parity with exp, no non-loopback requests, DOM/XSS safety, keyboard/accessibility checks and S1 performance budgets; retain existing snapshot fallback behind a capability check until S2 lands.
 Verified 2026-12-26 in the WEB-13 worktree rebased onto master b8aac71 (preserving WEB-10 conflict centre, WEB-11 export, WEB-12 PWA and newer merged work): added workspace.js pure route/query/filter/display/focus/detail/snippet/saved-view helpers and wired app.js to system.capabilities, paged view.query/node.detail/search.query and diagnostics.list with a labelled snapshot fallback when paged reads are unavailable; preserved `/conflicts` in both snapshot fallback and paged workspace with read-only conflict centre navigation/states; fixed PWA allowlist coverage for `/workspace.js`, `/favicon.ico` and `/tags` with tests covering every index.html script/link/nav route and every web.rs shell route; removed the duplicate `/workspace.js` script tag and tested single inclusion. History API routes preserve query strings across back/anchor/history/persistence for Triage/Built-ins/My Work/Tags/Views/Search/Detail/Key/Settings/Inbox/Conflicts; detail/peek blocked while stale, failed reloads on transport and JSON-RPC errors preserve retained data/stale until retry, focus/selection preserved across filter/display updates, active cursor separated from checked selection, Triage excludes archived INBOX, My Work Focus/Due/Waiting use workflow `terminal:` metadata, paged export remains local, and device preferences are vault-keyed with legacy-key migration and active-vault boot selection. Passed node --check on all web assets, node --test suites (app/components/conflicts/export/pwa/vim/keys/workspace/web-workspace + visual + perf_browser), cargo fmt --check, workspace clippy `-D warnings`, and cargo test --workspace --locked including web_s1/web_conflicts temp-vault integration tests. Release web_perf exited zero: full browser run 15 pass/0 fail/15 unavailable/21 info, `--no-browser` run 9 pass/0 fail/21 unavailable/14 info; shell transfer now measures all 37 served shell assets including `/conflicts.js`, six WOFF2 fonts, favicon, PWA static assets and license notices (1,097,887 B raw / 502,864 B gzip = 491.08 KB <= 500 KB, 0 remote references); FCP 56.00 ms, view switch 33.20 ms <=50, selection move 3.20 ms <=16, 10k heap 9.16 MB <=150, 10k connect 229.50 ms; scroll frame budgets remain unavailable because headless rAF cadence was 33.4 ms >16.7 ms floor; palette open/keystroke, in-view filter keystroke and global search UI timing rows are explicitly incomplete/unavailable (not counted as passing and not proxied by RPC timing) pending probe work; dedicated 10k cold-process/RSS rows also remain unavailable. Manual macOS screen-reader, real IME/clipboard composition and cross-browser shortcut-conflict checks remain unverified platform items.
-** TODO Wire S2 revision-checked task editing into the web workspace
+** TODO Integrate and verify the S2 editing loop across web surfaces
 :PROPERTIES:
 :ID: 01a2ad66-4430-7088-85a6-fa125a7a357f
 :EXP_KEY: WEB-14
 :EXP_MODEL: openai/gpt-6.2-sol#high
 :END:
+Depends on: [[id:01a2b7d3-7cb6-78cf-92d5-7af63c8f92c0][WEB-17]]
+Depends on: [[id:01a2b7d3-7cb7-71c0-adf0-e293be30d499][WEB-18]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fbfc6bd22a6][VIM-4]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5aceadb9bcf1][VIM-9]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acf74e9fd9a][VIM-10]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5ad0125ba61a][VIM-11]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc7cdb55a80][VIEW-4]]
+Compose the shipped editors and commands into one keyboard journey per §1.6 S2 and §2.9. Fix cross-surface gaps in focus, status, draft and selection. Exercise capture → edit → move → complete → reopen → delete → undo plus a stale second tab in the normal harness with exact temporary vault diffs. Record latency against WEB-8. Browser verification follows separately.
+** TODO Quiet the workspace header and align the reading surface
+:PROPERTIES:
+:ID: 01a2b7d3-7cb5-7fa5-a8e1-e6caa618e89c
+:EXP_KEY: WEB-15
+:EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81e8426391d][WEB-11]]
+Apply docs/frontend-design.md §2.9 Reading to index.html, app.css and toolbar rendering. Consolidate exports in the keyboard-accessible overflow menu with existing warnings, remove unavailable Save view until supported and preserve access to active query and modal state. Test menu focus return, export parity and stable row geometry across hover/focus. Record fixture evidence per §2.9.
+** TODO Share revision-checked web command feedback across surfaces
+:PROPERTIES:
+:ID: 01a2b7d3-7cb6-7243-9921-3040fa9c98e5
+:EXP_KEY: WEB-16
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa11a41d9027][WEB-13]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81ba40448e5][RPC-6]]
-Connect capture, title/state/priority/tag/date/effort/parent/rank/body/checklist editing, board keyboard/drag moves, bulk previews, draft recovery and undo/redo to the S2 command RPCs. Keep optimistic UI forbidden: every write shows confirmed revision feedback, preserves drafts on stale conflict, blocks retry on uncertain outcome and never overwrites external changes. Cover the complete keyboard-only workflow, exact byte diffs, multi-tab invalidation, security/error states and S2 acceptance budgets from docs/frontend-design.md.
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcf467d1005][RPC-4]]
+Extend the existing title submit path into the shared command dispatcher per §2.9 Feedback. Exercise preview, pending, confirmed refresh, stale and lost reply with delayed transport and two tabs. Prove one send on repeated submit, no success before refresh, preserved draft and no automatic replay. Keep field UI and undo history in their own tickets.
+** TODO Capture one INBOX task and return to the interrupted view
+:PROPERTIES:
+:ID: 01a2b7d3-7cb6-78cf-92d5-7af63c8f92c0
+:EXP_KEY: WEB-17
+:EXP_MODEL: openai/gpt-6.2-sol#medium
+:END:
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a14c22be12db][GUI-7]]
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
+Implement c and New task including the managed property path per F1 and §2.9 Capture. Use the existing capture destination and show it before submit. Verify IME, empty title, double submit, explicit draft resume, stale target and lost response. Assert one unmanaged append without ID or drawer, exact bytes and undo on a temporary fixture. VIM-10 owns relative insertion.
+** TODO Move a board card by state and manual rank
+:PROPERTIES:
+:ID: 01a2b7d3-7cb7-71c0-adf0-e293be30d499
+:EXP_KEY: WEB-18
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:END:
+Depends on: [[id:01a2a4fd-7be6-7518-9d77-5acdff801046][VIM-8]]
+Depends on: [[id:01a2a4f7-18f0-7798-8c11-a1441dfa701e][VIEW-11]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
+Implement §2.9 Board with keyboard, palette and cancellable pointer drag sharing one target and preview. Verify equal ranks, empty column, filtered neighbors, stale refusal, undo and fresh index order with temporary Org fixtures. VIEW-2 owns advanced column configuration.
+** TODO Verify S2 daily use and visual quality in supported browsers
+:PROPERTIES:
+:ID: 01a2b7d3-7cb9-7928-9b63-9098714bbb75
+:EXP_KEY: WEB-19
+:EXP_MODEL: openai/gpt-6-luna#medium
+:EXP_REQUIRES: browser
+:END:
+Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fc14a18788b][VIM-6]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fcaf1a7f34b][VIEW-7]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4ff308ccbec9][WEB-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
+Depends on: [[id:01a28f40-cd26-7769-b37d-4fd0f0b6b891][RPC-5]]
+Depends on: [[id:01a2ad65-f003-7316-97ed-f81abc978b83][WEB-8]]
+Run §2.9 Review and §3.9 S2 matrix on the integrated workspace with a temporary backlog copy. Record browser versions, fixture, timings, paired captures and focus trace, including interrupted capture and external edits. Fix integration regressions and repeat failed journeys. Require recorded macOS IME and VoiceOver evidence from WEB-4. Keep open on missing evidence.
 ** DONE Reuse derived vault reads and indexes to meet web RPC performance budgets
 :PROPERTIES:
 :ID: 01a2ad65-f003-7316-97ed-f819364afc6b
@@ -1593,9 +1663,9 @@ Verify the first hosted CI run and add build/test checks for the CLI, local serv
 :EXP_KEY: REL-2
 :EXP_MODEL: openai/gpt-6.2-sol#medium
 :END:
+Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ffe5a30977a][REL-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff308ccbec9][WEB-5]]
-Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4facea07ac26][CLI-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fcce2e6c6e5][RPC-1]]
 Package the CLI, local service and versioned bundled web assets first, including full OFL text and font copyright notices where licensed fonts are bundled. Add macOS helper and Android artifacts when their re-scoped tickets land; those are not hard prerequisites for the web artifact. Verify every artifact containing bundled fonts includes the full OFL text and applicable notices.
