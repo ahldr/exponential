@@ -88,6 +88,9 @@ pub enum WriteError {
     InvalidPath {
         path: PathBuf,
     },
+    UnsafeLockFile {
+        path: PathBuf,
+    },
     Io {
         path: PathBuf,
         operation: &'static str,
@@ -138,6 +141,13 @@ impl fmt::Display for WriteError {
             Self::InvalidPath { path } => {
                 write!(f, "invalid target file path {}", path.display())
             }
+            Self::UnsafeLockFile { path } => {
+                write!(
+                    f,
+                    "refusing lock file with multiple hard links {}",
+                    path.display()
+                )
+            }
             Self::Io {
                 path,
                 operation,
@@ -157,7 +167,8 @@ impl std::error::Error for WriteError {
             | Self::PendingTransaction { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
-            | Self::InvalidPath { .. } => None,
+            | Self::InvalidPath { .. }
+            | Self::UnsafeLockFile { .. } => None,
         }
     }
 }
@@ -410,6 +421,11 @@ impl WriteCoordinator {
     ) -> Result<(), WriteError> {
         guard.check(self)?;
         self.recover_batch_locked()
+    }
+
+    pub fn ensure_no_pending_move_locked(&self, guard: &WriterGuard<'_>) -> Result<(), WriteError> {
+        guard.check(self)?;
+        self.ensure_no_pending_move()
     }
 
     pub(crate) fn recover_batch_locked(&self) -> Result<(), WriteError> {
@@ -1080,7 +1096,10 @@ fn open_lock_file(lock_path: &Path) -> Result<File, WriteError> {
     #[cfg(unix)]
     create.mode(0o600);
     match create.open(lock_path) {
-        Ok(file) => Ok(file),
+        Ok(file) => {
+            reject_multiply_linked_lock_file(lock_path, &file)?;
+            Ok(file)
+        }
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
             open_existing_lock_file(lock_path)
         }
@@ -1101,7 +1120,25 @@ fn open_existing_lock_file(lock_path: &Path) -> Result<File, WriteError> {
         .metadata()
         .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
     verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
+    reject_multiply_linked_lock_file(lock_path, &file)?;
     Ok(file)
+}
+
+fn reject_multiply_linked_lock_file(lock_path: &Path, file: &File) -> Result<(), WriteError> {
+    #[cfg(unix)]
+    {
+        let metadata = file
+            .metadata()
+            .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+        if metadata.nlink() > 1 {
+            return Err(WriteError::UnsafeLockFile {
+                path: lock_path.to_path_buf(),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (lock_path, file);
+    Ok(())
 }
 
 fn lock_key_hex(canonical_parent: &Path, file_name: &OsStr) -> String {

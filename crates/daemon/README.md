@@ -506,10 +506,13 @@ directory as other cooperating writers. Every mutating call from TCP or HTTP
 acquires the shared writer gate before reading or planning and holds it through
 its writes, journal publication and history update: title edits, validated
 commands, the complete `batch.apply` item sequence and `history.undo`/`redo`
-serialize as whole operations. Direct `exp` CLI mutations and move-journal
-commands use the same gate, so concurrent CLI and service writes either
-complete in order or fail with `-32003`/exit code 5 without overwriting each
-other. The default registry and browser
+serialize as whole operations. Under that guard every new attempt's recovery
+and pending-move checks run before snapshot planning, node resolution or no-op
+shortcuts; a retained move journal blocks even unchanged commands with
+`-32003`, while an already finished retry key still replays its recorded
+receipt. Direct `exp` CLI mutations and move-journal commands use the same
+gate, so concurrent CLI and service writes either complete in order or fail
+with `-32003`/exit code 5 without overwriting each other. The default registry and browser
 preview without `--lock-dir` do not install mutations. On macOS, `--lock-dir`
 registers these RPC methods, but the bundled S1 workspace does not call them.
 The service also registers previews, batch apply and process-local undo

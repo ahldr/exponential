@@ -58,6 +58,9 @@ pub(crate) fn lock_writer<'a>(
     coordinator
         .recover_pending_batch_write_locked(&guard)
         .map_err(write_error)?;
+    coordinator
+        .ensure_no_pending_move_locked(&guard)
+        .map_err(write_error)?;
     Ok(guard)
 }
 
@@ -68,7 +71,8 @@ pub(crate) fn write_error(error: WriteError) -> CliError {
         | WriteError::PendingTransaction { .. }
         | WriteError::InvalidPath { .. }
         | WriteError::SymlinkRefused { .. }
-        | WriteError::NotRegularFile { .. } => CliError::conflict(error.to_string()),
+        | WriteError::NotRegularFile { .. }
+        | WriteError::UnsafeLockFile { .. } => CliError::conflict(error.to_string()),
         WriteError::Io { .. } => CliError::uncertain(error.to_string()),
         WriteError::UnsupportedMetadata { .. } => CliError::io(error.to_string()),
     }

@@ -1,15 +1,14 @@
 #![cfg(target_os = "macos")]
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use exponential_daemon::{ChangeFeed, MethodRegistry, VaultMutations, WebServer, WebToken};
 use exponential_org::{FileRevision, WriteCoordinator};
@@ -89,6 +88,129 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn gate_holder_child() {
+    let Ok(state) = std::env::var("EXP_COORD_HOLDER_STATE") else {
+        return;
+    };
+    let coordinator = WriteCoordinator::new(PathBuf::from(state));
+    let _guard = coordinator.lock_writer().unwrap();
+    println!("LOCKED");
+    std::io::stdout().flush().unwrap();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    std::process::exit(0);
+}
+
+#[test]
+fn lock_probe_child() {
+    let Ok(path) = std::env::var("EXP_LOCK_PROBE_PATH") else {
+        return;
+    };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            std::process::exit(0);
+        }
+        Err(_) => std::process::exit(1),
+    }
+}
+
+fn lock_is_free(path: &Path) -> bool {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "lock_probe_child"])
+        .env("EXP_LOCK_PROBE_PATH", path)
+        .output()
+        .unwrap()
+        .status
+        .code()
+        == Some(0)
+}
+
+struct GateHolder {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl GateHolder {
+    fn start(state: &Path) -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "gate_holder_child", "--nocapture"])
+            .env("EXP_COORD_HOLDER_STATE", state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        loop {
+            let mut line = String::new();
+            let read = reader.read_line(&mut line).unwrap();
+            assert!(read > 0, "gate holder exited before locking");
+            if line.trim() == "LOCKED" {
+                break;
+            }
+        }
+        let stdin = child.stdin.take();
+        Self { child, stdin }
+    }
+
+    fn release(mut self) {
+        if let Some(mut stdin) = self.stdin.take() {
+            let _ = stdin.write_all(b"\n");
+            let _ = stdin.flush();
+        }
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "gate holder failed: {status}");
+    }
+}
+
+impl Drop for GateHolder {
+    fn drop(&mut self) {
+        if self.child.try_wait().unwrap().is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn process_has_open_path(pid: u32, path: &Path) -> bool {
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-p", &pid.to_string(), "-Fn"])
+        .output()
+        .unwrap();
+    let needle = path.to_string_lossy();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix('n'))
+        .any(|open| open == needle)
+}
+
+fn wait_for_open_path(pid: u32, path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if process_has_open_path(pid, path) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("process {pid} never blocked with {} open", path.display());
+}
+
+fn spawn_cli(args: &[&str]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_exp"))
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
 }
 
 fn start_web(fixture: &Fixture) -> (WebServer, String) {
@@ -183,18 +305,21 @@ fn concurrent_cli_and_web_title_edits_have_one_winner_and_exact_bytes() {
     let (server, token) = start_web(&fixture);
     let addr = server.local_addr();
     let scope = retry_scope(addr, &token);
-    let revision = FileRevision::from_bytes(TITLE_BEFORE.as_bytes()).to_string();
-    let barrier = Arc::new(Barrier::new(2));
-    for iteration in 0..6 {
+    let gate = fixture.state.join("move-gate.lock");
+    for iteration in 0..4 {
         fixture.write("tasks.org", TITLE_BEFORE);
+        let after = TITLE_BEFORE.replacen("* TODO Before", &format!("* TODO Base {iteration}"), 1);
+        let after_revision = FileRevision::from_bytes(after.as_bytes()).to_string();
+        let holder = GateHolder::start(&fixture.state);
+        assert!(!lock_is_free(&gate));
+        let web_title = format!("Web {iteration}");
         let web = {
-            let barrier = Arc::clone(&barrier);
             let token = token.clone();
             let scope = scope.clone();
-            let revision = revision.clone();
+            let revision = after_revision.clone();
+            let title = web_title.clone();
             thread::spawn(move || {
-                barrier.wait();
-                let response = api(
+                api(
                     addr,
                     &token,
                     "node.edit_title",
@@ -203,32 +328,30 @@ fn concurrent_cli_and_web_title_edits_have_one_winner_and_exact_bytes() {
                         "retry_key": format!("web-title-{iteration}"),
                         "id": "task-1",
                         "expected_revision": revision,
-                        "title": format!("Web {iteration}"),
+                        "title": title,
                     }),
-                );
-                (format!("Web {iteration}"), response)
+                )
             })
         };
-        let cli = {
-            let barrier = Arc::clone(&barrier);
-            let vault = fixture.vault.clone();
-            let state = fixture.state.clone();
-            let revision = revision.clone();
-            thread::spawn(move || {
-                let title = format!("CLI {iteration}");
-                barrier.wait();
-                let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-                    .arg("edit-title")
-                    .arg(&vault)
-                    .arg(&state)
-                    .args(["task-1", &revision, &title, "--json"])
-                    .output()
-                    .unwrap();
-                (title, output)
-            })
-        };
-        let (web_title, web_response) = web.join().unwrap();
-        let (cli_title, cli_output) = cli.join().unwrap();
+        let cli_title = format!("CLI {iteration}");
+        let vault = fixture.vault.to_str().unwrap().to_owned();
+        let state = fixture.state.to_str().unwrap().to_owned();
+        let cli = spawn_cli(&[
+            "edit-title",
+            &vault,
+            &state,
+            "task-1",
+            &after_revision,
+            &cli_title,
+            "--json",
+        ]);
+        wait_for_open_path(cli.id(), &gate);
+        wait_for_open_path(std::process::id(), &gate);
+        fixture.write("tasks.org", &after);
+        assert!(!lock_is_free(&gate));
+        holder.release();
+        let cli_output = cli.wait_with_output().unwrap();
+        let web_response = web.join().unwrap();
         let web_ok = web_response.get("result").is_some();
         let cli_ok = cli_output.status.success();
         assert!(
@@ -241,9 +364,9 @@ fn concurrent_cli_and_web_title_edits_have_one_winner_and_exact_bytes() {
             assert_eq!(web_response["result"]["changed"], true);
             web_title
         } else {
+            assert_eq!(web_response["error"]["code"], -32003, "{web_response}");
             let report: Value = serde_json::from_slice(&cli_output.stdout).unwrap();
             assert_eq!(report["ok"], true, "{report}");
-            assert_eq!(web_response["error"]["code"], -32003, "{web_response}");
             cli_title
         };
         if cli_ok {
@@ -251,7 +374,11 @@ fn concurrent_cli_and_web_title_edits_have_one_winner_and_exact_bytes() {
         } else {
             assert_eq!(cli_output.status.code(), Some(5), "{cli_output:?}");
         }
-        let expected = TITLE_BEFORE.replace("* TODO Before", &format!("* TODO {winner}"));
+        let expected = after.replacen(
+            &format!("* TODO Base {iteration}"),
+            &format!("* TODO {winner}"),
+            1,
+        );
         assert_eq!(fixture.read("tasks.org"), expected, "iteration {iteration}");
         assert!(!fixture.state.join("write.journal").exists());
         assert!(!fixture.state.join("move.journal").exists());
@@ -266,19 +393,18 @@ fn concurrent_cli_create_and_web_priority_edit_have_exact_bytes() {
     let (server, token) = start_web(&fixture);
     let addr = server.local_addr();
     let scope = retry_scope(addr, &token);
-    let revision = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
-    let barrier = Arc::new(Barrier::new(2));
-    for iteration in 0..4 {
+    let gate = fixture.state.join("move-gate.lock");
+    for iteration in 0..3 {
         fixture.write("tasks.org", BEFORE);
-        let state = fixture.state.clone();
-        let vault = fixture.vault.clone();
+        let after = BEFORE.replacen("* TODO Task", &format!("* TODO Base {iteration}"), 1);
+        let after_revision = FileRevision::from_bytes(after.as_bytes()).to_string();
+        let holder = GateHolder::start(&fixture.state);
+        assert!(!lock_is_free(&gate));
         let web = {
-            let barrier = Arc::clone(&barrier);
             let token = token.clone();
             let scope = scope.clone();
-            let revision = revision.clone();
+            let revision = after_revision.clone();
             thread::spawn(move || {
-                barrier.wait();
                 api(
                     addr,
                     &token,
@@ -293,28 +419,26 @@ fn concurrent_cli_create_and_web_priority_edit_have_exact_bytes() {
                 )
             })
         };
-        let cli = {
-            let barrier = Arc::clone(&barrier);
-            let revision = revision.clone();
-            thread::spawn(move || {
-                barrier.wait();
-                Command::new(env!("CARGO_BIN_EXE_exp"))
-                    .arg("create-task")
-                    .arg(&vault)
-                    .arg(&state)
-                    .args([
-                        "tasks.org",
-                        &revision,
-                        "TODO",
-                        &format!("CLI {iteration}"),
-                        "--json",
-                    ])
-                    .output()
-                    .unwrap()
-            })
-        };
+        let cli_title = format!("CLI {iteration}");
+        let vault = fixture.vault.to_str().unwrap().to_owned();
+        let state = fixture.state.to_str().unwrap().to_owned();
+        let cli = spawn_cli(&[
+            "create-task",
+            &vault,
+            &state,
+            "tasks.org",
+            &after_revision,
+            "TODO",
+            &cli_title,
+            "--json",
+        ]);
+        wait_for_open_path(cli.id(), &gate);
+        wait_for_open_path(std::process::id(), &gate);
+        fixture.write("tasks.org", &after);
+        assert!(!lock_is_free(&gate));
+        holder.release();
+        let cli_output = cli.wait_with_output().unwrap();
         let web_response = web.join().unwrap();
-        let cli_output = cli.join().unwrap();
         let web_ok = web_response.get("result").is_some();
         let cli_ok = cli_output.status.success();
         assert!(
@@ -327,7 +451,11 @@ fn concurrent_cli_create_and_web_priority_edit_have_exact_bytes() {
             assert_eq!(cli_output.status.code(), Some(5), "{cli_output:?}");
             assert_eq!(
                 fixture.read("tasks.org"),
-                BEFORE.replace("* TODO Task", "* TODO [#A] Task")
+                after.replacen(
+                    &format!("* TODO Base {iteration}"),
+                    &format!("* TODO [#A] Base {iteration}"),
+                    1
+                )
             );
         } else {
             assert_eq!(web_response["error"]["code"], -32003, "{web_response}");
@@ -336,7 +464,7 @@ fn concurrent_cli_create_and_web_priority_edit_have_exact_bytes() {
             assert_eq!(
                 fixture.read("tasks.org"),
                 format!(
-                    "{BEFORE}* TODO CLI {iteration}\n:PROPERTIES:\n:ID: {id}\n:EXP_TYPE: task\n:END:\n"
+                    "{after}* TODO {cli_title}\n:PROPERTIES:\n:ID: {id}\n:EXP_TYPE: task\n:END:\n"
                 )
             );
         }
@@ -355,32 +483,33 @@ fn web_move_journal_blocks_cli_and_web_until_cli_acknowledgement() {
     let (server, token) = start_web(&fixture);
     let addr = server.local_addr();
     let scope = retry_scope(addr, &token);
-    let moved = api(
-        addr,
-        &token,
-        "batch.apply",
-        json!({
-            "retry_scope": scope,
-            "retry_key": "move-1",
-            "items": [{
-                "method": "node.set_parent",
-                "params": {
-                    "id": "move",
-                    "parent": "dest",
-                    "expected_revisions": {
-                        "source.org": fixture.revision("source.org"),
-                        "dest.org": fixture.revision("dest.org"),
-                    },
+    let move_params = json!({
+        "retry_scope": scope,
+        "retry_key": "move-1",
+        "items": [{
+            "method": "node.set_parent",
+            "params": {
+                "id": "move",
+                "parent": "dest",
+                "expected_revisions": {
+                    "source.org": fixture.revision("source.org"),
+                    "dest.org": fixture.revision("dest.org"),
                 },
-            }],
-        }),
-    );
+            },
+        }],
+    });
+    let moved = api(addr, &token, "batch.apply", move_params.clone());
     assert_eq!(moved["result"]["changed"], true, "{moved}");
     assert_eq!(moved["result"]["results"][0]["status"], "applied");
     assert!(fixture.state.join("move.journal").exists());
     let source_after = fixture.read("source.org");
     let dest_after = fixture.read("dest.org");
     let dest_revision = fixture.revision("dest.org");
+
+    let replay = api(addr, &token, "batch.apply", move_params);
+    assert_eq!(replay, moved);
+    assert_eq!(fixture.read("source.org"), source_after);
+    assert_eq!(fixture.read("dest.org"), dest_after);
 
     let cli_blocked = fixture.run_json(&[
         "edit-title",
@@ -786,39 +915,180 @@ fn web_retry_receipts_and_retry_conflicts_survive_cli_competition() {
 }
 
 #[test]
-fn writer_guard_blocks_cli_and_recovers_after_release() {
+fn cli_waits_for_writer_ownership_before_planning_and_reloads_fixture() {
     const BEFORE: &str = "* TODO Before\n:PROPERTIES:\n:ID: task\n:END:\n";
     let fixture = Fixture::new("guard-blocks-cli");
     fixture.write("tasks.org", BEFORE);
-    let revision = fixture.revision("tasks.org");
-    let coordinator = WriteCoordinator::new(&fixture.state).with_vault_root(&fixture.vault);
-    let guard = coordinator.lock_writer().unwrap();
-    let (done_tx, done_rx) = std::sync::mpsc::channel();
-    let vault = fixture.vault.clone();
-    let state = fixture.state.clone();
-    let handle = thread::spawn(move || {
-        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .arg("edit-title")
-            .arg(&vault)
-            .arg(&state)
-            .args(["task", &revision, "After", "--json"])
-            .output()
-            .unwrap();
-        done_tx.send(output).unwrap();
-    });
-    assert!(
-        done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
-        "CLI wrote while writer ownership was held"
-    );
+    let after = BEFORE.replace("Before", "Base");
+    let after_revision = FileRevision::from_bytes(after.as_bytes()).to_string();
+    let gate = fixture.state.join("move-gate.lock");
+    let holder = GateHolder::start(&fixture.state);
+    assert!(!lock_is_free(&gate));
+    let vault = fixture.vault.to_str().unwrap().to_owned();
+    let state = fixture.state.to_str().unwrap().to_owned();
+    let cli = spawn_cli(&[
+        "edit-title",
+        &vault,
+        &state,
+        "task",
+        &after_revision,
+        "After",
+        "--json",
+    ]);
+    wait_for_open_path(cli.id(), &gate);
+    assert!(!lock_is_free(&gate));
     assert_eq!(fixture.read("tasks.org"), BEFORE);
-    drop(guard);
-    let output = done_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    fixture.write("tasks.org", &after);
+    holder.release();
+    let output = cli.wait_with_output().unwrap();
     assert!(
         output.status.success(),
         "{} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    handle.join().unwrap();
-    assert_eq!(fixture.read("tasks.org"), BEFORE.replace("Before", "After"));
+    assert_eq!(fixture.read("tasks.org"), after.replace("Base", "After"));
+    assert!(lock_is_free(&gate));
+}
+
+#[test]
+fn pending_move_blocks_cli_duplicate_resolution_and_web_noop_commands() {
+    const DUPLICATE: &str = "* TODO Duplicate\n:PROPERTIES:\n:ID: dup\n:END:\n";
+    let fixture = Fixture::new("pending-cli-duplicate");
+    fixture.write("a.org", DUPLICATE);
+    fixture.write("b.org", DUPLICATE);
+    let journal = fixture.state.join("move.journal");
+    fs::write(&journal, b"pending").unwrap();
+    let blocked = fixture.run_json(&[
+        "edit-title",
+        fixture.vault.to_str().unwrap(),
+        fixture.state.to_str().unwrap(),
+        "dup",
+        &fixture.revision("a.org"),
+        "Changed",
+    ]);
+    assert_eq!(blocked.status.code(), Some(5), "{blocked:?}");
+    assert!(
+        String::from_utf8_lossy(&blocked.stdout).contains("pending move"),
+        "{}",
+        String::from_utf8_lossy(&blocked.stdout)
+    );
+    assert_eq!(fixture.read("a.org"), DUPLICATE);
+    assert_eq!(fixture.read("b.org"), DUPLICATE);
+    assert_eq!(fs::read(&journal).unwrap(), b"pending");
+    fs::remove_file(&journal).unwrap();
+    let duplicate = fixture.run_json(&[
+        "edit-title",
+        fixture.vault.to_str().unwrap(),
+        fixture.state.to_str().unwrap(),
+        "dup",
+        &fixture.revision("a.org"),
+        "Changed",
+    ]);
+    assert_eq!(duplicate.status.code(), Some(3), "{duplicate:?}");
+
+    const NOOP: &str = "* TODO [#A] Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let fixture = Fixture::new("pending-web-noop");
+    fixture.write("tasks.org", NOOP);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let journal = fixture.state.join("move.journal");
+    fs::write(&journal, b"pending").unwrap();
+    let response = api(
+        addr,
+        &token,
+        "node.set_priority",
+        json!({
+            "retry_scope": scope.clone(),
+            "retry_key": "noop-blocked",
+            "id": "task",
+            "expected_revisions": {"tasks.org": fixture.revision("tasks.org")},
+            "priority": "high",
+        }),
+    );
+    assert_eq!(response["error"]["code"], -32003, "{response}");
+    assert!(
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("pending move"),
+        "{response}"
+    );
+    let undo = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({"retry_scope": scope, "retry_key": "undo-blocked"}),
+    );
+    assert_eq!(undo["error"]["code"], -32003, "{undo}");
+    assert_eq!(fixture.read("tasks.org"), NOOP);
+    assert_eq!(fs::read(&journal).unwrap(), b"pending");
+    server.shutdown();
+}
+
+#[test]
+fn cross_file_move_uses_supplied_chained_symlink_for_publication_sync() {
+    use std::os::unix::fs::symlink;
+
+    const SOURCE: &str = "* TODO Move\n:PROPERTIES:\n:ID: move\n:END:\n";
+    const DEST: &str = "* TODO Dest\n:PROPERTIES:\n:ID: dest\n:END:\n";
+    let fixture = Fixture::new("chained-symlink-move");
+    fixture.write("source.org", SOURCE);
+    fixture.write("dest.org", DEST);
+    fs::create_dir(fixture.root.join("links")).unwrap();
+    symlink("../state", fixture.root.join("links/hop")).unwrap();
+    let blocked = fixture.root.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    symlink("../links/hop", blocked.join("relay")).unwrap();
+    let supplied = blocked.join("relay");
+    assert_eq!(fs::canonicalize(&supplied).unwrap(), fixture.state);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o111)).unwrap();
+    let source_revision = fixture.revision("source.org");
+    let dest_revision = fixture.revision("dest.org");
+    let vault = fixture.vault.to_str().unwrap();
+    let supplied_str = supplied.to_str().unwrap();
+    let refused = fixture.run_json(&[
+        "move",
+        vault,
+        supplied_str,
+        "move",
+        &source_revision,
+        "dest",
+        &dest_revision,
+    ]);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        combined.contains("sync directory") || combined.contains("Permission denied"),
+        "{combined}"
+    );
+    assert_eq!(fixture.read("source.org"), SOURCE);
+    assert_eq!(fixture.read("dest.org"), DEST);
+    assert!(!fixture.state.join("move.journal").exists());
+
+    let moved = fixture.run_json(&[
+        "move",
+        vault,
+        supplied_str,
+        "move",
+        &source_revision,
+        "dest",
+        &dest_revision,
+    ]);
+    assert!(
+        moved.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&moved.stdout),
+        String::from_utf8_lossy(&moved.stderr)
+    );
+    let report: Value = serde_json::from_slice(&moved.stdout).unwrap();
+    assert_eq!(report["data"]["journal_retained"], true);
+    assert!(fixture.state.join("move.journal").exists());
+    assert!(fixture.read("dest.org").contains("** TODO Move"));
 }

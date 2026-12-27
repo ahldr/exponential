@@ -28,7 +28,8 @@ pub(crate) fn move_error(error: MoveError) -> CliError {
         MoveError::Conflict { .. }
         | MoveError::Write(WriteError::StaleRevision { .. })
         | MoveError::Write(WriteError::PendingMove { .. })
-        | MoveError::Write(WriteError::PendingTransaction { .. }) => CliError::conflict(message),
+        | MoveError::Write(WriteError::PendingTransaction { .. })
+        | MoveError::Write(WriteError::UnsafeLockFile { .. }) => CliError::conflict(message),
         MoveError::Edit(_) | MoveError::InvalidInput(_) | MoveError::InvalidJournal => {
             CliError::validation(message)
         }

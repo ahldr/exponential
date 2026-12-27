@@ -165,7 +165,11 @@ ownership without acquiring the gate again, so daemon and web-service
 operations stay serialized from snapshot read through commit, journal
 publication and history update. A guard from another coordination directory is
 rejected. Keep the guard for the whole operation and drop it before recording
-out-of-band completion state.
+out-of-band completion state. `ensure_no_pending_move_locked` checks retained
+move journals and write transactions under that guard before planning.
+Lock files must have exactly one hard link; gate and target lock files with
+multiple links are rejected before any exclusive lock attempt, preventing a
+shared inode from deadlocking the writer against itself.
 
 All cooperating writers must use the same persistent lock directory. The
 caller prepares edits from the snapshot before submitting them. The

@@ -184,6 +184,35 @@ pub(super) fn after_batch_item(vault: &exponential_index::VaultConfig, index: us
 }
 
 #[test]
+fn lock_probe_child() {
+    let Ok(path) = std::env::var("EXP_LOCK_PROBE_PATH") else {
+        return;
+    };
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            process::exit(0);
+        }
+        Err(_) => process::exit(1),
+    }
+}
+
+fn lock_probe(path: &Path) -> Option<i32> {
+    process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "mutation::tests::lock_probe_child"])
+        .env("EXP_LOCK_PROBE_PATH", path)
+        .output()
+        .unwrap()
+        .status
+        .code()
+}
+
+#[test]
 fn batch_apply_holds_writer_ownership_across_all_items() {
     let vault = Vault::new("batch-ownership");
     let a_before = "* TODO A\n:PROPERTIES:\n:ID: a\n:END:\n";
@@ -262,8 +291,12 @@ fn batch_apply_holds_writer_ownership_across_all_items() {
             done_tx.send(result).unwrap();
         })
     };
-    let early = done_rx.recv_timeout(Duration::from_millis(200));
-    let early_blocked = early.is_err();
+    let gate = canonical_state.join("move-gate.lock");
+    assert_eq!(
+        lock_probe(&gate),
+        Some(1),
+        "batch did not hold writer gate at post-item checkpoint"
+    );
     let c_during = fs::read_to_string(canonical_vault.join("c.org")).unwrap();
     {
         let (lock, cv) = &*release;
@@ -271,22 +304,17 @@ fn batch_apply_holds_writer_ownership_across_all_items() {
         cv.notify_all();
     }
     *BATCH_CHECKPOINT.lock().unwrap() = None;
-    let external_result = match early {
-        Ok(result) => {
-            external.join().unwrap();
-            result
-        }
-        Err(_) => {
-            let result = done_rx
-                .recv_timeout(Duration::from_secs(5))
-                .expect("external writer did not finish after batch released");
-            external.join().unwrap();
-            result
-        }
-    };
+    let external_result = done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("external writer did not finish after batch released");
+    external.join().unwrap();
     let batch_result = batch.join().unwrap();
-    assert!(early_blocked, "external write ran during batch execution");
     assert_eq!(c_during, c_before);
+    assert_eq!(
+        lock_probe(&gate),
+        Some(0),
+        "batch left writer gate locked after completion"
+    );
     let batch = batch_result.unwrap();
     assert_eq!(batch["changed"], true);
     assert_eq!(batch["results"][0]["status"], "applied");

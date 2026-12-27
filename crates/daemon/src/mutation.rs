@@ -212,6 +212,9 @@ impl VaultMutations {
     fn recover_for_attempt(&self, writer: &WriterGuard<'_>) -> Result<(), ApplyError> {
         self.coordinator
             .recover_pending_batch_write_locked(writer)
+            .map_err(write_error)?;
+        self.coordinator
+            .ensure_no_pending_move_locked(writer)
             .map_err(write_error)
     }
 
@@ -253,9 +256,7 @@ impl VaultMutations {
         id: &NodeId,
         writer: &WriterGuard<'_>,
     ) -> Result<Value, ApplyError> {
-        self.coordinator
-            .recover_pending_batch_write_locked(writer)
-            .map_err(write_error)?;
+        self.recover_for_attempt(writer)?;
         let (relative, revision, source) = locate(&self.vault, id)?;
         if request.expected_revision != revision.to_string() {
             return Err(conflict("source revision changed; inspect the source again").into());
@@ -682,9 +683,7 @@ impl VaultMutations {
         undo: bool,
         writer: &WriterGuard<'_>,
     ) -> Result<Value, ApplyError> {
-        self.coordinator
-            .recover_pending_batch_write_locked(writer)
-            .map_err(write_error)?;
+        self.recover_for_attempt(writer)?;
         let (entry_files, move_operation) = {
             let history = self
                 .history
@@ -1087,6 +1086,7 @@ pub(crate) fn write_error(error: WriteError) -> ApplyError {
         | WriteError::SymlinkRefused { .. }
         | WriteError::NotRegularFile { .. }
         | WriteError::InvalidPath { .. }
+        | WriteError::UnsafeLockFile { .. }
         | WriteError::UnsupportedMetadata { .. } => {
             ApplyError::Rejected(conflict(error.to_string()))
         }
