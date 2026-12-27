@@ -530,8 +530,8 @@ eviction/oversize skipping (`node_detail_cache_matches_cold_reads_and_invalidate
 
 The recorded `--no-browser` run exited non-zero because six measured budgets
 failed: shell transfer (WEB-20), both previews, priority apply, and the
-transient loaded title-apply/undo rows; 7 checks passed, 6 failed, 19 browser
-rows were `SKIP`/unavailable with `--no-browser`, and 14 measurements were
-informational. The unchanged `node.detail` 20 ms budget now passes with wide
+transient loaded title-apply/undo rows; 7 checks passed, 6 failed, 19 rows
+were `SKIP`/unavailable (14 `browser_*` rows plus 5 other unavailable checks
+with `--no-browser`), and 14 measurements were informational. The unchanged `node.detail` 20 ms budget now passes with wide
 margin in both release runs alongside the view/search read budgets; no budget
 was raised, skipped or proxied.

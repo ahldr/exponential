@@ -2371,6 +2371,7 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
     );
     assert_eq!(source_v1.len(), source_v2.len());
     vault.write("tasks.org", source_v1);
+    let before = vault.snapshot();
     let warm = Server::from_vault(&vault, false, None);
     let cold = Server::from_vault(&vault, false, None);
     let parent_params = json!({"id": "parent"});
@@ -2408,9 +2409,8 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
         cold.ok("node.detail", Some(json!({"id": "child"})))
     );
     assert_eq!(child_first["checklists"][0]["state"], "unchecked");
-    let before = vault.snapshot();
-    let path = vault.root.join("tasks.org");
     assert_eq!(vault.snapshot(), before);
+    let path = vault.root.join("tasks.org");
 
     let metadata = fs::metadata(&path).unwrap();
     let modified = metadata.modified().unwrap();
@@ -2549,6 +2549,54 @@ fn node_detail_cache_preserves_children_checklist_and_limit_parity() {
     assert_eq!(first["checklists"][0]["state"], "checked");
     assert_eq!(first["checklists"][1]["state"], "unchecked");
     assert_eq!(first["body"]["editable"], true);
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn node_detail_cache_preserves_null_and_unsupported_workflow_metadata() {
+    let vault = TempVault::new("detail-cache-metadata");
+    vault.write(
+        "custom.org",
+        "#+TODO: OPEN | DONE\n* OPEN Custom task\n:PROPERTIES:\n:ID: custom-open\n:END:\n",
+    );
+    vault.write(
+        "unsupported.org",
+        "#+SEQ_TODO: TODO | DONE\n* TODO Unsupported task\n:PROPERTIES:\n:ID: unsupported-task\n:END:\n",
+    );
+    let before = vault.snapshot();
+    let warm = Server::from_vault(&vault, false, None);
+    let cold = Server::from_vault(&vault, false, None);
+
+    let custom_params = json!({"id": "custom-open"});
+    let custom_first = warm.ok("node.detail", Some(custom_params.clone()));
+    let custom_cached = warm.ok("node.detail", Some(custom_params.clone()));
+    assert_eq!(custom_cached, custom_first);
+    assert_eq!(cold.ok("node.detail", Some(custom_params)), custom_first);
+    let custom_file = custom_cached["file"].as_object().unwrap();
+    assert!(custom_file.contains_key("capture_state"));
+    assert!(custom_cached["file"]["capture_state"].is_null());
+    assert_eq!(custom_cached["file"]["active_states"], json!(["OPEN"]));
+    assert_eq!(custom_cached["file"]["terminal_states"], json!(["DONE"]));
+    assert_eq!(custom_cached["file"]["workflow_supported"], true);
+    assert_eq!(custom_cached["workflow"]["supported"], true);
+    assert_eq!(custom_cached["workflow"]["active"], json!(["OPEN"]));
+
+    let unsupported_params = json!({"id": "unsupported-task"});
+    let unsupported_first = warm.ok("node.detail", Some(unsupported_params.clone()));
+    let unsupported_cached = warm.ok("node.detail", Some(unsupported_params.clone()));
+    assert_eq!(unsupported_cached, unsupported_first);
+    assert_eq!(
+        cold.ok("node.detail", Some(unsupported_params)),
+        unsupported_first
+    );
+    let unsupported_file = unsupported_cached["file"].as_object().unwrap();
+    assert!(unsupported_file.contains_key("capture_state"));
+    assert!(unsupported_cached["file"]["capture_state"].is_null());
+    assert_eq!(unsupported_cached["file"]["active_states"], json!([]));
+    assert_eq!(unsupported_cached["file"]["terminal_states"], json!([]));
+    assert_eq!(unsupported_cached["file"]["workflow_supported"], false);
+    assert_eq!(unsupported_cached["workflow"]["supported"], false);
+    assert_eq!(unsupported_cached["workflow"]["declaration"], Value::Null);
     assert_eq!(vault.snapshot(), before);
 }
 
