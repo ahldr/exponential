@@ -3143,7 +3143,12 @@ function createApp(options) {
         return;
       case "help.remap.open":
       case "keymap.edit":
-        openKeymapDialog();
+        openKeymapDialog({
+          triggerId:
+            config.args && typeof config.args.triggerId === "string"
+              ? config.args.triggerId
+              : null,
+        });
         return;
       case "help.focusSearch":
         if (helpSearch && typeof helpSearch.focus === "function") helpSearch.focus();
@@ -3813,12 +3818,18 @@ function createApp(options) {
     prefs.loadedFor = vault;
     prefs.key = result.key;
     prefs.loaded = Boolean(result.ok && result.loaded);
-    prefs.persisted = Boolean(result.ok && result.loaded);
+    prefs.persisted = Boolean(
+      result.ok && (result.persisted === undefined ? result.loaded : result.persisted)
+    );
     prefs.migrated = Boolean(result.migrated);
     prefs.migratedFrom = result.migratedFrom || null;
     prefs.loadErrors = result.ok ? [] : result.errors || [];
+    prefs.storageWarning =
+      result.ok && Array.isArray(result.warnings)
+        ? (result.warnings.find((warning) => warning.code === "storage-write-failed") || null)
+        : null;
     prefs.baseline = keymap.exportDocument();
-    prefs.savedDocument = result.ok && result.loaded ? keymap.exportDocument() : null;
+    prefs.savedDocument = prefs.persisted ? keymap.exportDocument() : null;
     if (result.migrated) {
       announce(
         result.migratedFrom === "legacy-preferences"
@@ -5075,7 +5086,7 @@ function createApp(options) {
       engine.invoke("keymap.edit", {
         source: "pointer",
         target: engine.targetFor("keymap.edit", 1),
-        args: {},
+        args: { triggerId: "settings-keymap-open" },
       });
     });
     keymapRow.append(keymapButton);
@@ -5085,8 +5096,8 @@ function createApp(options) {
         "p",
         "exp-field-hint",
         keymapState.persisted
-          ? "A shortcut map is saved on this device for this vault. Remaps are device-local, are never written to Org, and apply only after explicit Save to this device."
-          : "No shortcut map is saved on this device yet. Session :map/:unmap changes apply immediately; save them from the shortcut editor to keep them across reloads. Remaps never write to Org."
+          ? "A shortcut map is saved on this device for this vault. Session changes apply immediately; Save to this device persists them. Remaps are device-local and are never written to Org."
+          : "No shortcut map is saved on this device yet. Session :map/:unmap changes and editor edits apply immediately; save them from the shortcut editor to keep them across reloads. Remaps are device-local and never write to Org."
       )
     );
     container.append(keymapSection);
@@ -6040,16 +6051,28 @@ function createApp(options) {
     return !Modules.remap.keymapDocumentsEqual(keymap.exportDocument(), baseline);
   }
 
+  function keymapCorrupt() {
+    return state.keymapPrefs.loadErrors.length > 0 && !state.keymapPrefs.loaded;
+  }
+
   function keymapStatusText() {
     const prefs = state.keymapPrefs;
     const notice = state.keymapUi.notice || "";
-    if (prefs.loadErrors.length > 0 && !prefs.loaded) {
+    const dirty = keymapDirty();
+    if (keymapCorrupt()) {
       const first = prefs.loadErrors[0];
-      return `Saved shortcuts for this vault could not be loaded (${first.message}). Using defaults; Reset all clears the saved entry.`;
+      const parts = [
+        `Saved shortcuts for this vault could not be loaded (${first.message}). Using defaults; Reset all clears the saved entry before saving.`,
+      ];
+      if (prefs.storageWarning) parts.push(prefs.storageWarning.message);
+      if (notice) parts.push(notice);
+      if (dirty) parts.push("Session changes are not saved to this device yet. Vault files unchanged.");
+      return parts.join(" ");
     }
-    if (keymapDirty()) {
+    if (dirty) {
       return `${notice ? `${notice} ` : ""}Session changes are not saved to this device yet. Vault files unchanged.`;
     }
+    if (prefs.storageWarning) return prefs.storageWarning.message;
     if (notice) return notice;
     if (prefs.migrated) {
       return prefs.migratedFrom === "legacy-preferences"
@@ -6063,6 +6086,54 @@ function createApp(options) {
   function keymapCommandTitle(commandId) {
     const command = registry ? registry.get(commandId) : null;
     return command ? command.title : commandId;
+  }
+
+  function commandNeedsReset(commandId) {
+    if (!keymap || !Modules.remap || !registry) return false;
+    const documentValue = keymap.exportDocument();
+    if (documentValue.custom.some((entry) => entry.commandId === commandId)) return true;
+    return documentValue.unmapped.some(
+      (key) => typeof key === "string" && key.startsWith(`${commandId}|`)
+    );
+  }
+
+  function readPersistedKeymapDocument() {
+    if (!Modules.remap || !Modules.keys) {
+      return { ok: false, unavailable: true, error: "Keymap support is unavailable." };
+    }
+    const store = storage();
+    if (!store || typeof store.getItem !== "function") {
+      return { ok: false, unavailable: true, error: "Device storage is unavailable." };
+    }
+    const key = Modules.remap.keymapStorageKey(vaultIdentity());
+    let raw;
+    try {
+      raw = store.getItem(key);
+    } catch (error) {
+      return { ok: false, unavailable: true, error: "Device storage could not be read." };
+    }
+    if (raw === null || raw === undefined || raw === "") {
+      return { ok: true, absent: true, key };
+    }
+    const parsed = Modules.remap.parseStoredKeymap(raw, key);
+    if (!parsed.ok) {
+      return { ok: false, corrupt: true, key, errors: parsed.errors || [] };
+    }
+    const probe = Modules.keys.createKeymap({ registry, platform });
+    const applied = probe.importDocument(parsed.document, { fileName: key });
+    if (!applied.ok) {
+      return { ok: false, corrupt: true, key, errors: applied.errors || [] };
+    }
+    return { ok: true, absent: false, key, document: probe.exportDocument() };
+  }
+
+  function keymapKeyEventComposing(event) {
+    if (!event) return false;
+    if (event.isComposing) return true;
+    if (event.keyCode === 229 || event.which === 229) return true;
+    if (event.key === "Process" || event.key === "Dead") return true;
+    if (engine && typeof engine.isComposing === "function" && engine.isComposing()) return true;
+    return false;
   }
 
   function safeKeyId(value) {
@@ -6189,7 +6260,7 @@ function createApp(options) {
       actions.append(edit);
       const command = registry.get(entry.commandId);
       const hasDefaults = Boolean(command && command.bindings && command.bindings.length > 0);
-      if (entry.source === "custom" || (entry.source === "none" && hasDefaults)) {
+      if (entry.source === "custom" || commandNeedsReset(entry.commandId) || (entry.source === "none" && hasDefaults)) {
         const reset = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Reset");
         reset.type = "button";
         reset.setAttribute("data-focus-key", `keymap-reset-${safeKeyId(entry.commandId)}`);
@@ -6285,9 +6356,15 @@ function createApp(options) {
       actions.append(button);
       return button;
     };
-    addActionButton("keymap-save", "Save to this device", "exp-btn-primary", () =>
+    const saveButton = addActionButton("keymap-save", "Save to this device", "exp-btn-primary", () =>
       saveKeymapToDevice()
     );
+    if (keymapCorrupt()) {
+      saveButton.disabled = true;
+      saveButton.setAttribute("disabled", "");
+      saveButton.setAttribute("aria-disabled", "true");
+      saveButton.setAttribute("title", "Saved shortcuts are invalid; Reset all clears the saved entry before saving.");
+    }
     addActionButton("keymap-revert", "Revert to saved", "exp-btn-secondary", () =>
       revertKeymapToSaved()
     );
@@ -6334,6 +6411,7 @@ function createApp(options) {
     });
     searchInput.addEventListener("keydown", (event) => {
       if (!event) return;
+      if (keymapKeyEventComposing(event)) return;
       const key = event.key || "";
       if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Enter") return;
       const results = keymapSearchResults();
@@ -6430,7 +6508,8 @@ function createApp(options) {
     return shell;
   }
 
-  function openKeymapDialog() {
+  function openKeymapDialog(options) {
+    const config = options || {};
     if (!keymap || !Modules.remap || !engine || !modalRoot) return;
     if (activeKeymapDialog()) {
       renderKeymapModal("keymap-search");
@@ -6441,21 +6520,39 @@ function createApp(options) {
     state.keymapUi.binding = null;
     state.keymapUi.confirmAction = null;
     state.keymapUi.importState = null;
-    const openingHelp =
-      engine.topLayer() && engine.topLayer().kind === "help"
-        ? { surface: "help", viewId: null, itemId: null, triggerId: "help-remap-open", fieldId: null, fallbackOrder: ["heading"] }
-        : currentReturnTarget();
+    let returnTarget;
+    if (engine.topLayer() && engine.topLayer().kind === "help") {
+      returnTarget = {
+        surface: "help",
+        viewId: null,
+        itemId: null,
+        triggerId: "help-remap-open",
+        fieldId: null,
+        fallbackOrder: ["heading"],
+      };
+    } else if (config.triggerId) {
+      returnTarget = {
+        surface: state.route && state.route.kind === "settings" ? "settings" : "view",
+        viewId: state.route ? state.route.viewId || state.route.name || null : null,
+        itemId: null,
+        triggerId: config.triggerId,
+        fieldId: null,
+        fallbackOrder: ["heading"],
+      };
+    } else {
+      returnTarget = currentReturnTarget();
+    }
     const layer = engine.openLayer({
       kind: "modal",
       scope: "modal",
-      returnTarget: openingHelp,
+      returnTarget,
       data: { modalKind: "keymap", view: "remap" },
     });
     const entry = {
       view: "remap",
       data: {},
       layerId: layer.id,
-      returnTarget: openingHelp,
+      returnTarget,
       focusKey: "keymap-search",
     };
     state.keymapDialogs = [entry];
@@ -6872,7 +6969,29 @@ function createApp(options) {
     back.id = "keymap-binding-back";
     back.setAttribute("data-focus-key", "keymap-binding-back");
     back.addEventListener("click", invokeKeymapPointerCancel);
-    buttons.append(back, save);
+    buttons.append(back);
+    if (commandNeedsReset(commandId)) {
+      const resetDefaults = element(
+        "button",
+        "exp-btn exp-btn-secondary exp-btn-sm",
+        "Reset to defaults"
+      );
+      resetDefaults.type = "button";
+      resetDefaults.id = "keymap-binding-reset";
+      resetDefaults.setAttribute("data-focus-key", "keymap-binding-reset");
+      resetDefaults.addEventListener("click", () => {
+        keymap.resetCommand(commandId);
+        bindingState.error = "";
+        bindingState.errorList = [];
+        bindingState.pending = null;
+        keymapApplySessionChange(
+          `Restored default shortcuts for ${command ? command.title : commandId}.`,
+          "keymap-binding-reset"
+        );
+      });
+      buttons.append(resetDefaults);
+    }
+    buttons.append(save);
     dialog.append(buttons);
     return shell;
   }
@@ -7040,18 +7159,32 @@ function createApp(options) {
       destructive: true,
       onConfirm: () => {
         keymap.resetAll();
-        Modules.remap.clearPersistedKeymap({ storage: storage(), vault: vaultIdentity() });
+        const cleared = Modules.remap.clearPersistedKeymap({
+          storage: storage(),
+          vault: vaultIdentity(),
+        });
         const prefs = state.keymapPrefs;
+        state.keymapUi.binding = null;
+        prefs.baseline = keymap.exportDocument();
+        if (!cleared.ok) {
+          prefs.savedDocument = null;
+          const message = `Reset keyboard shortcuts to defaults for this session, but the saved map could not be removed: ${cleared.error}`;
+          state.keymapUi.notice = message;
+          announce(message);
+          closeKeymapNestedToRoot({ focusKey: "keymap-reset-all" });
+          return;
+        }
         prefs.persisted = false;
         prefs.loaded = false;
         prefs.migrated = false;
         prefs.migratedFrom = null;
         prefs.savedDocument = null;
         prefs.loadErrors = [];
-        prefs.baseline = keymap.exportDocument();
-        state.keymapUi.binding = null;
+        prefs.storageWarning = null;
         const message =
-          "Reset all keyboard shortcuts to defaults and removed the saved map for this device.";
+          cleared.cleared.length > 0
+            ? "Reset all keyboard shortcuts to defaults and removed the saved map for this vault on this device. Vault files unchanged."
+            : "Reset all keyboard shortcuts to defaults; no saved map was present on this device. Vault files unchanged.";
         state.keymapUi.notice = message;
         announce(message);
         closeKeymapNestedToRoot({ focusKey: "keymap-search" });
@@ -7062,6 +7195,14 @@ function createApp(options) {
 
   function saveKeymapToDevice() {
     ensureKeymapPreferences();
+    if (keymapCorrupt()) {
+      const message =
+        "Saved shortcuts on this device are invalid. Reset all clears the saved entry before saving.";
+      state.keymapUi.notice = message;
+      announce(message);
+      renderKeymapModal("keymap-reset-all");
+      return;
+    }
     const result = Modules.remap.savePersistedKeymap({
       keymap,
       storage: storage(),
@@ -7080,6 +7221,7 @@ function createApp(options) {
     prefs.migrated = false;
     prefs.migratedFrom = null;
     prefs.loadErrors = [];
+    prefs.storageWarning = null;
     prefs.baseline = keymap.exportDocument();
     prefs.savedDocument = keymap.exportDocument();
     const message = "Saved keyboard shortcuts on this device for this vault. Not synced; vault files unchanged.";
@@ -7091,29 +7233,69 @@ function createApp(options) {
   function revertKeymapToSaved() {
     ensureKeymapPreferences();
     const prefs = state.keymapPrefs;
-    if (prefs.persisted && prefs.savedDocument) {
-      const result = keymap.importDocument(prefs.savedDocument, { fileName: "saved keymap" });
-      if (!result.ok) {
-        const message = "Could not restore the saved shortcut map.";
+    const stored = readPersistedKeymapDocument();
+    state.keymapUi.binding = null;
+    if (!stored.ok) {
+      keymap.resetAll();
+      prefs.baseline = keymap.exportDocument();
+      if (stored.corrupt) {
+        prefs.loadErrors = stored.errors || [];
+        prefs.loaded = false;
+        prefs.persisted = false;
+        prefs.migrated = false;
+        prefs.migratedFrom = null;
+        prefs.savedDocument = null;
+        prefs.storageWarning = null;
+        const first = prefs.loadErrors[0];
+        const message = `Saved shortcuts on this device could not be read (${first ? first.message : "invalid keymap"}); restored default shortcuts for this session. Reset all clears the saved entry.`;
         state.keymapUi.notice = message;
         announce(message);
         renderKeymapModal("keymap-revert");
         return;
       }
-      prefs.baseline = keymap.exportDocument();
-      state.keymapUi.binding = null;
-      const message = "Reverted to the shortcut map saved on this device.";
+      prefs.persisted = false;
+      prefs.loaded = false;
+      prefs.savedDocument = null;
+      const message = `Could not read saved shortcuts: ${stored.error || "device storage is unavailable"}. Restored default shortcuts for this session.`;
       state.keymapUi.notice = message;
       announce(message);
       renderKeymapModal("keymap-revert");
       return;
     }
-    keymap.resetAll();
+    if (stored.absent) {
+      keymap.resetAll();
+      prefs.persisted = false;
+      prefs.loaded = false;
+      prefs.migrated = false;
+      prefs.migratedFrom = null;
+      prefs.savedDocument = null;
+      prefs.loadErrors = [];
+      prefs.storageWarning = null;
+      prefs.baseline = keymap.exportDocument();
+      const message = "Reverted to default shortcuts; no shortcut map is saved on this device.";
+      state.keymapUi.notice = message;
+      announce(message);
+      renderKeymapModal("keymap-revert");
+      return;
+    }
+    const result = keymap.importDocument(stored.document, { fileName: stored.key });
+    if (!result.ok) {
+      const first = result.errors && result.errors[0];
+      const message = `Could not restore saved shortcuts${first ? `: ${first.message}` : "."}`;
+      state.keymapUi.notice = message;
+      announce(message);
+      renderKeymapModal("keymap-revert");
+      return;
+    }
+    prefs.loadErrors = [];
+    prefs.storageWarning = null;
+    prefs.migrated = false;
+    prefs.migratedFrom = null;
+    prefs.loaded = true;
+    prefs.persisted = true;
     prefs.baseline = keymap.exportDocument();
-    prefs.savedDocument = null;
-    prefs.persisted = false;
-    state.keymapUi.binding = null;
-    const message = "Reverted to default shortcuts; no shortcut map is saved on this device.";
+    prefs.savedDocument = keymap.exportDocument();
+    const message = "Reverted to the shortcut map saved on this device.";
     state.keymapUi.notice = message;
     announce(message);
     renderKeymapModal("keymap-revert");
@@ -8085,6 +8267,7 @@ function createApp(options) {
     if (!state.displayModal && !state.saveViewModal && state.keymapDialogs.length === 0) return;
     if (!modalRoot) return;
     if (event.key !== "Tab") return;
+    if (event.defaultPrevented) return;
     const controls = focusableElements(modalRoot).filter((node) => !node.disabled);
     if (controls.length === 0) return;
     if (typeof event.preventDefault === "function") event.preventDefault();

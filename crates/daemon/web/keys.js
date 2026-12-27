@@ -1202,6 +1202,7 @@
         selectionCount: selectedOrdered.length || selected.length,
         hasTarget: targetIds.length > 0,
         targetIds,
+        mode: state.mode === "visual" ? "visual" : "normal",
         hasView: Boolean(env.hasView),
         undoAvailable: Boolean(env.undoAvailable),
         redoAvailable: Boolean(env.redoAvailable),

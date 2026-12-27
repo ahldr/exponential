@@ -5,18 +5,16 @@
     module.exports = factory(
       require("./commands.js"),
       require("./keys.js"),
-      require("./help.js"),
-      require("./palette.js")
+      require("./help.js")
     );
   } else {
     root.ExponentialRemap = factory(
       root.ExponentialCommands,
       root.ExponentialKeys,
-      root.ExponentialHelp,
-      root.ExponentialPalette
+      root.ExponentialHelp
     );
   }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Commands, Keys, Help, Palette) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Commands, Keys, Help) {
   const STORAGE_PREFIX = "exponential.web.keymap.";
   const STORAGE_SCHEMA = "exponential.web.keymap";
   const STORAGE_SCHEMA_VERSION = 1;
@@ -73,7 +71,7 @@
       (preset) =>
         preset.id !== "all" &&
         preset.scopes &&
-        preset.scopes.some((scope) => scopeSet.has(scope))
+        Array.from(scopeSet).every((scope) => preset.scopes.includes(scope))
     ).map((preset) => preset.id);
   }
 
@@ -243,16 +241,26 @@
       return {
         ok: false,
         loaded: false,
+        persisted: false,
         migrated: false,
         key: keymapStorageKey(config.vault),
         errors: [{ context: "keymap", code: "missing-keymap", message: "No keymap is available." }],
+        warnings: [],
       };
     }
     const storage = config.storage || null;
     const vault = config.vault;
     const key = keymapStorageKey(vault);
     if (!storage) {
-      return { ok: true, loaded: false, migrated: false, key, errors: [], warnings: [] };
+      return {
+        ok: true,
+        loaded: false,
+        persisted: false,
+        migrated: false,
+        key,
+        errors: [],
+        warnings: [],
+      };
     }
     const legacyGlobalKey = config.legacyGlobalKey || LEGACY_GLOBAL_KEY;
     let raw = readStorage(storage, key);
@@ -267,11 +275,14 @@
       }
     }
     if (raw !== null && raw !== undefined && raw !== "") {
-      const parsed = parseStoredKeymap(raw, config.fileName || key);
+      const sourceFileName =
+        source === "legacy-global" ? legacyKeyUsed : config.fileName || key;
+      const parsed = parseStoredKeymap(raw, sourceFileName);
       if (!parsed.ok) {
         return {
           ok: false,
           loaded: false,
+          persisted: false,
           migrated: false,
           key,
           source,
@@ -280,12 +291,13 @@
         };
       }
       const applied = keymap.importDocument(parsed.document, {
-        fileName: config.fileName || `${key}.json`,
+        fileName: sourceFileName,
       });
       if (!applied.ok) {
         return {
           ok: false,
           loaded: false,
+          persisted: false,
           migrated: false,
           key,
           source,
@@ -295,26 +307,46 @@
       }
       let migrated = false;
       let migratedFrom = null;
+      let persisted = true;
+      const warnings = collectDocumentWarnings(keymap.exportDocument());
       if (source === "legacy-global") {
         const saved = writeStorage(storage, key, storedEnvelope(keymap));
-        if (saved && legacyKeyUsed) removeStorage(storage, legacyKeyUsed);
-        migrated = saved;
-        migratedFrom = saved ? "legacy-global" : null;
+        if (saved) {
+          if (legacyKeyUsed) removeStorage(storage, legacyKeyUsed);
+          migrated = true;
+          migratedFrom = "legacy-global";
+        } else {
+          persisted = false;
+          warnings.push({
+            code: "storage-write-failed",
+            message:
+              "Could not save migrated shortcuts to this vault's device storage; the legacy global key was left in place.",
+          });
+        }
       } else if (parsed.format === "legacy-raw") {
         const saved = writeStorage(storage, key, storedEnvelope(keymap));
-        migrated = saved;
-        migratedFrom = saved ? "legacy-raw" : null;
+        if (saved) {
+          migrated = true;
+          migratedFrom = "legacy-raw";
+        } else {
+          warnings.push({
+            code: "storage-write-failed",
+            message:
+              "Could not rewrite the legacy stored map as an envelope; using the existing raw entry.",
+          });
+        }
       }
       return {
         ok: true,
         loaded: true,
+        persisted,
         migrated,
         migratedFrom,
         key,
         source,
         document: keymap.exportDocument(),
         errors: [],
-        warnings: collectDocumentWarnings(keymap.exportDocument()),
+        warnings,
       };
     }
     const preferencesKey = config.legacyPreferencesKey || null;
@@ -335,16 +367,56 @@
         ) {
           const doc = keymap.exportDocument();
           doc.singleKeyNavigation = prefs.singleKeyNavigation;
-          const applied = keymap.importDocument(doc, { fileName: "legacy preferences" });
-          if (applied.ok) {
+          const probe = Keys.createKeymap({
+            registry: keymap.registry,
+            platform: keymap.platform,
+          });
+          const validated = probe.importDocument(doc, { fileName: "legacy preferences" });
+          if (validated.ok) {
+            const saved = writeStorage(storage, key, storedEnvelope(probe));
+            if (!saved) {
+              return {
+                ok: true,
+                loaded: false,
+                persisted: false,
+                migrated: false,
+                migratedFrom: null,
+                key,
+                source: "legacy-preferences",
+                document: keymap.exportDocument(),
+                errors: [],
+                warnings: [
+                  {
+                    code: "storage-write-failed",
+                    message:
+                      "Could not save migrated keyboard shortcuts to device storage; the legacy single-key setting was left in place.",
+                  },
+                ],
+              };
+            }
             delete prefs.singleKeyNavigation;
             writeStorage(storage, preferencesKey, JSON.stringify(prefs));
-            const saved = writeStorage(storage, key, storedEnvelope(keymap));
+            const applied = keymap.importDocument(probe.exportDocument(), {
+              fileName: "legacy preferences",
+            });
+            if (!applied.ok) {
+              return {
+                ok: false,
+                loaded: false,
+                persisted: false,
+                migrated: false,
+                key,
+                source: "vault",
+                errors: applied.errors,
+                warnings: [],
+              };
+            }
             return {
               ok: true,
               loaded: true,
-              migrated: saved,
-              migratedFrom: saved ? "legacy-preferences" : null,
+              persisted: true,
+              migrated: true,
+              migratedFrom: "legacy-preferences",
               key,
               source: "vault",
               document: keymap.exportDocument(),
@@ -355,7 +427,16 @@
         }
       }
     }
-    return { ok: true, loaded: false, migrated: false, key, source: "defaults", errors: [], warnings: [] };
+    return {
+      ok: true,
+      loaded: false,
+      persisted: false,
+      migrated: false,
+      key,
+      source: "defaults",
+      errors: [],
+      warnings: [],
+    };
   }
 
   function savePersistedKeymap(options) {
@@ -377,11 +458,58 @@
   function clearPersistedKeymap(options) {
     const config = options || {};
     const key = keymapStorageKey(config.vault);
-    const legacyGlobalKey = config.legacyGlobalKey || LEGACY_GLOBAL_KEY;
-    const cleared = [];
-    if (removeStorage(config.storage, key)) cleared.push(key);
-    if (removeStorage(config.storage, legacyGlobalKey)) cleared.push(legacyGlobalKey);
-    return { ok: Boolean(config.storage), key, cleared };
+    const storage = config.storage;
+    if (
+      !storage ||
+      typeof storage.getItem !== "function" ||
+      typeof storage.removeItem !== "function"
+    ) {
+      return {
+        ok: false,
+        key,
+        cleared: [],
+        error: "Device storage is unavailable.",
+      };
+    }
+    let raw;
+    try {
+      raw = storage.getItem(key);
+    } catch (error) {
+      return {
+        ok: false,
+        key,
+        cleared: [],
+        error: "Could not read device storage.",
+      };
+    }
+    if (raw === null || raw === undefined || raw === "") {
+      return { ok: true, key, cleared: [], error: null };
+    }
+    try {
+      storage.removeItem(key);
+    } catch (error) {
+      return {
+        ok: false,
+        key,
+        cleared: [],
+        error: "Device storage rejected removing the saved map.",
+      };
+    }
+    let remaining;
+    try {
+      remaining = storage.getItem(key);
+    } catch (error) {
+      remaining = raw;
+    }
+    if (remaining !== null && remaining !== undefined && remaining !== "") {
+      return {
+        ok: false,
+        key,
+        cleared: [],
+        error: "Device storage did not remove the saved map.",
+      };
+    }
+    return { ok: true, key, cleared: [key], error: null };
   }
 
   function exportKeymapText(keymap) {
@@ -737,7 +865,11 @@
     if (preset.id === "all") return Array.isArray(conflicts) ? conflicts.slice() : [];
     return (conflicts || []).filter((conflict) => {
       if (Array.isArray(conflict.contexts) && conflict.contexts.includes(preset.id)) return true;
-      return conflict.scopes && conflict.scopes.some((scope) => preset.scopes.includes(scope));
+      return (
+        Array.isArray(conflict.scopes) &&
+        conflict.scopes.length > 0 &&
+        conflict.scopes.every((scope) => preset.scopes && preset.scopes.includes(scope))
+      );
     });
   }
 

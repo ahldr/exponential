@@ -56,6 +56,23 @@
       if (command.fixed) continue;
       if (command.hiddenFromPalette && command.bindings.length === 0) continue;
       const bindings = effective.filter((entry) => entry.commandId === command.id);
+      const activeMode = context.mode === "visual" ? "visual" : "normal";
+      const platformBindings = bindings.filter((binding) =>
+        platformMatch(binding.platforms, platform)
+      );
+      const applicableBindings = platformBindings.filter(
+        (binding) => !binding.mode || binding.mode === activeMode
+      );
+      const fallbackBindings =
+        applicableBindings.length === 0 && command.bindings.length > 0
+          ? command.bindings
+              .filter(
+                (binding) =>
+                  platformMatch(binding.platforms, platform) &&
+                  (!binding.mode || binding.mode === activeMode)
+              )
+              .map((binding) => ({ scope: binding.scope }))
+          : [];
       const warnings = [];
       const keys = [];
       for (const binding of bindings) {
@@ -91,7 +108,12 @@
           : bindings.length > 0
             ? "default"
             : "none",
-        scopes: Array.from(new Set(bindings.map((binding) => binding.scope))),
+        bindingless: command.bindings.length === 0,
+        scopes: Array.from(
+          new Set(
+            applicableBindings.concat(fallbackBindings).map((binding) => binding.scope)
+          )
+        ),
         warnings,
       };
       allEntries.push(entry);
@@ -269,7 +291,9 @@
     for (const entry of model.entries || []) {
       if (scopeSet) {
         const scopes = entry.scopes && entry.scopes.length > 0 ? entry.scopes : [];
-        if (!scopes.some((scope) => scopeSet.has(scope))) continue;
+        const include =
+          entry.bindingless || scopes.some((scope) => scopeSet.has(scope));
+        if (!include) continue;
       }
       const score = commandSearchScore(entry, needle);
       if (needle && score === null) continue;

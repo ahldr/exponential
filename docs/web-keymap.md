@@ -71,12 +71,18 @@ profile has its own map. Session tokens are never stored there.
   vault's keymap key, rewritten as an envelope and removed from the old key.
 - A legacy boolean `singleKeyNavigation` in
   `exponential.web.preferences.<normalized-vault>` is migrated into the keymap
-  document as a saved map, removed from the preference JSON, and other
-  preference fields (theme, density, text size) are preserved.
+  document as a saved map, removed from the preference JSON only after the
+  envelope write succeeds, and other preference fields (theme, density, text
+  size) are preserved. A failed write leaves the legacy flag in place and
+  reports the migration as not persisted.
 - A corrupt, unknown-schema or invalid saved map leaves the live defaults
   untouched, reports file/context validation errors in the editor and keeps
-  the stored value until **Reset all…** clears it. It is never silently applied
-  or overwritten.
+  the stored value until **Reset all…** clears the current vault's key. It is
+  never silently applied or overwritten: **Save to this device** is disabled
+  while the saved entry is unreadable, and **Revert to saved** re-reads storage
+  and reports a corrupt entry honestly instead of using a cached map. Reset
+  removes only the current vault's key and never deletes another profile's
+  legacy global key.
 - No storage available (for example private storage denied) degrades to
   session-only editing and save reports the storage error.
 
@@ -127,13 +133,20 @@ Keyboard help and Dialogs. Diagnostics cover:
 - browser-reserved bindings saved as non-functional;
 - commands whose default bindings were all unmapped.
 
-Each finding offers deterministic resolution buttons in the diagnostics panel:
-remove the conflicting binding in its scope, reset the affected command to its
-defaults, or keep an allowed shadow. Interactive mapping that would shadow an
-outer scope opens a focus-trapped confirmation dialog with **Cancel** focused
-first; **Map anyway** records the shadows as warnings visible in the editor,
-Help and palette reserved warnings. Applying a resolution updates the session
-map and requires an explicit save to persist.
+Each conflict is attributed only to contexts whose active scope set contains
+every involved scope: a task-to-global shadow appears in Task detail & Peek,
+not in List/board/outline or Global-only filters. Each finding offers
+deterministic resolution buttons in the diagnostics panel: remove the
+conflicting binding in its scope, reset the affected command to its defaults,
+or keep an allowed shadow. Interactive mapping that would shadow an outer
+scope opens a focus-trapped confirmation dialog with **Cancel** focused first;
+**Map anyway** records the shadow warnings visible in the editor command row
+and Help warnings (the palette shows reserved non-functional warnings).
+Applying a resolution updates the session map and requires an explicit save to
+persist. Per-command Reset is offered whenever a command has custom or unmapped
+default bindings, including a single removed binding on a multi-binding
+command, both in the command list and as **Reset to defaults** in the binding
+editor.
 
 ## Command search and generated help
 
@@ -144,15 +157,23 @@ word-boundary and subsequence matches across command title, stable command id,
 aliases, effective key labels, section and disabled reason. Arrow keys move the
 active option with `aria-activedescendant`; Enter opens the binding editor for
 the active command. The context filter narrows both commands and diagnostics so
-scoped bindings are easier to find. Generated Help (`?`) remains searchable
-and lists effective bindings, disabled reasons, context differences, fixed
-keys, overlay keys, browser-reserved conflicts and fallbacks.
+scoped bindings are easier to find; commands without default bindings (for
+example `keymap.edit`, `view.exportCsv`, `view.exportMarkdown` and
+`selection.clear`) remain searchable in every context, while binding scopes are
+derived from effective bindings matching the current platform and mode.
+Generated Help (`?`) remains searchable and lists effective bindings, disabled
+reasons, context differences, fixed keys, overlay keys, browser-reserved
+conflicts and fallbacks.
 
 ## Dialogs, focus and accessibility
 
 Editor dialogs render into the existing modal root as `role="dialog"`,
 `aria-modal="true"`, labelled by their heading. The binding editor, shadow/reset
-confirmations, import dialog and import preview are stacked modal layers:
+confirmations, import dialog and import preview are stacked modal layers. The
+keyboard "picker" surface is the command-search combobox/listbox and binding
+editor; the scope control is a native `<select>` and file selection is a native
+`<input type="file">` alongside the paste textarea, so native picker chrome and
+file dialogs remain browser/OS UI rather than custom DOM widgets:
 
 - focus moves to the first meaningful control (search for the editor, chord
   input for the binding editor, **Cancel** for confirmations, JSON textarea for

@@ -138,6 +138,7 @@ test("static asset policy is an explicit local shell allowlist with no vault or 
     "/export.js",
     "/conflicts.js",
     "/workspace.js",
+    "/remap.js",
     "/app.css",
     "/favicon.ico",
     "/pwa-policy.js",
@@ -883,6 +884,7 @@ test("PWA policy covers every shell script, linked asset and server shell route"
   assert.equal(new Set(scripts).size, scripts.length, "duplicate script tags in index.html");
   for (const script of scripts) {
     assert.ok(policy.isAllowedStaticPath(script), `shell script missing from PWA static allowlist: ${script}`);
+    assert.ok(policy.STATIC_ASSETS.includes(script), `shell script missing from STATIC_ASSETS: ${script}`);
   }
   const linked = [...html.matchAll(/<link\b[^>]*\bhref="([^"]+)"/g)]
     .map((match) => match[1])
