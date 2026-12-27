@@ -1058,6 +1058,21 @@ fn template_tools_validate_preview_and_instantiate_with_fresh_ids() {
         fs::read(fixture.path("tasks.org")).unwrap(),
         BEFORE.as_bytes()
     );
+    let flow_preview = fixture.tool(
+        "template_preview",
+        json!({ "template": "tpl-mcp-flow", "file": "flow.org", "title": "Flow" }),
+    );
+    assert_eq!(flow_preview["isError"], false, "{flow_preview}");
+    let flow_created = flow_preview["structuredContent"]["created"][0]["id"]
+        .as_str()
+        .unwrap();
+    let flow_inserted = flow_preview["structuredContent"]["edit"]["inserted"]
+        .as_str()
+        .unwrap();
+    assert!(flow_inserted.starts_with("* NEXT Flow\n"));
+    assert!(!flow_inserted.contains("#+TODO"));
+    assert!(flow_inserted.contains(&format!("Quote [[id:{flow_created}][self]]")));
+    assert_eq!(fs::read(fixture.path("flow.org")).unwrap(), flow.as_bytes());
 
     let scope = fixture.retry_scope();
     let revision = fixture.file_revision("tasks.org");
@@ -1094,6 +1109,27 @@ fn template_tools_validate_preview_and_instantiate_with_fresh_ids() {
             "title": "From MCP"
         }),
     );
+    if !cfg!(target_os = "macos") {
+        assert_eq!(instantiated["isError"], true, "{instantiated}");
+        let error = &instantiated["structuredContent"]["error"];
+        assert_eq!(error["code"], "io_error");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("metadata-safe replacement is unavailable"),
+            "{instantiated}"
+        );
+        assert_eq!(
+            fs::read(fixture.path("tasks.org")).unwrap(),
+            BEFORE.as_bytes()
+        );
+        assert_eq!(
+            fs::read(fixture.path("templates.org")).unwrap(),
+            templates.as_bytes()
+        );
+        return;
+    }
     assert_eq!(instantiated["isError"], false, "{instantiated}");
     let created = instantiated["structuredContent"]["created"][0]["id"]
         .as_str()
@@ -1132,21 +1168,6 @@ fn template_tools_validate_preview_and_instantiate_with_fresh_ids() {
         after
     );
 
-    let flow_preview = fixture.tool(
-        "template_preview",
-        json!({ "template": "tpl-mcp-flow", "file": "flow.org", "title": "Flow" }),
-    );
-    assert_eq!(flow_preview["isError"], false, "{flow_preview}");
-    let flow_created = flow_preview["structuredContent"]["created"][0]["id"]
-        .as_str()
-        .unwrap();
-    let flow_inserted = flow_preview["structuredContent"]["edit"]["inserted"]
-        .as_str()
-        .unwrap();
-    assert!(flow_inserted.starts_with("* NEXT Flow\n"));
-    assert!(!flow_inserted.contains("#+TODO"));
-    assert!(flow_inserted.contains(&format!("Quote [[id:{flow_created}][self]]")));
-    assert_eq!(fs::read(fixture.path("flow.org")).unwrap(), flow.as_bytes());
     let flow_scope = fixture.retry_scope();
     let flow_revision = fixture.file_revision("flow.org");
     let flow_instantiated = fixture.tool(

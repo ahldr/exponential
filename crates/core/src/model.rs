@@ -169,6 +169,10 @@ impl Workflow {
             .find(|state| !state.is_terminal())
             .cloned()
     }
+
+    pub fn states(&self) -> &[WorkflowState] {
+        &self.states
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

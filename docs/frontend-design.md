@@ -23,7 +23,7 @@ The three source drafts overlapped and disagreed in places. Implementation follo
 | 9 | Space on a row | §2.8 state machine said Space toggles selection. | `Space` opens/closes Peek; `x` toggles selection on rows; `Enter` opens detail (§2.8 fixed). |
 | 10 | Pending write display | §2.7.6 said "optimistic", C-5 forbids optimistic vault mutation. | Pending display of the intended value is UI state only; the authoritative snapshot never mutates before a revision-confirmed response and refresh. |
 | 11 | Conflict actions | §2.7.6 offered "Keep mine (rebase, retry)"; §1.3/F16/§3.2 forbid silent rebase and auto-retry. | Conflict offers **Reload latest** (re-preview draft on fresh bytes; resubmit is explicit), **Use current**, **Copy mine**, **Cancel**; never silent rebase or auto-retry. |
-| 12 | Registered RPC inventory | Part 1 listed fewer methods; Part 3 included `auth.authenticate` without HTTP qualification. | Registered today: `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `mutations.retry_scope`, `node.edit_title`, `changes.subscribe`, `changes.poll`; `auth.authenticate` is TCP-only (HTTP uses bearer token + exact Host/Origin). |
+| 12 | Registered RPC inventory | Part 1 listed fewer methods; Part 3 included `auth.authenticate` without HTTP qualification. | Registered today: `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `changes.subscribe`, `changes.poll`, and on macOS with `VaultMutations`: `mutations.retry_scope`, `node.edit_title`, command methods (`node.create`, `inbox.capture`, `node.set_workflow_state`, `node.complete`, `node.reopen`, `node.set_rank`, `node.set_parent`, `node.set_priority`, `node.set_tags`, `node.set_scheduled`, `node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.set_property`, `node.edit_body`, `node.toggle_checklist`, `relationship.add`, `relationship.remove`, `node.archive`, `node.unarchive`, `node.delete`), `command.preview`, `batch.apply` and `history.undo`/`history.redo`; `auth.authenticate` is TCP-only (HTTP uses bearer token + exact Host/Origin). |
 | 13 | Roadmap and backlog duplication | §1.6/§3.7 both had S0–S5 tables; §1.7/§3.8 both had disposition tables. | One roadmap (§1.6), one ownership map (§1.7); §3.7 keeps rollout/migration and non-MVP boundary; §3.8 links the migration record. Unique deliverable details were folded into §1.6. |
 | 14 | Conflict-centre route | F16 mentioned a `/dialog` route absent from the route table. | Removed as a route; WEB-10 provides the read-only `/conflicts` conflict-centre route over `diagnostics.list`; Inbox → Conflicts remains the notification filter and no auto-resolution writes exist (D-15). |
 | 15 | Inline editor commit and comments | §2.7.6 mentions comments as if available; §1/§3 gate comments on schema. | Inline editor contract applies to comments only when schema is approved; no comment composer in v1. Title commits on Enter/`Mod+Enter` or valid blur; notes/body use explicit commit. |
@@ -148,7 +148,7 @@ Use Part 1 for routes and workflows, Part 2 for visual and interaction acceptanc
 | Vault Org files (versioned by user Git/file sync) | Tasks, projects, goals, areas, milestones, notes, states, tags, dates, relations, hierarchy, effort/energy, checklists, body, LOGBOOK/CLOSED, archive tag; later approved views/templates/rules/comments/updates/cycles | Full from files alone after index deletion |
 | Derived index (disposable SQLite + FTS, outside vault) | Parsed metadata, view evaluation cache, search index, optional snapshots | Rebuilt; never required for IDs, order or relationships |
 | Device store (browser storage or local service state, outside vault) | Preferences, density/theme, drafts (300 ms debounce), undo/redo history, favorites/recents/recent searches, view/group/column overrides, cycle config, notification records/read/snooze, reminders, quiet hours, rule JSON/history, triage snooze | Lost on clear; degrades convenience only; keys by vault fingerprint |
-| Device coordination directory | Writer locks, retry ledger, cross-file move journal | Required for writes; absent = read-only preview; never synced |
+| Device coordination directory | Writer locks, retry ledger, multi-file write journal, cross-file move journal | Required for writes; absent = read-only preview; never synced |
 | URL | Route, canonical query, temporary filter, search text, tab, open node ID | Reload reproduces page; no token, no display overrides, no identity from titles |
 | Ephemeral page memory | Selection, peek stack, open pickers, pending edits, saving flags | Lost on reload |
 
@@ -834,17 +834,19 @@ Use a synthetic copy of the study's five titles, add a second “Pack spare batt
 
 ## 3. Architecture, security, rollout and acceptance
 
-Applies to web implementation tickets. Additional method names beyond the registered list below are proposed names, not registered methods. Registered today (`crates/daemon/README.md`): `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `mutations.retry_scope`, `node.edit_title`, `changes.subscribe` and `changes.poll`. `auth.authenticate` exists on the TCP protocol only; over HTTP each request authenticates with the per-instance bearer token plus exact `Host` and `Origin`.
+Applies to web implementation tickets. Additional method names beyond the registered list below are proposed names, not registered methods. Registered today (`crates/daemon/README.md`): `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `changes.subscribe` and `changes.poll`, plus on macOS with `VaultMutations`: `mutations.retry_scope`, `node.edit_title`, the validated command methods, `command.preview`, `batch.apply` and `history.undo`/`history.redo`. `auth.authenticate` exists on the TCP protocol only; over HTTP each request authenticates with the per-instance bearer token plus exact `Host` and `Origin`.
 
 ### 3.1 Current boundary versus required data contract
 
-The existing browser preview is a read-mostly proof: bundled assets served by
+The browser preview page is still a read-mostly proof: bundled assets served by
 `WebServer` on numeric loopback, per-instance bearer token, exact `Host` and
 `Origin`, JSON content type, JSON-RPC 2.0 `POST /api`, 65,536-byte request
 body, 1,048,576-byte response, ten-second body timeout, no CORS, no-store CSP,
-`vault.snapshot` and macOS-only retry-keyed `node.edit_title`. It is not the
-daily-driver API: full snapshots exceed 1 MiB, ship unrelated bodies, and only
-title edits are wired. Required contract (`research/05` §4.3, `research/01` §6.4):
+`vault.snapshot` and macOS-only retry-keyed title editing. The underlying
+service now also exposes capability introspection, validated command methods,
+exact byte previews, stop-on-stale batch apply and process-local undo/redo
+through `VaultMutations`, but the browser page still wires only title editing
+and full snapshots exceed 1 MiB. Remaining contract (`research/05` §4.3, `research/01` §6.4):
 
 | Capability | Proposed method | Params / result | Bounds and notes |
 | --- | --- | --- | --- |

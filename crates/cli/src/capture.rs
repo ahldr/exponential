@@ -6,7 +6,7 @@ use std::{
 };
 
 use exponential_core::{Command, NodeRef};
-use exponential_org::{FileRevision, Workflow, WriteCoordinator, WriteError, diagnose, parse};
+use exponential_org::{FileRevision, WriteCoordinator, WriteError, diagnose};
 use serde::Serialize;
 
 use crate::{
@@ -89,71 +89,16 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
             "{path} changed; inspect the source again"
         )));
     }
-    check_capture_source(source)?;
     if let Some(diagnostic) = diagnose(&[(&path, source)]).first() {
         return Err(CliError::validation(format!(
             "capture file has unsupported or malformed Org metadata at byte {}: {}",
             diagnostic.source.start, diagnostic.message
         )));
     }
-    let document = parse(source);
-    let state = match &document.workflow {
-        Workflow::Default => "TODO",
-        Workflow::Declared(_) if document.workflow.terminal("INBOX") == Some(false) => "INBOX",
-        Workflow::Declared(_) if document.workflow.terminal("TODO") == Some(false) => "TODO",
-        Workflow::Declared(_) => {
-            return Err(CliError::validation(
-                "capture file workflow must declare active INBOX or TODO",
-            ));
-        }
-        Workflow::Unsupported => {
-            return Err(CliError::validation(
-                "capture file has an unsupported workflow declaration",
-            ));
-        }
-    };
-
-    let eol = line_ending_at_eof(source);
-    let separator = if source.is_empty() || source.ends_with('\n') {
-        ""
-    } else {
-        eol
-    };
-    let updated = format!("{source}{separator}* {state} {title}{eol}");
-    let appended_at = source.len() + separator.len();
-    let updated_document = parse(&updated);
-    if !updated_document.headlines.last().is_some_and(|headline| {
-        headline.source.span().start == appended_at
-            && headline.level == 1
-            && headline
-                .keyword
-                .is_some_and(|keyword| keyword.as_str() == state)
-            && headline.priority.is_none()
-            && headline.tags.is_empty()
-            && headline.title.as_str() == title
-            && headline.title.as_str().split([' ', '\t']).next() != Some("COMMENT")
-            && !headline.title.as_str().starts_with("[#")
-    }) {
-        return Err(CliError::validation(
-            "capture title would be interpreted as Org headline metadata",
-        ));
-    }
-
-    let already_present = document.headlines.iter().any(|headline| {
-        headline.level == 1
-            && headline.parent.is_none()
-            && headline
-                .keyword
-                .is_some_and(|keyword| keyword.as_str() == state)
-            && headline.title.as_str() == title
-    });
-    let (contents, created) = if already_present {
-        (source.as_bytes(), false)
-    } else {
-        (updated.as_bytes(), true)
-    };
+    let appended = exponential_org::append_capture(source, title)
+        .map_err(|error| CliError::validation(error.to_string()))?;
     let new_revision = WriteCoordinator::new(canonical_locks)
-        .write_checked_with_metadata_guard(&target_path, revision, contents)
+        .write_checked_with_metadata_guard(&target_path, revision, appended.source.as_bytes())
         .map_err(|error| match error {
             WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
                 CliError::conflict(error.to_string())
@@ -163,49 +108,11 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
         })?;
     Ok(CaptureReport {
         path,
-        state: state.into(),
+        state: appended.state.into(),
         title: title.into(),
         revision: new_revision.to_string(),
-        created,
+        created: appended.created,
     })
-}
-
-fn check_capture_source(source: &str) -> Result<(), CliError> {
-    if source.starts_with('\u{feff}') {
-        return Err(CliError::validation("capture file contains a UTF-8 BOM"));
-    }
-    if source.lines().any(|line| line.contains('\r')) {
-        return Err(CliError::validation(
-            "capture file contains unsupported lone CR line endings",
-        ));
-    }
-    if has_local_variables_footer(source) {
-        return Err(CliError::validation(
-            "capture file contains a Local Variables footer",
-        ));
-    }
-    Ok(())
-}
-
-fn has_local_variables_footer(source: &str) -> bool {
-    source.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with('#')
-            && trimmed[1..]
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("local variables:")
-    })
-}
-
-fn line_ending_at_eof(source: &str) -> &'static str {
-    if let Some(pos) = source.rfind('\n')
-        && pos > 0
-        && source.as_bytes()[pos - 1] == b'\r'
-    {
-        return "\r\n";
-    }
-    "\n"
 }
 
 pub fn write_result(

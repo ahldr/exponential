@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use crate::command::valid_rank;
 use crate::graph::{self, DependencyStatus};
 use crate::transaction::Revision;
+use crate::validation::valid_rank;
 use crate::{
     Change, ChangeResult, Command, CommandValidationError, EntityType, NodeRef, NodeRelationship,
     Relationship, Workflow, WorkflowState,

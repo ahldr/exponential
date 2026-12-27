@@ -269,22 +269,8 @@ fn diagnose_properties<'a>(
 
 pub(crate) fn valid_property_value(name: &str, value: &str) -> bool {
     match name {
-        "EXP_SCHEMA" => value == "1",
-        "EXP_TYPE" => [
-            "area",
-            "goal",
-            "project",
-            "epic",
-            "milestone",
-            "task",
-            "note",
-        ]
-        .contains(&value),
-        "EXP_RANK" => !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_alphanumeric()),
-        "EXP_ENERGY" => ["low", "medium", "high"].contains(&value),
-        "EXP_TEMPLATE" => ["task", "project", "note"].contains(&value),
         "ROAM_ALIASES" | "ROAM_ALIASES+" => crate::parse_roam_aliases(value).is_ok(),
-        _ => true,
+        _ => exponential_core::valid_managed_property_value(name, value),
     }
 }
 

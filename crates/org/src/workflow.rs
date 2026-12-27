@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::Text;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -14,7 +16,38 @@ pub struct WorkflowKeyword<'a> {
     pub terminal: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnsupportedWorkflow;
+
+impl fmt::Display for UnsupportedWorkflow {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("file has an unsupported or ambiguous workflow declaration")
+    }
+}
+
+impl std::error::Error for UnsupportedWorkflow {}
+
 impl<'a> Workflow<'a> {
+    pub fn active_and_terminal(&self) -> Result<(Vec<String>, Vec<String>), UnsupportedWorkflow> {
+        match self {
+            Self::Default => Ok((vec!["TODO".to_owned()], vec!["DONE".to_owned()])),
+            Self::Declared(keywords) => {
+                let mut active = Vec::new();
+                let mut terminal = Vec::new();
+                for keyword in keywords {
+                    let target = if keyword.terminal {
+                        &mut terminal
+                    } else {
+                        &mut active
+                    };
+                    target.push(keyword.name.as_str().to_owned());
+                }
+                Ok((active, terminal))
+            }
+            Self::Unsupported => Err(UnsupportedWorkflow),
+        }
+    }
+
     pub(crate) fn from_declarations(declarations: &[(Text<'_>, Text<'a>)]) -> Self {
         match declarations {
             [] => Self::Default,

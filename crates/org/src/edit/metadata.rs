@@ -64,7 +64,7 @@ pub(super) fn property_patch(
         return Err(EditError::Invalid("unsupported property name"));
     }
     let upper = name.to_ascii_uppercase();
-    if matches!(upper.as_str(), "ID" | "EXP_SCHEMA" | "END") {
+    if exponential_core::reserved_property_name(name) {
         return Err(EditError::Unsupported("reserved property"));
     }
     single_line(value)?;

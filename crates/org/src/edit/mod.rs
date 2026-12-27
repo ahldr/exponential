@@ -1,9 +1,11 @@
 mod body;
 mod boundary;
+mod create;
 mod heading;
 mod metadata;
 mod preserve;
 mod refile_context;
+mod relationships;
 mod structure;
 
 use std::collections::HashSet;
@@ -14,10 +16,32 @@ use crate::regions::{Region, regions};
 use crate::{CheckboxState, Document, Headline, PlanningKind, Priority, Section, Text, parse};
 
 pub use boundary::{ExtractKind, ExtractResult, extract_subtree, inline_subtree};
+pub use create::{AppendCapture, append_capture, append_task};
 pub(crate) use structure::refile_subtree_to_with_context_guard;
 pub use structure::{
     RefileResult, demote_subtree, promote_subtree, refile_subtree, refile_subtree_to,
 };
+
+pub fn refile_subtree_to_checked(
+    source_current: &str,
+    source_expected: &str,
+    source: EditTarget<'_>,
+    dest_current: &str,
+    dest_expected: &str,
+    destination: EditTarget<'_>,
+    same_directory: bool,
+) -> Result<RefileResult, EditError> {
+    if source_current != source_expected || dest_current != dest_expected {
+        return Err(EditError::StaleRevision);
+    }
+    structure::refile_subtree_to_with_context_guard(
+        source_current,
+        source,
+        dest_current,
+        destination,
+        same_directory,
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditTarget<'a> {
@@ -34,10 +58,29 @@ pub enum Edit<'a> {
     Priority(Priority),
     Tags(&'a str),
     Planning(PlanningKind, &'a str),
-    Property { name: &'a str, value: &'a str },
-    Checkbox { line: usize, state: CheckboxState },
+    Property {
+        name: &'a str,
+        value: &'a str,
+    },
+    Checkbox {
+        line: usize,
+        state: CheckboxState,
+    },
     PrependLog(LogEntry<'a>),
-    ReplaceLog { line: usize, entry: LogEntry<'a> },
+    ReplaceLog {
+        line: usize,
+        entry: LogEntry<'a>,
+    },
+    Body(&'a str),
+    AddRelationship {
+        kind: crate::RelationshipKind,
+        target: &'a str,
+    },
+    RemoveRelationship {
+        kind: crate::RelationshipKind,
+        target: &'a str,
+    },
+    Delete,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +145,17 @@ pub fn edit(
         Edit::Checkbox { line, state } => body::checkbox_patch(node.headline()?, line, state)?,
         Edit::PrependLog(entry) => body::prepend_log(&doc, node.headline()?, entry)?,
         Edit::ReplaceLog { line, entry } => body::replace_log(node.headline()?, line, entry)?,
+        Edit::Body(value) => body::body_patch(&doc, node, value)?,
+        Edit::AddRelationship { kind, target } => {
+            relationships::relationship_patch(&doc, node, kind, target, true)?
+        }
+        Edit::RemoveRelationship { kind, target } => {
+            relationships::relationship_patch(&doc, node, kind, target, false)?
+        }
+        Edit::Delete => {
+            let heading = node.headline()?;
+            Patch::replace(heading.subtree, "")
+        }
     };
     Ok(patch.apply(current))
 }

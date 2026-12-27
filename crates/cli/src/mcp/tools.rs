@@ -195,9 +195,9 @@ fn file_revision_value(server: &Server, requested: &str) -> Result<Value, CliErr
             | WriteError::NotRegularFile { .. }
             | WriteError::InvalidPath { .. }
             | WriteError::UnsupportedMetadata { .. } => CliError::conflict(error.to_string()),
-            WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
-                CliError::conflict(error.to_string())
-            }
+            WriteError::StaleRevision { .. }
+            | WriteError::PendingMove { .. }
+            | WriteError::PendingTransaction { .. } => CliError::conflict(error.to_string()),
             WriteError::Io { .. } => CliError::io(error.to_string()),
         })?
         .revision;

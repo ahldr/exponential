@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -55,6 +56,12 @@ pub struct FileSnapshot {
     pub revision: FileRevision,
 }
 
+pub struct BatchWrite<'a> {
+    pub path: &'a Path,
+    pub expected: FileRevision,
+    pub contents: &'a [u8],
+}
+
 #[derive(Debug)]
 pub enum WriteError {
     UnsupportedMetadata {
@@ -62,6 +69,9 @@ pub enum WriteError {
         reason: &'static str,
     },
     PendingMove {
+        path: PathBuf,
+    },
+    PendingTransaction {
         path: PathBuf,
     },
     StaleRevision {
@@ -94,6 +104,11 @@ impl fmt::Display for WriteError {
             Self::PendingMove { path } => write!(
                 f,
                 "pending move at {}; recover or reconcile and acknowledge it before writing",
+                path.display()
+            ),
+            Self::PendingTransaction { path } => write!(
+                f,
+                "pending coordinated write at {}; recover or reconcile it before writing",
                 path.display()
             ),
             Self::StaleRevision {
@@ -139,6 +154,7 @@ impl std::error::Error for WriteError {
             Self::StaleRevision { .. }
             | Self::UnsupportedMetadata { .. }
             | Self::PendingMove { .. }
+            | Self::PendingTransaction { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
             | Self::InvalidPath { .. } => None,
@@ -198,6 +214,7 @@ fn publish_resolution(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteCoordinator {
     lock_dir: PathBuf,
+    vault_root: Option<PathBuf>,
 }
 
 impl WriteCoordinator {
@@ -205,7 +222,13 @@ impl WriteCoordinator {
     pub fn new(lock_dir: impl Into<PathBuf>) -> Self {
         Self {
             lock_dir: lock_dir.into(),
+            vault_root: None,
         }
+    }
+
+    pub fn with_vault_root(mut self, vault_root: impl Into<PathBuf>) -> Self {
+        self.vault_root = Some(vault_root.into());
+        self
     }
 
     pub fn write_checked(
@@ -216,6 +239,7 @@ impl WriteCoordinator {
     ) -> Result<FileRevision, WriteError> {
         reject_non_regular_if_present(path)?;
         let _gate = self.lock_gate()?;
+        self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         self.write_checked_locked(path, expected, contents)
     }
@@ -240,6 +264,218 @@ impl WriteCoordinator {
         self.write_guarded(path, expected, contents, true)
     }
 
+    pub fn write_batch_durable_with_metadata_guard(
+        &self,
+        writes: &[BatchWrite<'_>],
+    ) -> Result<Vec<FileRevision>, WriteError> {
+        if writes.is_empty() {
+            return Ok(Vec::new());
+        }
+        if writes.len() == 1 {
+            let write = &writes[0];
+            let revision =
+                self.write_durable_with_metadata_guard(write.path, write.expected, write.contents)?;
+            return Ok(vec![revision]);
+        }
+        let _gate = self.lock_gate()?;
+        self.recover_batch_locked()?;
+        self.ensure_no_pending_move()?;
+        let mut target_paths = Vec::with_capacity(writes.len());
+        let mut parents = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        for write in writes {
+            let (parent, target) = self.validate_batch_target(write.path)?;
+            if !seen.insert(target.clone()) {
+                return Err(WriteError::InvalidPath {
+                    path: write.path.to_path_buf(),
+                });
+            }
+            parents.insert(parent);
+            target_paths.push(target);
+        }
+        for parent in &parents {
+            for directory in parent.ancestors() {
+                if !directory.as_os_str().is_empty() {
+                    sync_directory_required(directory)?;
+                }
+            }
+        }
+        let mut entries = Vec::with_capacity(writes.len());
+        let mut prepared = Vec::with_capacity(writes.len());
+        for (write, target) in writes.iter().zip(&target_paths) {
+            let (before, _, _) = read_locked_target(target, write.path, write.expected)?;
+            let staged = GuardedMoveReplacement::prepare(target, write.expected, write.contents)?;
+            entries.push(BatchJournalEntry {
+                path: target.clone(),
+                before,
+                after: write.contents.to_vec(),
+            });
+            prepared.push(staged);
+        }
+        self.publish_batch_journal(&entries)?;
+        for (index, staged) in prepared.into_iter().enumerate() {
+            staged.commit().map_err(|error| {
+                io_error(
+                    &entries[index].path,
+                    "commit batch write",
+                    io::Error::other(error.to_string()),
+                )
+            })?;
+        }
+        sync_batch_result(&entries)?;
+        for entry in &entries {
+            let current = read_revision(&entry.path).map_err(|error| {
+                io_error(
+                    &entry.path,
+                    "verify batch write",
+                    io::Error::other(error.to_string()),
+                )
+            })?;
+            if current.bytes != entry.after {
+                return Err(io_error(
+                    &entry.path,
+                    "verify batch write",
+                    io::Error::other("batch write verification failed"),
+                ));
+            }
+        }
+        let journal = self.batch_journal_path();
+        fs::remove_file(&journal)
+            .map_err(|source| io_error(&journal, "remove write journal", source))?;
+        sync_batch_ancestors(&self.lock_dir)?;
+        Ok(entries
+            .iter()
+            .map(|entry| FileRevision::from_bytes(&entry.after))
+            .collect())
+    }
+
+    pub fn recover_pending_batch_write(&self) -> Result<(), WriteError> {
+        let _gate = self.lock_gate()?;
+        self.recover_batch_locked()
+    }
+
+    pub(crate) fn recover_batch_locked(&self) -> Result<(), WriteError> {
+        let path = self.batch_journal_path();
+        let snapshot = match read_revision(&path) {
+            Ok(snapshot) => snapshot,
+            Err(WriteError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if self.vault_root.is_none() {
+            return Err(WriteError::PendingTransaction { path });
+        }
+        self.ensure_no_move_journal()?;
+        let entries = decode_batch_journal(&snapshot.bytes).map_err(|message| {
+            io_error(&path, "decode write journal", io::Error::other(message))
+        })?;
+        let mut seen = BTreeSet::new();
+        for entry in &entries {
+            let (_, target) = self.validate_batch_target(&entry.path)?;
+            if target != entry.path || !seen.insert(target) {
+                return Err(WriteError::InvalidPath {
+                    path: entry.path.clone(),
+                });
+            }
+        }
+        let mut pending = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let before_revision = FileRevision::from_bytes(&entry.before);
+            let current = match read_revision(&entry.path) {
+                Ok(snapshot) => snapshot,
+                Err(WriteError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                    return Err(WriteError::StaleRevision {
+                        path: entry.path.clone(),
+                        expected: before_revision,
+                        actual: None,
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            if current.bytes == entry.after {
+                continue;
+            }
+            if current.bytes != entry.before {
+                return Err(WriteError::StaleRevision {
+                    path: entry.path.clone(),
+                    expected: before_revision,
+                    actual: Some(current.revision),
+                });
+            }
+            let staged =
+                GuardedMoveReplacement::prepare(&entry.path, before_revision, &entry.after)?;
+            pending.push((index, staged));
+        }
+        for (_, staged) in pending {
+            staged.commit()?;
+        }
+        sync_batch_result(&entries)?;
+        for entry in &entries {
+            let current = read_revision(&entry.path).map_err(|error| {
+                io_error(
+                    &entry.path,
+                    "verify recovered batch write",
+                    io::Error::other(error.to_string()),
+                )
+            })?;
+            if current.bytes != entry.after {
+                return Err(io_error(
+                    &entry.path,
+                    "verify recovered batch write",
+                    io::Error::other("recovered batch write mismatch"),
+                ));
+            }
+        }
+        fs::remove_file(&path).map_err(|source| io_error(&path, "remove write journal", source))?;
+        sync_batch_ancestors(&self.lock_dir)?;
+        Ok(())
+    }
+
+    fn validate_batch_target(&self, display: &Path) -> Result<(PathBuf, PathBuf), WriteError> {
+        let Some(vault_root) = &self.vault_root else {
+            return Err(WriteError::InvalidPath {
+                path: display.to_path_buf(),
+            });
+        };
+        let canonical_root = fs::canonicalize(vault_root)
+            .map_err(|source| io_error(vault_root, "resolve vault root", source))?;
+        let (parent, name) = split_target(display)?;
+        let canonical_parent =
+            fs::canonicalize(parent).map_err(|source| io_error(parent, "resolve", source))?;
+        if canonical_parent != parent {
+            return Err(WriteError::SymlinkRefused {
+                path: display.to_path_buf(),
+            });
+        }
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err(WriteError::InvalidPath {
+                path: display.to_path_buf(),
+            });
+        }
+        Ok((canonical_parent.clone(), canonical_parent.join(name)))
+    }
+
+    fn publish_batch_journal(&self, entries: &[BatchJournalEntry]) -> Result<(), WriteError> {
+        let path = self.batch_journal_path();
+        let bytes = encode_batch_journal(entries);
+        let (mut file, staging) = create_temp_file(&self.lock_dir, &path)?;
+        let mut guard = TempFileGuard {
+            path: staging,
+            armed: true,
+        };
+        file.write_all(&bytes)
+            .map_err(|source| io_error(&guard.path, "write write journal", source))?;
+        file.sync_all()
+            .map_err(|source| io_error(&guard.path, "sync write journal", source))?;
+        drop(file);
+        fs::rename(&guard.path, &path)
+            .map_err(|source| io_error(&path, "publish write journal", source))?;
+        guard.disarm();
+        sync_batch_ancestors(&self.lock_dir)?;
+        Ok(())
+    }
+
     fn write_guarded(
         &self,
         path: &Path,
@@ -249,6 +485,7 @@ impl WriteCoordinator {
     ) -> Result<FileRevision, WriteError> {
         reject_non_regular_if_present(path)?;
         let _gate = self.lock_gate()?;
+        self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         self.with_target_lock(path, |parent, target| {
             if require_directory_sync && path.parent() != Some(parent) {
@@ -287,7 +524,7 @@ impl WriteCoordinator {
         })
     }
 
-    pub(crate) fn ensure_no_pending_move(&self) -> Result<(), WriteError> {
+    pub(crate) fn ensure_no_move_journal(&self) -> Result<(), WriteError> {
         for path in [
             self.journal_path(),
             self.lock_dir.join("move.journal.staging"),
@@ -299,6 +536,20 @@ impl WriteCoordinator {
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn ensure_no_pending_move(&self) -> Result<(), WriteError> {
+        self.ensure_no_move_journal()?;
+        let path = self.batch_journal_path();
+        match fs::symlink_metadata(&path) {
+            Ok(_) => Err(WriteError::PendingTransaction { path }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_error(&path, "inspect write journal", source)),
+        }
+    }
+
+    fn batch_journal_path(&self) -> PathBuf {
+        self.lock_dir.join("write.journal")
     }
 
     pub(crate) fn write_checked_locked(
@@ -937,6 +1188,143 @@ fn io_error(path: &Path, operation: &'static str, source: io::Error) -> WriteErr
 }
 
 #[cfg(test)]
+thread_local! {
+    static BATCH_SYNC_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BATCH_SYNC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn sync_batch_result(entries: &[BatchJournalEntry]) -> Result<(), WriteError> {
+    #[cfg(test)]
+    BATCH_SYNC_CALLS.with(|calls| calls.set(calls.get() + 1));
+    #[cfg(test)]
+    if BATCH_SYNC_FAIL.with(|fail| fail.get()) {
+        return Err(io_error(
+            &entries[0].path,
+            "sync batch result",
+            io::Error::other("simulated batch sync failure"),
+        ));
+    }
+    let mut directories = BTreeSet::new();
+    for entry in entries {
+        let (file, _) = open_regular_file(&entry.path, &entry.path)?;
+        file.sync_all()
+            .map_err(|source| io_error(&entry.path, "sync resulting file", source))?;
+        if let Some(parent) = entry.path.parent() {
+            for ancestor in parent.ancestors() {
+                if !ancestor.as_os_str().is_empty() {
+                    directories.insert(ancestor.to_path_buf());
+                }
+            }
+        }
+    }
+    for directory in directories {
+        sync_directory_required(&directory)?;
+    }
+    Ok(())
+}
+
+struct BatchJournalEntry {
+    path: PathBuf,
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+const BATCH_JOURNAL_MAGIC: &[u8] = b"EXPWRITE1\n";
+const BATCH_JOURNAL_LIMIT: usize = 1024;
+const BATCH_IMAGE_LIMIT: usize = 64 * 1024 * 1024;
+
+fn encode_batch_journal(entries: &[BatchJournalEntry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(BATCH_JOURNAL_MAGIC);
+    out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+    for entry in entries {
+        let path = entry.path.to_str().unwrap_or("").as_bytes();
+        out.extend_from_slice(&(path.len() as u32).to_be_bytes());
+        out.extend_from_slice(path);
+        out.extend_from_slice(&(entry.before.len() as u32).to_be_bytes());
+        out.extend_from_slice(&entry.before);
+        out.extend_from_slice(&(entry.after.len() as u32).to_be_bytes());
+        out.extend_from_slice(&entry.after);
+    }
+    out
+}
+
+fn decode_batch_journal(bytes: &[u8]) -> Result<Vec<BatchJournalEntry>, &'static str> {
+    let Some(rest) = bytes.strip_prefix(BATCH_JOURNAL_MAGIC) else {
+        return Err("invalid write journal signature");
+    };
+    let (count, mut rest) = take_u32(rest)?;
+    let count = count as usize;
+    if count == 0 || count > BATCH_JOURNAL_LIMIT {
+        return Err("invalid write journal entry count");
+    }
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (path_len, next) = take_u32(rest)?;
+        rest = next;
+        let path_len = path_len as usize;
+        if path_len == 0 || path_len > 4096 || rest.len() < path_len {
+            return Err("invalid write journal path");
+        }
+        let path = std::str::from_utf8(&rest[..path_len])
+            .map_err(|_| "write journal path is not UTF-8")?;
+        rest = &rest[path_len..];
+        let (before_len, next) = take_u32(rest)?;
+        rest = next;
+        let before_len = before_len as usize;
+        if rest.len() < before_len || before_len > BATCH_IMAGE_LIMIT {
+            return Err("invalid write journal image");
+        }
+        let before = rest[..before_len].to_vec();
+        rest = &rest[before_len..];
+        let (after_len, next) = take_u32(rest)?;
+        rest = next;
+        let after_len = after_len as usize;
+        if rest.len() < after_len || after_len > BATCH_IMAGE_LIMIT {
+            return Err("invalid write journal image");
+        }
+        let after = rest[..after_len].to_vec();
+        rest = &rest[after_len..];
+        entries.push(BatchJournalEntry {
+            path: PathBuf::from(path),
+            before,
+            after,
+        });
+    }
+    if !rest.is_empty() {
+        return Err("trailing bytes in write journal");
+    }
+    Ok(entries)
+}
+
+fn take_u32(bytes: &[u8]) -> Result<(u32, &[u8]), &'static str> {
+    let Some((head, rest)) = bytes.split_first_chunk::<4>() else {
+        return Err("truncated write journal");
+    };
+    Ok((u32::from_be_bytes(*head), rest))
+}
+
+fn sync_batch_ancestors(directory: &Path) -> Result<(), WriteError> {
+    for ancestor in directory.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        sync_directory_required(ancestor)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn sync_directory_required(path: &Path) -> Result<(), WriteError> {
+    sync_directory_checked(path)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sync_directory_required(_path: &Path) -> Result<(), WriteError> {
+    Ok(())
+}
+
+#[cfg(test)]
 mod tests {
     use super::{
         FileRevision, TempFileGuard, WriteError, commit_replacement, create_temp_file,
@@ -1025,5 +1413,283 @@ mod tests {
         assert_eq!(fs::read(&right).unwrap(), b"changed");
         assert!(!destination.exists());
         assert!(!staged_path.exists());
+    }
+}
+
+#[cfg(test)]
+mod batch_write_tests {
+    #[cfg(target_os = "macos")]
+    use super::{BATCH_SYNC_CALLS, BATCH_SYNC_FAIL, BatchJournalEntry, encode_batch_journal};
+    use super::{BatchWrite, FileRevision, WriteCoordinator, WriteError};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "exp-batch-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join("vault")).unwrap();
+        fs::create_dir_all(root.join("state")).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let vault = root.join("vault");
+        let state = root.join("state");
+        (root, vault, state)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn batch_writes_preflight_bound_vault_and_recover_journals() {
+        let (root, vault, state) = fixture("atomic");
+        let coordinator = WriteCoordinator::new(&state).with_vault_root(&vault);
+        let a = vault.join("a.org");
+        let b = vault.join("b.org");
+        fs::write(&a, b"old-a").unwrap();
+        fs::write(&b, b"old-b").unwrap();
+        let revisions = coordinator
+            .write_batch_durable_with_metadata_guard(&[
+                BatchWrite {
+                    path: &a,
+                    expected: FileRevision::from_bytes(b"old-a"),
+                    contents: b"new-a",
+                },
+                BatchWrite {
+                    path: &b,
+                    expected: FileRevision::from_bytes(b"old-b"),
+                    contents: b"new-b",
+                },
+            ])
+            .unwrap();
+        assert_eq!(fs::read(&a).unwrap(), b"new-a");
+        assert_eq!(fs::read(&b).unwrap(), b"new-b");
+        assert_eq!(revisions[0], FileRevision::from_bytes(b"new-a"));
+        assert_eq!(revisions[1], FileRevision::from_bytes(b"new-b"));
+        assert!(!state.join("write.journal").exists());
+
+        let a = vault.join("hard-a.org");
+        let b = vault.join("hard-b.org");
+        fs::write(&a, b"old-a").unwrap();
+        fs::write(&b, b"old-b").unwrap();
+        fs::hard_link(&b, root.join("outside-hard-b.org")).unwrap();
+        let error = coordinator
+            .write_batch_durable_with_metadata_guard(&[
+                BatchWrite {
+                    path: &a,
+                    expected: FileRevision::from_bytes(b"old-a"),
+                    contents: b"new-a",
+                },
+                BatchWrite {
+                    path: &b,
+                    expected: FileRevision::from_bytes(b"old-b"),
+                    contents: b"new-b",
+                },
+            ])
+            .unwrap_err();
+        assert!(matches!(error, WriteError::UnsupportedMetadata { .. }));
+        assert!(error.to_string().contains("hard-b.org"));
+        assert_eq!(fs::read(&a).unwrap(), b"old-a");
+        assert_eq!(fs::read(&b).unwrap(), b"old-b");
+        assert!(!state.join("write.journal").exists());
+
+        let a = vault.join("recover-a.org");
+        let b = vault.join("recover-b.org");
+        fs::write(&a, b"before-a").unwrap();
+        fs::write(&b, b"before-b").unwrap();
+        let entries = [
+            BatchJournalEntry {
+                path: a.clone(),
+                before: b"before-a".to_vec(),
+                after: b"after-a".to_vec(),
+            },
+            BatchJournalEntry {
+                path: b.clone(),
+                before: b"before-b".to_vec(),
+                after: b"after-b".to_vec(),
+            },
+        ];
+        fs::write(state.join("write.journal"), encode_batch_journal(&entries)).unwrap();
+        fs::write(&a, b"after-a").unwrap();
+        coordinator.recover_pending_batch_write().unwrap();
+        assert_eq!(fs::read(&a).unwrap(), b"after-a");
+        assert_eq!(fs::read(&b).unwrap(), b"after-b");
+        assert!(!state.join("write.journal").exists());
+
+        let a = vault.join("conflict-a.org");
+        let b = vault.join("conflict-b.org");
+        fs::write(&a, b"before-a").unwrap();
+        fs::write(&b, b"before-b").unwrap();
+        let entries = [
+            BatchJournalEntry {
+                path: a.clone(),
+                before: b"before-a".to_vec(),
+                after: b"after-a".to_vec(),
+            },
+            BatchJournalEntry {
+                path: b.clone(),
+                before: b"before-b".to_vec(),
+                after: b"after-b".to_vec(),
+            },
+        ];
+        fs::write(state.join("write.journal"), encode_batch_journal(&entries)).unwrap();
+        fs::write(&b, b"external-b").unwrap();
+        assert!(matches!(
+            coordinator.recover_pending_batch_write(),
+            Err(WriteError::StaleRevision { .. })
+        ));
+        assert_eq!(fs::read(&a).unwrap(), b"before-a");
+        assert_eq!(fs::read(&b).unwrap(), b"external-b");
+        assert!(state.join("write.journal").exists());
+
+        let outside = root.join("unrelated.txt");
+        fs::write(&outside, b"sibling").unwrap();
+        let entries = [
+            BatchJournalEntry {
+                path: outside.clone(),
+                before: b"sibling".to_vec(),
+                after: b"overwritten".to_vec(),
+            },
+            BatchJournalEntry {
+                path: a.clone(),
+                before: b"before-a".to_vec(),
+                after: b"after-a".to_vec(),
+            },
+        ];
+        fs::write(state.join("write.journal"), encode_batch_journal(&entries)).unwrap();
+        assert!(matches!(
+            coordinator.recover_pending_batch_write(),
+            Err(WriteError::InvalidPath { .. })
+        ));
+        assert_eq!(fs::read(&outside).unwrap(), b"sibling");
+        assert_eq!(fs::read(&a).unwrap(), b"before-a");
+        assert!(state.join("write.journal").exists());
+
+        let duplicate = [
+            BatchJournalEntry {
+                path: a.clone(),
+                before: b"before-a".to_vec(),
+                after: b"after-a".to_vec(),
+            },
+            BatchJournalEntry {
+                path: a.clone(),
+                before: b"before-a".to_vec(),
+                after: b"after-again".to_vec(),
+            },
+        ];
+        fs::write(
+            state.join("write.journal"),
+            encode_batch_journal(&duplicate),
+        )
+        .unwrap();
+        assert!(matches!(
+            coordinator.recover_pending_batch_write(),
+            Err(WriteError::InvalidPath { .. })
+        ));
+        assert_eq!(fs::read(&a).unwrap(), b"before-a");
+        assert!(state.join("write.journal").exists());
+        fs::remove_file(state.join("write.journal")).unwrap();
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn batch_recovery_syncs_all_results_before_removing_journal() {
+        let (root, vault, state) = fixture("sync");
+        let coordinator = WriteCoordinator::new(&state).with_vault_root(&vault);
+        let a = vault.join("sync-a.org");
+        let b = vault.join("sync-b.org");
+        fs::write(&a, b"before-a").unwrap();
+        fs::write(&b, b"before-b").unwrap();
+        BATCH_SYNC_FAIL.with(|fail| fail.set(true));
+        let result = coordinator.write_batch_durable_with_metadata_guard(&[
+            BatchWrite {
+                path: &a,
+                expected: FileRevision::from_bytes(b"before-a"),
+                contents: b"after-a",
+            },
+            BatchWrite {
+                path: &b,
+                expected: FileRevision::from_bytes(b"before-b"),
+                contents: b"after-b",
+            },
+        ]);
+        BATCH_SYNC_FAIL.with(|fail| fail.set(false));
+        assert!(matches!(result, Err(WriteError::Io { .. })));
+        assert_eq!(fs::read(&a).unwrap(), b"after-a");
+        assert_eq!(fs::read(&b).unwrap(), b"after-b");
+        assert!(state.join("write.journal").exists());
+        BATCH_SYNC_CALLS.with(|calls| calls.set(0));
+        coordinator.recover_pending_batch_write().unwrap();
+        assert!(BATCH_SYNC_CALLS.with(|calls| calls.get()) >= 1);
+        assert_eq!(fs::read(&a).unwrap(), b"after-a");
+        assert_eq!(fs::read(&b).unwrap(), b"after-b");
+        assert!(!state.join("write.journal").exists());
+
+        let c = vault.join("sync-c.org");
+        let d = vault.join("sync-d.org");
+        fs::write(&c, b"before-c").unwrap();
+        fs::write(&d, b"before-d").unwrap();
+        let entries = [
+            BatchJournalEntry {
+                path: c.clone(),
+                before: b"before-c".to_vec(),
+                after: b"after-c".to_vec(),
+            },
+            BatchJournalEntry {
+                path: d.clone(),
+                before: b"before-d".to_vec(),
+                after: b"after-d".to_vec(),
+            },
+        ];
+        fs::write(state.join("write.journal"), encode_batch_journal(&entries)).unwrap();
+        fs::write(&c, b"after-c").unwrap();
+        BATCH_SYNC_FAIL.with(|fail| fail.set(true));
+        assert!(matches!(
+            coordinator.recover_pending_batch_write(),
+            Err(WriteError::Io { .. })
+        ));
+        BATCH_SYNC_FAIL.with(|fail| fail.set(false));
+        assert_eq!(fs::read(&c).unwrap(), b"after-c");
+        assert_eq!(fs::read(&d).unwrap(), b"after-d");
+        assert!(state.join("write.journal").exists());
+        BATCH_SYNC_CALLS.with(|calls| calls.set(0));
+        coordinator.recover_pending_batch_write().unwrap();
+        assert!(BATCH_SYNC_CALLS.with(|calls| calls.get()) >= 1);
+        assert!(!state.join("write.journal").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn batch_write_refuses_without_metadata_guard() {
+        let (root, vault, state) = fixture("non-mac");
+        let coordinator = WriteCoordinator::new(&state).with_vault_root(&vault);
+        let a = vault.join("a.org");
+        let b = vault.join("b.org");
+        fs::write(&a, b"old-a").unwrap();
+        fs::write(&b, b"old-b").unwrap();
+        let error = coordinator
+            .write_batch_durable_with_metadata_guard(&[
+                BatchWrite {
+                    path: &a,
+                    expected: FileRevision::from_bytes(b"old-a"),
+                    contents: b"new-a",
+                },
+                BatchWrite {
+                    path: &b,
+                    expected: FileRevision::from_bytes(b"old-b"),
+                    contents: b"new-b",
+                },
+            ])
+            .unwrap_err();
+        assert!(matches!(error, WriteError::UnsupportedMetadata { .. }));
+        assert_eq!(fs::read(&a).unwrap(), b"old-a");
+        assert_eq!(fs::read(&b).unwrap(), b"old-b");
+        assert!(!state.join("write.journal").exists());
+        let _ = fs::remove_dir_all(root);
     }
 }

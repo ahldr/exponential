@@ -296,6 +296,15 @@ pub struct PendingMove {
     pub revision: FileRevision,
 }
 
+pub struct RecordedMove<'a> {
+    pub source: &'a Path,
+    pub destination: &'a Path,
+    pub source_before: &'a [u8],
+    pub source_after: &'a [u8],
+    pub destination_before: &'a [u8],
+    pub destination_after: &'a [u8],
+}
+
 struct MarkerStaging(PathBuf);
 
 impl Drop for MarkerStaging {
@@ -412,6 +421,62 @@ impl WriteCoordinator {
         self.move_subtree(source, destination, MoveFormat::Guarded)
     }
 
+    pub fn replay_recorded_move(
+        &self,
+        request: RecordedMove<'_>,
+    ) -> Result<MoveRevisions, MoveError> {
+        let journal_path = self.journal_path();
+        let journal_dir = parent(&journal_path)?;
+        if !journal_dir.is_dir() {
+            return Err(MoveError::InvalidInput(
+                "move journal directory must already exist",
+            ));
+        }
+        let _gate = self.lock_gate()?;
+        self.recover_batch_locked()?;
+        self.ensure_no_pending_move()?;
+        let source_path = canonical_target(request.source)?;
+        let destination_path = canonical_target(request.destination)?;
+        ensure_canonical_move_path(request.source, &source_path)?;
+        ensure_canonical_move_path(request.destination, &destination_path)?;
+        if source_path == destination_path {
+            return Err(MoveError::InvalidInput(
+                "cross-file move requires distinct files",
+            ));
+        }
+        let journal = MoveJournal {
+            source: source_path,
+            destination: destination_path,
+            source_before: request.source_before.to_vec(),
+            source_after: request.source_after.to_vec(),
+            destination_before: request.destination_before.to_vec(),
+            destination_after: request.destination_after.to_vec(),
+        };
+        let source_expected = FileRevision::from_bytes(&journal.source_before);
+        let destination_expected = FileRevision::from_bytes(&journal.destination_before);
+        let source = GuardedMoveReplacement::prepare(
+            &journal.source,
+            source_expected,
+            &journal.source_after,
+        )?;
+        let destination = GuardedMoveReplacement::prepare(
+            &journal.destination,
+            destination_expected,
+            &journal.destination_after,
+        )?;
+        let prepared = PreparedMove {
+            source: MoveReplacement::Guarded(source),
+            destination: MoveReplacement::Guarded(destination),
+        };
+        for path in [&journal.source, &journal.destination] {
+            sync_directory_ancestors(parent(path)?)?;
+        }
+        self.establish_move_directory()?;
+        persist_journal_with_format(&journal_path, &journal, MoveFormat::Guarded)?;
+        self.finish_move(&journal, prepared)
+            .map_err(MoveError::after_publication)
+    }
+
     fn move_subtree(
         &self,
         source: MoveEndpoint<'_>,
@@ -426,6 +491,7 @@ impl WriteCoordinator {
             ));
         }
         let _gate = self.lock_gate()?;
+        self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         let source_path = canonical_target(source.path)?;
         let destination_path = canonical_target(destination.path)?;
@@ -536,6 +602,7 @@ impl WriteCoordinator {
 
     fn recover_move_inner(&self, require_marker: bool) -> Result<MoveRecovery, MoveError> {
         let _gate = self.lock_gate()?;
+        self.recover_batch_locked()?;
         if require_marker {
             self.validate_move_directory()?;
         }
