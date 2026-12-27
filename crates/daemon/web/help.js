@@ -91,6 +91,7 @@
           : bindings.length > 0
             ? "default"
             : "none",
+        scopes: Array.from(new Set(bindings.map((binding) => binding.scope))),
         warnings,
       };
       allEntries.push(entry);
@@ -126,7 +127,8 @@
         label: "Remap shortcuts",
         entry: "Keyboard help → Remap shortcuts",
         detail:
-          "Device-local for this vault profile. Layout en-US. Use :map / :unmap for this session; JSON export/import is validated by the key-engine API and its user-facing dialogs remain follow-up work. The vault is never written.",
+          "Device-local for this vault profile. Layout en-US. Open Remap shortcuts to edit bindings, resolve conflicts, or import/export JSON. :map and :unmap change only the current session until you choose Save to this device, and Reset all clears the saved map. The vault is never written.",
+        persistence: "session-until-saved",
         layoutTag: keymap.layoutTag,
         singleKeyNavigation: keymap.isSingleKeyNavigationEnabled(),
         customCount: documentValue.custom.length,
@@ -239,9 +241,65 @@
     return `${remap.entry} — ${remap.detail} ${preference}; ${remap.customCount} custom, ${remap.unmappedCount} unmapped.`;
   }
 
+  function commandSearchScore(entry, needle) {
+    if (!needle) return 0;
+    const fields = [
+      entry.title,
+      entry.commandId,
+      ...(entry.aliases || []),
+      ...(entry.keys || []),
+      entry.section,
+      entry.reason || "",
+    ];
+    let best = null;
+    for (const field of fields) {
+      const score = Palette.scoreText(field, needle);
+      if (score !== null && (best === null || score < best)) best = score;
+    }
+    return best;
+  }
+
+  function searchHelpCommands(model, rawQuery, options) {
+    const config = options || {};
+    const query = String(rawQuery === undefined || rawQuery === null ? "" : rawQuery).slice(0, 120);
+    const needle = query.trim();
+    const scopeSet =
+      Array.isArray(config.scopes) && config.scopes.length > 0 ? new Set(config.scopes) : null;
+    const entries = [];
+    for (const entry of model.entries || []) {
+      if (scopeSet) {
+        const scopes = entry.scopes && entry.scopes.length > 0 ? entry.scopes : [];
+        if (!scopes.some((scope) => scopeSet.has(scope))) continue;
+      }
+      const score = commandSearchScore(entry, needle);
+      if (needle && score === null) continue;
+      entries.push({ entry, score: score === null ? 0 : score });
+    }
+    entries.sort((a, b) => {
+      if (a.score !== b.score) return a.score - b.score;
+      const enabledDiff = (a.entry.enabled ? 0 : 1) - (b.entry.enabled ? 0 : 1);
+      if (enabledDiff !== 0) return enabledDiff;
+      const titleDiff = a.entry.title.length - b.entry.title.length;
+      if (titleDiff !== 0) return titleDiff;
+      const alpha = Palette.foldText(a.entry.title).localeCompare(Palette.foldText(b.entry.title));
+      if (alpha !== 0) return alpha;
+      return a.entry.commandId.localeCompare(b.entry.commandId);
+    });
+    const results = entries.map((item) => item.entry);
+    return {
+      query: needle,
+      total: results.length,
+      entries: results,
+      noMatches: Boolean(needle) && results.length === 0,
+      message:
+        Boolean(needle) && results.length === 0 ? `No shortcuts match “${query.trim()}”` : null,
+    };
+  }
+
   return Object.freeze({
     buildHelpModel,
     filterHelp,
     remapEntryText,
+    searchHelpCommands,
   });
 });

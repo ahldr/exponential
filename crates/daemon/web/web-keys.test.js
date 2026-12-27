@@ -764,6 +764,14 @@ test("palette and help trap focus, make the background inert and restore focus a
   assert.equal(doc.byId("view").getAttribute("inert"), "");
   tab = keydown(doc, doc.byId("help-search"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
+  const helpRemap = allElements(
+    doc.byId("help-content"),
+    (node) => node.id === "help-remap-open"
+  )[0];
+  assert.ok(helpRemap);
+  assert.equal(doc.activeElement, helpRemap);
+  tab = keydown(doc, helpRemap, "Tab", { key: "Tab" });
+  assert.equal(tab.defaultPrevented, true);
   assert.equal(doc.activeElement, doc.byId("help-close"));
   tab = keydown(doc, doc.byId("help-close"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);

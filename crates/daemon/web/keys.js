@@ -818,6 +818,45 @@
       return { ok: true, removed, errors: [] };
     }
 
+    function removeCustomBinding(commandId, chordInput, options) {
+      const config = options || {};
+      const canonical = canonicalizeChord(chordInput);
+      if (!canonical) {
+        return {
+          ok: false,
+          removed: [],
+          errors: [{ code: "invalid-chord", message: "Binding chord is not valid." }],
+        };
+      }
+      const scope = config.scope || null;
+      const removed = [];
+      custom = custom.filter((entry) => {
+        if (entry.commandId !== commandId) return true;
+        if (entry.chord !== canonical) return true;
+        if (scope && entry.scope !== scope) return true;
+        removed.push({
+          commandId: entry.commandId,
+          chord: entry.chord,
+          scope: entry.scope,
+          source: "custom",
+        });
+        return false;
+      });
+      if (removed.length === 0) {
+        return {
+          ok: false,
+          removed: [],
+          errors: [
+            {
+              code: "unknown-binding",
+              message: `No custom binding matches ${formatChord(canonical, platform)}${scope ? ` in ${scope} scope` : ""}.`,
+            },
+          ],
+        };
+      }
+      return { ok: true, removed, errors: [] };
+    }
+
     function resetCommand(commandId) {
       for (const entry of defaults) {
         if (entry.commandId === commandId) unmapped.delete(entry.key);
@@ -978,6 +1017,7 @@
       addBinding,
       unmapChord,
       unmapCommand,
+      removeCustomBinding,
       resetCommand,
       resetAll,
       exportDocument,

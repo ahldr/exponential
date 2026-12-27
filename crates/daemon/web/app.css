@@ -4275,3 +4275,202 @@ svg {
 .exp-row[data-show-priority="false"] .exp-row-priority {
   display: none;
 }
+
+/* Keyboard shortcut editor dialogs */
+
+.exp-keymap-layer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.exp-keymap-dialog {
+  z-index: var(--z-modal);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  width: min(700px, calc(100vw - 32px));
+  max-width: none;
+}
+
+.exp-keymap-dialog[data-width="560"] { width: min(560px, calc(100vw - 32px)); }
+.exp-keymap-dialog[data-width="400"] { width: min(400px, calc(100vw - 32px)); }
+
+.exp-keymap-badge {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-tertiary);
+}
+
+.exp-keymap-status {
+  margin: 0;
+}
+
+.exp-keymap-actions {
+  align-items: center;
+}
+
+.exp-keymap-check {
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.exp-keymap-search-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: var(--space-3);
+  align-items: end;
+}
+
+.exp-keymap-search-row .exp-field {
+  min-width: 0;
+}
+
+.exp-keymap-conflicts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-1);
+}
+
+.exp-keymap-conflict {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-2);
+}
+
+.exp-keymap-conflict[data-severity="error"] {
+  border-color: var(--border-danger);
+  background: var(--danger-bg);
+}
+
+.exp-keymap-conflict-message {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.exp-keymap-conflict-actions,
+.exp-keymap-command-actions,
+.exp-keymap-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.exp-keymap-command-list,
+.exp-keymap-binding-list,
+.exp-keymap-preview-facts,
+.exp-keymap-preview-bindings,
+.exp-keymap-confirm-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.exp-keymap-command,
+.exp-keymap-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-1);
+}
+
+.exp-keymap-command[aria-selected="true"] {
+  border-color: var(--focus);
+  box-shadow: inset 2px 0 0 var(--focus);
+}
+
+.exp-keymap-command[aria-disabled="true"] {
+  color: var(--text-tertiary);
+}
+
+.exp-keymap-command-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.exp-keymap-command-title {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  font-weight: var(--fw-medium);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.exp-keymap-command-meta,
+.exp-keymap-command-reason,
+.exp-keymap-command-warning {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.exp-keymap-command-reason,
+.exp-keymap-command-warning {
+  color: var(--warning-text);
+}
+
+.exp-keymap-empty {
+  padding: var(--space-3);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-tertiary);
+}
+
+.exp-keymap-dialog .exp-textarea {
+  min-height: 140px;
+  padding: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  resize: vertical;
+}
+
+.exp-keymap-dialog .exp-form-actions {
+  justify-content: flex-end;
+  margin-top: var(--space-1);
+}
+
+.exp-keymap-confirm-message {
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.exp-keymap-confirm-details li,
+.exp-keymap-preview-facts li,
+.exp-keymap-preview-bindings li {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .exp-keymap-search-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

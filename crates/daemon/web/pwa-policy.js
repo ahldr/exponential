@@ -30,6 +30,7 @@
     "/keys.js",
     "/palette.js",
     "/help.js",
+    "/remap.js",
     "/app.js",
     "/app.css",
     "/favicon.ico",

@@ -112,7 +112,12 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 snapshot fallback with a named message when a service lacks those reads.
 Static mode is always read-only: no mutation RPCs are sent and no vault bytes
 are written by navigation, search, filtering, saved views, theme/density
-changes or diagnostics. An optional PWA shell adds a local web manifest,
+changes or diagnostics. Keyboard shortcuts have a device-local editor with
+per-context binding conflict diagnostics and resolution, command search over
+generated shortcut help, validated JSON import/export, and keyboard-only
+confirmation/preview dialogs; saved remaps live in vault-keyed browser storage
+only and are never written to Org, as documented in
+[web keyboard shortcuts](docs/web-keymap.md). An optional PWA shell adds a local web manifest,
 bundled original icons and a versioned static-only service worker that caches
 the shell assets but never vault data, API responses, search results or the
 session token; it prompts an explicit reload on asset-version changes and

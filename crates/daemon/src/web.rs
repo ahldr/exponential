@@ -341,6 +341,11 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/help.js"),
     },
     StaticAsset {
+        path: "/remap.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../web/remap.js"),
+    },
+    StaticAsset {
         path: "/boot.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_bytes!("../web/boot.js"),
