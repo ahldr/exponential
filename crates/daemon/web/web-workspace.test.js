@@ -1121,7 +1121,10 @@ function makeSnapshot() {
 }
 
 function makeWindow(options = {}) {
-  const rawPath = options.path || "/my-work";
+  const rawInput = options.path || "/my-work";
+  const hashIndex = rawInput.indexOf("#");
+  const rawPath = hashIndex < 0 ? rawInput : rawInput.slice(0, hashIndex);
+  const initialHash = hashIndex < 0 ? "" : rawInput.slice(hashIndex);
   const queryIndex = rawPath.indexOf("?");
   const pathname = queryIndex < 0 ? rawPath : rawPath.slice(0, queryIndex);
   const search = options.search || (queryIndex < 0 ? "" : rawPath.slice(queryIndex));
@@ -1129,21 +1132,28 @@ function makeWindow(options = {}) {
     origin: "http://127.0.0.1:1234",
     pathname,
     search,
+    hash: initialHash,
     href: "",
   };
   const historyCalls = [];
+  function applyUrl(url) {
+    const nextHashIndex = url.indexOf("#");
+    const beforeHash = nextHashIndex < 0 ? url : url.slice(0, nextHashIndex);
+    const nextHash = nextHashIndex < 0 ? "" : url.slice(nextHashIndex);
+    const index = beforeHash.indexOf("?");
+    location.pathname = index < 0 ? beforeHash : beforeHash.slice(0, index);
+    location.search = index < 0 ? "" : beforeHash.slice(index);
+    location.hash = nextHash;
+    location.href = `${location.origin}${location.pathname}${location.search}${location.hash}`;
+  }
   const history = {
     pushState(stateValue, title, url) {
       historyCalls.push({ type: "pushState", url });
-      const index = url.indexOf("?");
-      location.pathname = index < 0 ? url : url.slice(0, index);
-      location.search = index < 0 ? "" : url.slice(index);
+      applyUrl(url);
     },
     replaceState(stateValue, title, url) {
       historyCalls.push({ type: "replaceState", url });
-      const index = url.indexOf("?");
-      location.pathname = index < 0 ? url : url.slice(0, index);
-      location.search = index < 0 ? "" : url.slice(index);
+      applyUrl(url);
     },
   };
   const storage = options.storage || memoryStorage();
@@ -1216,8 +1226,10 @@ async function setup(options = {}) {
     ...(options.confirm ? { confirm: options.confirm } : {}),
     ...(options.download ? { download: options.download } : {}),
   });
-  doc.byId("token").value = "secret-token";
-  await doc.byId("connect").click();
+  if (!options.skipConnect) {
+    doc.byId("token").value = "secret-token";
+    await doc.byId("connect").click();
+  }
   await flush();
   return { doc, win, server, app };
 }
@@ -1283,6 +1295,90 @@ test("paged connect uses capabilities, view.query and diagnostics.list without v
   assert.equal(doc.byId("view-count").textContent, "1");
   assert.match(doc.byId("view-query").textContent, /kind:task state:INBOX/);
   assert.equal(doc.byId("sidebar").querySelector(".exp-nav-item").getAttribute("aria-current"), "page");
+});
+
+test("launch token on the root auto-connects, fills the token property and leaves no URL or storage trace", async () => {
+  const storage = memoryStorage();
+  const { doc, win, server, app } = await setup({
+    path: "/?token=secret-token",
+    storage,
+    skipConnect: true,
+  });
+  assert.equal(app.state.mode, "paged");
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.byId("token").value, "secret-token");
+  assert.equal(doc.byId("token").getAttribute("value"), null);
+  assert.equal(win.location.search.includes("token"), false);
+  assert.equal(win.location.href.includes("secret-token"), false);
+  for (const call of win.historyCalls) {
+    assert.equal(call.url.includes("token"), false, `history ${call.type} leaked ${call.url}`);
+    assert.equal(call.url.includes("secret-token"), false, `history ${call.type} leaked ${call.url}`);
+  }
+  for (const [key, value] of storage.data) {
+    assert.equal(key.includes("secret-token"), false, `storage key leaked ${key}`);
+    assert.equal(String(value).includes("secret-token"), false, `storage value leaked ${value}`);
+  }
+  for (const element of doc.elements.values()) {
+    assert.equal(String(element.textContent).includes("secret-token"), false);
+    for (const [name, value] of element.attributes) {
+      assert.equal(String(value).includes("secret-token"), false, `DOM attribute ${name} leaked token`);
+    }
+  }
+  assert.ok(callsOf(server, "system.ping").length >= 1);
+  for (const call of server.state.calls) {
+    assert.equal(call.url, "/api");
+    assert.equal(call.url.includes("secret-token"), false);
+    assert.equal(JSON.stringify(call.params || {}).includes("secret-token"), false);
+  }
+  assert.ok(allText(doc.byId("view-title")));
+});
+
+test("launch token strips itself while preserving route query parameters and the hash", async () => {
+  const { doc, win, app } = await setup({
+    path: "/triage?filter=state%3ATODO&token=secret-token&tab=due#focus",
+    skipConnect: true,
+  });
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(win.location.pathname, "/triage");
+  assert.equal(win.location.search, "?filter=state%3ATODO&tab=due");
+  assert.equal(win.location.hash, "#focus");
+  assert.equal(
+    win.historyCalls.find((call) => call.type === "replaceState").url,
+    "/triage?filter=state%3ATODO&tab=due#focus"
+  );
+  assert.ok(app.state.connected);
+});
+
+test("invalid launch token reports the normal connection error and allows manual retry", async () => {
+  const { doc, win, server } = await setup({
+    path: "/tasks?token=wrong-token&filter=state:TODO",
+    skipConnect: true,
+    wrapFetch: (fetch) => async (url, init) => {
+      if (init.headers.Authorization !== "Bearer secret-token") {
+        return { ok: false, status: 401, async json() { return {}; } };
+      }
+      return fetch(url, init);
+    },
+  });
+  assert.equal(doc.byId("status").textContent, "Disconnected: HTTP 401");
+  assert.equal(doc.byId("connection-gate").hidden, false);
+  assert.equal(doc.byId("connect").disabled, false);
+  assert.equal(doc.byId("token").value, "wrong-token");
+  assert.equal(doc.byId("token").getAttribute("value"), null);
+  assert.equal(win.location.pathname, "/tasks");
+  assert.equal(win.location.search, "?filter=state:TODO");
+  assert.equal(win.location.href.includes("wrong-token"), false);
+  assert.equal(callsOf(server, "system.capabilities").length, 0);
+  assert.equal(callsOf(server, "view.query").length, 0);
+
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(callsOf(server, "system.capabilities").length, 1);
+  assert.equal(callsOf(server, "view.query").length, 1);
 });
 
 test("paged S1 edit attempts and reloads send zero preview or mutation RPCs", async () => {

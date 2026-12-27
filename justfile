@@ -14,6 +14,10 @@ run:
 cli +args:
     nix develop -c cargo run --quiet --locked --bin exp -- "$@"
 
+# Open the local web workspace in the browser, e.g. `just web ~/notes`.
+web vault=".":
+    nix develop -c cargo run --quiet --locked -p exponential-daemon --example web -- --vault "$1" --open
+
 # List Org files in a vault (defaults to this repository).
 files vault=".":
     nix develop -c cargo run --quiet --locked --bin exp -- files --vault "$1"

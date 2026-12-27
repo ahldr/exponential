@@ -57,6 +57,8 @@ dependencies and platform requirements.
 ## Start here
 
 ```sh
+just web       # Open the local web workspace in the browser
+just web PATH  # Open the local web workspace for a vault path
 just run       # Open the retired macOS backlog prototype
 just test-ui   # Run prototype GUI tests headlessly
 just test-ui-snapshots  # Compare prototype screenshots on Linux
@@ -98,8 +100,15 @@ prints a conventional `<key>-<slug>` branch name for a task; see the
 [Git link reference](crates/cli/README.md#local-git-links-and-branch-names).
 
 The embeddable local TCP and browser preview services are described in the
-[JSON-RPC reference](crates/daemon/README.md). Web view CSV and Markdown export
-lives under the view header **More → Export** menu, is browser-local, confirmed
+[JSON-RPC reference](crates/daemon/README.md). Run `just web [vault]` to start
+the browser preview with `--open`, which launches the loopback URL with the
+generated access token as a transient `token` query parameter. The shell reads
+it on startup, fills the password field, strips it with `history.replaceState`
+while preserving the route, other query parameters and hash, and auto-connects;
+the token is not persisted, logged or placed in storage, DOM attributes or API
+URLs. The printed base URL and token also remain usable for manual entry. Web
+view CSV and Markdown export lives under the view header **More → Export** menu,
+is browser-local, confirmed
 with a protected-vault warning and documented in
 [web view export](docs/web-export.md); the reading-surface fixture evidence is
 recorded in [web reading](docs/web-reading.md), and nested Peek return context

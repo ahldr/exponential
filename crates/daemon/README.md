@@ -3,8 +3,13 @@
 ## Browser preview
 
 Run `nix develop -c cargo run --locked -p exponential-daemon --example web --
---vault PATH` (without `--vault`, the current directory is used). Open the
-printed numeric loopback URL and enter the printed web access token. The bundled
+--vault PATH` (without `--vault`, the current directory is used), or run
+`just web [vault]` to add `--open`. Open the printed numeric loopback URL and
+enter the printed web access token, or pass `--open` to launch the default
+browser (`open` on macOS, `xdg-open` on Linux) at
+`http://127.0.0.1:PORT/?token=SECRET` after the server binds and the token is
+generated. If the browser helper fails, the example prints a warning with the
+base URL and stays usable through the printed token. The bundled
 page is the S1 read-only daily workspace. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
@@ -25,9 +30,19 @@ shows device preferences and diagnostics, and reserved
 routes show an explicit unavailable state rather than fake data. Unknown IDs,
 ambiguous keys, invalid queries, empty results and server errors render inline
 states with recovery actions. Org text is inserted into the DOM as text, never
-innerHTML or executable code. Press Enter in the terminal to stop it. The token is displayed in the terminal, not written to the vault or included
-in the URL. Do not share it. The page keeps it in the password field until
-closed or cleared; it is not saved in browser storage. Assets are bundled in the
+innerHTML or executable code. When stdin is a terminal, press Enter to stop
+the service; EOF, closed or non-terminal stdin leaves it running, and Ctrl-C
+always stops it. The token is displayed in the terminal, not written to the
+vault or browser storage. Do not share it. Without `--open`, the token is not
+included in any URL. With `--open`, the launch URL carries the `token` query
+parameter transiently: the shell reads it on startup, fills the password field
+through its value property, removes `token` with `history.replaceState` while
+preserving the route, other query parameters and hash, and then auto-connects.
+The token therefore does not linger in the address bar or history, is never
+persisted or placed in DOM attributes, and is not sent in API URLs; invalid
+tokens show the normal connection error and manual retry remains available. The
+page keeps it in the password field until closed or cleared; it is not saved in
+browser storage. Assets are bundled in the
 daemon binary with a strict no-store CSP and no remote resources. The shell
 loads local IBM Plex Sans/Mono WOFF2 fonts (weights 400/500/600 from
 `@ibm/plex` 6.4.1, under the bundled SIL Open Font License and notice in
@@ -270,8 +285,12 @@ request requires that token in a bearer authorization header, an exact Origin
 matching the server's numeric loopback address and port, and JSON content.
 All requests require the exact Host, including the port. No CORS access is
 granted. A query string on `/api` is refused with HTTP 400, so bearer tokens are
-never accepted from URLs. Rejected requests drain their bounded request body
-before the connection closes, avoiding reset races on strict TCP stacks.
+never accepted from URLs. The optional `--open` helper passes the token only in
+the shell's initial `/?token=...` navigation URL; the shell strips it before any
+API request, and the asset responses carry `Referrer-Policy: no-referrer`,
+`Cache-Control: no-store` and the strict CSP. Rejected requests drain their
+bounded request body before the connection closes, avoiding reset races on strict
+TCP stacks.
 Registered methods have the same authority as on TCP: only register handlers
 that the browser should be allowed to invoke. The body limit is 65,536 bytes,
 with a ten-second body-read timeout. HTTP headers and connection counts do not

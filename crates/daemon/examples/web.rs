@@ -1,26 +1,31 @@
 use std::env;
-use std::io::{self, Error};
+use std::io::{self, Error, IsTerminal};
 use std::path::PathBuf;
+use std::thread;
+use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 use exponential_daemon::{ChangeFeed, VaultMutations};
 use exponential_daemon::{MethodRegistry, VaultViews, WebServer, WebToken};
 
-const USAGE: &str = "usage: web [--vault PATH] [--lock-dir PATH]";
+const USAGE: &str = "usage: web [--vault PATH] [--lock-dir PATH] [--open]";
 
 #[derive(Debug)]
 struct Options {
     vault: PathBuf,
     lock_dir: Option<PathBuf>,
+    open: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut vault = PathBuf::from(".");
     let mut lock_dir = None;
+    let mut open = false;
     let mut iter = args.into_iter();
     while let Some(argument) = iter.next() {
         match argument.as_str() {
             "-h" | "--help" => return Err(String::new()),
+            "--open" => open = true,
             "--vault" => {
                 let value = iter.next().ok_or("missing path after --vault")?;
                 if value.is_empty() {
@@ -52,7 +57,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String>
             }
         }
     }
-    Ok(Options { vault, lock_dir })
+    Ok(Options {
+        vault,
+        lock_dir,
+        open,
+    })
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -91,7 +100,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = WebToken::generate()?;
     let secret = token.expose().to_owned();
     let server = WebServer::bind("127.0.0.1:0".parse()?, token, registry)?;
-    println!("Open http://{}", server.local_addr());
+    let base_url = format!("http://{}", server.local_addr());
+    println!("Open {base_url}");
     println!("Vault: {}", options.vault.display());
     if editing {
         println!("Editing: revision-checked title edits enabled");
@@ -99,11 +109,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Editing: read-only (pass --lock-dir PATH to enable title edits)");
     }
     println!("Web access token: {secret}");
-    println!("Press Enter to stop the service.");
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
+    if options.open {
+        let launch = launch_url(&base_url, &secret);
+        if let Err(reason) = open_browser(&launch) {
+            eprintln!(
+                "warning: could not open the browser ({reason}); open {base_url} and enter the token above"
+            );
+        }
+    }
+    if io::stdin().is_terminal() {
+        println!("Press Enter to stop the service, or Ctrl-C.");
+    } else {
+        println!("Press Ctrl-C to stop the service.");
+    }
+    wait_for_stop();
     server.shutdown();
     Ok(())
+}
+
+fn launch_url(base_url: &str, secret: &str) -> String {
+    format!("{base_url}/?token={secret}")
+}
+
+fn open_browser(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = url;
+        return Err("opening a browser is supported only on macOS and Linux".into());
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::process::Command;
+
+        let status = Command::new(program)
+            .arg(url)
+            .status()
+            .map_err(|error| format!("failed to run {program}: {error}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{program} exited with {status}"))
+        }
+    }
+}
+
+fn wait_for_stop() {
+    if !io::stdin().is_terminal() {
+        park_forever();
+    }
+    loop {
+        let mut line = String::new();
+        match io::stdin().read_line(&mut line) {
+            Ok(0) => thread::sleep(Duration::from_millis(50)),
+            Ok(_) => return,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => park_forever(),
+        }
+    }
+}
+
+fn park_forever() -> ! {
+    loop {
+        thread::park();
+    }
 }
 
 #[cfg(test)]
@@ -119,10 +191,19 @@ mod tests {
         let options = parse_args(args(&[])).unwrap();
         assert_eq!(options.vault, PathBuf::from("."));
         assert_eq!(options.lock_dir, None);
+        assert!(!options.open);
 
         let options = parse_args(args(&["--vault", "notes", "--lock-dir=state"])).unwrap();
         assert_eq!(options.vault, PathBuf::from("notes"));
         assert_eq!(options.lock_dir, Some(PathBuf::from("state")));
+        assert!(!options.open);
+
+        let options = parse_args(args(&["--open"])).unwrap();
+        assert!(options.open);
+        assert_eq!(
+            launch_url("http://127.0.0.1:4321", "secret"),
+            "http://127.0.0.1:4321/?token=secret"
+        );
 
         assert_eq!(
             parse_args(args(&["--vault="])).unwrap_err(),

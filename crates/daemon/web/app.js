@@ -55,6 +55,8 @@ function createApp(options) {
     options.clearTimeout || ((timer) => clearTimeout(timer));
 
   const tokenInput = doc.querySelector("#token");
+  const launchToken = consumeLaunchToken(win);
+  if (tokenInput && launchToken) tokenInput.value = launchToken;
   const connectButton = doc.querySelector("#connect");
   const reloadButton = doc.querySelector("#reload");
   const statusLine = doc.querySelector("#status");
@@ -366,6 +368,66 @@ function createApp(options) {
     if (!state.snapshot) return null;
     const file = state.snapshot.files.find((entry) => entry.path === path);
     return file ? file.revision : null;
+  }
+
+  function decodeQueryComponent(value) {
+    const text = String(value || "").replace(/\+/g, " ");
+    try {
+      return decodeURIComponent(text);
+    } catch (error) {
+      return text;
+    }
+  }
+
+  function consumeLaunchToken(windowRef) {
+    const loc = windowRef && windowRef.location ? windowRef.location : null;
+    if (!loc) return "";
+    let pathname = typeof loc.pathname === "string" ? loc.pathname : "";
+    let search = typeof loc.search === "string" ? loc.search : "";
+    let hash = typeof loc.hash === "string" ? loc.hash : "";
+    if (!search && typeof loc.href === "string") {
+      const href = loc.href;
+      const hashIndex = href.indexOf("#");
+      const beforeHash = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
+      const queryIndex = beforeHash.indexOf("?");
+      if (queryIndex >= 0) {
+        search = beforeHash.slice(queryIndex);
+        if (!pathname) {
+          const schemeIndex = beforeHash.indexOf("://");
+          const pathStart = schemeIndex >= 0 ? beforeHash.indexOf("/", schemeIndex + 3) : 0;
+          pathname = pathStart >= 0 ? beforeHash.slice(pathStart, queryIndex) : "/";
+        }
+      }
+      if (!hash && hashIndex >= 0) hash = href.slice(hashIndex);
+    }
+    if (!pathname) pathname = "/";
+    const rawQuery = search.startsWith("?") ? search.slice(1) : search;
+    if (!rawQuery) return "";
+    let token = "";
+    let found = false;
+    const kept = [];
+    for (const segment of rawQuery.split("&")) {
+      if (!segment) continue;
+      const separator = segment.indexOf("=");
+      const key = separator >= 0 ? segment.slice(0, separator) : segment;
+      if (decodeQueryComponent(key) === "token") {
+        if (!found) token = decodeQueryComponent(separator >= 0 ? segment.slice(separator + 1) : "");
+        found = true;
+        continue;
+      }
+      kept.push(segment);
+    }
+    if (!found) return "";
+    const nextSearch = kept.length ? `?${kept.join("&")}` : "";
+    const nextUrl = `${pathname}${nextSearch}${hash}`;
+    if (win && win.history && typeof win.history.replaceState === "function") {
+      try {
+        win.history.replaceState(null, "", nextUrl);
+      } catch (error) {
+        // Some embedded test harnesses do not implement History API state.
+      }
+    }
+    return token;
   }
 
   function detectRoute(windowRef) {
@@ -10921,6 +10983,7 @@ function createApp(options) {
     updateConflictAttention(0);
     renderView();
   }
+  if (launchToken) connectToVault();
   schedule(checkConnection, RECONNECT_INTERVAL_MS);
 
   return {
