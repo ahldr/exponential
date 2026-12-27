@@ -107,12 +107,12 @@ struct Envelope {
 impl VaultMutations {
     pub fn open(vault: &Path, coordination_dir: &Path, feed: ChangeFeed) -> io::Result<Self> {
         let vault = fs::canonicalize(vault)?;
-        let coordination_dir = fs::canonicalize(coordination_dir)?;
-        let metadata = coordination_dir.metadata()?;
+        let canonical_coordination = fs::canonicalize(coordination_dir)?;
+        let metadata = canonical_coordination.metadata()?;
         if !vault.is_dir()
             || !metadata.is_dir()
             || metadata.permissions().mode() & 0o077 != 0
-            || coordination_dir.starts_with(&vault)
+            || canonical_coordination.starts_with(&vault)
         {
             return Err(io::Error::other(
                 "expected a vault directory and a private coordination directory outside it",
@@ -121,7 +121,7 @@ impl VaultMutations {
         let vault_name = vault
             .to_str()
             .ok_or_else(|| io::Error::other("expected a UTF-8 vault path"))?;
-        let ledger = RetryLedger::open(&coordination_dir, vault_name)?;
+        let ledger = RetryLedger::open(&canonical_coordination, vault_name)?;
         let scope = ledger.scope.clone();
         let coordinator = WriteCoordinator::new(coordination_dir).with_vault_root(&vault);
         coordinator

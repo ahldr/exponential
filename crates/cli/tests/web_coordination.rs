@@ -214,9 +214,13 @@ fn spawn_cli(args: &[&str]) -> Child {
 }
 
 fn start_web(fixture: &Fixture) -> (WebServer, String) {
+    start_web_with_coordination(fixture, &fixture.state)
+}
+
+fn start_web_with_coordination(fixture: &Fixture, coordination_dir: &Path) -> (WebServer, String) {
     let feed = ChangeFeed::new("rpc4-web").unwrap();
     let mut registry = MethodRegistry::new();
-    VaultMutations::open(&fixture.vault, &fixture.state, feed)
+    VaultMutations::open(&fixture.vault, coordination_dir, feed)
         .unwrap()
         .register(&mut registry)
         .unwrap();
@@ -1091,4 +1095,159 @@ fn cross_file_move_uses_supplied_chained_symlink_for_publication_sync() {
     assert_eq!(report["data"]["journal_retained"], true);
     assert!(fixture.state.join("move.journal").exists());
     assert!(fixture.read("dest.org").contains("** TODO Move"));
+}
+
+#[test]
+fn http_move_publication_uses_supplied_chained_symlink_and_refuses_inaccessible_ancestor() {
+    use std::os::unix::fs::symlink;
+
+    const SOURCE: &str = "* TODO Move\n:PROPERTIES:\n:ID: move\n:END:\n";
+    const DEST: &str = "* TODO Dest\n:PROPERTIES:\n:ID: dest\n:END:\n";
+    let fixture = Fixture::new("http-chained-symlink-move");
+    fixture.write("source.org", SOURCE);
+    fixture.write("dest.org", DEST);
+    fs::create_dir(fixture.root.join("links")).unwrap();
+    symlink("../state", fixture.root.join("links/hop")).unwrap();
+    let blocked = fixture.root.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    symlink("../links/hop", blocked.join("relay")).unwrap();
+    let supplied = blocked.join("relay");
+    assert_eq!(fs::canonicalize(&supplied).unwrap(), fixture.state);
+    let (server, token) = start_web_with_coordination(&fixture, &supplied);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let move_params = |key: &str| {
+        json!({
+            "retry_scope": scope,
+            "retry_key": key,
+            "items": [{
+                "method": "node.set_parent",
+                "params": {
+                    "id": "move",
+                    "parent": "dest",
+                    "expected_revisions": {
+                        "source.org": fixture.revision("source.org"),
+                        "dest.org": fixture.revision("dest.org"),
+                    },
+                },
+            }],
+        })
+    };
+    let source_revision = fixture.revision("source.org");
+    let dest_revision = fixture.revision("dest.org");
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o111)).unwrap();
+    let refused = api(
+        addr,
+        &token,
+        "batch.apply",
+        move_params("http-move-blocked"),
+    );
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused["error"]["code"], -32007, "{refused}");
+    assert_eq!(fixture.read("source.org"), SOURCE);
+    assert_eq!(fixture.read("dest.org"), DEST);
+    assert!(!fixture.state.join("move.journal").exists());
+    assert_eq!(fixture.revision("source.org"), source_revision);
+    assert_eq!(fixture.revision("dest.org"), dest_revision);
+
+    let moved = api(
+        addr,
+        &token,
+        "batch.apply",
+        move_params("http-move-allowed"),
+    );
+    assert_eq!(moved["result"]["changed"], true, "{moved}");
+    assert_eq!(moved["result"]["results"][0]["status"], "applied");
+    assert!(fixture.state.join("move.journal").exists());
+    assert!(fixture.read("dest.org").contains("** TODO Move"));
+    assert!(
+        VaultMutations::open(
+            &fixture.vault,
+            &fixture.state,
+            ChangeFeed::new("duplicate-ledger").unwrap()
+        )
+        .is_err(),
+        "canonical ledger identity must remain exclusive"
+    );
+    server.shutdown();
+}
+
+#[test]
+fn http_history_move_replay_uses_supplied_chained_symlink_for_publication() {
+    use std::os::unix::fs::symlink;
+
+    const SOURCE: &str = "* TODO Move\n:PROPERTIES:\n:ID: move\n:END:\n";
+    const DEST: &str = "* TODO Dest\n:PROPERTIES:\n:ID: dest\n:END:\n";
+    let fixture = Fixture::new("http-chained-symlink-history");
+    fixture.write("source.org", SOURCE);
+    fixture.write("dest.org", DEST);
+    fs::create_dir(fixture.root.join("links")).unwrap();
+    symlink("../state", fixture.root.join("links/hop")).unwrap();
+    let blocked = fixture.root.join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    symlink("../links/hop", blocked.join("relay")).unwrap();
+    let supplied = blocked.join("relay");
+    let (server, token) = start_web_with_coordination(&fixture, &supplied);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let moved = api(
+        addr,
+        &token,
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "http-history-move",
+            "items": [{
+                "method": "node.set_parent",
+                "params": {
+                    "id": "move",
+                    "parent": "dest",
+                    "expected_revisions": {
+                        "source.org": fixture.revision("source.org"),
+                        "dest.org": fixture.revision("dest.org"),
+                    },
+                },
+            }],
+        }),
+    );
+    assert_eq!(moved["result"]["changed"], true, "{moved}");
+    assert!(fixture.state.join("move.journal").exists());
+    let source_after = fixture.read("source.org");
+    let dest_after = fixture.read("dest.org");
+    let (journal_rev, source_rev, dest_rev) = inspect_tokens(&fixture);
+    let ack = fixture.run(&[
+        "move-ack",
+        fixture.state.to_str().unwrap(),
+        &journal_rev,
+        &source_rev,
+        &dest_rev,
+    ]);
+    assert!(ack.status.success(), "{ack:?}");
+    assert!(!fixture.state.join("move.journal").exists());
+
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o111)).unwrap();
+    let refused = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({"retry_scope": scope, "retry_key": "http-undo-blocked"}),
+    );
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refused["error"]["code"], -32007, "{refused}");
+    assert_eq!(fixture.read("source.org"), source_after);
+    assert_eq!(fixture.read("dest.org"), dest_after);
+    assert!(!fixture.state.join("move.journal").exists());
+
+    let undone = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({"retry_scope": scope, "retry_key": "http-undo-allowed"}),
+    );
+    assert_eq!(undone["result"]["changed"], true, "{undone}");
+    assert_eq!(undone["result"]["journal_retained"], true, "{undone}");
+    assert_eq!(fixture.read("source.org"), SOURCE);
+    assert_eq!(fixture.read("dest.org"), DEST);
+    assert!(fixture.state.join("move.journal").exists());
+    server.shutdown();
 }

@@ -501,7 +501,11 @@ without shared ACLs), and the same `ChangeFeed` used by its readers. `open`
 rejects group- or world-accessible mode bits on the directory and ledger
 (`0700` and `0600` recommended), requires a regular ledger file, and holds an
 exclusive advisory lock on the coordination directory for the ledger's
-lifetime; the embedder must still exclude shared ACLs. Use the same coordination
+lifetime; the embedder must still exclude shared ACLs. `open` validates the
+canonicalized vault and coordination paths for containment, privacy and ledger
+identity, but constructs the writer from the supplied coordination path so
+move publication and history replay sync chained-symlink ancestors as required
+by ADR 0011. Use the same coordination
 directory as other cooperating writers. Every mutating call from TCP or HTTP
 acquires the shared writer gate before reading or planning and holds it through
 its writes, journal publication and history update: title edits, validated
