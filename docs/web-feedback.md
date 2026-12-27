@@ -2,26 +2,40 @@
 
 `crates/daemon/web/dispatcher.js` is the shared browser command dispatcher
 for revision-checked writes. It implements the §2.9 Feedback lifecycle over
-the RPC-6 command surface and is wired to the inline DOM title editor in the
-legacy snapshot fallback. The S1 paged workspace remains read-only: it never
-calls the dispatcher or sends mutation/preview RPCs, including from rows, board
-cards, peek or detail.
+the RPC-6 command surface and is wired to the inline DOM title editor in both
+the bundled paged workspace and the snapshot fallback. Paged title editing is
+enabled only when `system.capabilities` advertises `editing: true` together
+with `node.edit_title` and `mutations.retry_scope` and `mutations.retry_scope`
+returns a scope; other paged mutations stay disabled with a readable reason.
+A genuinely read-only paged service (`editing: false` or missing methods) never
+calls the dispatcher or sends preview/mutation RPCs from rows, board cards,
+peek or detail.
 
 The IME-safe inline title editor is shared across list rows, board cards, peek
-and detail surfaces through `views.js` and `surfaces.js`. In the editable
-snapshot fallback, `e`/`node.edit_title` opens the editor in the selected row
-or board card; `Enter` or `Mod+Enter` commits and `Esc` restores the
-authoritative title while preserving a local draft. Read-only snapshots,
-unmanaged nodes without an Org ID and every paged S1 surface refuse without
-opening an editor, sending preview/mutation RPCs, or writing bytes. Peek and
-detail surfaces host the same title editor primitive when a future editable
-surface supplies it, but remain read-only in S1.
+and detail surfaces through `views.js` and `surfaces.js`. In both editable
+paged targets and the editable snapshot fallback, `e`/`node.edit_title` opens
+the editor on the active row, board card, peek title or detail title; `Enter`
+or `Mod+Enter` commits and `Esc` restores the authoritative title while
+preserving a local draft. Read-only snapshots, read-only paged capabilities,
+unmanaged nodes without an Org ID and unsupported targets refuse without
+opening an editor, sending preview/mutation RPCs, or writing bytes.
+
+Paged rows/cards capture the file revision from the loaded `view.query`/search
+view response (`workspace.files`); peek and detail capture `node.detail` model
+revisions. After an acknowledged apply the editor refreshes through the same
+paged read paths (`view.query`, `node.detail`, current peek frame) while
+preserving selection, focus, text selection and scroll, and shows confirmed
+file-revision feedback only after that refresh succeeds. Selection changes
+(row/card clicks, checkboxes, navigation and view/layout changes) are blocked
+while the inline editor is open so the captured node ID cannot be retargeted.
+`Esc` is ignored while a save is pending or awaiting refresh and cannot cancel
+a write that the dispatcher is still confirming.
 
 Conflict dialogs beyond the inline stale copy, other field editors and undo
 history remain in their own tickets (VIM-4, VIM-8). Durable device-local drafts
-are provided by `drafts.js` (see [web device-local drafts](web-drafts.md));
-this module owns the request state machine and feedback semantics shared by
-later surfaces.
+are provided by `drafts.js` for both paged and fallback title editors (see
+[web device-local drafts](web-drafts.md)); this module owns the request state
+machine and feedback semantics shared by later surfaces.
 
 ## Request lifecycle
 
@@ -142,16 +156,22 @@ delayed transport:
   feedback, successful fallback Connect reconciliation and (for the pre-write
   failure) reusing the retry key only on explicit resubmit.
 
-`web-title-editor.test.js` drives the inline DOM editor on list rows and board
-cards with deterministic DOM, clock, gates, storage and clipboard fixtures,
-covering IME composition, dead keys, AltGraph and text-editing key suppression;
-Enter/Mod-Enter preview-before-apply with the captured revision and fresh retry
+`web-title-editor.test.js` drives the inline DOM editor on paged and fallback
+list rows, board cards, real peek and detail targets with deterministic DOM,
+clock, gates, storage and clipboard fixtures, covering IME composition, dead
+keys, AltGraph and text-editing key suppression; Enter/Mod-Enter
+preview-before-apply with the captured view/detail revision and fresh retry
 keys; delayed `Saving…` and duplicate suppression; refresh-gated confirmation
-and revision feedback; Esc restore with local draft retention; stale draft
-retention plus Reload latest/Copy mine and refreshed-revision resubmit; focus
-and selection preservation; read-only and no-ID refusals; peek/detail surface
-primitives; and zero preview/mutation calls on read-only paged rows, cards,
-peek and detail.
+and revision feedback; paged `view.query`/`node.detail` refresh with focus,
+selection, text selection and scroll preservation; Esc restore with local
+draft retention; stale draft retention plus Reload latest/Copy mine and
+refreshed-revision resubmit on both paged and fallback targets; selection
+clicks/checkbox blocking during edits; pending/awaiting-refresh Esc
+suppression; focus retention after failed preview through emulated browser
+blur-on-disable; paged draft hydration/recovery and stale rejection; read-only
+refresh closing the live editor and direct commit refusal; read-only and no-ID
+refusals; peek/detail surface primitives; and zero preview/mutation calls on
+read-only paged rows, cards, peek and detail.
 
 `web-workspace.test.js` additionally asserts that paged S1 edit attempts and
 Reload send zero `command.preview` and `node.edit_title` RPCs. The Rust
@@ -166,12 +186,15 @@ vault.
 
 ## Limitations
 
-- Inline title editing is wired only in the legacy snapshot fallback. The S1
-  paged workspace, including peek and detail, stays read-only and does not
-  expose this dispatcher; other field editors, conflict dialogs and bulk
-  actions remain VIM-4/VIM-8 or later tickets. Durable 7-day drafts live in
-  `drafts.js` and are documented in [web device-local drafts](web-drafts.md);
-  undo affordance and history remain VIM-8.
+- Paged inline title editing is enabled only when the service advertises
+  `editing: true` with `node.edit_title` and `mutations.retry_scope`; all other
+  paged mutations, field editors, conflict dialogs and bulk actions remain
+  disabled/read-only until later tickets (VIM-4/VIM-8 or later). A paged
+  service without editing capabilities and an unmanaged/no-ID target refuse
+  without writes. Durable 7-day drafts live in `drafts.js` for paged and
+  fallback title editors and are documented in
+  [web device-local drafts](web-drafts.md); undo affordance and history remain
+  VIM-8.
 - Node DOM tests prove structure, copy, request ordering, IME/dead-key/AltGraph
   suppression and state transitions with synthetic events. Native browser
   transport loss, real OS IME composition across locales, screen-reader

@@ -17,13 +17,14 @@ templates, moves subtrees within or between files, and completes or reopens
 tasks with explicit revision checks, prepares separate conflict resolutions,
 manages retained move journals, derives read-only local Git links and
 branch-name suggestions (`git-links`, `copy-branch`), and serves local MCP over
-stdio (`mcp`). The bundled browser frontend implements the S1 read-only daily
-workspace over the paged read RPCs: deep-link routes for tasks by ID or unique
-key, the five built-in views, read-only detail and peek, global search,
-in-view filters, device-local display overrides and saved views, diagnostics,
-and explicit stale/disconnect/reload states. A snapshot fallback remains when a
-service does not advertise the paged reads. S2 mutation editing is tracked by
-`WEB-14`, with `RPC-6` and the shared key engine in `VIM-12`.
+stdio (`mcp`). The bundled browser frontend implements the S1 daily workspace
+over paged RPCs: deep-link routes for tasks by ID or unique key, the five
+built-in views, detail and peek, global search, in-view filters, device-local
+display overrides and saved views, diagnostics, explicit
+stale/disconnect/reload states, and revision-checked inline title editing when
+the service advertises editing capabilities. A snapshot fallback remains when
+a service does not advertise the paged reads. Other S2 mutation editing is
+tracked by `WEB-14`, with `RPC-6` and the shared key engine in `VIM-12`.
 
 ## Roadmap
 
@@ -109,31 +110,37 @@ conflict markers, sync conflict copies, duplicate IDs/keys, schema/malformed
 findings and retained move journals with locations and recovery guidance; it
 never resolves or rewrites files, as documented in
 [web conflict centre](docs/web-conflicts.md). The bundled browser frontend is
-the S1 read-only daily workspace for the web-first direction
+the S1 daily workspace for the web-first direction
 ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)). It connects through
 `system.capabilities` and serves routes, built-in views, detail/peek, search,
 filters, display options, device-local saved views, diagnostics and the
 read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` rather than full snapshots; it fails closed to a labelled
 snapshot fallback with a named message when a service lacks those reads.
-Static mode is always read-only: no mutation RPCs are sent and no vault bytes
-are written by navigation, search, filtering, saved views, theme/density
-changes or diagnostics. The legacy snapshot fallback provides the IME-safe
-inline DOM title editor on list rows and board cards (with shared peek/detail
-surface primitives that stay read-only in S1): `e` opens the editor, Enter or
-Mod-Enter submits through the shared command dispatcher (`/dispatcher.js`),
-Esc restores the authoritative title and keeps a local draft, and composition,
-dead keys, AltGraph and text-editing keys never trigger commands or commit
-early. `command.preview` runs before `node.edit_title` with the captured file
-revision and a fresh retry key, pending state suppresses duplicate sends with a
-delayed `Saving…` label, confirmed file-revision feedback is shown only after
-the snapshot refresh confirms it, stale edits keep text and offer Reload latest
-and Copy mine, and stale or lost-reply outcomes preserve the draft without
-automatic replay or a second vault state. Read-only snapshots, unmanaged nodes
-without an Org ID and the whole paged S1 workspace refuse title edits without
-preview/mutation RPCs or writes.
-Drafts are device-local per vault in versioned browser storage with required
-base revisions, a default seven-day expiry and a 300 ms debounce; the sidebar
+Navigation, search, filtering, saved views, theme/density changes and
+diagnostics send no mutation RPCs and write no vault bytes; paged title editing
+is the only write and only when the service advertises the editing capability.
+The paged workspace and legacy snapshot fallback
+provide the IME-safe inline DOM title editor on list rows, board cards, peek
+and detail when the service advertises title-editing capability
+(`editing: true` with `node.edit_title` and `mutations.retry_scope`): `e` opens
+the editor, Enter or Mod-Enter submits through the shared command dispatcher
+(`/dispatcher.js`), Esc restores the authoritative title and keeps a local
+draft, and composition, dead keys, AltGraph and text-editing keys never trigger
+commands or commit early. `command.preview` runs before `node.edit_title` with
+the captured view/detail file revision and a fresh retry key, pending state
+suppresses duplicate sends with a delayed `Saving…` label, confirmed
+file-revision feedback is shown only after the authoritative `view.query`,
+`node.detail`/peek or snapshot refresh confirms it, selection is locked while
+editing, Esc cannot cancel a pending write, stale edits keep text and offer
+Reload latest and Copy mine, and stale or lost-reply outcomes preserve the
+draft without automatic replay or a second vault state. Read-only services
+(`editing: false`), read-only snapshots and unmanaged nodes without an Org ID
+refuse title edits without preview/mutation RPCs or writes; other paged
+mutations remain disabled.
+Drafts are device-local per vault in both paged and fallback title editors,
+stored in versioned browser storage with required base revisions, a default
+seven-day expiry and a 300 ms debounce; the sidebar
 **Drafts** section appears only when non-empty, recovers current-revision edits
 across reload/restart, and offers Compare, Discard and Copy text for drafts
 based on older, missing or unverifiable revisions without ever auto-applying

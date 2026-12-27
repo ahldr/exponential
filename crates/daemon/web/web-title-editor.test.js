@@ -14,7 +14,8 @@ class FakeElement {
     this.textContent = "";
     this.value = "";
     this.hidden = false;
-    this.disabled = false;
+    this._disabled = false;
+    this.readOnly = false;
     this.type = "";
     this.attributes = new Map();
     this.children = [];
@@ -41,6 +42,23 @@ class FakeElement {
         return element.className.split(/\s+/).includes(name);
       },
     };
+  }
+
+  get disabled() {
+    return Boolean(this._disabled);
+  }
+
+  set disabled(value) {
+    const next = Boolean(value);
+    const becameDisabled = next && !this._disabled;
+    this._disabled = next;
+    if (
+      becameDisabled &&
+      this.ownerDocument &&
+      this.ownerDocument.activeElement === this
+    ) {
+      this.ownerDocument.activeElement = this.ownerDocument.body;
+    }
   }
 
   focus() {
@@ -183,6 +201,7 @@ class FakeDocument {
       ["view-title", "h2", {}],
       ["view-query", "p", {}],
       ["view", "div", {}],
+      ["main-content", "main", {}],
       ["edit-panel", "section", { hidden: true }],
       ["selection-label", "p", {}],
       ["edit-title", "input", {}],
@@ -369,9 +388,17 @@ function createServer(snapshot, options = {}) {
     calls: [],
     ledger: new Map(),
     writes: 0,
+    previewError: null,
     paged: Boolean(options.paged),
-    pagedNode: options.pagedNode || null,
+    pagedEditing: options.pagedEditing !== false,
+    pagedNode: options.pagedNode ? clone(options.pagedNode) : null,
   };
+  function pagedRevision() {
+    return `file-rev-paged-${state.writes + 1}`;
+  }
+  function pagedSnapshotRevision() {
+    return `rev-paged-${state.writes + 1}`;
+  }
   async function handle(request) {
     state.calls.push({
       method: request.method,
@@ -402,18 +429,19 @@ function createServer(snapshot, options = {}) {
                 protocol_version: 1,
                 vault: "TestVault",
                 vault_id: "vault-paged",
-                editing: true,
-                previews: true,
-                methods: [
-                  "system.capabilities",
-                  "view.query",
-                  "node.detail",
-                  "search.query",
-                  "diagnostics.list",
-                  "mutations.retry_scope",
-                  "node.edit_title",
-                  "command.preview",
-                ],
+                editing: state.pagedEditing,
+                previews: state.pagedEditing,
+                methods:
+                  [
+                    "system.capabilities",
+                    "view.query",
+                    "node.detail",
+                    "search.query",
+                    "diagnostics.list",
+                    ...(state.pagedEditing
+                      ? ["mutations.retry_scope", "node.edit_title", "command.preview"]
+                      : []),
+                  ],
                 limits: { view_page_default: 50 },
               }
             : {
@@ -432,6 +460,9 @@ function createServer(snapshot, options = {}) {
               }
         );
       case "mutations.retry_scope":
+        if (state.paged && !state.pagedEditing) {
+          return rpcError(-32601, "method not found");
+        }
         return rpcResponse({ retry_scope: "scope-1" });
       case "diagnostics.list":
         return rpcResponse({
@@ -449,9 +480,9 @@ function createServer(snapshot, options = {}) {
           layout: isBoard ? "board" : "list",
           query: "kind:task archived:false",
           today: "2026-12-27",
-          known_revision: "rev-paged-1",
-          snapshot_revision: "rev-paged-1",
-          files: [{ path: "paged.org", revision: "file-rev-paged-1" }],
+          known_revision: pagedSnapshotRevision(),
+          snapshot_revision: pagedSnapshotRevision(),
+          files: [{ path: "paged.org", revision: pagedRevision() }],
           total: 1,
           offset: 0,
           limit: 50,
@@ -459,15 +490,15 @@ function createServer(snapshot, options = {}) {
           has_more: false,
           next_cursor: null,
           grouped: true,
-          groups: [{ label: isBoard ? "TO DO" : "Paged", total: 1, nodes: [node] }],
+          groups: [{ label: isBoard ? "TO DO" : "Paged", total: 1, nodes: [clone(node)] }],
         });
       }
       case "node.detail": {
-        const node = state.pagedNode;
+        const node = clone(state.pagedNode);
         return rpcResponse({
           vault: "TestVault",
           node,
-          file: { path: "paged.org", revision: "file-rev-paged-1" },
+          file: { path: "paged.org", revision: pagedRevision() },
           location: { path: "paged.org", line: node.line, byte_start: node.byte_start, byte_end: node.byte_end, level: 1 },
           span: { byte_start: node.byte_start, byte_end: node.byte_end, subtree_byte_start: node.byte_start, subtree_byte_end: node.byte_end },
           body: { byte_start: node.byte_start, byte_end: node.byte_end, line_start: node.line, line_end: node.line, length_bytes: 0 },
@@ -494,6 +525,7 @@ function createServer(snapshot, options = {}) {
         return rpcResponse(state.snapshot);
       }
       case "command.preview": {
+        if (state.previewError) return rpcError(state.previewError.code, state.previewError.message);
         const params = request.params || {};
         if (params.command !== "node.edit_title") {
           return rpcError(-32602, "unregistered command method");
@@ -505,8 +537,15 @@ function createServer(snapshot, options = {}) {
         ) {
           return rpcError(-32602, "preview must not contain a retry envelope");
         }
-        const node = state.snapshot.nodes.find((entry) => entry.id === body.id);
-        const file = node ? state.snapshot.files.find((entry) => entry.path === node.path) : null;
+        let node;
+        let file;
+        if (state.paged) {
+          node = state.pagedNode && state.pagedNode.id === body.id ? state.pagedNode : null;
+          file = node ? { path: "paged.org", revision: pagedRevision() } : null;
+        } else {
+          node = state.snapshot.nodes.find((entry) => entry.id === body.id);
+          file = node ? state.snapshot.files.find((entry) => entry.path === node.path) : null;
+        }
         if (!node || !file || body.expected_revision !== file.revision) {
           return rpcError(-32003, "source revision changed; inspect the source again");
         }
@@ -518,7 +557,11 @@ function createServer(snapshot, options = {}) {
             {
               path: node.path,
               current_revision: file.revision,
-              after_revision: changed ? `file-rev-${state.writes + 2}` : file.revision,
+              after_revision: changed
+                ? state.paged
+                  ? `file-rev-paged-${state.writes + 2}`
+                  : `file-rev-${state.writes + 2}`
+                : file.revision,
               changed,
               hunks: changed
                 ? [
@@ -552,6 +595,36 @@ function createServer(snapshot, options = {}) {
           }
           if (prior.error) return prior.error;
           return rpcResponse(prior.result);
+        }
+        if (state.paged) {
+          const node = state.pagedNode && state.pagedNode.id === params.id ? state.pagedNode : null;
+          const file = node ? { path: "paged.org", revision: pagedRevision() } : null;
+          if (!node || !file || params.expected_revision !== file.revision) {
+            const error = rpcError(-32003, "source revision changed; inspect the source again");
+            state.ledger.set(params.retry_key, { fingerprint, error });
+            return error;
+          }
+          const changed = params.title !== node.title;
+          if (changed) {
+            state.writes += 1;
+            state.pagedNode = { ...state.pagedNode, title: params.title };
+          }
+          const result = {
+            changed,
+            id: params.id,
+            path: "paged.org",
+            revision: pagedRevision(),
+            files: [
+              {
+                path: "paged.org",
+                before_revision: file.revision,
+                after_revision: pagedRevision(),
+                changed,
+              },
+            ],
+          };
+          state.ledger.set(params.retry_key, { fingerprint, result });
+          return rpcResponse(result);
         }
         const node = state.snapshot.nodes.find((entry) => entry.id === params.id);
         const file = node ? state.snapshot.files.find((entry) => entry.path === node.path) : null;
@@ -784,6 +857,15 @@ function inClass(node, className) {
   return byClass(node, className)[0] || null;
 }
 
+function draftButton(doc, action) {
+  return allElements(
+    doc.byId("drafts-list"),
+    (element) =>
+      typeof element.getAttribute === "function" &&
+      element.getAttribute("data-draft-action") === action
+  )[0];
+}
+
 function typeInto(doc, input, value) {
   input.value = value;
   input.selectionStart = value.length;
@@ -848,7 +930,10 @@ test("inline row editor is IME-safe, previews and applies with captured revision
   await previewGate.entered;
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
-  assert.equal(input.disabled, true);
+  assert.equal(input.disabled, false);
+  assert.equal(input.readOnly, true);
+  assert.equal(input.getAttribute("aria-disabled"), "true");
+  assert.equal(harness.doc.activeElement, input);
   assert.equal(editor.getAttribute("data-pending"), "true");
   assert.equal(editor.getAttribute("aria-busy"), "true");
   assert.notEqual(inClass(editor, "exp-inline-title-status").textContent, "Saving…");
@@ -1090,7 +1175,11 @@ test("paged read-only rows, cards, peek and detail refuse title edits with zero 
     archived: false,
     epic: "Work",
   };
-  const server = createServer(makeSnapshot(), { paged: true, pagedNode });
+  const server = createServer(makeSnapshot(), {
+    paged: true,
+    pagedEditing: false,
+    pagedNode,
+  });
   const harness = setup(server, { pathname: "/tasks" });
   await connect(harness);
   assert.equal(harness.app.state.mode, "paged");
@@ -1173,4 +1262,579 @@ test("peek and detail surface primitives host the provided inline title editor",
     );
     assert.ok(allText(root).includes("title"));
   }
+});
+
+function pagedTaskNode(overrides = {}) {
+  return {
+    path: "paged.org",
+    line: 1,
+    byte_start: 0,
+    byte_end: 20,
+    level: 1,
+    id: "task-paged",
+    parent_id: null,
+    parent_is_external: false,
+    title: "Paged task",
+    kind: "task",
+    keyword: "TODO",
+    is_terminal: false,
+    priority: null,
+    exp_key: "PAGE-1",
+    rank: null,
+    energy: null,
+    scheduled: null,
+    deadline: null,
+    closed: null,
+    tags: [],
+    archived: false,
+    epic: "Work",
+    ...overrides,
+  };
+}
+
+async function setupPagedEditing(options = {}) {
+  const server = createServer(makeSnapshot(), {
+    paged: true,
+    pagedNode: pagedTaskNode(options.nodeOverrides || {}),
+  });
+  const harness = setup(server, {
+    pathname: options.pathname || "/tasks",
+    storage: options.storage,
+    gates: options.gates || [],
+  });
+  await connect(harness);
+  return { ...harness, server };
+}
+
+function rowForPaged(doc, id = "task-paged") {
+  return (
+    byClass(doc.byId("view"), "exp-row").find(
+      (row) => row.getAttribute("data-id") === id
+    ) || null
+  );
+}
+
+test("paged row editor previews and applies with the view file revision, refreshes through view.query and restores row focus", async () => {
+  const gates = [];
+  const harness = await setupPagedEditing({ gates });
+  assert.equal(harness.app.state.mode, "paged");
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  const main = doc.byId("main-content");
+  main.scrollTop = 44;
+  const row = rowForPaged(doc);
+  assert.ok(row);
+  const rowOpen = byClass(row, "node")[0];
+  assert.ok(rowOpen);
+  await rowOpen.click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  assert.equal(harness.app.engine.topLayer().kind, "editor");
+  const editor = inlineEditorFor(doc, "row");
+  assert.ok(editor);
+  const editingRow = rowForPaged(doc);
+  assert.ok(byClass(editingRow, "exp-inline-title-editor").includes(editor));
+  assert.ok(byClass(editingRow, "node").length >= 1, "editing row remains registered as node");
+  const key = `${(harness.app.state.workspace.nodes[0]).path}\u0000${(harness.app.state.workspace.nodes[0]).byte_start}`;
+  assert.ok(harness.app.state.nodeButtons.has(key), "editing row stays in nodeButtons");
+  const input = doc.byId("edit-title");
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.value, "Paged task");
+  assert.match(doc.byId("vault-label").textContent, /title editing/i);
+
+  typeInto(doc, input, "Paged renamed");
+  const previewGate = createGate("command.preview", "before");
+  const applyGate = createGate("node.edit_title", "after");
+  const refreshGate = createGate("view.query", "before");
+  gates.push(previewGate, applyGate, refreshGate);
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await previewGate.entered;
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  assert.equal(input.readOnly, true);
+  assert.equal(input.disabled, false);
+  assert.equal(doc.activeElement, input);
+  previewGate.release();
+  await applyGate.entered;
+  const previewCall = harness.client.sent.find((entry) => entry.method === "command.preview");
+  const applyCall = harness.client.sent.find((entry) => entry.method === "node.edit_title");
+  assert.deepEqual(previewCall.params, {
+    command: "node.edit_title",
+    params: { id: "task-paged", expected_revision: "file-rev-paged-1", title: "Paged renamed" },
+  });
+  assert.deepEqual(applyCall.params, {
+    retry_scope: "scope-1",
+    retry_key: "retry-1",
+    id: "task-paged",
+    expected_revision: "file-rev-paged-1",
+    title: "Paged renamed",
+    actor_label: "browser-preview",
+  });
+  assert.equal(allText(view).includes("Paged renamed"), false);
+
+  applyGate.release();
+  await refreshGate.entered;
+  assert.equal(countSent(harness.client, "view.query"), 2);
+  assert.match(
+    inClass(inlineEditorFor(doc, "row"), "exp-inline-title-status").textContent,
+    /^Save accepted; refreshing/
+  );
+  assert.equal(doc.byId("announcer").textContent.includes("Saved"), false);
+  refreshGate.release();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
+  assert.equal(inlineEditorFor(doc, "row"), null);
+  assert.ok(allText(view).includes("Paged renamed"));
+  assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+  assert.equal(doc.byId("announcer").textContent, "Saved.");
+  assert.equal(harness.app.engine.getLayers().length, 0);
+  assert.ok(doc.activeElement.classList.contains("node"));
+  assert.equal(harness.app.state.selectedKey, key);
+  assert.equal(main.scrollTop, 44);
+
+  const nextRowOpen = byClass(rowForPaged(doc), "node")[0];
+  await nextRowOpen.click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  typeInto(doc, input, "Paged second");
+  keydown(doc, input, "Enter", { key: "Enter", metaKey: true });
+  await settle();
+  await settle();
+  await settle();
+  const applyKeys = harness.client.sent
+    .filter((entry) => entry.method === "node.edit_title")
+    .map((entry) => entry.params.retry_key);
+  assert.deepEqual(applyKeys, ["retry-1", "retry-2"]);
+  assert.equal(
+    harness.client.sent.filter((entry) => entry.method === "node.edit_title")[1].params
+      .expected_revision,
+    "file-rev-paged-2"
+  );
+  assert.ok(allText(view).includes("Paged second"));
+});
+
+test("paged board card editor commits through view.query and returns focus to the card", async () => {
+  const harness = await setupPagedEditing();
+  const doc = harness.doc;
+  const boardTab = doc
+    .byId("tabs")
+    .children.find((button) => button.textContent === "Board");
+  await boardTab.click();
+  await settle();
+  const view = doc.byId("view");
+  const card = byClass(view, "exp-board-card")[0];
+  assert.ok(card);
+  await card.click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  const editor = inlineEditorFor(doc, "board-card");
+  assert.ok(editor);
+  const editingCard = byClass(view, "exp-board-card")[0];
+  assert.ok(byClass(editingCard, "exp-inline-title-editor").includes(editor));
+  const input = doc.byId("edit-title");
+  assert.equal(doc.activeElement, input);
+  typeInto(doc, input, "Card renamed");
+  const enter = keydown(doc, input, "Enter", { key: "Enter", metaKey: true });
+  assert.equal(enter.defaultPrevented, true);
+  await settle();
+  await settle();
+  await settle();
+  const apply = harness.server.state.calls.find((call) => call.method === "node.edit_title");
+  assert.equal(apply.params.expected_revision, "file-rev-paged-1");
+  assert.equal(apply.params.title, "Card renamed");
+  assert.equal(harness.server.state.pagedNode.title, "Card renamed");
+  assert.ok(allText(view).includes("Card renamed"));
+  assert.equal(inlineEditorFor(doc, "board-card"), null);
+  assert.ok(doc.activeElement.classList.contains("exp-board-card"));
+  assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+});
+
+test("paged peek inline editor uses the detail revision, refreshes peek and view, and restores peek focus", async () => {
+  const harness = await setupPagedEditing();
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  const peekButton = byClass(rowForPaged(doc), "exp-row-peek")[0];
+  assert.ok(peekButton);
+  await peekButton.click();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.peekOpen, true);
+  const peek = allElements(
+    doc.byId("peek-region"),
+    (node) => node.classList && node.classList.contains("exp-peek")
+  )[0];
+  assert.ok(peek);
+  keydown(doc, peek, "KeyE", { key: "e" });
+  await settle();
+  assert.equal(harness.app.engine.topLayer().kind, "editor");
+  const editor = inlineEditorFor(doc, "peek");
+  assert.ok(editor);
+  assert.ok(allText(peek).includes("Paged task"));
+  const input = doc.byId("edit-title");
+  assert.equal(doc.activeElement, input);
+  typeInto(doc, input, "Peek renamed");
+  const enter = keydown(doc, input, "Enter", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  await settle();
+  await settle();
+  await settle();
+  const preview = harness.server.state.calls.find((call) => call.method === "command.preview");
+  const apply = harness.server.state.calls.find((call) => call.method === "node.edit_title");
+  assert.equal(preview.params.params.expected_revision, "file-rev-paged-1");
+  assert.equal(apply.params.expected_revision, "file-rev-paged-1");
+  assert.equal(apply.params.title, "Peek renamed");
+  assert.equal(harness.app.state.peekOpen, true);
+  assert.equal(inlineEditorFor(doc, "peek"), null);
+  assert.ok(allText(doc.byId("peek-region")).includes("Peek renamed"));
+  assert.ok(allText(view).includes("Peek renamed"));
+  assert.ok(doc.activeElement.classList.contains("exp-peek-title"));
+  assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+});
+
+test("paged detail inline editor uses the detail model revision, refreshes through node.detail and restores title focus", async () => {
+  const harness = await setupPagedEditing();
+  const doc = harness.doc;
+  await harness.app.navigate("/tasks/task-paged");
+  await settle();
+  await settle();
+  const view = doc.byId("view");
+  assert.ok(allText(view).includes("Paged task"));
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  assert.equal(harness.app.engine.topLayer().kind, "editor");
+  const editor = inlineEditorFor(doc, "detail");
+  assert.ok(editor);
+  assert.ok(byClass(view, "exp-detail-title").length === 1);
+  const input = doc.byId("edit-title");
+  assert.equal(doc.activeElement, input);
+  typeInto(doc, input, "Detail renamed");
+  const enter = keydown(doc, input, "Enter", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  await settle();
+  await settle();
+  await settle();
+  const apply = harness.server.state.calls.find((call) => call.method === "node.edit_title");
+  assert.equal(apply.params.expected_revision, "file-rev-paged-1");
+  assert.equal(apply.params.title, "Detail renamed");
+  assert.equal(inlineEditorFor(doc, "detail"), null);
+  assert.ok(allText(view).includes("Detail renamed"));
+  assert.ok(doc.activeElement.classList.contains("exp-detail-title"));
+  assert.match(doc.byId("edit-status").textContent, /file-rev-paged-2/);
+});
+
+test("paged stale commit keeps the draft, Reload latest refreshes the view, and explicit resubmit uses the refreshed revision", async () => {
+  const harness = await setupPagedEditing({ storage: memoryStorage() });
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  const rowOpen = byClass(rowForPaged(doc), "node")[0];
+  await rowOpen.click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Paged draft");
+  input.setSelectionRange(2, 6, "forward");
+  harness.server.state.pagedNode = {
+    ...harness.server.state.pagedNode,
+    title: "Paged external",
+  };
+  harness.server.state.writes = 1;
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  assert.equal(harness.app.state.commandFeedback.phase, "stale");
+  assert.equal(input.value, "Paged draft");
+  assert.equal(input.readOnly, true);
+  assert.equal(doc.byId("edit-status").textContent, "This file changed. Your draft is here.");
+  const reload = byClass(view, "exp-inline-title-reload")[0];
+  assert.ok(reload);
+  assert.equal(reload.hidden, false);
+  await reload.click();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.stale, false);
+  assert.equal(input.value, "Paged draft");
+  assert.equal(input.readOnly, false);
+  assert.equal(input.disabled, false);
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.selectionStart, 2);
+  assert.equal(input.selectionEnd, 6);
+  assert.ok(allText(view).includes("Paged external"));
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  keydown(doc, input, "Enter", { key: "Enter", metaKey: true });
+  await settle();
+  await settle();
+  await settle();
+  const apply = harness.client.sent.filter((entry) => entry.method === "node.edit_title");
+  assert.equal(apply.length, 1);
+  assert.equal(apply[0].params.expected_revision, "file-rev-paged-2");
+  assert.equal(apply[0].params.title, "Paged draft");
+  assert.ok(allText(view).includes("Paged draft"));
+  assert.match(doc.byId("edit-status").textContent, /file-rev-paged-3/);
+});
+
+test("paged drafts hydrate and recover from device storage by revision and reject stale revisions", async () => {
+  const storage = memoryStorage();
+  const server = createServer(makeSnapshot(), {
+    paged: true,
+    pagedNode: pagedTaskNode(),
+  });
+  const first = setup(server, { pathname: "/tasks", storage });
+  await connect(first);
+  const firstRow = rowForPaged(first.doc);
+  await byClass(firstRow, "node")[0].click();
+  await settle();
+  const input = first.doc.byId("edit-title");
+  keydown(first.doc, first.doc.byId("view"), "KeyE", { key: "e" });
+  typeInto(first.doc, input, "Stored paged draft");
+  first.clock.advance(300);
+  const stored = JSON.parse(storage.getItem("exponential.web.drafts.vault-paged"));
+  assert.equal(stored.drafts[0].content, "Stored paged draft");
+  assert.deepEqual(stored.drafts[0].base_revisions, {
+    "paged.org": "file-rev-paged-1",
+  });
+
+  const restarted = setup(server, { pathname: "/tasks", storage });
+  await connect(restarted);
+  assert.equal(restarted.doc.byId("drafts-section").hidden, false);
+  assert.match(allText(restarted.doc.byId("drafts-list")), /Stored paged draft/);
+  const recover = draftButton(restarted.doc, "recover");
+  assert.ok(recover);
+  await recover.click();
+  await settle();
+  const editor = inlineEditorFor(restarted.doc, "row");
+  assert.ok(editor);
+  assert.equal(restarted.doc.byId("edit-title").value, "Stored paged draft");
+  assert.match(restarted.doc.byId("edit-status").textContent, /Recovered local draft/);
+  assert.equal(countSent(restarted.client, "node.edit_title"), 0);
+
+  server.state.pagedNode = { ...server.state.pagedNode, title: "After external" };
+  server.state.writes = 1;
+  const stale = setup(server, { pathname: "/tasks", storage });
+  await connect(stale);
+  const staleItem = allElements(
+    stale.doc.byId("drafts-list"),
+    (element) => element.getAttribute && element.getAttribute("data-draft-stale") === "true"
+  )[0];
+  assert.ok(staleItem);
+  assert.equal(draftButton(stale.doc, "recover"), undefined);
+  assert.ok(draftButton(stale.doc, "compare"));
+});
+
+test("selection clicks on another row or checkbox are blocked while inline editing and commit targets the captured node", async () => {
+  const snapshot = makeSnapshot();
+  const second = {
+    ...snapshot.nodes[0],
+    id: "task-2",
+    exp_key: "T-2",
+    title: "Beta task",
+    line: 4,
+    byte_start: 30,
+    byte_end: 40,
+    priority: null,
+    tags: [],
+  };
+  snapshot.nodes.push(second);
+  snapshot.views = snapshot.views.map((entry) => {
+    if (entry.id === "outline") return { ...entry, sections: [{ label: "TODO.org", items: [0, 1] }] };
+    if (entry.id === "board") return { ...entry, sections: [{ label: "TO DO", items: [0, 1] }] };
+    return entry;
+  });
+  const server = createServer(snapshot);
+  const harness = setup(server);
+  await connect(harness);
+  const tab = harness.doc.byId("tabs").children.find((button) => button.textContent === "Outline");
+  await tab.click();
+  const view = harness.doc.byId("view");
+  const rows = byClass(view, "exp-row");
+  await byClass(rows[0], "node")[0].click();
+  await settle();
+  keydown(harness.doc, view, "KeyE", { key: "e" });
+  const input = harness.doc.byId("edit-title");
+  typeInto(harness.doc, input, "Captured draft");
+  const originalSelected = harness.app.state.selectedKey;
+  const otherRow = byClass(view, "exp-row")[1];
+  await byClass(otherRow, "node")[0].click();
+  await settle();
+  assert.equal(harness.app.state.selectedKey, originalSelected);
+  assert.equal(harness.app.state.selectedKey.includes("TODO.org"), true);
+  assert.equal(input.value, "Captured draft");
+  assert.ok(inlineEditorFor(harness.doc, "row"));
+  assert.match(harness.doc.byId("announcer").textContent, /Finish or cancel title editing/);
+  const otherCheckbox = byClass(otherRow, "exp-row-checkbox")[0];
+  await otherCheckbox.click();
+  await settle();
+  assert.deepEqual(harness.app.state.selectedKeys, []);
+  assert.equal(harness.app.state.selectedKey, originalSelected);
+  assert.equal(input.value, "Captured draft");
+  keydown(harness.doc, input, "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(inlineEditorFor(harness.doc, "row"), null);
+  assert.equal(harness.app.engine.getLayers().length, 0);
+  assert.equal(server.state.calls.filter((call) => call.method === "node.edit_title").length, 0);
+
+  // Reopen and commit; the captured target id is task-1 even though other rows were clicked.
+  keydown(harness.doc, view, "KeyE", { key: "e" });
+  const reopenInput = harness.doc.byId("edit-title");
+  typeInto(harness.doc, reopenInput, "Captured commit");
+  keydown(harness.doc, reopenInput, "Enter", { key: "Enter" });
+  await settle();
+  await settle();
+  const apply = server.state.calls.find((call) => call.method === "node.edit_title");
+  assert.equal(apply.params.id, "task-1");
+  assert.equal(apply.params.title, "Captured commit");
+  assert.equal(server.state.snapshot.nodes[0].title, "Captured commit");
+  assert.equal(server.state.snapshot.nodes[1].title, "Beta task");
+});
+
+test("checking the edited paged row is blocked while editing and cannot retarget the commit", async () => {
+  const harness = await setupPagedEditing();
+  const doc = harness.doc;
+  const row = rowForPaged(doc);
+  await byClass(row, "node")[0].click();
+  await settle();
+  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Paged captured");
+  const checkbox = byClass(rowForPaged(doc), "exp-row-checkbox")[0];
+  await checkbox.click();
+  await settle();
+  assert.deepEqual(harness.app.state.selectedKeys, []);
+  assert.equal(input.value, "Paged captured");
+  assert.ok(inlineEditorFor(doc, "row"));
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await settle();
+  await settle();
+  await settle();
+  const apply = harness.server.state.calls.find((call) => call.method === "node.edit_title");
+  assert.equal(apply.params.id, "task-paged");
+  assert.equal(apply.params.title, "Paged captured");
+});
+
+test("Esc is ignored while a save is pending or awaiting refresh and cannot cancel a write", async () => {
+  const server = createServer(makeSnapshot());
+  const gates = [];
+  const harness = setup(server, { gates });
+  await connect(harness);
+  await selectOutlineTask(harness);
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyE", { key: "e" });
+  const input = harness.doc.byId("edit-title");
+  typeInto(harness.doc, input, "Beta");
+  const previewGate = createGate("command.preview", "before");
+  const applyGate = createGate("node.edit_title", "after");
+  const refreshGate = createGate("vault.snapshot", "before");
+  gates.push(previewGate, applyGate, refreshGate);
+  keydown(harness.doc, input, "Enter", { key: "Enter" });
+  await previewGate.entered;
+  const pendingEsc = keydown(harness.doc, input, "Escape", { key: "Escape" });
+  assert.equal(pendingEsc.defaultPrevented, true);
+  assert.equal(harness.app.engine.topLayer().kind, "editor");
+  assert.ok(inlineEditorFor(harness.doc, "row"));
+  assert.equal(input.value, "Beta");
+  assert.equal(harness.doc.byId("announcer").textContent.includes("Edit cancelled"), false);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  const blockedCancel = await harness.app.executeCommand(
+    "editor.cancel",
+    { kind: "editor", ids: ["task-1"], count: 1 },
+    { source: "key", args: {} }
+  );
+  assert.equal(blockedCancel.kind, "save-in-progress");
+  assert.ok(inlineEditorFor(harness.doc, "row"));
+
+  previewGate.release();
+  await applyGate.entered;
+  applyGate.release();
+  await refreshGate.entered;
+  assert.equal(harness.app.state.commandFeedback.phase, "acknowledged");
+  const awaitingEsc = keydown(harness.doc, input, "Escape", { key: "Escape" });
+  assert.equal(awaitingEsc.defaultPrevented, true);
+  assert.ok(inlineEditorFor(harness.doc, "row"));
+  assert.equal(harness.doc.byId("announcer").textContent.includes("Edit cancelled"), false);
+  refreshGate.release();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
+  assert.equal(server.state.writes, 1);
+  assert.equal(server.state.snapshot.nodes[0].title, "Beta");
+  assert.ok(allText(view).includes("Beta"));
+  assert.equal(harness.doc.byId("announcer").textContent, "Saved.");
+});
+
+test("failed preview preserves inline focus without disabling the field and retries explicitly", async () => {
+  const server = createServer(makeSnapshot());
+  const harness = setup(server);
+  await connect(harness);
+  await selectOutlineTask(harness);
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyE", { key: "e" });
+  const input = harness.doc.byId("edit-title");
+  typeInto(harness.doc, input, "Beta");
+  server.state.previewError = { code: -32602, message: "invalid title preview" };
+  keydown(harness.doc, input, "Enter", { key: "Enter" });
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "failed");
+  assert.equal(input.disabled, false);
+  assert.equal(input.readOnly, false);
+  assert.equal(harness.doc.activeElement, input);
+  assert.equal(input.value, "Beta");
+  assert.ok(inlineEditorFor(harness.doc, "row"));
+  assert.match(harness.doc.byId("edit-status").textContent, /Save refused: invalid title preview/);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  server.state.previewError = null;
+  keydown(harness.doc, input, "Enter", { key: "Enter", metaKey: true });
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
+  assert.ok(allText(view).includes("Beta"));
+  assert.equal(harness.doc.byId("announcer").textContent, "Saved.");
+});
+
+test("read-only refresh closes the live inline editor and direct commit refuses without RPC", async () => {
+  const server = createServer(makeSnapshot());
+  const harness = setup(server);
+  await connect(harness);
+  await selectOutlineTask(harness);
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyE", { key: "e" });
+  const input = harness.doc.byId("edit-title");
+  typeInto(harness.doc, input, "Draft before read-only");
+  server.state.snapshot = makeSnapshot({ editing: false });
+  await harness.app.reloadVault();
+  await settle();
+  assert.equal(harness.app.state.inlineEditor, null);
+  assert.equal(inlineEditorFor(harness.doc, "row"), null);
+  assert.equal(harness.app.engine.getLayers().length, 0);
+  assert.equal(input.disabled, true);
+  assert.match(harness.doc.byId("announcer").textContent, /read-only/i);
+  const before = harness.client.sent.length;
+  await harness.app.executeCommand(
+    "node.edit_title",
+    { kind: "nodes", ids: ["task-1"], count: 1 },
+    { source: "key", args: { action: "commit" } }
+  );
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  assert.equal(server.state.writes, 0);
+
+  const raced = setup(createServer(makeSnapshot()));
+  await connect(raced);
+  await selectOutlineTask(raced);
+  keydown(raced.doc, raced.doc.byId("view"), "KeyE", { key: "e" });
+  const racedInput = raced.doc.byId("edit-title");
+  typeInto(raced.doc, racedInput, "Race draft");
+  raced.app.state.snapshot.editing = false;
+  const refused = await raced.app.executeCommand(
+    "node.edit_title",
+    { kind: "nodes", ids: ["task-1"], count: 1 },
+    { source: "key", args: { action: "commit" } }
+  );
+  assert.equal(refused, undefined);
+  assert.equal(raced.app.state.inlineEditor, null);
+  assert.equal(countSent(raced.client, "command.preview"), 0);
+  assert.equal(countSent(raced.client, "node.edit_title"), 0);
+  assert.match(raced.doc.byId("announcer").textContent, /read-only/i);
 });

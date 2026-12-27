@@ -83,7 +83,7 @@
     const editing = Boolean(opts.titleEditor);
     const openButton = editing
       ? h(doc, "div", {
-          class: "exp-row-main exp-row-open exp-row-inline-editor",
+          class: "exp-row-main exp-row-open exp-row-inline-editor" + (opts.legacyPressed ? " node" : ""),
           "aria-label": "Editing title: " + title,
           "aria-busy": "false",
         })
