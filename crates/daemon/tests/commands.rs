@@ -1500,6 +1500,10 @@ fn multi_file_history_refuses_external_edit_and_marks_undo_redo_events() {
         undo_poll["events"][0]["change"]["undo"], true,
         "{undo_poll}"
     );
+    assert_eq!(
+        undo_poll["events"][0]["change"]["redo"], false,
+        "{undo_poll}"
+    );
     let cursor = json!({"stream": undo_poll["stream"], "cursor": undo_poll["cursor"]});
 
     let redone = client.result(
@@ -1511,7 +1515,11 @@ fn multi_file_history_refuses_external_edit_and_marks_undo_redo_events() {
     assert_eq!(vault.read("b.org"), after_b);
     let redo_poll = client.result("changes.poll", cursor);
     assert_eq!(
-        redo_poll["events"][0]["change"]["undo"], true,
+        redo_poll["events"][0]["change"]["undo"], false,
+        "{redo_poll}"
+    );
+    assert_eq!(
+        redo_poll["events"][0]["change"]["redo"], true,
         "{redo_poll}"
     );
 }

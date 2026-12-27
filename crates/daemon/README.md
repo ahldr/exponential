@@ -885,8 +885,11 @@ recreates the forward move journal, both return `journal_retained: true`, and
 each inverse or repeated move requires explicit acknowledgement before the next
 history step or write. History entries mixing a cross-file move with other
 files are refused for manual reconciliation. Success reports each file's
-`before_revision` and `after_revision`; undo/redo publish
-`vault.invalidated` with `"undo": true` so declarative rules do not retrigger.
+`before_revision` and `after_revision`; undo publishes `vault.invalidated`
+with `"undo": true, "redo": false` and redo with `"undo": false, "redo": true`
+so declarative rules do not retrigger on either replay. A post-write history
+lock failure returns uncertain `-32007` and leaves the retry key pending
+instead of recording a rejection after bytes changed.
 History is not durable across service restarts and is not a vault backup. While
 a retained cross-file move journal is pending, every write, undo and redo is
 refused with `-32003`; reconcile and acknowledge the journal with the CLI

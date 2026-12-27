@@ -826,11 +826,10 @@ impl VaultMutations {
             }
             false
         };
+        #[cfg(test)]
+        tests::after_history_write(self);
         {
-            let mut history = self
-                .history
-                .lock()
-                .map_err(|_| ApplyError::Rejected(unavailable()))?;
+            let mut history = self.history.lock().map_err(|_| ApplyError::Uncertain)?;
             if undo {
                 history.finish_undo();
             } else {
@@ -844,7 +843,8 @@ impl VaultMutations {
                 json!({
                     "kind": "vault.invalidated",
                     "actor_label": envelope.actor_label,
-                    "undo": true,
+                    "undo": undo,
+                    "redo": !undo,
                 }),
             )
             .is_err()

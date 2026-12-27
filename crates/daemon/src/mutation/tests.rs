@@ -3,6 +3,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
@@ -164,6 +165,18 @@ struct BatchCheckpoint {
 }
 
 static BATCH_CHECKPOINT: Mutex<Option<BatchCheckpoint>> = Mutex::new(None);
+
+static POISON_HISTORY_AFTER_WRITE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn after_history_write(service: &VaultMutations) {
+    if !POISON_HISTORY_AFTER_WRITE.swap(false, AtomicOrdering::SeqCst) {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = service.history.lock().unwrap();
+        panic!("poison history after write");
+    }));
+}
 
 pub(super) fn after_batch_item(vault: &exponential_index::VaultConfig, index: usize) {
     let checkpoint = BATCH_CHECKPOINT.lock().ok().and_then(|guard| guard.clone());
@@ -1046,4 +1059,28 @@ fn invalid_journal_encoding_rejects_without_pinning_retry_key() {
     assert_eq!(retried.code, REVISION_CONFLICT);
     assert_ne!(retried.code, UNCERTAIN_OUTCOME);
     assert_eq!(fs::read_dir(&bulk).unwrap().count(), 1025);
+}
+
+#[test]
+fn post_write_history_lock_failure_is_uncertain_and_keeps_key_pending() {
+    let vault = Vault::new("history-lock-uncertain");
+    let service = vault.service();
+    let scope = service.scope.clone();
+    service
+        .edit_title(request(scope.clone()))
+        .expect("seed title edit for history");
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), AFTER);
+    POISON_HISTORY_AFTER_WRITE.store(true, AtomicOrdering::SeqCst);
+    let params = json!({
+        "retry_scope": scope,
+        "retry_key": "undo-poisoned-history",
+    });
+    let error = service
+        .history_step(Some(params.clone()), true)
+        .unwrap_err();
+    assert_eq!(error.code, UNCERTAIN_OUTCOME);
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+    let retried = service.history_step(Some(params), true).unwrap_err();
+    assert_eq!(retried.code, UNCERTAIN_OUTCOME);
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
 }

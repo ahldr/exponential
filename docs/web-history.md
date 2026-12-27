@@ -145,9 +145,10 @@ minimal `node.edit_title` responses; new mutations clear transient
   the step completed but reloading failed, marks disconnected/stale and leaves
   the moved local entry truthful. Explicit Reload reconciles the dispatcher
   and clears the transient history notice while keeping eviction warnings.
-- Undo/redo feed events are published by the daemon with `"undo": true` so
-  declarative rules never re-trigger; the browser does not subscribe to or
-  evaluate rules.
+- Undo/redo feed events are published by the daemon with `"undo": true,
+  "redo": false` for undo and `"undo": false, "redo": true` for redo so
+  declarative rules suppress both replay directions; the browser does not
+  subscribe to or evaluate rules.
 
 ## Verification
 
@@ -175,7 +176,8 @@ synthesis, persistent delete eviction/oversized warnings, focusable accessible
 disabled controls with reasons and palette/Help/registry parity. The Rust
 `multi_file_history_refuses_external_edit_and_marks_undo_redo_events` test
 verifies temp-vault multi-file external-edit refusal with zero byte changes and
-`"undo": true` feed events on undo and redo; the `web_coordination` HTTP test
+distinct `"undo": true`/`"redo": true` feed events on undo and redo; the
+`web_coordination` HTTP test
 asserts real daemon `node.edit_title` `files`/`undo_token` results and
 history.undo/redo byte restoration.
 
