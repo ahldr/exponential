@@ -213,6 +213,7 @@ dependencies = [
  "exponential-retry",
  "flate2",
  "getrandom",
+ "hyper-util",
  "serde",
  "serde_json",
  "tokio",

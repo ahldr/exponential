@@ -13,12 +13,22 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use exponential_org::FileRevision;
-use tokio::sync::oneshot;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto::Builder;
+use hyper_util::service::TowerToHyperService;
+use tokio::sync::{Semaphore, oneshot, watch};
+use tokio::task::JoinSet;
 
 use crate::auth::AuthToken;
 use crate::protocol::{RequestId, RpcError, RpcResponse};
 use crate::server::handle_web_value;
 use crate::{DEFAULT_MAX_FRAME_BYTES, MethodRegistry, ServerError};
+
+const DEFAULT_MAX_CONNECTIONS: usize = 64;
+const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+const REJECTION_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub struct WebToken {
     value: String,
@@ -34,6 +44,53 @@ impl WebToken {
 
     pub fn expose(&self) -> &str {
         &self.value
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct WebServerConfig {
+    pub max_connections: usize,
+    pub header_read_timeout: Duration,
+    pub graceful_shutdown_timeout: Duration,
+}
+
+impl Default for WebServerConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
+            graceful_shutdown_timeout: DEFAULT_GRACEFUL_SHUTDOWN_TIMEOUT,
+        }
+    }
+}
+
+impl WebServerConfig {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn validate(&self) -> Result<(), ServerError> {
+        if self.max_connections == 0 {
+            return Err(ServerError::InvalidConfig(
+                "max_connections must be greater than zero",
+            ));
+        }
+        if self.max_connections > Semaphore::MAX_PERMITS {
+            return Err(ServerError::InvalidConfig(
+                "max_connections exceeds the semaphore limit",
+            ));
+        }
+        if self.header_read_timeout.is_zero() {
+            return Err(ServerError::InvalidConfig(
+                "header_read_timeout must be greater than zero",
+            ));
+        }
+        if self.graceful_shutdown_timeout.is_zero() {
+            return Err(ServerError::InvalidConfig(
+                "graceful_shutdown_timeout must be greater than zero",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -56,9 +113,19 @@ impl WebServer {
         token: WebToken,
         registry: MethodRegistry,
     ) -> Result<Self, ServerError> {
+        Self::bind_with_config(addr, token, registry, WebServerConfig::default())
+    }
+
+    pub fn bind_with_config(
+        addr: SocketAddr,
+        token: WebToken,
+        registry: MethodRegistry,
+        config: WebServerConfig,
+    ) -> Result<Self, ServerError> {
         if !addr.ip().is_loopback() {
             return Err(ServerError::NonLoopbackAddress(addr));
         }
+        config.validate()?;
         let listener = TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
         let local_addr = listener.local_addr()?;
@@ -81,12 +148,8 @@ impl WebServer {
         let thread = thread::Builder::new()
             .name("exp-web".into())
             .spawn(move || {
-                runtime.block_on(async move {
-                    tokio::select! {
-                        _ = axum::serve(listener, app) => {}
-                        _ = receiver => {}
-                    }
-                });
+                let remaining = runtime.block_on(run_web(listener, app, config, receiver));
+                runtime.shutdown_timeout(remaining);
             })?;
         Ok(Self {
             local_addr,
@@ -119,6 +182,105 @@ impl Drop for WebServer {
     }
 }
 
+async fn run_web(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    config: WebServerConfig,
+    shutdown: oneshot::Receiver<()>,
+) -> Duration {
+    tokio::pin!(shutdown);
+    let semaphore = Arc::new(Semaphore::new(config.max_connections));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    loop {
+        while tasks.try_join_next().is_some() {}
+        let permit = tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            permit = Arc::clone(&semaphore).acquire_owned() => match permit {
+                Ok(permit) => permit,
+                Err(_) => break,
+            },
+        };
+        let accepted = tokio::select! {
+            biased;
+            _ = &mut shutdown => {
+                drop(permit);
+                break;
+            }
+            accepted = listener.accept() => accepted,
+        };
+        let stream = match accepted {
+            Ok((stream, _)) => stream,
+            Err(_) => {
+                drop(permit);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let app = app.clone();
+        let header_read_timeout = config.header_read_timeout;
+        let mut connection_shutdown = shutdown_rx.clone();
+        tasks.spawn(async move {
+            let _permit = permit;
+            serve_web_connection(stream, app, header_read_timeout, &mut connection_shutdown).await;
+        });
+    }
+    let shutdown_deadline = tokio::time::Instant::now() + config.graceful_shutdown_timeout;
+    let _ = shutdown_tx.send(true);
+    let drain = async { while tasks.join_next().await.is_some() {} };
+    let remaining = shutdown_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if tokio::time::timeout(remaining, drain).await.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+    shutdown_deadline.saturating_duration_since(tokio::time::Instant::now())
+}
+
+async fn serve_web_connection(
+    stream: tokio::net::TcpStream,
+    app: Router,
+    header_read_timeout: Duration,
+    shutdown: &mut watch::Receiver<bool>,
+) {
+    let io = TokioIo::new(stream);
+    let service = TowerToHyperService::new(app);
+    let mut builder = Builder::new(TokioExecutor::new());
+    builder.http1().timer(TokioTimer::new());
+    builder
+        .http1()
+        .header_read_timeout(Some(header_read_timeout));
+    let connection = builder.serve_connection(io, service);
+    tokio::pin!(connection);
+    let mut graceful = *shutdown.borrow();
+    if graceful {
+        connection.as_mut().graceful_shutdown();
+    }
+    loop {
+        if graceful {
+            let _ = connection.as_mut().await;
+            break;
+        }
+        tokio::select! {
+            result = connection.as_mut() => {
+                let _ = result;
+                break;
+            }
+            changed = shutdown.changed() => {
+                let shutdown_now = match changed {
+                    Ok(()) => *shutdown.borrow(),
+                    Err(_) => true,
+                };
+                if shutdown_now {
+                    graceful = true;
+                    connection.as_mut().graceful_shutdown();
+                }
+            }
+        }
+    }
+}
+
 fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     let mut values = headers.get_all(name).iter();
     let value = values.next()?.to_str().ok()?;
@@ -127,8 +289,6 @@ fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> 
     }
     Some(value)
 }
-
-const REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 enum BodyReadError {
     TooLarge,
@@ -139,52 +299,48 @@ enum BodyReadError {
 async fn read_bounded_body(body: Body) -> Result<Bytes, BodyReadError> {
     let mut body = body;
     let mut buffer = Vec::new();
-    let mut too_large = false;
-    let read = poll_fn(|cx| {
-        loop {
-            match Pin::new(&mut body).poll_frame(cx) {
-                Poll::Ready(Some(Ok(frame))) => {
-                    if let Ok(data) = frame.into_data()
-                        && !too_large
-                    {
-                        if data.len() > DEFAULT_MAX_FRAME_BYTES - buffer.len() {
-                            too_large = true;
-                            buffer.clear();
-                        } else {
-                            buffer.extend_from_slice(&data);
-                        }
-                    }
-                }
-                Poll::Ready(Some(Err(_))) => return Poll::Ready(Err(BodyReadError::Read)),
-                Poll::Ready(None) => {
-                    return Poll::Ready(if too_large {
-                        Err(BodyReadError::TooLarge)
-                    } else {
-                        Ok(Bytes::from(std::mem::take(&mut buffer)))
-                    });
-                }
-                Poll::Pending => return Poll::Pending,
+    let deadline = tokio::time::Instant::now() + REQUEST_BODY_TIMEOUT;
+    loop {
+        let next =
+            tokio::time::timeout_at(deadline, poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)))
+                .await;
+        let frame = match next {
+            Err(_) => return Err(BodyReadError::TimedOut),
+            Ok(None) => return Ok(Bytes::from(buffer)),
+            Ok(Some(Err(_))) => return Err(BodyReadError::Read),
+            Ok(Some(Ok(frame))) => frame,
+        };
+        if let Ok(data) = frame.into_data() {
+            if data.len() > DEFAULT_MAX_FRAME_BYTES - buffer.len() {
+                discard_body_bounded(body).await;
+                return Err(BodyReadError::TooLarge);
             }
+            buffer.extend_from_slice(&data);
         }
-    });
-    match tokio::time::timeout(REQUEST_BODY_TIMEOUT, read).await {
-        Ok(result) => result,
-        Err(_) => Err(BodyReadError::TimedOut),
     }
 }
 
-async fn discard_body(body: Body) {
+// Stops before polling once the limit is reached, so the final frame may overshoot it.
+async fn discard_body_bounded(body: Body) {
     let mut body = body;
+    let mut drained = 0usize;
     let drain = poll_fn(|cx| {
         loop {
+            if drained >= DEFAULT_MAX_FRAME_BYTES {
+                return Poll::Ready(());
+            }
             match Pin::new(&mut body).poll_frame(cx) {
-                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Ok(data) = frame.into_data() {
+                        drained = drained.saturating_add(data.len());
+                    }
+                }
                 Poll::Ready(Some(Err(_)) | None) => return Poll::Ready(()),
                 Poll::Pending => return Poll::Pending,
             }
         }
     });
-    let _ = tokio::time::timeout(REQUEST_BODY_TIMEOUT, drain).await;
+    let _ = tokio::time::timeout(REJECTION_DRAIN_TIMEOUT, drain).await;
 }
 
 fn status_response(status: StatusCode) -> Response {
@@ -199,7 +355,7 @@ fn status_response(status: StatusCode) -> Response {
 }
 
 async fn reject(request: Request, status: StatusCode) -> Response {
-    discard_body(request.into_body()).await;
+    discard_body_bounded(request.into_body()).await;
     status_response(status)
 }
 
@@ -231,15 +387,15 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
     }
     if method == Method::GET {
         if path == "/asset-version.json" {
-            discard_body(request.into_body()).await;
+            discard_body_bounded(request.into_body()).await;
             return version_response();
         }
         if path == "/sw.js" {
-            discard_body(request.into_body()).await;
+            discard_body_bounded(request.into_body()).await;
             return service_worker_response();
         }
         if let Some(asset) = web_asset(&path) {
-            discard_body(request.into_body()).await;
+            discard_body_bounded(request.into_body()).await;
             return asset_response(asset.content_type, asset.body);
         }
         return reject(request, StatusCode::NOT_FOUND).await;
@@ -265,7 +421,8 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
         Err(BodyReadError::TimedOut) => return status_response(StatusCode::REQUEST_TIMEOUT),
         Err(BodyReadError::Read) => return status_response(StatusCode::BAD_REQUEST),
     };
-    let response = match std::str::from_utf8(&body) {
+    let state = Arc::clone(&state);
+    let response = tokio::task::spawn_blocking(move || match std::str::from_utf8(&body) {
         Ok(line) => match serde_json::from_str(line) {
             Ok(value) => handle_web_value(value, &state.registry),
             Err(_) => Some(encode_error(RpcError::parse_error("invalid JSON"))),
@@ -273,6 +430,11 @@ async fn handle(State(state): State<Arc<WebState>>, request: Request) -> Respons
         Err(_) => Some(encode_error(RpcError::parse_error(
             "frame must be valid UTF-8",
         ))),
+    })
+    .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(_) => return status_response(StatusCode::INTERNAL_SERVER_ERROR),
     };
     match response {
         Some(body) => (
