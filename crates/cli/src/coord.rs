@@ -87,10 +87,29 @@ pub(crate) fn write_error(error: WriteError) -> CliError {
         | WriteError::PendingMove { .. }
         | WriteError::PendingTransaction { .. }
         | WriteError::InvalidPath { .. }
+        | WriteError::InvalidJournal { .. }
         | WriteError::SymlinkRefused { .. }
         | WriteError::NotRegularFile { .. }
         | WriteError::UnsafeLockFile { .. } => CliError::conflict(error.to_string()),
         WriteError::Io { .. } => CliError::uncertain(error.to_string()),
         WriteError::UnsupportedMetadata { .. } => CliError::io(error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn invalid_journal_is_conflict_not_uncertain() {
+        let error = write_error(WriteError::InvalidJournal {
+            path: PathBuf::from("/vault/a.org"),
+            reason: "image exceeds 64 MiB limit",
+        });
+        assert_eq!(error.status(), crate::exit::ExitStatus::Conflict);
+        assert!(!error.outcome_uncertain());
+        assert!(error.message().contains("invalid write journal"));
+        assert!(error.message().contains("image exceeds 64 MiB limit"));
     }
 }

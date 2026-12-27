@@ -1,8 +1,10 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use exponential_daemon::{
     AuthToken, FRAME_TOO_LARGE, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, MethodRegistry,
@@ -482,5 +484,145 @@ fn invalid_utf8_frames_and_mid_frame_disconnects_keep_server_healthy() {
     );
     drop(next_stream);
     drop(next_reader);
+    server.shutdown();
+}
+
+fn close_observed(stream: &mut TcpStream) -> bool {
+    let mut buffer = [0u8; 8];
+    match stream.read(&mut buffer) {
+        Ok(0) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn trickled_frame_times_out_within_read_deadline() {
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut config = ServerConfig::new(addr, AuthToken::new(TEST_TOKEN).unwrap());
+    config.read_timeout = Duration::from_millis(150);
+    let server = RpcServer::bind(config, MethodRegistry::with_builtins()).unwrap();
+    let mut stream =
+        TcpStream::connect_timeout(&server.local_addr(), Duration::from_secs(2)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_stop = Arc::clone(&stop);
+    let mut writer = stream.try_clone().unwrap();
+    let writer = thread::spawn(move || {
+        while !writer_stop.load(Ordering::Relaxed) {
+            if writer.write_all(b"{").is_err() {
+                break;
+            }
+            let _ = writer.flush();
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let start = Instant::now();
+    let closed = close_observed(&mut stream);
+    let elapsed = start.elapsed();
+    assert!(closed, "expected server to close the timed-out connection");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "deadline-bounded reader held the connection for {elapsed:?}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    server.shutdown();
+}
+
+#[test]
+fn shutdown_interrupts_trickled_frame_within_bounded_time() {
+    let server = start_server(None);
+    let stream = TcpStream::connect_timeout(&server.local_addr(), Duration::from_secs(2)).unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_stop = Arc::clone(&stop);
+    let mut writer = stream.try_clone().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let writer = thread::spawn(move || {
+        let mut sent = false;
+        while !writer_stop.load(Ordering::Relaxed) {
+            if writer.write_all(b"{").is_err() {
+                break;
+            }
+            let _ = writer.flush();
+            if !sent {
+                sent = true;
+                let _ = started_tx.send(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("trickling writer made progress");
+    thread::sleep(Duration::from_millis(40));
+
+    let start = Instant::now();
+    server.shutdown();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "shutdown waited on trickling connection for {elapsed:?}"
+    );
+
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    drop(stream);
+}
+
+#[test]
+fn slow_handler_does_not_drop_buffered_pipelined_frame() {
+    let mut registry = MethodRegistry::with_builtins();
+    registry
+        .register("test.slow", |_| {
+            thread::sleep(Duration::from_millis(150));
+            Ok(json!({"slow": true}))
+        })
+        .unwrap();
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut config = ServerConfig::new(addr, AuthToken::new(TEST_TOKEN).unwrap());
+    config.read_timeout = Duration::from_millis(50);
+    let server = RpcServer::bind(config, registry).unwrap();
+    let (mut reader, mut stream) = connect(server.local_addr());
+    send_line(
+        &mut stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "auth.authenticate",
+            "params": { "token": TEST_TOKEN },
+            "id": 1,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        read_json(&mut reader)["result"],
+        json!({ "authenticated": true })
+    );
+
+    let pipelined = format!(
+        "{}\n{}\n",
+        r#"{"jsonrpc":"2.0","method":"test.slow","id":2}"#,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":3}"#
+    );
+    stream.write_all(pipelined.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let slow = read_json(&mut reader);
+    assert_eq!(slow["id"], 2);
+    assert_eq!(slow["result"], json!({"slow": true}));
+    let ping = read_json(&mut reader);
+    assert_eq!(ping["id"], 3);
+    assert_eq!(ping["result"], json!({"status": "ok"}));
+    drop(stream);
+    drop(reader);
     server.shutdown();
 }

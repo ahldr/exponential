@@ -19,6 +19,7 @@ const Modules =
         workspace: require("./workspace.js"),
         dispatcher: require("./dispatcher.js"),
         drafts: require("./drafts.js"),
+        history: require("./history.js"),
       }
     : {
         commands: globalThis.ExponentialCommands,
@@ -31,9 +32,13 @@ const Modules =
         workspace: globalThis.ExponentialWorkspace,
         dispatcher: globalThis.ExponentialDispatcher,
         drafts: globalThis.ExponentialDrafts,
+        history: globalThis.ExponentialHistory,
       };
 
 function createApp(options) {
+  const HistoryApi = Modules.history;
+  const HISTORY_UNDO_METHOD = "history" + ".undo";
+  const HISTORY_REDO_METHOD = "history" + ".redo";
   const doc = options.document;
   const win = options.window;
   const fetch = options.fetch;
@@ -63,6 +68,11 @@ function createApp(options) {
   const statusLine = doc.querySelector("#status");
   const staleLine = doc.querySelector("#stale");
   let titleFeedbackLine = doc.querySelector("#title-feedback");
+  const historyFeedbackLine = doc.querySelector("#history-feedback");
+  const historyUndoButton = doc.querySelector("#history-undo");
+  const historyRedoButton = doc.querySelector("#history-redo");
+  const historyUndoReason = doc.querySelector("#history-undo-reason");
+  const historyRedoReason = doc.querySelector("#history-redo-reason");
   const vaultLabel = doc.querySelector("#vault-label");
   const tabs = doc.querySelector("#tabs");
   const viewTitle = doc.querySelector("#view-title");
@@ -157,6 +167,12 @@ function createApp(options) {
     retryScope: null,
     editNotice: "",
     commandFeedback: null,
+    history: null,
+    historyVaultKey: null,
+    historyPending: false,
+    historyNotice: "",
+    historyNoticeKind: "success",
+    historyEvictionWarning: "",
     inlineEditor: null,
     nextId: 1,
     compact: false,
@@ -294,6 +310,27 @@ function createApp(options) {
     clearTimeout: clearScheduledTimeout,
     createRetryKey: () => newRetryKey(),
   });
+  const historyStore = HistoryApi
+    ? HistoryApi.createHistory()
+    : {
+        record: () => ({ recorded: false, evicted: [], evictedDeletes: [] }),
+        configure: () => ({ evicted: [], evictedDeletes: [] }),
+        peekUndo: () => null,
+        peekRedo: () => null,
+        commitUndo: () => null,
+        commitRedo: () => null,
+        clearRedo: () => {},
+        clearUndo: () => {},
+        reset: () => {},
+        clearWarning: () => {},
+        canUndo: () => false,
+        canRedo: () => false,
+        warning: () => "",
+        warningKind: () => null,
+        evictedDeletes: () => [],
+        snapshot: () => ({ undo: [], redo: [], bytes: 0 }),
+      };
+  state.history = historyStore;
 
   function element(tag, className, text) {
     const node = doc.createElement(tag);
@@ -426,6 +463,236 @@ function createApp(options) {
   function vaultEditingAllowed() {
     if (isPaged()) return pagedTitleEditingEnabled();
     return Boolean(state.snapshot && state.snapshot.editing);
+  }
+
+  function historyCapability(direction) {
+    const caps = state.capabilities;
+    if (!caps || typeof caps !== "object") return true;
+    if (caps.undo === false) return false;
+    const methods = Array.isArray(caps.methods) ? caps.methods : null;
+    if (!methods) return caps.undo !== false;
+    const method = direction === "undo" ? HISTORY_UNDO_METHOD : HISTORY_REDO_METHOD;
+    return caps.undo === true && methods.includes(method);
+  }
+
+  function historyShortcutLabel(direction) {
+    if (!Modules.keys || typeof Modules.keys.formatChord !== "function") {
+      return direction === "undo" ? "Mod+Z" : "Mod+Shift+Z";
+    }
+    if (direction === "undo") return Modules.keys.formatChord("Mod+Z", platform);
+    const primary = Modules.keys.formatChord("Mod+Shift+Z", platform);
+    return platform === "mac" ? primary : `${primary} / ${Modules.keys.formatChord("Mod+Y", platform)}`;
+  }
+
+  function historyDisabledReason(direction) {
+    const title = direction === "undo" ? "Undo" : "Redo";
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: that action is not available.";
+    }
+    if (state.connected === false) return "Not connected to the local service.";
+    const editing = vaultEditingAllowed();
+    if (!editing) return "Vault is read-only.";
+    if (!historyCapability(direction)) {
+      return `${title} is not available from this service yet.`;
+    }
+    if (titleEditorActive()) {
+      return "Finish or cancel the active edit before changing history.";
+    }
+    if (state.stale) return `Cannot ${direction} while the vault is stale; reload first.`;
+    if (state.historyPending) return `${title} is already in progress.`;
+    if (titleSavePending()) return "Wait for the current save before changing history.";
+    const pending = commandDispatcher.getState("history");
+    if (pending && pending.phase === "uncertain" && !pending.reconciled) {
+      return `Reload before retrying the uncertain ${direction}.`;
+    }
+    if (direction === "undo" && !historyStore.canUndo()) {
+      const warning = historyStore.warning();
+      if (warning) {
+        return `Nothing to undo; ${warning.charAt(0).toLowerCase()}${warning.slice(1)}`;
+      }
+      return "Nothing to undo.";
+    }
+    if (direction === "redo" && !historyStore.canRedo()) return "Nothing to redo.";
+    return null;
+  }
+
+  function renderHistoryFeedback() {
+    if (!historyFeedbackLine) return;
+    const notice = state.historyNotice || "";
+    const warning = state.historyEvictionWarning || "";
+    const message = notice && warning ? `${notice} ${warning}` : notice || warning;
+    if (!message) {
+      historyFeedbackLine.textContent = "";
+      historyFeedbackLine.hidden = true;
+      if (typeof historyFeedbackLine.setAttribute === "function") {
+        historyFeedbackLine.setAttribute("hidden", "");
+      }
+      return;
+    }
+    const kind =
+      notice && state.historyNoticeKind === "danger"
+        ? "danger"
+        : warning
+          ? "warning"
+          : state.historyNoticeKind || "success";
+    const danger = kind === "danger" || kind === "error" || kind === "warning";
+    historyFeedbackLine.className = "exp-banner exp-history-feedback";
+    historyFeedbackLine.setAttribute("role", danger ? "alert" : "status");
+    historyFeedbackLine.setAttribute("aria-live", danger ? "assertive" : "polite");
+    historyFeedbackLine.setAttribute("aria-atomic", "true");
+    historyFeedbackLine.setAttribute("data-kind", kind === "error" ? "danger" : kind);
+    historyFeedbackLine.textContent = message;
+    historyFeedbackLine.hidden = false;
+    if (typeof historyFeedbackLine.removeAttribute === "function") {
+      historyFeedbackLine.removeAttribute("hidden");
+    }
+  }
+
+  function setHistoryFeedback(message, kind) {
+    state.historyNotice = String(message || "");
+    state.historyNoticeKind = kind || "success";
+    renderHistoryFeedback();
+  }
+
+  function clearHistoryFeedback() {
+    state.historyNotice = "";
+    state.historyNoticeKind = "success";
+    renderHistoryFeedback();
+  }
+
+  function setHistoryEvictionWarning(message) {
+    if (!message) return;
+    const changed = state.historyEvictionWarning !== message;
+    state.historyEvictionWarning = message;
+    renderHistoryFeedback();
+    if (changed) announceAssertive(message);
+  }
+
+  function updateHistoryControls() {
+    for (const [button, direction, reasonLine] of [
+      [historyUndoButton, "undo", historyUndoReason],
+      [historyRedoButton, "redo", historyRedoReason],
+    ]) {
+      if (!button) continue;
+      const reason = historyDisabledReason(direction);
+      const enabled = !reason;
+      if (button.disabled) button.disabled = false;
+      if (typeof button.removeAttribute === "function" && button.hasAttribute && button.hasAttribute("disabled")) {
+        button.removeAttribute("disabled");
+      }
+      button.setAttribute("aria-disabled", String(!enabled));
+      button.setAttribute("aria-describedby", direction === "undo" ? "history-undo-reason" : "history-redo-reason");
+      const command = registry ? registry.get(direction === "undo" ? "edit.undo" : "edit.redo") : null;
+      const label = command ? command.title : direction === "undo" ? "Undo" : "Redo";
+      const description = enabled
+        ? `${label} (${historyShortcutLabel(direction)})`
+        : reason;
+      button.setAttribute("title", description);
+      if (reasonLine) reasonLine.textContent = description;
+    }
+  }
+
+  function handleHistoryEviction(outcome) {
+    if (
+      outcome &&
+      Array.isArray(outcome.evictedDeletes) &&
+      outcome.evictedDeletes.length > 0
+    ) {
+      setHistoryEvictionWarning(
+        outcome.warning ||
+          (HistoryApi ? HistoryApi.EVICTED_DELETE_WARNING : "A deleted item can no longer be undone because history was evicted.")
+      );
+    }
+  }
+
+  function recordAppliedMutation(commandId, result, options) {
+    if (!result || result.changed === false || !historyStore) return null;
+    const config = options || {};
+    const command = registry ? registry.get(commandId) : null;
+    const label =
+      config.label ||
+      (command ? command.title : commandId) ||
+      "Edit vault";
+    clearHistoryFeedback();
+    commandDispatcher.forgetRetry("history");
+    const outcome = historyStore.record({
+      command: commandId,
+      label,
+      targetId: config.targetId || null,
+      files: result.files,
+      undo_token: result.undo_token,
+      destructive: Boolean(command && command.destructive) || Boolean(config.destructive),
+      delete: commandId === "node.delete" || Boolean(config.delete),
+    });
+    handleHistoryEviction(outcome);
+    syncEngineState();
+    return outcome;
+  }
+
+  function syncHistoryForVault() {
+    const key = vaultIdentity();
+    if (state.historyVaultKey !== null && state.historyVaultKey !== key) {
+      historyStore.reset();
+      state.historyPending = false;
+      state.historyNotice = "";
+      state.historyNoticeKind = "success";
+      state.historyEvictionWarning = "";
+      renderHistoryFeedback();
+    }
+    state.historyVaultKey = key;
+  }
+
+  function configureHistoryFromCapabilities() {
+    const caps = state.capabilities || {};
+    const limits = caps.limits && typeof caps.limits === "object" ? caps.limits : {};
+    const entries = Number(limits.history_entries);
+    const bytes = Number(limits.history_bytes);
+    const options = {};
+    if (Number.isFinite(entries) && entries >= 1) options.maxEntries = entries;
+    if (Number.isFinite(bytes) && bytes >= 1) options.maxBytes = bytes;
+    if (Object.keys(options).length === 0) return;
+    const outcome = historyStore.configure(options);
+    handleHistoryEviction(outcome);
+  }
+
+  function restoreHistorySelection(entry) {
+    if (!entry || !entry.targetId || titleEditorActive()) return;
+    const targetId = String(entry.targetId);
+    let node =
+      currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === targetId
+      ) || null;
+    if (
+      !node &&
+      isPaged() &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node &&
+      String(state.detail.model.node.id || "") === targetId
+    ) {
+      node = state.detail.model.node;
+    }
+    if (!node) return;
+    const key = nodeKey(node);
+    if (state.selectedKey !== key) {
+      state.selectedKey = key;
+      if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+      if (isPaged()) {
+        refreshPagedSelectionDom();
+        updatePagedControls();
+      } else {
+        renderView();
+        updateEditPanel();
+      }
+    }
+    if (isPaged()) {
+      const button = state.nodeButtons.get(key);
+      if (button && typeof button.focus === "function") button.focus();
+      else focusActiveOrView();
+    } else if (!focusNodeByKey(key)) {
+      focusActiveOrView();
+    }
+    syncEngineState();
   }
 
   function managedNodeId(node) {
@@ -2288,6 +2555,7 @@ function createApp(options) {
   }
 
   function updateShellControls() {
+    updateHistoryControls();
     if (connectionGate) {
       connectionGate.hidden = Boolean(state.snapshot) || isPaged() || state.serviceUnavailable;
     }
@@ -2800,6 +3068,9 @@ function createApp(options) {
   }
 
   function titleEditorUnavailableReason(node) {
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before editing.";
+    }
     if (isPaged() && !pagedTitleEditingEnabled()) {
       return "Vault is read-only; title editing is unavailable and no changes were written.";
     }
@@ -3256,6 +3527,7 @@ function createApp(options) {
     );
     state.snapshot = snapshot;
     state.editNotice = "";
+    syncHistoryForVault();
     const store = currentDraftStore();
     const hydrateDrafts = Boolean(store && state.draftsHydratedFor !== state.draftVaultKey);
     if (store) state.draftsHydratedFor = state.draftVaultKey;
@@ -3385,6 +3657,8 @@ function createApp(options) {
         state.capabilities = capabilities;
         state.snapshot = null;
         state.connected = true;
+        syncHistoryForVault();
+        configureHistoryFromCapabilities();
         if (currentDraftStore()) {
           loadStoredDrafts({ hydrate: false });
         }
@@ -3394,7 +3668,7 @@ function createApp(options) {
           route = currentLocationRoute();
         }
         await connectPaged(route);
-        if (pagedTitleEditingEnabled() && !state.retryScope) {
+        if (pagedTitleEditingEnabled()) {
           await fetchRetryScope();
         }
         if (!state.connected) {
@@ -3407,8 +3681,12 @@ function createApp(options) {
       state.fallbackNotice = capabilities
         ? "Paged read methods are unavailable from this service; using the read-only snapshot fallback."
         : "Paged read methods are unavailable from this service; using the read-only snapshot fallback.";
+      syncHistoryForVault();
+      configureHistoryFromCapabilities();
       await refreshSnapshot();
       commandDispatcher.reconcile();
+      clearHistoryFeedback();
+      syncEngineState();
       if (vaultLabel && state.fallbackNotice) {
         vaultLabel.textContent += " · snapshot fallback";
       }
@@ -3455,6 +3733,8 @@ function createApp(options) {
       await rpc("system.ping");
       await refreshSnapshot();
       commandDispatcher.reconcile();
+      clearHistoryFeedback();
+      syncEngineState();
       if (state.inlineEditor) {
         state.inlineEditor.shouldFocus = true;
         syncInlineTitleEditorDom();
@@ -3663,6 +3943,27 @@ function createApp(options) {
         title,
       },
       actorLabel: "browser-preview",
+      onApplied: ({ result }) => {
+        const files =
+          Array.isArray(result.files) && result.files.length > 0
+            ? result.files
+            : [
+                {
+                  path: result.path || node.path,
+                  before_revision: revision,
+                  after_revision: result.revision,
+                  changed: result.changed !== false,
+                },
+              ];
+        recordAppliedMutation(
+          "node.edit_title",
+          { ...result, files },
+          {
+            targetId: nodeId,
+            label: "Edit title",
+          }
+        );
+      },
       refresh: async () => {
         if (isPaged()) return refreshPagedAfterTitleEdit(surface, nodeId);
         await refreshSnapshot();
@@ -3817,8 +4118,8 @@ function createApp(options) {
       selection: !conflictsRoute,
       layout: !conflictsRoute,
       visual: !conflictsRoute,
-      undo: !conflictsRoute,
-      redo: !conflictsRoute,
+      undo: !conflictsRoute && historyCapability("undo"),
+      redo: !conflictsRoute && historyCapability("redo"),
       search: false,
       filter: false,
       display: false,
@@ -3898,6 +4199,7 @@ function createApp(options) {
   }
 
   function syncEngineState() {
+    updateHistoryControls();
     if (!engine) return;
     if (isConflictsRoute()) {
       const items = conflictItems();
@@ -3918,6 +4220,8 @@ function createApp(options) {
         hasView: ids.length > 0,
         undoAvailable: false,
         redoAvailable: false,
+        undoDeleteWarning: "",
+        historyPending: false,
         viewDirty: false,
         filterOpen: false,
         frozenTargets: false,
@@ -4000,8 +4304,10 @@ function createApp(options) {
       conflict: state.stale,
       capabilities: paged ? pagedCapabilities() : commandCapabilities(),
       hasView,
-      undoAvailable: false,
-      redoAvailable: false,
+      undoAvailable: historyStore.canUndo(),
+      redoAvailable: historyStore.canRedo(),
+      undoDeleteWarning: historyStore.warning() || "",
+      historyPending: state.historyPending,
       viewDirty: dirty,
       filterOpen: Boolean(paged && state.filterText.trim()),
       frozenTargets: false,
@@ -5364,6 +5670,205 @@ function createApp(options) {
     return null;
   }
 
+  async function executeHistoryStep(direction) {
+    const reason = historyDisabledReason(direction);
+    if (reason) {
+      announce(reason);
+      updateHistoryControls();
+      return { kind: "disabled", reason };
+    }
+    const entry = direction === "undo" ? historyStore.peekUndo() : historyStore.peekRedo();
+    if (!entry) {
+      announce(direction === "undo" ? "Nothing to undo." : "Nothing to redo.");
+      return { kind: "disabled", reason: direction === "undo" ? "Nothing to undo." : "Nothing to redo." };
+    }
+    const verb = direction === "undo" ? "Undo" : "Redo";
+    const past = direction === "undo" ? "Undid" : "Redid";
+    if (commandDispatcher.hasRetry && commandDispatcher.hasRetry("history")) {
+      const postStepRevisionsMatch = entry.files.every((file) => {
+        const expected =
+          direction === "undo" ? file.before_revision : file.after_revision;
+        return Boolean(expected) && currentRevisionForPath(file.path) === expected;
+      });
+      if (!postStepRevisionsMatch) commandDispatcher.forgetRetry("history");
+    }
+    let mismatched = false;
+    const settle = () => {
+      state.historyPending = false;
+      updateHistoryControls();
+      syncEngineState();
+    };
+    const onState = (feedback) => {
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving") {
+        state.historyPending = true;
+        updateHistoryControls();
+        syncEngineState();
+        return;
+      }
+      if (phase === "acknowledged") {
+        state.historyPending = true;
+        setHistoryFeedback(`${verb} accepted; refreshing the current vault…`, "info");
+        updateHistoryControls();
+        syncEngineState();
+        return;
+      }
+      if (phase === "confirmed") {
+        state.historyPending = false;
+        const label = entry.label || "edit";
+        const message = mismatched
+          ? `${past} a change made in another tab.`
+          : `${past} ${label}.`;
+        setHistoryFeedback(message, "success");
+        announce(message);
+        settle();
+        return;
+      }
+      if (phase === "stale") {
+        state.historyPending = false;
+        const paths = HistoryApi.changedPathsFromError(feedback.error, entry.files);
+        const message = `${verb} refused; files changed externally: ${
+          paths.join(", ") || "unknown files"
+        }. Nothing was changed.`;
+        setHistoryFeedback(message, "danger");
+        announceAssertive(message);
+        setStale(message);
+        setStatus(`Connected — ${direction} refused`);
+        settle();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        state.historyPending = false;
+        const message = `${verb} refused by a retry conflict; reload before trying again.`;
+        setHistoryFeedback(message, "danger");
+        announceAssertive(message);
+        setStale(message);
+        setStatus(`Connected — ${direction} retry conflict`);
+        settle();
+        return;
+      }
+      if (phase === "uncertain") {
+        state.historyPending = false;
+        const message = `We couldn’t confirm the ${direction}. Check the file before trying again.`;
+        setHistoryFeedback(message, "danger");
+        announceAssertive(message);
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during ${direction}; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus(`Connected — uncertain ${direction}`);
+          setStale(
+            `${verb} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        settle();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        state.historyPending = false;
+        const message = `${verb} completed, but reloading the vault failed. Reconnect and reload before trying again.`;
+        setHistoryFeedback(message, "danger");
+        announceAssertive(message);
+        state.connected = false;
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        setStatus(`Disconnected: ${detail}`);
+        setStale(message);
+        settle();
+        return;
+      }
+      if (phase === "failed") {
+        state.historyPending = false;
+        const error = feedback.error || {};
+        const detail = error.message || "unknown error";
+        if (
+          error.code === -32602 &&
+          /nothing to (undo|redo)/i.test(String(error.message || ""))
+        ) {
+          if (direction === "undo") historyStore.clearUndo();
+          else historyStore.clearRedo();
+          const message = `Nothing to ${direction}; the service history has no matching entry.`;
+          setHistoryFeedback(message, "warning");
+          announce(message);
+          settle();
+          return;
+        }
+        const message = `${verb} failed: ${detail}`;
+        setHistoryFeedback(message, "danger");
+        announceAssertive(message);
+        if (error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(`Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.`);
+        } else {
+          setStatus(`Connected — ${direction} failed`);
+        }
+        settle();
+      }
+    };
+    const outcome = await commandDispatcher.dispatch({
+      command: direction === "undo" ? HISTORY_UNDO_METHOD : HISTORY_REDO_METHOD,
+      key: "history",
+      fingerprintKey: `${direction}:${entry.id}`,
+      targetId: "history",
+      preview: false,
+      retryScope: state.retryScope,
+      params: {},
+      actorLabel: "browser-preview",
+      onApplied: ({ result }) => {
+        const matches = Boolean(
+          HistoryApi && HistoryApi.matchesHistoryResponse(entry, result, direction)
+        );
+        if (matches) {
+          const committed =
+            direction === "undo"
+              ? historyStore.commitUndo(entry.id)
+              : historyStore.commitRedo(entry.id);
+          if (!committed) mismatched = true;
+          if (direction === "undo" && !committed) historyStore.clearRedo();
+        } else {
+          mismatched = true;
+          if (direction === "undo") historyStore.clearRedo();
+        }
+        updateHistoryControls();
+        syncEngineState();
+      },
+      refresh: async () => {
+        if (isPaged()) {
+          const ok = await reloadCurrentRoute();
+          if (ok === false) throw new Error("refresh failed");
+        } else {
+          await refreshSnapshot();
+        }
+        if (!mismatched) restoreHistorySelection(entry);
+        return true;
+      },
+      onState,
+    });
+    if (outcome.kind === "blocked") {
+      state.historyPending = false;
+      const message = `We couldn’t confirm the previous ${direction}. Check the file before trying again.`;
+      setHistoryFeedback(message, "danger");
+      announceAssertive(message);
+      setStale(
+        `${verb} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      settle();
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      state.historyPending = Boolean(commandDispatcher.isPending("history"));
+      updateHistoryControls();
+      announce(`${verb} is already in progress.`);
+      return outcome;
+    }
+    settle();
+    return outcome;
+  }
+
   function executeCommand(commandId, target, options) {
     const config = options || {};
     const command = registry ? registry.get(commandId) : null;
@@ -5991,6 +6496,10 @@ function createApp(options) {
       }
       case "node.edit_title":
         return executeEditTitle(target, config);
+      case "edit.undo":
+        return executeHistoryStep("undo");
+      case "edit.redo":
+        return executeHistoryStep("redo");
       case "editor.commit": {
         const innerTarget = engine ? engine.targetFor("node.edit_title", 1) : target;
         return executeCommand("node.edit_title", innerTarget, {
@@ -6071,8 +6580,8 @@ function createApp(options) {
       selection: !conflictsRoute,
       layout: !conflictsRoute,
       visual: !conflictsRoute,
-      undo: !conflictsRoute && !limitedWriting,
-      redo: !conflictsRoute && !limitedWriting,
+      undo: !conflictsRoute && historyCapability("undo"),
+      redo: !conflictsRoute && historyCapability("redo"),
       search: !conflictsRoute && methods.includes("search.query"),
       filter: !conflictsRoute,
       display: !conflictsRoute,
@@ -11641,7 +12150,7 @@ function createApp(options) {
     try {
       await rpc("system.ping");
       state.connected = true;
-      if (pagedTitleEditingEnabled() && !state.retryScope) {
+      if (pagedTitleEditingEnabled()) {
         await fetchRetryScope();
       }
       if (route.kind !== "conflicts") {
@@ -11692,6 +12201,9 @@ function createApp(options) {
       applyPagedChrome();
       renderPagedFilterBar();
       if (failed) return false;
+      commandDispatcher.reconcile();
+      clearHistoryFeedback();
+      syncEngineState();
       if (state.inlineEditor) {
         const valid = enforceInlineEditorValidity();
         if (!valid && state.inlineEditor) {
@@ -12072,6 +12584,25 @@ function createApp(options) {
       {}
     )
   );
+  for (const [button, commandId, direction] of [
+    [historyUndoButton, "edit.undo", "undo"],
+    [historyRedoButton, "edit.redo", "redo"],
+  ]) {
+    if (!button || typeof button.addEventListener !== "function") continue;
+    button.addEventListener("click", () => {
+      const reason = historyDisabledReason(direction);
+      if (reason) {
+        announce(reason);
+        updateHistoryControls();
+        return;
+      }
+      dispatchPointerCommand(
+        commandId,
+        { kind: "app", ids: [], count: 1 },
+        {}
+      );
+    });
+  }
   saveButton.addEventListener("click", () =>
     dispatchPointerCommand("node.edit_title", editTitleTarget(), {
       action: "commit",
@@ -12208,6 +12739,7 @@ function createApp(options) {
     connectToVault,
     reloadVault,
     saveTitle,
+    recordAppliedMutation,
     checkConnection,
     engine,
     keymap,

@@ -61,7 +61,9 @@ The fixture also has a filtered-empty mode (`filter=empty`) with a temporary
 `status:REVIEW` chip and “No tasks match …” / “Clear filters” state.
 
 `node --test crates/daemon/web/visual.test.js` drives it through headless
-Chrome 159.0.8154.113 at 1x with reduced motion emulation and asserts:
+Chrome 159.0.8154.113 at 1x with reduced motion emulation and asserts the
+following; the tests report an explicit skip when no Chrome/Chromium binary is
+found (set `CHROME_PATH` to choose one):
 
 | Scenario | Viewport | Verified evidence |
 | --- | --- | --- |

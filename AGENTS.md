@@ -205,12 +205,21 @@ Run these commands from the repository root:
 ```sh
 nix develop -c cargo fmt --all -- --check
 nix develop -c cargo build --workspace --locked
-nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings
+nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 nix develop -c cargo test --workspace --locked
+nix develop -c just web-check
 ```
 
-GitHub Actions runs formatting, Clippy and workspace tests on pushes and pull
-requests. Run `nix flake check` after environment changes. For interface changes, exercise
-the affected interaction on its target platform. Report checks run and any
-untested targets. Mark work done only after verifying the requested behavior,
-updating the backlog and documenting changed user-visible contracts.
+`just web-check` runs `node --check` on every JavaScript/MJS file and fixture
+under `crates/daemon/web` and `node --test` on every web test suite. Headless
+Chrome visual tests skip with an explicit reason when Chrome/Chromium is
+unavailable; set `CHROME_PATH` to select a browser binary. `just check` runs
+formatting, build, Clippy, workspace tests and `web-check`.
+
+GitHub Actions runs formatting, Clippy, workspace tests and `web-check` on
+Ubuntu, and macOS-gated workspace tests plus `web-check` on macOS using the
+pinned Nix shell, on pushes and pull requests. Run `nix flake check` after
+environment changes. For interface changes, exercise the affected interaction
+on its target platform. Report checks run and any untested targets. Mark work
+done only after verifying the requested behavior, updating the backlog and
+documenting changed user-visible contracts.

@@ -79,7 +79,17 @@ are never persisted there; corrupt stored envelopes are reported and left
 untouched on read until a later save replaces them, while unavailable or
 throwing storage and rejected writes surface a status notice and fall back to
 session memory until a later save succeeds. Vault switches reset session draft
-state. Row selection
+state. `history.js` keeps session-local metadata (labels, affected paths,
+before/after revisions and byte sizes, delete flags) for applied web mutations
+and executes `Mod+Z`/`Mod+Shift+Z` (Windows/Linux `Ctrl+Y`, never `Ctrl+R`)
+through the shared dispatcher and RPC-6 `history.undo`/`history.redo`; exact
+before/after file bytes remain in the daemon's process-local history and are
+never copied to browser storage. The topbar Undo/Redo buttons, palette,
+`:undo`/`:redo` and Help use the same named commands; default 200-entry/20 MiB
+oldest eviction warns in `#history-feedback` when a delete can no longer be
+undone, new mutations clear redo, and stale/external-edit or multi-file
+revision mismatches refuse with named paths and zero writes. See
+[`docs/web-history.md`](../../docs/web-history.md). Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -238,21 +248,12 @@ reply, keeps the draft and last readable state unchanged, sends no replay on
 reconnect and requires explicit Reload and resubmit. See
 [`docs/web-feedback.md`](../../docs/web-feedback.md).
 
-Browser asset checks can be run with `node --check` on each script under
-`crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
-`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
-`workspace.js`, `dispatcher.js`, `drafts.js`, `dom.js`, `export.js`, `remap.js`,
-`pwa-policy.js`, `pwa.js`, `sw.js`) and
-`node --test` on `crates/daemon/web/app.test.js`,
-`crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
-`crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
-`crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`,
-`crates/daemon/web/dispatcher.test.js`,
-`crates/daemon/web/web-feedback.test.js`,
-`crates/daemon/web/drafts.test.js`,
-`crates/daemon/web/web-drafts.test.js`,
-`crates/daemon/web/web-title-editor.test.js` and
-`crates/daemon/web/visual.test.js`. Inline title-editor tests cover IME/dead-key/
+Browser asset checks can be run with `just web-check` (or
+`nix develop -c just web-check`), which runs `node --check` on every JavaScript
+and MJS file and fixture under `crates/daemon/web/` and `node --test` on every
+`*.test.js` and `*.test.mjs` suite there, including the asset-parity test that
+keeps `web.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
+Inline title-editor tests cover IME/dead-key/
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
 fresh retry keys, delayed pending and duplicate suppression, refresh-gated
 confirmation and revision feedback, Esc draft restore, stale Reload latest/
@@ -286,10 +287,12 @@ navigation requests, cache rotation, asset-version update prompts,
 waiting-worker activation and the offline "local service unavailable" Retry
 flow. The visual suite requires a
 local Chrome/Chromium binary (set `CHROME_PATH` if it is not in a standard
-location); it uses headless Chrome DevTools Protocol and a local fixture server
-to capture deterministic screenshots and measure geometry at desktop, dense,
-light, compact, mobile, 2x DPR and §2.9 reading fixtures (hover/focus geometry,
-menu placement and 200% zoom). `cargo test -p exponential-daemon
+location); when no browser is found those tests report an explicit skip reason
+instead of failing the normal `node --test` run. It uses headless Chrome
+DevTools Protocol and a local fixture server to capture deterministic
+screenshots and measure geometry at desktop, dense, light, compact, mobile, 2x
+DPR and §2.9 reading fixtures (hover/focus geometry, menu placement and 200%
+zoom). `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
 fonts/license/notice and route boundaries. `cargo test -p exponential-daemon
 --test web_s1 --locked` drives the S1 shell routes, assets and paged RPC
@@ -307,7 +310,14 @@ Shared command feedback checks run with `node --check` on
 they cover preview-first title submit, delayed pending/`Saving…` feedback,
 duplicate-submit suppression, refresh-gated confirmation, two-tab stale
 conflicts and lost-reply uncertainty without automatic replay; see
-[`docs/web-feedback.md`](../../docs/web-feedback.md).
+[`docs/web-feedback.md`](../../docs/web-feedback.md). Session history checks run
+with `node --check crates/daemon/web/history.js` and `node --test
+crates/daemon/web/history.test.js crates/daemon/web/web-history.test.js`;
+they cover session entry metadata/caps/eviction warnings, multi-step undo/redo,
+two-tab history, external-edit and multi-file refusal, read-only/capability
+gating, paged and fallback refresh, Windows/Linux `Ctrl+Y`, editable/IME guards
+and the topbar Undo/Redo status; see
+[`docs/web-history.md`](../../docs/web-history.md).
 Those tests cover key modes, sequences, counts, remap conflicts, IME
 suppression, palette, help, disabled reasons and focus restoration with a
 minimal DOM/fetch harness. The shortcut editor adds device-local vault-keyed
@@ -333,14 +343,25 @@ and verifies removal before auto-connect or any API request, fails closed if
 stripping fails, and the asset responses carry `Referrer-Policy: no-referrer`,
 `Cache-Control: no-store` and the strict CSP. The launch URL is a local secret
 with residual exposure in the initial navigation, browser session/restore
-internals and opener process arguments. Rejected requests drain their bounded
-request body before the connection closes, avoiding reset races on strict TCP
-stacks.
+internals and opener process arguments. Rejected requests discard at most
+65,536 bytes plus one additional incoming frame, for at most 100 ms, before
+the connection closes, avoiding reset races on strict TCP stacks without
+holding connections for unbounded or trickling bodies.
 Registered methods have the same authority as on TCP: only register handlers
 that the browser should be allowed to invoke. The body limit is 65,536 bytes,
-with a ten-second body-read timeout. HTTP headers and connection counts do not
-yet have application-configured limits; do not expose this service through a
-proxy or to untrusted local users.
+with a ten-second body-read timeout. HTTP/1 request headers have a five-second
+read timeout applied to every request header read, including waiting for the
+next request on an idle keep-alive connection, so idle keep-alive connections
+close after five seconds. The server accepts at most 64 connections by default.
+`WebServerConfig` and `WebServer::bind_with_config` adjust the connection cap,
+header timeout and graceful-shutdown bound; use `WebServer::bind` for the
+defaults. Server shutdown grants connections and handlers one shared
+graceful-shutdown deadline; remaining tasks are aborted at the deadline and
+runtime teardown uses only the time left. A blocking handler that exceeds that
+deadline is detached and may finish in the background. Request dispatch runs
+off the async runtime so blocking vault I/O does not stall static assets,
+timers or other connections. Do not expose this service through a proxy or to
+untrusted local users.
 
 The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
 return HTTP 204. JSON responses, notifications and error statuses carry
@@ -352,7 +373,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -543,9 +564,14 @@ replaced by `-32008`; it does not skip work to fit the response budget.
 The optional `WebServer` uses the same JSON-RPC validation, ordered batches,
 notifications, and 1,048,576-byte response limit as TCP. Its request body limit
 is fixed at 65,536 bytes; a 65,536-byte body is accepted, an oversized body
-returns HTTP 413, and a body timeout returns HTTP 408, without a JSON-RPC
+returns HTTP 413 as soon as a frame crosses the limit without waiting for the
+rest of the upload, and a body timeout returns HTTP 408, without a JSON-RPC
 envelope. Requests to `/api` with a query string return HTTP 400, malformed
-Content-Type returns HTTP 415, and rejected bodies are drained before closing.
+Content-Type returns HTTP 415, and rejected bodies are discarded only within
+the bounded rejection limit and timeout before closing. The oversized 413 path
+reads up to the 65,536-byte body limit, then performs one bounded drain of at
+most another 65,536 bytes plus one incoming frame for up to 100 ms before
+closing.
 HTTP uses a per-server bearer token and exact same-origin checks instead of
 `auth.authenticate`; that method returns `-32601` on HTTP requests. Oversized
 JSON-RPC responses use `-32008` with the original request ID, as on TCP.
@@ -661,7 +687,9 @@ most 128 UTF-8 bytes. The ID, revision and title are limited to 256, 96 and
 4,096 UTF-8 bytes respectively; IDs and titles must be trimmed and free of
 control characters, and the revision must be the full revision token. A
 successful result contains `path` (relative to the vault), `id`, `revision`,
-`changed`, `actor` (`shared-rpc-credential`) and `actor_label`. The shared
+`changed`, `files` (the standard before/after revision entry),
+`actor` (`shared-rpc-credential`) and `actor_label`, plus `undo_token` when
+the change was recorded in process-local history. The shared
 credential proves authorization, not who made the request. A real change
 publishes a `vault.invalidated` event with the same attribution; a no-op or
 receipt replay does not. A watcher can separately publish a filesystem
@@ -716,7 +744,9 @@ undo as false. Methods not registered by the embedder return `-32601`.
 
 Command methods share the same validation and Org span edits as the CLI where
 the CLI has an equivalent operation. `node.edit_title` keeps its existing
-parameters and response. The other command methods accept an object with:
+parameters and response fields and also returns the standard `files` entry and
+`undo_token` when recorded in history. The other command methods accept an
+object with:
 
 - `retry_scope` and a fresh `retry_key`, plus optional `actor_label`, using the
   same validation, ledger reservation and uncertain-outcome rules as

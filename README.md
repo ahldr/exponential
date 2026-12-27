@@ -61,7 +61,8 @@ dependencies and platform requirements.
 ```sh
 just web       # Open the local web workspace in the browser
 just web PATH  # Open the local web workspace for a vault path
-just check     # Check formatting, build, lint and test the workspace
+just web-check # Check browser scripts and run web tests
+just check     # Check formatting, build, lint, tests and web assets
 ```
 
 Run `just` to list all recipes. Each recipe uses the pinned Nix environment.
@@ -169,8 +170,16 @@ save succeeds. Other tabs reassert dirty drafts before refreshing the list.
 Only draft records are persisted; tokens and vault snapshots never enter
 browser storage. See
 [web command feedback](docs/web-feedback.md) and
-[web device-local drafts](docs/web-drafts.md). Other field UI and undo history
-remain separate tickets. Keyboard shortcuts have a device-local editor with
+[web device-local drafts](docs/web-drafts.md). Applied web mutations also have
+session-local undo/redo with `Mod+Z`, `Mod+Shift+Z` and Windows/Linux `Ctrl+Y`
+through the RPC-6 `history.undo`/`history.redo` methods; the topbar Undo/Redo
+buttons and `:undo`/`:redo` share the same named commands, the browser keeps
+only in-memory labels/revisions/byte sizes while exact before/after bytes stay
+in the daemon history, new mutations clear redo, external edits or multi-file
+revision mismatches refuse with named paths and zero writes, delete eviction
+warns in `#history-feedback`, and `Ctrl+R` remains browser reload. See
+[web session undo and redo](docs/web-history.md). Other field UI remains
+separate tickets. Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

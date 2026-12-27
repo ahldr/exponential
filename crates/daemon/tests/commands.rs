@@ -1416,6 +1416,107 @@ fn multi_file_history_undo_preflights_metadata_and_writes_nothing() {
 }
 
 #[test]
+fn multi_file_history_refuses_external_edit_and_marks_undo_redo_events() {
+    let vault = Vault::new("history-events-multifile");
+    let before_a = "* TODO A\n:PROPERTIES:\n:ID: a\n:END:\n";
+    let before_b = "* TODO B\n:PROPERTIES:\n:ID: b\n:END:\n";
+    vault.write("a.org", before_a);
+    vault.write("b.org", before_b);
+    let rev_a = vault.revision("a.org");
+    let rev_b = vault.revision("b.org");
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let cursor = client.result("changes.subscribe", json!({}));
+    let scope = client.scope();
+    let applied = client.result(
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "two-files",
+            "actor_label": "Tester",
+            "items": [
+                {
+                    "method": "node.set_priority",
+                    "params": {
+                        "id": "a",
+                        "priority": "low",
+                        "expected_revisions": {"a.org": rev_a},
+                    },
+                },
+                {
+                    "method": "node.set_priority",
+                    "params": {
+                        "id": "b",
+                        "priority": "high",
+                        "expected_revisions": {"b.org": rev_b},
+                    },
+                },
+            ],
+        }),
+    );
+    assert_eq!(applied["changed"], true, "{applied}");
+    assert!(applied["undo_token"].is_string(), "{applied}");
+    let after_a = vault.read("a.org");
+    let after_b = vault.read("b.org");
+    let poll = client.result("changes.poll", cursor);
+    assert_eq!(
+        poll["events"][0]["change"]["command"], "batch.apply",
+        "{poll}"
+    );
+    assert!(poll["events"][0]["change"].get("undo").is_none());
+    let cursor = json!({"stream": poll["stream"], "cursor": poll["cursor"]});
+
+    let external_b = format!("{after_b}* TODO External\n:PROPERTIES:\n:ID: ext\n:END:\n");
+    vault.write("b.org", &external_b);
+    let refused = client.call(
+        "history.undo",
+        request(&scope, "undo-external", "history.undo", json!({})),
+    );
+    assert_eq!(refused["error"]["code"], REVISION_CONFLICT, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("b.org"),
+        "{refused}"
+    );
+    assert_eq!(vault.read("a.org"), after_a);
+    assert_eq!(vault.read("b.org"), external_b);
+
+    vault.write("b.org", &after_b);
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "undo-restored", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true, "{undone}");
+    assert_eq!(vault.read("a.org"), before_a);
+    assert_eq!(vault.read("b.org"), before_b);
+    let undo_poll = client.result("changes.poll", cursor);
+    assert_eq!(
+        undo_poll["events"][0]["change"]["kind"], "vault.invalidated",
+        "{undo_poll}"
+    );
+    assert_eq!(
+        undo_poll["events"][0]["change"]["undo"], true,
+        "{undo_poll}"
+    );
+    let cursor = json!({"stream": undo_poll["stream"], "cursor": undo_poll["cursor"]});
+
+    let redone = client.result(
+        "history.redo",
+        request(&scope, "redo-restored", "history.redo", json!({})),
+    );
+    assert_eq!(redone["changed"], true, "{redone}");
+    assert_eq!(vault.read("a.org"), after_a);
+    assert_eq!(vault.read("b.org"), after_b);
+    let redo_poll = client.result("changes.poll", cursor);
+    assert_eq!(
+        redo_poll["events"][0]["change"]["undo"], true,
+        "{redo_poll}"
+    );
+}
+
+#[test]
 fn set_tags_rejects_archive_on_parent_and_noop_commands_keep_redo() {
     let vault = Vault::new("tags-guard-redo");
     let before = concat!(
