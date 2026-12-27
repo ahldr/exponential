@@ -626,7 +626,9 @@ fn rebuilds_deletes_and_bounds_the_disposable_cache_without_touching_vault_or_gi
     assert_eq!(cache_file["schema_version"], 1);
     assert_eq!(cache_file["kind"], "git-link-cache");
     assert_eq!(cache_file["repo"], data_repo_path(&first));
-    assert_eq!(cache_file["fingerprint"].as_str().unwrap().len(), 16);
+    assert!(exponential_commands::is_full_revision(
+        cache_file["fingerprint"].as_str().unwrap()
+    ));
     assert_eq!(cache_file["commits"].as_array().unwrap().len(), 1);
 
     let hit = fixture.git_links_json(&["--cache", cache_arg]);

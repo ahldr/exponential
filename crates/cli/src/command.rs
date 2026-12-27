@@ -8,10 +8,10 @@ use std::{
 };
 
 use exponential_commands::{
-    ApplyError, CommandError, HistoryReplayFile, MAX_BATCH_ITEMS, Plan, Snapshot,
+    ApplyError, CommandError, FilePlan, HistoryReplayFile, MAX_BATCH_ITEMS, Plan, Snapshot,
     apply_report as shared_apply_report, ensure_batch_no_mixed_cross_file_move, execute,
-    history_report, parse_batch_specs, parse_spec, prepare_batch_item, preview as preview_command,
-    record_offset_transforms, replay_history_files,
+    history_report, merge_plan_history, parse_batch_specs, parse_spec, prepare_batch_item,
+    preview as preview_command, record_offset_transforms, replay_history_files,
 };
 use exponential_index::VaultConfig;
 use exponential_org::{WriteCoordinator, WriterGuard};
@@ -215,7 +215,10 @@ pub fn batch(
     }
     let undo_token = if state.changed {
         history
-            .record(state.history_files, state.move_operation)
+            .record(
+                recorded_files(&state.history_files),
+                state.move_operation,
+            )
             .map_err(|error| {
                 CliError::uncertain(format!(
                     "batch committed but history could not be saved: {}; inspect the vault before retrying",
@@ -241,7 +244,7 @@ pub fn batch(
 #[derive(Default)]
 struct BatchState {
     offset_transforms: BTreeMap<String, Vec<(String, String)>>,
-    history_files: Vec<RecordedFile>,
+    history_files: Vec<FilePlan>,
     move_operation: Option<RecordedMove>,
     changed: bool,
 }
@@ -321,7 +324,7 @@ fn record_committed_plan(
     offset_transforms: &mut BTreeMap<String, Vec<(String, String)>>,
     move_operation: &mut Option<RecordedMove>,
     changed: &mut bool,
-    history_files: &mut Vec<RecordedFile>,
+    history_files: &mut Vec<FilePlan>,
     plan: &Plan,
 ) {
     record_offset_transforms(offset_transforms, plan);
@@ -339,7 +342,7 @@ fn record_committed_plan(
 
 fn uncertain_batch_after_commit(
     history: &mut History,
-    history_files: &[RecordedFile],
+    history_files: &[FilePlan],
     move_operation: Option<RecordedMove>,
     index: usize,
     affected_paths: &[String],
@@ -347,7 +350,7 @@ fn uncertain_batch_after_commit(
 ) -> CliError {
     let prefix_text = display_paths(history_files.iter().map(|file| file.path.as_str()));
     let affected_text = display_paths(affected_paths.iter().map(String::as_str));
-    if let Err(error) = history.record(history_files.to_vec(), move_operation) {
+    if let Err(error) = history.record(recorded_files(history_files), move_operation) {
         return CliError::uncertain(format!(
             "batch outcome is uncertain after item {index}: {detail}; committed prefix: {prefix_text}; affected item paths: {affected_text}; history could not be saved: {}; inspect the vault before retrying",
             error.message()
@@ -489,20 +492,48 @@ fn read_batch_input(raw: &str) -> Result<String, CliError> {
         if path.is_empty() {
             return Err(CliError::validation("@ batch input requires a file path"));
         }
-        let metadata = fs::symlink_metadata(path)
+        let lstat = fs::symlink_metadata(path)
             .map_err(|error| CliError::io(format!("cannot inspect batch input {path}: {error}")))?;
-        if !metadata.file_type().is_file() {
+        if !lstat.file_type().is_file() {
             return Err(CliError::validation(format!(
                 "batch input must be a regular file: {path}"
             )));
         }
-        if metadata.len() > MAX_BATCH_INPUT_BYTES as u64 {
+        let file = fs::File::open(path)
+            .map_err(|error| CliError::io(format!("cannot read batch input {path}: {error}")))?;
+        let fstat = file
+            .metadata()
+            .map_err(|error| CliError::io(format!("cannot inspect batch input {path}: {error}")))?;
+        if !fstat.file_type().is_file() {
+            return Err(CliError::validation(format!(
+                "batch input must be a regular file: {path}"
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if lstat.dev() != fstat.dev() || lstat.ino() != fstat.ino() {
+                return Err(CliError::validation(format!(
+                    "batch input changed while opening: {path}"
+                )));
+            }
+        }
+        if fstat.len() > MAX_BATCH_INPUT_BYTES as u64 {
             return Err(CliError::validation(format!(
                 "batch input exceeds {MAX_BATCH_INPUT_BYTES} bytes"
             )));
         }
-        return fs::read_to_string(path)
-            .map_err(|error| CliError::io(format!("cannot read batch input {path}: {error}")));
+        let mut bytes = Vec::with_capacity((fstat.len() as usize).min(MAX_BATCH_INPUT_BYTES));
+        file.take((MAX_BATCH_INPUT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|error| CliError::io(format!("cannot read batch input {path}: {error}")))?;
+        if bytes.len() > MAX_BATCH_INPUT_BYTES {
+            return Err(CliError::validation(format!(
+                "batch input exceeds {MAX_BATCH_INPUT_BYTES} bytes"
+            )));
+        }
+        return String::from_utf8(bytes)
+            .map_err(|_| CliError::validation("batch input must be UTF-8 JSON"));
     }
     if raw.len() > MAX_BATCH_INPUT_BYTES {
         return Err(CliError::validation(format!(
@@ -569,24 +600,19 @@ fn plan_history(plan: &Plan) -> (Vec<RecordedFile>, Option<RecordedMove>) {
     (files, move_operation)
 }
 
-fn merge_plan_history(history_files: &mut Vec<RecordedFile>, plan: &Plan) {
-    for file in plan.files.iter().filter(|file| file.changed()) {
-        if let Some(existing) = history_files
-            .iter_mut()
-            .find(|existing| existing.path == file.path)
-        {
-            existing.after_bytes = file.after.clone();
-            existing.after_revision = file.after_revision.to_string();
-        } else {
-            history_files.push(RecordedFile::new(
+fn recorded_files(files: &[FilePlan]) -> Vec<RecordedFile> {
+    files
+        .iter()
+        .map(|file| {
+            RecordedFile::new(
                 file.path.clone(),
                 file.before.clone(),
                 file.after.clone(),
                 file.before_revision,
                 file.after_revision,
-            ));
-        }
-    }
+            )
+        })
+        .collect()
 }
 
 fn record_batch_error(
@@ -1065,6 +1091,42 @@ mod tests {
         assert!(history.last_undo().is_none());
         drop(history);
         assert!(!locks.join("cli-history.json").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn read_batch_input_at_path_validates_regular_files_bounds_and_utf8() {
+        let root = temp_root("batch-at-path");
+        let valid = root.join("items.json");
+        fs::write(&valid, "[{\"method\":\"inbox.capture\",\"params\":{}}]").unwrap();
+        let loaded = read_batch_input(&format!("@{}", valid.display())).unwrap();
+        assert_eq!(loaded, "[{\"method\":\"inbox.capture\",\"params\":{}}]");
+
+        let dir_err = read_batch_input(&format!("@{}", root.display())).unwrap_err();
+        assert_eq!(dir_err.status(), ExitStatus::Validation);
+        assert!(dir_err.message().contains("regular file"));
+
+        #[cfg(unix)]
+        {
+            let link = root.join("link.json");
+            std::os::unix::fs::symlink(&valid, &link).unwrap();
+            let sym_err = read_batch_input(&format!("@{}", link.display())).unwrap_err();
+            assert_eq!(sym_err.status(), ExitStatus::Validation);
+            assert!(sym_err.message().contains("regular file"));
+        }
+
+        let oversized = root.join("huge.json");
+        fs::write(&oversized, vec![b'a'; MAX_BATCH_INPUT_BYTES + 1]).unwrap();
+        let size_err = read_batch_input(&format!("@{}", oversized.display())).unwrap_err();
+        assert_eq!(size_err.status(), ExitStatus::Validation);
+        assert!(size_err.message().contains("exceeds"));
+
+        let non_utf8 = root.join("bad.json");
+        fs::write(&non_utf8, [0xff, 0xfe]).unwrap();
+        let utf8_err = read_batch_input(&format!("@{}", non_utf8.display())).unwrap_err();
+        assert_eq!(utf8_err.status(), ExitStatus::Validation);
+        assert!(utf8_err.message().contains("UTF-8"));
+
         let _ = fs::remove_dir_all(root);
     }
 }

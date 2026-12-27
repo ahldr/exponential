@@ -260,12 +260,7 @@ fn build_plan(
         .map(|template| template.id.clone())
         .collect();
     forbidden.extend(collect_forbidden_vault_ids(loaded.index().all_nodes())?);
-    let mut allocate = || loop {
-        let id = Uuid::now_v7().to_string();
-        if !forbidden.contains(&id) {
-            return id;
-        }
-    };
+    let mut allocate = || allocate_unique_id(&mut forbidden, || Uuid::now_v7().to_string());
     let instanced = instance_template(
         definition,
         &destination_doc.workflow,
@@ -424,6 +419,18 @@ fn collect_forbidden_vault_ids(
         Err(error) => Err(CliError::io(format!(
             "cannot inspect indexed vault IDs: {error}"
         ))),
+    }
+}
+
+fn allocate_unique_id(
+    forbidden: &mut HashSet<String>,
+    mut next_id: impl FnMut() -> String,
+) -> String {
+    loop {
+        let id = next_id();
+        if forbidden.insert(id.clone()) {
+            return id;
+        }
     }
 }
 
@@ -770,5 +777,19 @@ mod tests {
         lock_entries.sort();
         assert_eq!(lock_entries, vec!["write.journal"]);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn allocate_unique_id_records_generated_ids_in_forbidden_set() {
+        let mut forbidden: super::HashSet<String> = ["existing-1".to_owned()].into_iter().collect();
+        let mut candidates = ["existing-1", "dup-1", "dup-1", "fresh-2"].into_iter();
+        let mut next_id = || candidates.next().unwrap().to_owned();
+
+        let first = super::allocate_unique_id(&mut forbidden, &mut next_id);
+        let second = super::allocate_unique_id(&mut forbidden, &mut next_id);
+        assert_eq!(first, "dup-1");
+        assert_eq!(second, "fresh-2");
+        assert!(forbidden.contains("dup-1"));
+        assert!(forbidden.contains("fresh-2"));
     }
 }

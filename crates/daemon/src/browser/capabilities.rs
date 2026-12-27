@@ -18,7 +18,12 @@ pub(super) fn capabilities(views: &VaultViews, params: Option<Value>) -> Result<
     let methods: BTreeSet<String> = views
         .method_names
         .as_ref()
-        .and_then(|names| names.lock().ok().map(|names| names.clone()))
+        .map(|names| {
+            names
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        })
         .unwrap_or_default();
     let has = |method: &str| methods.contains(method);
     let has_all = |required: &[&str]| required.iter().all(|method| has(method));

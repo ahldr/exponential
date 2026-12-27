@@ -194,12 +194,21 @@ impl VaultViews {
         })
     }
 
+    fn lock_read_cache(&self) -> std::sync::MutexGuard<'_, Option<CachedRead>> {
+        match self.read_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                *guard = None;
+                self.read_cache.clear_poison();
+                guard
+            }
+        }
+    }
+
     /// Drops the cached read snapshot so the next read revalidates and rebuilds it.
     pub fn invalidate_read_cache(&self) {
-        match self.read_cache.lock() {
-            Ok(mut cache) => *cache = None,
-            Err(poisoned) => *poisoned.into_inner() = None,
-        }
+        *self.lock_read_cache() = None;
     }
 
     pub fn with_coordination_dir(mut self, directory: impl Into<PathBuf>) -> Self {
@@ -353,25 +362,23 @@ impl VaultViews {
             })
             .collect();
         let root = self.vault.root().to_path_buf();
-        let previous = match self.read_cache.lock() {
-            Ok(mut cache) => {
-                if let Some(cached) = cache.as_mut()
-                    && cached.root == root
-                    && cached.source_bytes == source_bytes
-                    && same_files(&cached.files, &records)
-                {
-                    let revision = today.map(|today| cached.revision_for(today));
-                    return Ok((Arc::clone(&cached.vault), revision));
-                }
-                cache.as_ref().map(|cached| {
-                    (
-                        cached.root.clone(),
-                        cached.source_bytes,
-                        cached.files.clone(),
-                    )
-                })
+        let previous = {
+            let mut cache = self.lock_read_cache();
+            if let Some(cached) = cache.as_mut()
+                && cached.root == root
+                && cached.source_bytes == source_bytes
+                && same_files(&cached.files, &records)
+            {
+                let revision = today.map(|today| cached.revision_for(today));
+                return Ok((Arc::clone(&cached.vault), revision));
             }
-            Err(_) => None,
+            cache.as_ref().map(|cached| {
+                (
+                    cached.root.clone(),
+                    cached.source_bytes,
+                    cached.files.clone(),
+                )
+            })
         };
         let files: Vec<(String, String)> = disk
             .into_iter()
@@ -397,33 +404,34 @@ impl VaultViews {
                 .zip(revision.clone())
                 .map(|(today, revision)| vec![(today.day_number(), revision)])
                 .unwrap_or_default();
-            if let Ok(mut cache) = self.read_cache.lock() {
-                let should_store = match cache.as_ref() {
-                    None => true,
-                    Some(current) => {
-                        (current.root == root
-                            && current.source_bytes == source_bytes
-                            && same_files(&current.files, &records))
-                            || previous.as_ref().is_some_and(
-                                |(previous_root, previous_bytes, previous_files)| {
-                                    current.root == root
-                                        && current.root == *previous_root
-                                        && current.source_bytes == *previous_bytes
-                                        && same_files(&current.files, previous_files)
-                                },
-                            )
-                    }
-                };
-                if should_store {
-                    *cache = Some(CachedRead {
-                        root,
-                        files: records,
-                        vault: Arc::clone(&vault),
-                        source_bytes,
-                        revisions,
-                    });
+            let mut cache = self.lock_read_cache();
+            let should_store = match cache.as_ref() {
+                None => true,
+                Some(current) => {
+                    (current.root == root
+                        && current.source_bytes == source_bytes
+                        && same_files(&current.files, &records))
+                        || previous.as_ref().is_some_and(
+                            |(previous_root, previous_bytes, previous_files)| {
+                                current.root == root
+                                    && current.root == *previous_root
+                                    && current.source_bytes == *previous_bytes
+                                    && same_files(&current.files, previous_files)
+                            },
+                        )
                 }
+            };
+            if should_store {
+                *cache = Some(CachedRead {
+                    root,
+                    files: records,
+                    vault: Arc::clone(&vault),
+                    source_bytes,
+                    revisions,
+                });
             }
+        } else {
+            *self.lock_read_cache() = None;
         }
         Ok((vault, revision))
     }
@@ -798,5 +806,49 @@ mod tests {
             LocalDate::from_ymd(2026, 12, 24).unwrap(),
         );
         assert_ne!(null_in_source, next_day);
+    }
+
+    #[test]
+    fn read_cache_clears_on_oversized_vault_and_recovers_from_poisoned_mutex() {
+        let root = std::env::temp_dir().join(format!(
+            "exp-browser-cache-hardening-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("a.org");
+        fs::write(&path, "* TODO Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n").unwrap();
+
+        let views = Arc::new(VaultViews::open(&root, false).unwrap());
+        let day = LocalDate::from_ymd(2026, 12, 23).unwrap();
+        let _ = views.read_vault_at(day).unwrap();
+        assert!(views.lock_read_cache().is_some());
+
+        // Poison the read_cache mutex and ensure read_vault recovers and re-populates cleanly.
+        let poisoned_views = Arc::clone(&views);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_views.read_cache.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(views.read_cache.is_poisoned());
+        let (recovered, _) = views.read_vault_at(day).unwrap();
+        assert_eq!(recovered.source.nodes[0].title, "Alpha");
+        assert!(views.lock_read_cache().is_some());
+
+        // Exceeding READ_CACHE_MAX_SOURCE_BYTES must clear the stale cached entry rather than retaining it.
+        let oversized = format!(
+            "* TODO Big\n:PROPERTIES:\n:ID: big\n:END:\n{}\n",
+            "x".repeat(READ_CACHE_MAX_SOURCE_BYTES + 1)
+        );
+        fs::write(&path, oversized).unwrap();
+        let (big, _) = views.read_vault_at(day).unwrap();
+        assert_eq!(big.source.nodes[0].title, "Big");
+        assert!(views.lock_read_cache().is_none());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

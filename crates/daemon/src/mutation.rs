@@ -9,11 +9,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use exponential_commands::{
-    ApplyError as SharedApplyError, COMMAND_METHODS, CommandError, HistoryReplayFile, Plan,
-    Snapshot, apply_plan_in_memory, apply_report, contains_control,
+    ApplyError as SharedApplyError, COMMAND_METHODS, CommandError, FilePlan, HistoryReplayFile,
+    Plan, Snapshot, apply_plan_in_memory, apply_report, contains_control,
     ensure_batch_no_mixed_cross_file_move, execute, history_report, is_command_method,
-    is_full_revision, parse_batch_specs, parse_spec, parse_spec_map, plan, prepare_batch_item,
-    preview, record_offset_transforms, replay_history_files,
+    is_full_revision, merge_plan_history, parse_batch_specs, parse_spec, parse_spec_map, plan,
+    prepare_batch_item, preview, record_offset_transforms, replay_history_files,
 };
 use exponential_core::{Command, CommandName, NodeId};
 use exponential_index::{VaultConfig, discover_org_files};
@@ -501,7 +501,7 @@ impl VaultMutations {
             ensure_batch_no_mixed_cross_file_move(&snapshot, &specs, BATCH_APPLY)?;
             let mut offset_transforms: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
             let mut results = Vec::with_capacity(specs.len());
-            let mut history_files: Vec<HistoryFile> = Vec::new();
+            let mut history_files: Vec<FilePlan> = Vec::new();
             let mut move_operation: Option<MoveHistory> = None;
             let mut changed = false;
             let mut stopped = false;
@@ -589,8 +589,11 @@ impl VaultMutations {
             }
             let mut undo_token = None;
             if changed {
-                if let Ok(mut history) = self.history.lock() {
-                    undo_token = history.push_with_move(history_files, move_operation);
+                if !history_files.is_empty()
+                    && let Ok(mut history) = self.history.lock()
+                {
+                    undo_token =
+                        history.push_with_move(to_history_files(history_files), move_operation);
                 }
                 if self
                     .feed
@@ -626,7 +629,7 @@ impl VaultMutations {
     fn record_uncertain_batch_history(
         &self,
         request: &BatchRequest,
-        history_files: Vec<HistoryFile>,
+        history_files: Vec<FilePlan>,
         move_operation: Option<MoveHistory>,
         changed: bool,
     ) {
@@ -634,7 +637,7 @@ impl VaultMutations {
             return;
         }
         if let Ok(mut history) = self.history.lock() {
-            history.push_with_move(history_files, move_operation);
+            history.push_with_move(to_history_files(history_files), move_operation);
         }
         if changed {
             let _ = self.feed.publish(
@@ -791,24 +794,17 @@ fn record_batch_error(
     }));
 }
 
-fn merge_plan_history(history_files: &mut Vec<HistoryFile>, plan: &Plan) {
-    for file in plan.files.iter().filter(|file| file.changed()) {
-        if let Some(existing) = history_files
-            .iter_mut()
-            .find(|existing| existing.path == file.path)
-        {
-            existing.after_bytes = file.after.clone().into_bytes();
-            existing.after_revision = file.after_revision;
-        } else {
-            history_files.push(HistoryFile {
-                path: file.path.clone(),
-                before_bytes: file.before.clone().into_bytes(),
-                after_bytes: file.after.clone().into_bytes(),
-                before_revision: file.before_revision,
-                after_revision: file.after_revision,
-            });
-        }
-    }
+fn to_history_files(files: Vec<FilePlan>) -> Vec<HistoryFile> {
+    files
+        .into_iter()
+        .map(|file| HistoryFile {
+            path: file.path,
+            before_bytes: file.before.into_bytes(),
+            after_bytes: file.after.into_bytes(),
+            before_revision: file.before_revision,
+            after_revision: file.after_revision,
+        })
+        .collect()
 }
 
 fn retry_scope_error() -> RpcError {

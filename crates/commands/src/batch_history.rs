@@ -8,9 +8,9 @@ use exponential_org::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    ApplyError, CommandError, Plan, Snapshot, Spec, is_command_method, is_cross_file_move,
-    move_error, parse_spec, plan_in_snapshot, precheck_spec, response_files, translate_offsets,
-    write_error,
+    ApplyError, CommandError, FilePlan, Plan, Snapshot, Spec, is_command_method,
+    is_cross_file_move, move_error, parse_spec, plan_in_snapshot, precheck_spec, response_files,
+    translate_offsets, write_error,
 };
 
 pub struct HistoryReplayFile<'a> {
@@ -107,6 +107,32 @@ pub fn record_offset_transforms(
             .entry(file.path.clone())
             .or_default()
             .push((file.before.clone(), file.after.clone()));
+    }
+}
+
+pub fn merge_plan_history(entries: &mut Vec<FilePlan>, plan: &Plan) {
+    for file in plan.files.iter().filter(|file| file.changed()) {
+        if let Some(pos) = entries
+            .iter()
+            .position(|existing| existing.path == file.path)
+        {
+            if entries[pos].before == file.after
+                && entries[pos].before_revision == file.after_revision
+            {
+                entries.remove(pos);
+            } else {
+                entries[pos].after = file.after.clone();
+                entries[pos].after_revision = file.after_revision;
+            }
+        } else {
+            entries.push(FilePlan {
+                path: file.path.clone(),
+                before: file.before.clone(),
+                after: file.after.clone(),
+                before_revision: file.before_revision,
+                after_revision: file.after_revision,
+            });
+        }
     }
 }
 
@@ -255,4 +281,51 @@ pub fn history_report(
         report.insert("journal_retained".into(), json!(true));
     }
     Value::Object(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::PlanAction;
+
+    fn plan_for(files: Vec<(&str, &str, &str)>) -> Plan {
+        Plan {
+            method: "node.edit_title",
+            files: files
+                .into_iter()
+                .map(|(path, before, after)| FilePlan {
+                    path: path.to_owned(),
+                    before: before.to_owned(),
+                    after: after.to_owned(),
+                    before_revision: FileRevision::from_bytes(before.as_bytes()),
+                    after_revision: FileRevision::from_bytes(after.as_bytes()),
+                })
+                .collect(),
+            extras: Map::new(),
+            action: PlanAction::Write,
+            journal_retained: false,
+        }
+    }
+
+    #[test]
+    fn merge_plan_history_drops_entries_reverted_back_to_before_bytes() {
+        let mut history = Vec::new();
+        merge_plan_history(
+            &mut history,
+            &plan_for(vec![("a.org", "before-a", "mid-a"), ("b.org", "b1", "b2")]),
+        );
+        assert_eq!(history.len(), 2);
+
+        merge_plan_history(
+            &mut history,
+            &plan_for(vec![("a.org", "mid-a", "before-a"), ("b.org", "b2", "b3")]),
+        );
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].path, "b.org");
+        assert_eq!(history[0].before, "b1");
+        assert_eq!(history[0].after, "b3");
+
+        merge_plan_history(&mut history, &plan_for(vec![("b.org", "b3", "b1")]));
+        assert!(history.is_empty());
+    }
 }

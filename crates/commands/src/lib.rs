@@ -16,13 +16,14 @@ use exponential_org::{EditError, WriteError};
 
 pub use batch_history::{
     HistoryReplayFile, apply_report, ensure_batch_no_mixed_cross_file_move, history_report,
-    parse_batch_specs, prepare_batch_item, record_offset_transforms, replay_history_files,
+    merge_plan_history, parse_batch_specs, prepare_batch_item, record_offset_transforms,
+    replay_history_files,
 };
 pub use execute::{execute, move_error, response_files};
 pub use parent_graph::validate_parent_graph;
 pub use plan::{
-    Plan, apply_plan_in_memory, is_cross_file_move, plan, plan_in_snapshot, precheck_spec,
-    translate_offsets,
+    FilePlan, Plan, apply_plan_in_memory, is_cross_file_move, plan, plan_in_snapshot,
+    precheck_spec, translate_offsets,
 };
 pub use preview::preview;
 pub use spec::{COMMAND_METHODS, Spec, is_command_method, parse_spec, parse_spec_map};
