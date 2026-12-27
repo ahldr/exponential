@@ -369,13 +369,14 @@ pub(super) fn touched_files<'a>(
             vault
                 .file_revision(path)
                 .map(|revision| {
-                    let (capture_state, active_states, workflow_supported) =
+                    let (capture_state, active_states, terminal_states, workflow_supported) =
                         super::capture_metadata(vault.source_text(path).unwrap_or(""));
                     FileRecord {
                         path: path.to_owned(),
                         revision: revision.to_owned(),
                         capture_state,
                         active_states,
+                        terminal_states,
                         workflow_supported,
                     }
                 })

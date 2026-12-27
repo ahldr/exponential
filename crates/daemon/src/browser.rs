@@ -100,6 +100,7 @@ struct FileRecord {
     revision: String,
     capture_state: Option<&'static str>,
     active_states: Vec<String>,
+    terminal_states: Vec<String>,
     workflow_supported: bool,
 }
 
@@ -341,13 +342,14 @@ impl VaultViews {
         let records: Vec<FileRecord> = disk
             .iter()
             .map(|file| {
-                let (capture_state, active_states, workflow_supported) =
+                let (capture_state, active_states, terminal_states, workflow_supported) =
                     capture_metadata(&file.source);
                 FileRecord {
                     path: file.path.clone(),
                     revision: file.revision.clone(),
                     capture_state,
                     active_states,
+                    terminal_states,
                     workflow_supported,
                 }
             })
@@ -475,7 +477,9 @@ impl VaultViews {
     }
 }
 
-pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<String>, bool) {
+pub(super) fn capture_metadata(
+    source: &str,
+) -> (Option<&'static str>, Vec<String>, Vec<String>, bool) {
     use exponential_org::Workflow;
     let document = exponential_org::parse(source);
     let state = match &document.workflow {
@@ -486,19 +490,16 @@ pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<Strin
         Workflow::Declared(_) if document.workflow.terminal("TODO") == Some(false) => Some("TODO"),
         _ => None,
     };
-    let (active, supported) = match &document.workflow {
-        Workflow::Default => (vec!["TODO".to_owned()], true),
-        Workflow::Declared(_) => (
-            document
-                .workflow
-                .active_and_terminal()
-                .map(|(active, _)| active)
-                .unwrap_or_default(),
-            true,
-        ),
-        Workflow::Unsupported => (Vec::new(), false),
+    let (active, terminal, supported) = match &document.workflow {
+        Workflow::Default => (vec!["TODO".to_owned()], vec!["DONE".to_owned()], true),
+        Workflow::Declared(_) => document
+            .workflow
+            .active_and_terminal()
+            .map(|(active, terminal)| (active, terminal, true))
+            .unwrap_or_default(),
+        Workflow::Unsupported => (Vec::new(), Vec::new(), false),
     };
-    (state, active, supported)
+    (state, active, terminal, supported)
 }
 
 fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
@@ -664,6 +665,7 @@ mod tests {
             (
                 Some("INBOX"),
                 vec!["INBOX".to_owned(), "TODO".to_owned(), "NEXT".to_owned()],
+                vec!["DONE".to_owned(), "CANCELLED".to_owned()],
                 true
             )
         );
@@ -672,20 +674,31 @@ mod tests {
             (
                 Some("TODO"),
                 vec!["TODO".to_owned(), "NEXT".to_owned()],
+                vec!["DONE".to_owned()],
                 true
             )
         );
         assert_eq!(
             capture_metadata("* TODO Default workflow\n"),
-            (Some("TODO"), vec!["TODO".to_owned()], true)
+            (
+                Some("TODO"),
+                vec!["TODO".to_owned()],
+                vec!["DONE".to_owned()],
+                true
+            )
         );
         assert_eq!(
             capture_metadata("#+TODO: OPEN REVIEW | DONE\n"),
-            (None, vec!["OPEN".to_owned(), "REVIEW".to_owned()], true)
+            (
+                None,
+                vec!["OPEN".to_owned(), "REVIEW".to_owned()],
+                vec!["DONE".to_owned()],
+                true
+            )
         );
         assert_eq!(
             capture_metadata("#+SEQ_TODO: TODO | DONE\n"),
-            (None, Vec::new(), false)
+            (None, Vec::new(), Vec::new(), false)
         );
     }
 

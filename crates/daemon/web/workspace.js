@@ -1541,7 +1541,666 @@
     return { count: Number(diagnostics.count) || lines.length, lines };
   }
 
+
+  const RANK_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+  const RANK_MAX_LENGTH = 64;
+  const STANDARD_BOARD_COLUMNS = Object.freeze(["TO DO", "IN PROGRESS", "WAITING", "COMPLETE"]);
+  const STANDARD_CATEGORY_STATES = Object.freeze({
+    "TO DO": Object.freeze(["TODO", "INBOX"]),
+    "IN PROGRESS": Object.freeze(["NEXT", "ACTIVE"]),
+    WAITING: Object.freeze(["WAITING", "SOMEDAY"]),
+    COMPLETE: Object.freeze(["DONE", "CANCELLED"]),
+  });
+
+  function validRank(rank) {
+    return (
+      typeof rank === "string" &&
+      rank.length >= 1 &&
+      rank.length <= RANK_MAX_LENGTH &&
+      /^[0-9A-Za-z]+$/.test(rank)
+    );
+  }
+
+  function rankAfterPrefix(rank, prefixLength) {
+    for (let index = rank.length - 1; index >= prefixLength; index -= 1) {
+      const charIndex = RANK_ALPHABET.indexOf(rank[index]);
+      if (charIndex >= 0 && charIndex < RANK_ALPHABET.length - 1) {
+        return rank.slice(0, index) + RANK_ALPHABET[charIndex + 1];
+      }
+    }
+    if (rank.length < RANK_MAX_LENGTH) return rank + "V";
+    return null;
+  }
+
+  function rankBetween(prev, next) {
+    const hasPrev = typeof prev === "string" && prev.length > 0;
+    const hasNext = typeof next === "string" && next.length > 0;
+    if (hasPrev && !validRank(prev)) return null;
+    if (hasNext && !validRank(next)) return null;
+    if (!hasPrev && !hasNext) return "V";
+    if (!hasPrev) {
+      for (let index = 0; index < next.length; index += 1) {
+        const nextIndex = RANK_ALPHABET.indexOf(next[index]);
+        if (nextIndex < 0) return null;
+        if (nextIndex > 0) {
+          const low = Math.floor(nextIndex / 2);
+          return next.slice(0, index) + RANK_ALPHABET[low];
+        }
+      }
+      if (next.length > 1) return next[0];
+      return null;
+    }
+    if (!hasNext) {
+      for (let index = prev.length - 1; index >= 0; index -= 1) {
+        const prevIndex = RANK_ALPHABET.indexOf(prev[index]);
+        if (prevIndex >= 0 && prevIndex < RANK_ALPHABET.length - 1) {
+          return prev.slice(0, index) + RANK_ALPHABET[prevIndex + 1];
+        }
+      }
+      if (prev.length < RANK_MAX_LENGTH) return prev + "V";
+      return null;
+    }
+    if (prev >= next) return null;
+    let index = 0;
+    while (index < prev.length && index < next.length && prev[index] === next[index]) {
+      index += 1;
+    }
+    if (index >= prev.length) {
+      if (index >= next.length) return null;
+      const nextIndex = RANK_ALPHABET.indexOf(next[index]);
+      if (nextIndex < 0) return null;
+      if (nextIndex > 0) {
+        const low = Math.floor(nextIndex / 2);
+        return prev + RANK_ALPHABET[low];
+      }
+      if (index + 1 < next.length) return prev + "0";
+      return null;
+    }
+    if (index >= next.length) return null;
+    const prevIndex = RANK_ALPHABET.indexOf(prev[index]);
+    const nextIndex = RANK_ALPHABET.indexOf(next[index]);
+    if (prevIndex < 0 || nextIndex < 0) return null;
+    if (nextIndex - prevIndex > 1) {
+      const middle = Math.floor((prevIndex + nextIndex) / 2);
+      return prev.slice(0, index) + RANK_ALPHABET[middle];
+    }
+    return rankAfterPrefix(prev, index + 1);
+  }
+
+  function normalizeRanks(count) {
+    const total = Math.max(0, Math.floor(Number(count) || 0));
+    const width = Math.max(6, String((total + 1) * 1024).length);
+    const ranks = [];
+    for (let index = 0; index < total; index += 1) {
+      ranks.push(String((index + 1) * 1024).padStart(width, "0"));
+    }
+    return ranks;
+  }
+
+  function boardCategory(keyword, isTerminal) {
+    const state = String(keyword || "");
+    if (state === "INBOX" || state === "TODO") return "TO DO";
+    if (state === "NEXT" || state === "ACTIVE") return "IN PROGRESS";
+    if (state === "WAITING" || state === "SOMEDAY") return "WAITING";
+    if (state === "DONE" || state === "CANCELLED") return "COMPLETE";
+    if (isTerminal === true) return "COMPLETE";
+    return "TO DO";
+  }
+
+  function uniqueTextValues(values) {
+    const result = [];
+    const seen = new Set();
+    for (const value of Array.isArray(values) ? values : []) {
+      if (typeof value !== "string" || !value || seen.has(value)) continue;
+      seen.add(value);
+      result.push(value);
+    }
+    return result;
+  }
+
+  function workflowStatesForFile(file, pathNodes) {
+    if (file && file.workflow_supported === false) {
+      return { supported: false, explicit: true, terminalKnown: true, active: [], terminal: [], states: [] };
+    }
+    const explicit =
+      Boolean(file) &&
+      (Object.prototype.hasOwnProperty.call(file, "active_states") ||
+        Object.prototype.hasOwnProperty.call(file, "terminal_states") ||
+        Object.prototype.hasOwnProperty.call(file, "workflow_supported"));
+    if (file && Array.isArray(file.active_states)) {
+      const active = uniqueTextValues(file.active_states);
+      const terminalKnown = Array.isArray(file.terminal_states);
+      let terminal = terminalKnown ? uniqueTextValues(file.terminal_states) : [];
+      if (!terminalKnown) {
+        terminal = uniqueTextValues(
+          (Array.isArray(pathNodes) ? pathNodes : [])
+            .filter(
+              (node) =>
+                node &&
+                node.is_terminal === true &&
+                node.keyword &&
+                !active.includes(node.keyword)
+            )
+            .map((node) => node.keyword)
+        );
+      }
+      const states = uniqueTextValues(active.concat(terminal));
+      return { supported: true, explicit, terminalKnown, active, terminal, states };
+    }
+    const active = [];
+    const terminal = [];
+    for (const node of Array.isArray(pathNodes) ? pathNodes : []) {
+      if (!node || typeof node.keyword !== "string" || !node.keyword) continue;
+      if (node.is_terminal === true) {
+        if (!terminal.includes(node.keyword)) terminal.push(node.keyword);
+      } else if (!active.includes(node.keyword)) {
+        active.push(node.keyword);
+      }
+    }
+    const states = uniqueTextValues(active.concat(terminal));
+    return {
+      supported: true,
+      explicit,
+      terminalKnown: terminal.length > 0,
+      active,
+      terminal,
+      states,
+    };
+  }
+
+  function isStandardCategoryBoard(columns) {
+    const list = Array.isArray(columns) ? columns : [];
+    return (
+      list.length > 0 &&
+      list.every((column) => STANDARD_BOARD_COLUMNS.includes(String(column && column.label)))
+    );
+  }
+
+  function stateForCategory(workflow, category) {
+    const preferred = STANDARD_CATEGORY_STATES[category] || [];
+    const states = Array.isArray(workflow && workflow.states) ? workflow.states : [];
+    if (states.length > 0) {
+      const candidates = states.filter((state) => {
+        const isTerminal = Array.isArray(workflow.terminal) && workflow.terminal.includes(state);
+        return boardCategory(state, isTerminal) === category;
+      });
+      if (candidates.length === 0) return null;
+      candidates.sort((left, right) => {
+        const leftRank = preferred.indexOf(left);
+        const rightRank = preferred.indexOf(right);
+        const leftPos = leftRank >= 0 ? leftRank : preferred.length + states.indexOf(left);
+        const rightPos = rightRank >= 0 ? rightRank : preferred.length + states.indexOf(right);
+        return leftPos - rightPos;
+      });
+      return candidates[0];
+    }
+    if (!workflow || !workflow.explicit) {
+      return preferred[0] || null;
+    }
+    return null;
+  }
+
+  function categoryForState(state, workflow) {
+    const terminal =
+      Boolean(workflow) &&
+      Array.isArray(workflow.terminal) &&
+      workflow.terminal.includes(state);
+    return boardCategory(state, terminal);
+  }
+
+  function boardStateOptions(node, files, viewNodes) {
+    const path = node && node.path ? String(node.path) : "";
+    const file = (Array.isArray(files) ? files : []).find(
+      (entry) => entry && String(entry.path || "") === path
+    );
+    const pathNodes = (Array.isArray(viewNodes) ? viewNodes : []).filter(
+      (entry) => entry && String(entry.path || "") === path
+    );
+    const workflow = workflowStatesForFile(file || null, pathNodes);
+    if (!workflow.supported) {
+      return {
+        ok: false,
+        reason: `Cannot change state: ${path || "this file"} has an unsupported workflow declaration.`,
+        states: [],
+        workflow,
+      };
+    }
+    let states = workflow.states.slice();
+    if (states.length === 0 && !workflow.explicit && node && node.keyword) {
+      states.push(node.keyword);
+    }
+    if (states.length === 0 && workflow.explicit && file && file.workflow_supported === true) {
+      states = ["TODO", "DONE"];
+    }
+    return { ok: true, states, workflow };
+  }
+
+  function compareBoardNodes(left, right) {
+    const leftRank = typeof left.rank === "string" && left.rank ? left.rank : null;
+    const rightRank = typeof right.rank === "string" && right.rank ? right.rank : null;
+    if (leftRank !== null && rightRank !== null && leftRank !== rightRank) {
+      return leftRank < rightRank ? -1 : 1;
+    }
+    if (leftRank !== null && rightRank === null) return -1;
+    if (leftRank === null && rightRank !== null) return 1;
+    const leftPath = String(left.path || "");
+    const rightPath = String(right.path || "");
+    if (leftPath !== rightPath) return leftPath < rightPath ? -1 : 1;
+    return (Number(left.byte_start) || 0) - (Number(right.byte_start) || 0);
+  }
+
+  function workflowIsStandard(workflow) {
+    if (!workflow || !workflow.supported) return true;
+    const standardActive = ["INBOX", "TODO", "NEXT", "ACTIVE", "WAITING", "SOMEDAY"];
+    const standardTerminal = ["DONE", "CANCELLED"];
+    if (workflow.active.length === 0 && workflow.terminal.length === 0) return true;
+    return (
+      workflow.active.every((state) => standardActive.includes(state)) &&
+      workflow.terminal.every((state) => standardTerminal.includes(state))
+    );
+  }
+
+  function boardSectionsForNodes(nodes, files) {
+    const list = (Array.isArray(nodes) ? nodes : []).filter(Boolean);
+    const fileList = (Array.isArray(files) ? files : []).filter(Boolean);
+    const workflows = new Map();
+    for (const file of fileList) {
+      const path = String(file.path || "");
+      if (!path) continue;
+      workflows.set(
+        path,
+        workflowStatesForFile(
+          file,
+          list.filter((node) => String(node.path || "") === path)
+        )
+      );
+    }
+    const allStandard = Array.from(workflows.values()).every(workflowIsStandard);
+    const labels = [];
+    if (allStandard) {
+      labels.push(...STANDARD_BOARD_COLUMNS);
+    } else {
+      const ordered = Array.from(workflows.entries()).sort(([left], [right]) =>
+        left < right ? -1 : left > right ? 1 : 0
+      );
+      for (const [, workflow] of ordered) {
+        for (const state of workflow.states) {
+          if (!labels.includes(state)) labels.push(state);
+        }
+      }
+      for (const node of list) {
+        if (!node.keyword && !labels.includes("NO STATE")) labels.push("NO STATE");
+        else if (node.keyword && !labels.includes(node.keyword)) labels.push(String(node.keyword));
+      }
+    }
+    if (labels.length === 0) {
+      for (const node of list) {
+        const label = node.keyword ? String(node.keyword) : "NO STATE";
+        if (!labels.includes(label)) labels.push(label);
+      }
+    }
+    const sections = labels.map((label) => {
+      let columnNodes;
+      if (allStandard) {
+        columnNodes = list
+          .filter((node) => boardCategory(node.keyword, node.is_terminal) === label)
+          .sort(compareBoardNodes);
+      } else {
+        columnNodes = list
+          .filter((node) =>
+            label === "NO STATE" ? !node.keyword : String(node.keyword || "") === label
+          )
+          .sort(compareBoardNodes);
+      }
+      return { label, total: columnNodes.length, nodes: columnNodes };
+    });
+    return sections;
+  }
+
+  function boardMovePlan(input) {
+    const config = input || {};
+    const node = config.node || null;
+    const title = node && node.title ? String(node.title) : "(untitled)";
+    const columns = (Array.isArray(config.columns) ? config.columns : []).map((column) => ({
+      label: column && column.label !== undefined && column.label !== null ? String(column.label) : "",
+      nodes: Array.isArray(column && column.nodes) ? column.nodes.filter(Boolean) : [],
+    }));
+    if (!node) {
+      return { kind: "disabled", reason: "Select a card before moving it." };
+    }
+    if (!node.id || !String(node.id).trim()) {
+      return {
+        kind: "disabled",
+        reason: "This card has no Org ID; board moves are unsupported and no changes were written.",
+      };
+    }
+    const path = String(node.path || "");
+    const destLabel =
+      config.destinationLabel !== undefined && config.destinationLabel !== null
+        ? String(config.destinationLabel)
+        : "";
+    const destColumn = columns.find((column) => column.label === destLabel) || null;
+    if (!destColumn) {
+      return { kind: "disabled", reason: `No ${destLabel || "destination"} column is visible in this board.` };
+    }
+    const sourceKey = nodeKey(node);
+    const sourceColumn =
+      columns.find((column) => column.nodes.some((candidate) => nodeKey(candidate) === sourceKey)) ||
+      columns.find(
+        (column) =>
+          config.sourceColumnLabel !== undefined &&
+          config.sourceColumnLabel !== null &&
+          column.label === String(config.sourceColumnLabel)
+      ) ||
+      null;
+    const sourceLabel = sourceColumn ? sourceColumn.label : null;
+    const sameColumn = sourceLabel !== null && sourceLabel === destLabel;
+    const files = Array.isArray(config.files) ? config.files : [];
+    const viewNodes = Array.isArray(config.viewNodes) ? config.viewNodes : [];
+    const file = files.find((entry) => entry && String(entry.path || "") === path) || null;
+    const pathNodes = viewNodes.filter((entry) => entry && String(entry.path || "") === path);
+    const workflow = workflowStatesForFile(file, pathNodes);
+    if (!workflow.supported) {
+      return {
+        kind: "disabled",
+        reason: `Cannot move “${title}”: ${path || "this file"} has an unsupported workflow declaration.`,
+      };
+    }
+    const categoryBoard = isStandardCategoryBoard(columns);
+    const currentKeyword = typeof node.keyword === "string" ? node.keyword : "";
+    const explicitState =
+      typeof config.explicitState === "string" && config.explicitState
+        ? config.explicitState
+        : null;
+    let targetState = null;
+    let stateChanged = false;
+    const validStatesText = workflow.states.length > 0 ? workflow.states.join(", ") : "none";
+    if (categoryBoard) {
+      if (explicitState) {
+        if (
+          workflow.explicit &&
+          workflow.states.length > 0 &&
+          !workflow.states.includes(explicitState)
+        ) {
+          return {
+            kind: "disabled",
+            reason: `Cannot move to ${explicitState}: ${path} declares workflow states ${validStatesText}.`,
+          };
+        }
+        targetState = explicitState;
+      } else if (boardCategory(currentKeyword, node.is_terminal) === destLabel) {
+        targetState = null;
+      } else {
+        targetState = stateForCategory(workflow, destLabel);
+        if (!targetState) {
+          return {
+            kind: "disabled",
+            reason: `Cannot move to ${destLabel}: ${path} declares workflow states ${validStatesText}.`,
+          };
+        }
+        if (
+          workflow.explicit &&
+          workflow.states.length > 0 &&
+          !workflow.states.includes(targetState)
+        ) {
+          return {
+            kind: "disabled",
+            reason: `Cannot move to ${destLabel}: ${path} declares workflow states ${validStatesText}.`,
+          };
+        }
+      }
+    } else {
+      if (destLabel === "NO STATE") {
+        return {
+          kind: "disabled",
+          reason: "Tasks without a workflow state cannot be dropped into a state column.",
+        };
+      }
+      targetState = explicitState || destLabel;
+      if (
+        workflow.explicit &&
+        workflow.states.length > 0 &&
+        !workflow.states.includes(targetState)
+      ) {
+        return {
+          kind: "disabled",
+          reason: `Cannot move to ${targetState}: ${path} declares workflow states ${validStatesText}.`,
+        };
+      }
+    }
+    if (targetState && targetState === currentKeyword) targetState = null;
+    stateChanged = Boolean(targetState);
+    const revisionForPath =
+      typeof config.revisionForPath === "function" ? config.revisionForPath : null;
+    const nodeRevision = revisionForPath ? revisionForPath(path) : null;
+    if (!nodeRevision) {
+      return {
+        kind: "disabled",
+        reason: "Cannot find the file revision for this card; reload before moving it.",
+      };
+    }
+    const destAll = destColumn.nodes;
+    const remaining = destAll.filter((candidate) => nodeKey(candidate) !== sourceKey);
+    const requestedIndex = Number.isFinite(Number(config.insertionIndex))
+      ? Math.round(Number(config.insertionIndex))
+      : remaining.length;
+    const insertionIndex = Math.max(0, Math.min(remaining.length, requestedIndex));
+    let orderChanged = true;
+    if (sameColumn) {
+      const originalIndex = destAll.findIndex((candidate) => nodeKey(candidate) === sourceKey);
+      orderChanged = originalIndex < 0 || insertionIndex !== originalIndex;
+    }
+    const commands = [];
+    if (stateChanged) {
+      commands.push({
+        method: "node.set_workflow_state",
+        params: {
+          id: String(node.id),
+          state: targetState,
+          expected_revisions: { [path]: nodeRevision },
+        },
+      });
+    }
+    const orderingNonManual = Boolean(config.orderingNonManual);
+    const orderingLabel =
+      config.orderingLabel !== undefined && config.orderingLabel !== null
+        ? String(config.orderingLabel)
+        : "Priority";
+    let rankSkippedReason = null;
+    let normalized = false;
+    let rank = null;
+    let rankMode = null;
+    const needsRank = sameColumn ? orderChanged : Boolean(stateChanged) || !sameColumn;
+    if (needsRank) {
+      if (orderingNonManual) {
+        if (stateChanged) {
+          rankSkippedReason = `Ordering is ${orderingLabel}; moved without a rank change.`;
+        } else {
+          return {
+            kind: "disabled",
+            reason: `Ordering is ${orderingLabel}; rank changes require manual ordering.`,
+          };
+        }
+      } else {
+        const prevNode = insertionIndex > 0 ? remaining[insertionIndex - 1] : null;
+        const nextNode = insertionIndex < remaining.length ? remaining[insertionIndex] : null;
+        const prevRank = prevNode && typeof prevNode.rank === "string" ? prevNode.rank : null;
+        const nextRank = nextNode && typeof nextNode.rank === "string" ? nextNode.rank : null;
+        let candidate = rankBetween(prevRank, nextRank);
+        if (
+          candidate &&
+          remaining.some(
+            (other) =>
+              nodeKey(other) !== sourceKey &&
+              typeof other.rank === "string" &&
+              other.rank === candidate
+          )
+        ) {
+          candidate = null;
+        }
+        if (candidate) {
+          rank = candidate;
+          rankMode = "between";
+          commands.push({
+            method: "node.set_rank",
+            params: {
+              id: String(node.id),
+              rank: candidate,
+              expected_revisions: { [path]: nodeRevision },
+            },
+          });
+        } else {
+          const filtered = Boolean(config.filtered || config.partial);
+          if (filtered) {
+            if (stateChanged) {
+              rankSkippedReason =
+                "Rank recomputation is unavailable while the column is filtered or incomplete; only the state changed.";
+            } else {
+              return {
+                kind: "disabled",
+                reason:
+                  "Cannot recompute ranks in a filtered or incomplete column; clear filters or reload before reordering.",
+              };
+            }
+          } else {
+            const finalOrder = remaining.slice();
+            finalOrder.splice(insertionIndex, 0, node);
+            const missingId = finalOrder.find((card) => !card.id || !String(card.id).trim());
+            if (missingId) {
+              if (stateChanged) {
+                rankSkippedReason = `Rank normalization is unavailable because “${
+                  missingId.title || "(untitled)"
+                }” has no Org ID; only the state changed.`;
+              } else {
+                return {
+                  kind: "disabled",
+                  reason: `Cannot normalize ranks because “${
+                    missingId.title || "(untitled)"
+                  }” has no Org ID. Nothing was changed.`,
+                };
+              }
+            } else {
+              const ranks = normalizeRanks(finalOrder.length);
+              const normCommands = [];
+              let missingRevision = null;
+              for (let index = 0; index < finalOrder.length; index += 1) {
+                const card = finalOrder[index];
+                const newRank = ranks[index];
+                if (typeof card.rank === "string" && card.rank === newRank) continue;
+                const cardRevision = revisionForPath ? revisionForPath(String(card.path || "")) : null;
+                if (!cardRevision) {
+                  missingRevision = String(card.path || "");
+                  break;
+                }
+                normCommands.push({
+                  method: "node.set_rank",
+                  params: {
+                    id: String(card.id),
+                    rank: newRank,
+                    expected_revisions: { [String(card.path || "")]: cardRevision },
+                  },
+                });
+              }
+              if (missingRevision) {
+                if (stateChanged) {
+                  rankSkippedReason = `Rank normalization is unavailable because the revision for ${missingRevision} is missing; only the state changed.`;
+                } else {
+                  return {
+                    kind: "disabled",
+                    reason: `Cannot normalize ranks because the revision for ${missingRevision} is missing; reload before reordering.`,
+                  };
+                }
+              } else {
+                commands.push(...normCommands);
+                normalized = true;
+                rankMode = "normalized";
+              }
+            }
+          }
+        }
+      }
+    }
+    if (commands.length === 0) {
+      if (stateChanged) {
+        return { kind: "disabled", reason: "Cannot apply this move; the required commands are unavailable." };
+      }
+      return {
+        kind: "noop",
+        reason: "No change; the card stays in place.",
+        node,
+        sourceColumnLabel: sourceLabel,
+        destinationColumnLabel: destLabel,
+      };
+    }
+    let positionText;
+    if (insertionIndex <= 0) {
+      positionText = remaining.length > 0 ? `before “${remaining[0].title || "(untitled)"}”` : "in the empty column";
+    } else if (insertionIndex >= remaining.length) {
+      positionText =
+        remaining.length > 0
+          ? `after “${remaining[remaining.length - 1].title || "(untitled)"}”`
+          : "in the empty column";
+    } else {
+      positionText = `between “${remaining[insertionIndex - 1].title || "(untitled)"}” and “${
+        remaining[insertionIndex].title || "(untitled)"
+      }”`;
+    }
+    const verb = sameColumn && !stateChanged ? "Reorder" : "Move";
+    const targetText = sameColumn && !stateChanged ? `in ${destLabel}` : `to ${destLabel}`;
+    let summary = `${verb} “${title}” ${targetText}, ${positionText}.`;
+    if (rankingPreviewText(commands)) summary += ` ${rankingPreviewText(commands)}`;
+    if (rankSkippedReason) summary += ` ${rankSkippedReason}`;
+    return {
+      kind: "move",
+      node,
+      sourceColumnLabel: sourceLabel,
+      destinationColumnLabel: destLabel,
+      insertionIndex,
+      targetState,
+      stateChanged,
+      rank,
+      rankMode,
+      rankChanged: commands.some((entry) => entry.method === "node.set_rank"),
+      normalized,
+      rankSkippedReason,
+      commands,
+      summary,
+      title,
+      positionText,
+    };
+  }
+
+  function rankingPreviewText(commands) {
+    const list = Array.isArray(commands) ? commands : [];
+    if (list.length === 0) return "";
+    if (list.length === 1 && list[0].method === "node.set_rank") {
+      return `Rank ${list[0].params.rank}.`;
+    }
+    const rankCount = list.filter((entry) => entry.method === "node.set_rank").length;
+    const stateCount = list.filter((entry) => entry.method === "node.set_workflow_state").length;
+    const parts = [];
+    if (stateCount > 0) parts.push("state");
+    if (rankCount === 1) parts.push("rank");
+    else if (rankCount > 1) parts.push(`${rankCount} normalized ranks`);
+    return parts.length > 0 ? `Updates ${parts.join(" and ")}.` : "";
+  }
+
   return Object.freeze({
+    RANK_ALPHABET,
+    RANK_MAX_LENGTH,
+    STANDARD_BOARD_COLUMNS,
+    STANDARD_CATEGORY_STATES,
+    validRank,
+    rankBetween,
+    normalizeRanks,
+    boardCategory,
+    workflowStatesForFile,
+    isStandardCategoryBoard,
+    stateForCategory,
+    categoryForState,
+    boardStateOptions,
+    boardSectionsForNodes,
+    boardMovePlan,
     BUILTIN_VIEWS,
     VIEW_TAB_ORDER,
     MY_WORK_TABS,

@@ -2445,6 +2445,14 @@ svg {
   cursor: grabbing;
 }
 
+.exp-board-card[data-draggable="true"] {
+  cursor: grab;
+}
+
+.exp-board-card[data-draggable="true"][data-dragging="true"] {
+  cursor: grabbing;
+}
+
 .exp-card-meta,
 .exp-card-footer {
   display: flex;
@@ -2511,6 +2519,10 @@ svg {
   border-radius: var(--radius-full);
   background: var(--accent);
   position: relative;
+}
+
+.exp-drop-indicator[hidden] {
+  display: none;
 }
 
 .exp-drop-indicator::before,

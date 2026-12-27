@@ -2368,6 +2368,7 @@ fn vault_files_exposes_explicit_bounded_workflow_metadata() {
     assert!(custom.as_object().unwrap().contains_key("capture_state"));
     assert!(custom["capture_state"].is_null());
     assert_eq!(custom["active_states"], json!(["OPEN", "REVIEW"]));
+    assert_eq!(custom["terminal_states"], json!(["DONE"]));
     assert_eq!(custom["workflow_supported"], true);
     let unsupported = by_path("unsupported.org");
     assert!(
@@ -2384,6 +2385,7 @@ fn vault_files_exposes_explicit_bounded_workflow_metadata() {
     );
     assert!(unsupported["capture_state"].is_null());
     assert_eq!(unsupported["active_states"], json!([]));
+    assert_eq!(unsupported["terminal_states"], json!([]));
     assert_eq!(unsupported["workflow_supported"], false);
     let inbox = by_path("inbox.org");
     assert_eq!(inbox["capture_state"], "INBOX");
@@ -2392,6 +2394,7 @@ fn vault_files_exposes_explicit_bounded_workflow_metadata() {
     let default = by_path("default.org");
     assert_eq!(default["capture_state"], "TODO");
     assert_eq!(default["active_states"], json!(["TODO"]));
+    assert_eq!(default["terminal_states"], json!(["DONE"]));
     assert_eq!(default["workflow_supported"], true);
     let snapshot = server.ok("vault.snapshot", Some(json!({"today": "2026-12-23"})));
     let snapshot_files = snapshot["files"].as_array().unwrap();

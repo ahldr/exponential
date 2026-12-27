@@ -109,7 +109,14 @@ revision mismatches refuse with named paths and zero writes. See
 (promote/demote depth, same-file sibling reorder via `node.reorder_subtree`,
 same-file subtree moves via `node.set_parent`) and device-local folds share
 keyboard, palette and drag/drop named commands through preview/apply and
-history; see [`docs/web-structure.md`](../../docs/web-structure.md). Row selection
+history; see [`docs/web-structure.md`](../../docs/web-structure.md). Board
+moves by state and manual rank share keyboard (`Shift+H/L`, `Shift+J/K`, `s`
+status picker), palette and cancellable pointer drag through one previewed
+target, preview each batch command before `batch.apply`, normalize equal ranks
+within the affected column, keep filtered neighbors and empty/custom workflow
+columns, refresh focus/selection after confirmation and record one undoable
+history entry; VIEW-2 owns hidden/WIP/column configuration; see
+[`docs/web-board.md`](../../docs/web-board.md). Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -434,12 +441,13 @@ bundled in the daemon binary.
 read methods `system.capabilities`, `vault.files`, `view.query`, `node.detail`,
 `search.query` and `diagnostics.list` for embedded services. `vault.files` is
 the bounded destination-metadata index (per-file path, revision,
-`capture_state`, `active_states`, `workflow_supported`, plus
+`capture_state`, `active_states`, `terminal_states`, `workflow_supported`, plus
 `snapshot_revision` and `today`) capped at 4,096 files and 512 KiB; it never
 returns nodes, views or file bodies, and over-limit requests fail with
 `-32008`. Snapshot, view and node-detail file records always include
-`capture_state` (nullable), `active_states` (possibly empty) and
-`workflow_supported` so custom or unsupported empty workflows are explicit. Every read call
+`capture_state` (nullable), `active_states` and `terminal_states` (each possibly
+empty) and `workflow_supported` so custom or unsupported empty workflows are
+explicit. Every read call
 is authoritative: it enumerates the Org files, reads their bytes and computes
 their content revisions before consulting the per-`VaultViews` derived read
 cache. Unchanged vaults reuse the cached parsed outline, in-memory SQLite/FTS
@@ -499,7 +507,7 @@ still returns `-32602` even when `known_revision` matches.
   as well as the fallback registry handler.
 - **`vault.files`** — optional `today` (`YYYY-MM-DD`); no other parameters.
   Returns `vault`, `snapshot_revision`, `today` and sorted `files` metadata
-  (`path`, `revision`, `capture_state`, `active_states`,
+  (`path`, `revision`, `capture_state`, `active_states`, `terminal_states`,
   `workflow_supported`) without nodes, views or file bodies. Bounded to 4,096
   files and 512 KiB, rejecting larger metadata responses with `-32008`.
 - **`view.query`** — parameters: exactly one of `view` (built-in view id) or
@@ -856,7 +864,8 @@ IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
 `[#A]`/`[#B]`/`[#C]` priority, a duplicate managed ID conflicts with the
 existing `path:line`, and a repeated identical top-level capture returns
 `changed: false`. Snapshot/view file records expose
-`capture_state` and `active_states` for destination previews. `node.set_tags` edits local
+`capture_state`, `active_states` and `terminal_states` for destination previews
+and board column validation. `node.set_tags` edits local
 headline tags only and refuses adding `ARCHIVE` to a node with children like
 `node.archive`. Completing, reopening and `node.set_workflow_state` share the
 core workflow transition policy with the CLI: invalid, duplicate or additive
