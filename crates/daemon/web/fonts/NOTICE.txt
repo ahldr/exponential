@@ -1,24 +1,40 @@
 Bundled fonts
 =============
 
-IBM Plex Sans and IBM Plex Mono, WOFF2 subsets derived from the complete
+WOFF2 subsets derived from the complete IBM Plex Sans and IBM Plex Mono
 fonts in the @ibm/plex 6.4.1 package (IBM Corp.), licensed under the SIL Open
-Font License, Version 1.1 (see OFL.txt).
+Font License, Version 1.1 (see OFL.txt). Because these are modified subsets,
+the upstream Reserved Font Name "Plex" is not used for the subsets: the
+primary, unique, full, PostScript, typographic and WWS names are renamed to
+"Exponential Sans" and "Exponential Mono" (weights 400/500/600). Upstream
+copyright, license metadata and trademark attribution are retained.
 
 Bundled weights:
-- IBMPlexSans-Regular.woff2   (weight 400)
-- IBMPlexSans-Medium.woff2    (weight 500)
-- IBMPlexSans-SemiBold.woff2  (weight 600)
-- IBMPlexMono-Regular.woff2   (weight 400)
-- IBMPlexMono-Medium.woff2    (weight 500)
-- IBMPlexMono-SemiBold.woff2  (weight 600)
+- IBMPlexSans-Regular.woff2   (Exponential Sans, weight 400)
+- IBMPlexSans-Medium.woff2    (Exponential Sans Medium, weight 500)
+- IBMPlexSans-SemiBold.woff2  (Exponential Sans SemiBold, weight 600)
+- IBMPlexMono-Regular.woff2   (Exponential Mono, weight 400)
+- IBMPlexMono-Medium.woff2    (Exponential Mono Medium, weight 500)
+- IBMPlexMono-SemiBold.woff2  (Exponential Mono SemiBold, weight 600)
 
-Each subset keeps Latin, Latin Extended, IPA, combining diacritics,
-punctuation, currency, letterlike, arrows, mathematical, geometric-shape and
-miscellaneous-symbol glyphs (U+0000-036F, U+1E00-1EFF, U+2000-206F,
-U+20A0-20CF, U+2100-214F, U+2190-23FF, U+25A0-26FF, U+2713, U+FB00-FB06,
-U+FEFF and U+FFFD) with OpenType layout features preserved and TrueType
-hinting removed. Other scripts fall back to the local system font stack.
+The subsets retain only the source glyphs whose code points fall in
+U+0000-036F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F, U+2190-23FF,
+U+25A0-26FF, U+2713, U+FB00-FB06, U+FEFF and U+FFFD (the
+intersection with each source cmap: 587 mapped code points for Sans, 588 for
+Mono; not every code point in those ranges exists upstream). Source Greek and
+Cyrillic glyphs, fractions (U+2150-218F), superscripts and subscripts
+(U+2070-209F), and Mono box-drawing/block-element glyphs (U+2500-259F) are
+dropped; other dropped scripts and symbols, including CJK, Hangul, Arabic and
+emoji, render through the local system-font fallback stack.
+
+Subsetting used fontTools pyftsubset with --layout-features='*',
+--name-IDs='*' and --no-hinting, followed by the name-table rename above. All GSUB/GPOS features whose lookups retain covered glyphs are
+kept: Sans GSUB aalt, ccmp, dnom, frac, liga, lnum, locl, numr, onum, ordn,
+salt, sinf, ss01-ss05, subs, sups, zero and GPOS kern, mark; Mono GSUB aalt,
+ccmp, dnom, frac, lnum, locl, numr, onum, ordn, salt, sinf, ss01-ss06, subs,
+sups, zero and GPOS mark. The Cyrillic-only stylistic sets (Sans ss06 and Mono
+ss07) are omitted because all of their upstream glyphs are outside the subset.
+TrueType hinting is removed.
 
 These files are served only from the local loopback origin; no remote
 fonts or CDN requests are used.

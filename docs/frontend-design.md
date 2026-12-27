@@ -464,7 +464,7 @@ This part owns visual tokens, shell metrics, typography, color, component anatom
 1. No gradients, glass blur, colored glows or decorative shadows; only the loading skeleton uses a radial highlight. No brand name or branded URLs in UI copy.
 2. Every interactive control defines hover, `:focus-visible`, active and disabled states. Never remove focus visibility.
 3. Status, priority, selection and errors always combine shape or icon + text or ARIA label + color; never color alone.
-4. Counts, keys, IDs, timestamps and metrics use tabular numerals; fonts are bundled locally (WOFF2/TTF under the web asset dir). No CDN, remote font, remote icon or executable plugin.
+4. Counts, keys, IDs, timestamps and metrics use tabular numerals; fonts are bundled locally as OFL WOFF2 subsets under the web asset dir (`Exponential Sans` and `Exponential Mono`, renamed subsets derived from IBM Plex to respect its Reserved Font Name). No CDN, remote font, remote icon or executable plugin.
 5. Motion is short and removed under `prefers-reduced-motion`; no animation may block input or delay essential feedback.
 6. Absent data is omitted, never fabricated. Never render vault text via `innerHTML`; Org content is untrusted data.
 7. Do not copy benchmark tokens; use the values below and expose them as CSS custom properties.
@@ -510,8 +510,8 @@ At <1024 px sidebar/drawer traps focus, `aria-expanded`/`aria-controls` on the t
 ### 2.3 Typography
 
 ```css
---font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
---font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+--font-sans: "Exponential Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+--font-mono: "Exponential Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600;
 ```
 

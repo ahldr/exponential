@@ -32,22 +32,23 @@ passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
 **Current shell budget status (2026-12-27, updated for WEB-20):** the complete
-served shell is 44 assets, **1,864,911 bytes raw and 479,264 bytes gzip
-(468.03 KB)** after replacing the six complete WOFF2 fonts with local Latin
-subsets. The 123,610 bytes of subset fonts (gzip) are included; `app.js`,
-`app.css`, all other JS modules, HTML, PWA assets, icons and notices are
-unchanged. The harness reports `shell_transfer_compressed` as **PASS** against
-the unchanged 500 KB `SHELL_BUDGET_KB` budget (31.97 KB headroom) with **0
-remote references**. The same release `--no-browser --json` run still exits
-non-zero because four pre-existing WEB-14 command/read timings fail (tracked
-as WEB-21/WEB-22), not because of the shell budget; see the WEB-20 section
-below. The final pre-WEB-20 WEB-14 review tree measured 44 assets, 2,077,184
-bytes raw and 691,728 bytes gzip (675.52 KB, 175.52 KB over budget; `app.js`
-1,003,959 bytes raw; complete WOFF2 fonts 336,335 bytes gzip), and the initial
-`b6bfde0` reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip).
-Earlier 2026-12-27/2026-12-26 counts (41 assets, 1,430,227 bytes raw, 570,182
-bytes gzip, 556.82 KB) predate VIEW-4 and the WEB-14 changes and are kept only
-as history.
+served shell is 44 assets, **1,878,118 bytes raw and 491,726 bytes gzip
+(480.20 KB)** after replacing the six complete WOFF2 fonts with renamed local
+Latin subsets. The 135,498 bytes of subset fonts (gzip) are included; `app.js`,
+all other JS modules, HTML, PWA assets, icons and notices are unchanged, and
+`app.css` changes only its font-family names and stacks. The harness reports
+`shell_transfer_compressed` as **PASS** against the unchanged 500 KB
+`SHELL_BUDGET_KB` budget (19.80 KB headroom) with **0 remote references**. The
+release `--no-browser --json` run still exits non-zero for pre-existing
+unrelated latency failures tracked as WEB-21/WEB-22 (and, on the final shared
+host run, a cold-index spike); see the WEB-20 section below. The final
+pre-WEB-20 WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and
+691,728 bytes gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes
+raw; complete WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0`
+reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip). Earlier
+2026-12-27/2026-12-26 counts (41 assets, 1,430,227 bytes raw, 570,182 bytes
+gzip, 556.82 KB) predate VIEW-4 and the WEB-14 changes and are kept only as
+history.
 
 ## Fixtures
 
@@ -495,42 +496,72 @@ its supported Latin UI need only a subset. `app.js` was 194,122 B gzip and all
 other JS/CSS/HTML/PWA assets together were 161,271 B gzip; leaving them intact
 avoids lazy-loading or feature removal.
 
-The six local WOFF2 files were regenerated as subsets from the same
-`@ibm/plex` 6.4.1 complete fonts with `pyftsubset` (fontTools), preserving all
-OpenType layout features and keeping U+0000-036F, U+1E00-1EFF, U+2000-206F,
-U+20A0-20CF, U+2100-214F, U+2190-23FF, U+25A0-26FF, U+2713, U+FB00-FB06,
-U+FEFF and U+FFFD (Latin, Latin Extended, IPA, combining marks, punctuation,
-currency, letterlike, arrows, math and symbols). TrueType hinting was removed,
-as is standard for web font subsets; non-Latin scripts continue through the
-existing local system-font fallback stack. The same six font paths remain in
-`STATIC_ASSETS`, `index.html`, the PWA allowlist, the service worker cache and
-`SHELL_ASSET_PATHS`, with strict CSP and local-only serving unchanged.
-`fonts/NOTICE.txt` records the subset ranges and OFL license, and
-`asset-parity.test.js` guards WOFF2 magic and the subset payload budget. No
-asset was removed from the shell list, no budget was raised and no remote
-reference was added.
+The six local WOFF2 files were regenerated from the same `@ibm/plex` 6.4.1
+complete fonts with `pyftsubset` (fontTools) using
+`--layout-features='*' --name-IDs='*' --no-hinting`, then renamed so the
+modified subsets do not use the OFL Reserved Font Name `Plex`: name IDs
+1/3/4/6/16/17/21/22 identify `Exponential Sans` / `Exponential Mono` with
+their Regular/Medium/SemiBold subfamilies, while copyright ID 0, license
+metadata IDs 13/14 and upstream trademark attribution are retained and
+`OFL.txt` is unchanged. `app.css`, the visual fixture and component/visual
+tests now use the `Exponential Sans` and `Exponential Mono` families and
+stacks. The same six font paths remain in `STATIC_ASSETS`, `index.html`, the
+PWA allowlist, the service worker cache and `SHELL_ASSET_PATHS`, with strict
+CSP and local-only serving unchanged.
+
+The subsets retain only the source glyphs whose code points fall in
+U+0000-036F, U+1E00-1EFF, U+2000-206F, U+20A0-20CF, U+2100-214F,
+U+2190-23FF, U+25A0-26FF, U+2713, U+FB00-FB06, U+FEFF and U+FFFD
+(the intersection with each source cmap: 587 mapped code points for Sans, 588
+for Mono; not every code point in those ranges exists upstream). Source Greek
+and Cyrillic glyphs, fractions (U+2150-218F), superscripts/subscripts
+(U+2070-209F), and Mono box-drawing/block-element glyphs (U+2500-259F) are
+intentionally dropped; those and other dropped scripts/symbols (CJK, Hangul,
+Arabic, emoji) use the local system-font fallback stack. All GSUB/GPOS features
+whose lookups retain covered glyphs are preserved: Sans GSUB `aalt`, `ccmp`,
+`dnom`, `frac`, `liga`, `lnum`, `locl`, `numr`, `onum`, `ordn`, `salt`,
+`sinf`, `ss01`-`ss05`, `subs`, `sups`, `zero` and GPOS `kern`, `mark`; Mono
+GSUB `aalt`, `ccmp`, `dnom`, `frac`, `lnum`, `locl`, `numr`, `onum`, `ordn`,
+`salt`, `sinf`, `ss01`-`ss06`, `subs`, `sups`, `zero` and GPOS `mark`.
+The Cyrillic-only stylistic sets (Sans `ss06`, Mono `ss07`) are omitted because
+all of their upstream glyphs fall outside the subset. TrueType hinting is
+removed. `fonts/NOTICE.txt` records the subset ranges, dropped glyph families,
+retained/omitted features and rename.
+
+`asset-parity.test.js` now decodes the WOFF2 directories and Brotli table
+streams to assert required ASCII/Latin-1/UI glyph coverage (including `×`,
+arrows, `√` and `✓`), absence of the documented dropped ranges, exact
+GSUB/GPOS feature tags with valid lookup indices, renamed non-`Plex` name IDs
+1/3/4/6/16/17/21/22, retained copyright/license metadata, WOFF2 magic and the
+subset payload limit; it also checks `app.css` uses the renamed families and
+no `IBM Plex`. `web_assets.rs` keeps its served-font byte minimum (lowered for
+subsets) and now asserts the notice names both `Exponential Sans`/`Mono` and
+the Reserved Font Name. No asset was removed from the shell list, no budget
+was raised and no remote reference was added.
 
 | Shell measurement | Pre-WEB-20 | WEB-20 | Change |
 | --- | ---: | ---: | ---: |
 | Served shell assets | 44 | 44 | 0 |
-| Raw bytes | 2,077,184 B | 1,864,911 B | -212,273 B |
-| Gzip bytes | 691,728 B | 479,264 B | -212,464 B |
-| Compressed transfer | 675.52 KB | **468.03 KB** | -207.48 KB |
-| Font gzip bytes | 336,335 B | 123,610 B | -212,725 B |
+| Raw bytes | 2,077,184 B | 1,878,118 B | -199,066 B |
+| Gzip bytes | 691,728 B | 491,726 B | -200,002 B |
+| Compressed transfer | 675.52 KB | **480.20 KB** | -195.31 KB |
+| Font gzip bytes | 336,335 B | 135,498 B | -200,837 B |
 | Remote references | 0 | 0 | 0 |
-| Budget status | FAIL (+175.52 KB) | **PASS (31.97 KB headroom)** | |
+| Budget status | FAIL (+175.52 KB) | **PASS (19.80 KB headroom)** | |
 
-Subset font sizes (raw / gzip): `IBMPlexSans-Regular.woff2` 22,572 / 22,595 B,
-`IBMPlexSans-Medium.woff2` 24,276 / 24,299 B,
-`IBMPlexSans-SemiBold.woff2` 24,420 / 24,443 B,
-`IBMPlexMono-Regular.woff2` 17,192 / 17,215 B,
-`IBMPlexMono-Medium.woff2` 17,468 / 17,491 B and
-`IBMPlexMono-SemiBold.woff2` 17,544 / 17,567 B (123,472 B raw, 123,610 B
-gzip total). The release run reported `shell_transfer_compressed` PASS
-(468.03 KB, budget ≤ 500 KB), `shell_remote_asset_references` PASS (0), and
-`shell_assets_tested` 44. Its exit status remained non-zero solely for the
-four pre-existing WEB-14/WEB-21/WEB-22 failures (`node.detail` 41.08 ms vs
-≤ 20 ms, title preview 137.25 ms and field preview 135.06 ms vs ≤ 100 ms,
-priority apply 216.21 ms vs ≤ 150 ms); those budgets were not changed.
+Subset font sizes (raw / gzip): `IBMPlexSans-Regular.woff2` 24,324 / 24,347 B,
+`IBMPlexSans-Medium.woff2` 25,872 / 25,895 B,
+`IBMPlexSans-SemiBold.woff2` 26,180 / 26,203 B,
+`IBMPlexMono-Regular.woff2` 19,372 / 19,395 B,
+`IBMPlexMono-Medium.woff2` 19,728 / 19,751 B and
+`IBMPlexMono-SemiBold.woff2` 19,884 / 19,907 B (135,360 B raw, 135,498 B
+gzip total). The final release run reported `shell_transfer_compressed` PASS
+(480.20 KB, budget ≤ 500 KB), `shell_remote_asset_references` PASS (0), and
+`shell_assets_tested` 44. Its exit status remained non-zero for pre-existing
+unrelated timing budgets under shared-host load: `node.detail` 398.09 ms vs
+≤ 20 ms, title preview 157.81 ms and field preview 155.57 ms vs ≤ 100 ms,
+priority apply 495.02 ms vs ≤ 150 ms, and loaded-host spikes on title
+mutation 157.74 ms and undo 349.29 ms vs ≤ 150 ms (both passed in earlier
+clean runs). No shell/asset budget was changed, raised or skipped.
 `nix develop -c just web-check` passed 476 tests including headless Chrome
 visual/font/CSP/PWA/asset-parity checks.

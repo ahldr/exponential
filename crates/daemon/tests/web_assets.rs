@@ -455,6 +455,9 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
     assert!(notice.contains("IBM Plex Sans"));
     assert!(notice.contains("IBM Plex Mono"));
     assert!(notice.contains("6.4.1"));
+    assert!(notice.contains("Exponential Sans"));
+    assert!(notice.contains("Exponential Mono"));
+    assert!(notice.contains("Reserved Font Name"));
 
     for missing in [
         "/fonts/NotAFont.ttf",

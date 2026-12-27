@@ -4,11 +4,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Exponential · Reading room study</title>
 <style>
-@font-face{font-family:Plex;src:url(../../crates/daemon/web/fonts/IBMPlexSans-Regular.woff2)}
-@font-face{font-family:Plex;font-weight:500;src:url(../../crates/daemon/web/fonts/IBMPlexSans-Medium.woff2)}
-@font-face{font-family:Mono;src:url(../../crates/daemon/web/fonts/IBMPlexMono-Regular.woff2)}
+@font-face{font-family:"Exponential Sans";src:url(../../crates/daemon/web/fonts/IBMPlexSans-Regular.woff2)}
+@font-face{font-family:"Exponential Sans";font-weight:500;src:url(../../crates/daemon/web/fonts/IBMPlexSans-Medium.woff2)}
+@font-face{font-family:"Exponential Mono";src:url(../../crates/daemon/web/fonts/IBMPlexMono-Regular.woff2)}
 *{box-sizing:border-box}
-body{margin:0;background:#0b0d11;color:#eef2f8;font:13px/20px Plex,system-ui;--quiet:#a3afbf;--line:#272e39;--blue:#98b9ff;--wash:#1c2535;--side:#080a0d;--sheet:#101319;--hover:#171c25}
+body{margin:0;background:#0b0d11;color:#eef2f8;font:13px/20px "Exponential Sans",system-ui;--quiet:#a3afbf;--line:#272e39;--blue:#98b9ff;--wash:#1c2535;--side:#080a0d;--sheet:#101319;--hover:#171c25}
 body:has(#light:checked){background:#f7f8fa;color:#192331;--quiet:#516076;--line:#d5dce6;--blue:#2656a8;--wash:#e6eefc;--side:#f1f3f6;--sheet:white;--hover:#eef1f5}
 header,footer,section,summary{display:flex;align-items:center;gap:12px;padding:0 16px}
 header{height:48px;border-bottom:1px solid var(--line)}
@@ -16,7 +16,7 @@ footer{height:36px;border-top:1px solid var(--line);font-size:12px}
 b,summary{font-weight:500}
 small,footer,span,code{color:var(--quiet)}
 small{font-size:12px}
-code{font:11px Mono,monospace}
+code{font:11px "Exponential Mono",monospace}
 label,summary{cursor:pointer}
 input{accent-color:var(--blue);vertical-align:middle}
 main{display:grid;grid-template-columns:232px minmax(0,1fr);height:calc(100dvh - 84px)}
@@ -28,7 +28,7 @@ section{height:48px;border-bottom:1px solid var(--line)}
 .push{margin-left:auto}
 article{overflow:auto;position:relative}
 .rows{padding:0 8px;container-type:inline-size}
-h2{font:500 13px/38px Plex,system-ui;margin:8px 8px 0}
+h2{font:500 13px/38px "Exponential Sans",system-ui;margin:8px 8px 0}
 summary{display:grid;grid-template-columns:24px 20px 68px 16px minmax(0,1fr) auto;gap:8px;height:40px;padding:0 8px;border-radius:8px;list-style:none}
 summary::-webkit-details-marker{display:none}
 summary:hover{background:var(--hover)}
@@ -41,8 +41,8 @@ details[open] summary:after{content:"×";justify-self:end}
 .rows:has(details[open]){margin-right:560px}
 .rows:has(details[open]) summary small{display:none}
 .sheet{position:fixed;inset:48px 0 36px auto;margin:0;width:560px;max-width:100%;height:calc(100dvh - 84px);padding:24px;background:var(--sheet);color:inherit;border:0;border-left:1px solid var(--line);overflow:auto}
-h1{font:500 22px/30px Plex,system-ui;margin:24px 0 12px;overflow-wrap:anywhere}
-p{font:14px/22px Plex,system-ui}
+h1{font:500 22px/30px "Exponential Sans",system-ui;margin:24px 0 12px;overflow-wrap:anywhere}
+p{font:14px/22px "Exponential Sans",system-ui}
 @container(max-width:760px){summary small{display:none}}
 @media(max-width:1023px){main{grid-template-columns:1fr}aside{display:none}.rows:has(details[open]){margin:0}.sheet{width:100%}.sheet{padding-top:56px}details[open] summary{position:fixed;inset:48px 0 auto;z-index:1}}
 @media(max-width:560px){summary{grid-template-columns:16px minmax(0,1fr) auto}summary :is(span,code){display:none}header span,section span{display:none}}
