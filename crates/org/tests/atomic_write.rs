@@ -3,9 +3,9 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use exponential_org::{
     Edit, EditTarget, FileRevision, WriteCoordinator, WriteError, edit, read_revision,
@@ -288,6 +288,42 @@ fn concurrent_writers_allow_one_winner_per_revision_and_converge_on_retry() {
     lines.sort();
     let expected: Vec<String> = (0..THREADS).map(|id| format!("entry-{id}")).collect();
     assert_eq!(lines, expected);
+    assert_eq!(dir_entries(&vault), vec!["shared.org"]);
+}
+
+#[test]
+fn writer_guard_serializes_other_operations_until_released() {
+    let (_root, vault, locks) = setup_dirs("writer-guard");
+    let target = vault.join("shared.org");
+    fs::write(&target, b"before\n").unwrap();
+    let before = read_revision(&target).unwrap().revision;
+    let owner = WriteCoordinator::new(&locks);
+    let guard = owner.lock_writer().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = {
+        let target = target.clone();
+        let locks = locks.clone();
+        thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let coordinator = WriteCoordinator::new(&locks);
+            let result = coordinator.write_checked(&target, before, b"after\n");
+            done_tx.send(result).unwrap();
+        })
+    };
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "writer ran while another operation held ownership"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"before\n");
+    drop(guard);
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"after\n");
     assert_eq!(dir_entries(&vault), vec!["shared.org"]);
 }
 

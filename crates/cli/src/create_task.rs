@@ -1,7 +1,7 @@
-use std::{ffi::OsString, fs, io::Write, path::Path};
+use std::{ffi::OsString, io::Write, path::Path};
 
 use exponential_core::{Command, DomainState, EntityKind, EntityType, NodeId, apply};
-use exponential_org::{FileRevision, WriteCoordinator, WriteError, diagnose, parse};
+use exponential_org::{FileRevision, WriteCoordinator, diagnose, parse};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -32,20 +32,7 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
     let expected_token = text(3)?;
     let state_name = text(4)?;
     let title = text(5)?;
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
-    })?;
-    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
-        CliError::io(format!(
-            "cannot resolve lock directory {}: {error}",
-            lock_dir.display()
-        ))
-    })?;
-    if !canonical_locks.is_dir() || canonical_locks.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "lock directory must exist outside the vault",
-        ));
-    }
+    let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
 
     let relative_path = Path::new(requested_path);
     if relative_path.is_absolute()
@@ -61,6 +48,8 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
         ));
     }
     let path = relative_path.to_string_lossy().into_owned();
+    let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
+    let writer = crate::coord::lock_writer(&coordinator)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
@@ -123,19 +112,14 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
 
     let updated = exponential_org::append_task(source, state_name, title, &id)
         .map_err(|error| CliError::validation(error.to_string()))?;
-    let revision = WriteCoordinator::new(canonical_locks)
-        .write_checked_with_metadata_guard(
+    let revision = coordinator
+        .write_durable_with_metadata_guard_locked(
+            &writer,
             &canonical_vault.join(relative_path),
             revision,
             updated.as_bytes(),
         )
-        .map_err(|error| match error {
-            WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
-                CliError::conflict(error.to_string())
-            }
-            WriteError::Io { .. } => CliError::uncertain(error.to_string()),
-            _ => CliError::io(error.to_string()),
-        })?;
+        .map_err(crate::coord::write_error)?;
     Ok(CreateTaskReport {
         path,
         id,

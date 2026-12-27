@@ -13,6 +13,7 @@ fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
             path.display()
         )));
     }
+    crate::coord::ensure_private_directory(path)?;
     let coordinator = WriteCoordinator::new(path);
     coordinator.validate_move_directory().map_err(move_error)?;
     Ok(coordinator)
@@ -26,7 +27,8 @@ pub(crate) fn move_error(error: MoveError) -> CliError {
     match error {
         MoveError::Conflict { .. }
         | MoveError::Write(WriteError::StaleRevision { .. })
-        | MoveError::Write(WriteError::PendingMove { .. }) => CliError::conflict(message),
+        | MoveError::Write(WriteError::PendingMove { .. })
+        | MoveError::Write(WriteError::PendingTransaction { .. }) => CliError::conflict(message),
         MoveError::Edit(_) | MoveError::InvalidInput(_) | MoveError::InvalidJournal => {
             CliError::validation(message)
         }
@@ -59,6 +61,7 @@ pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliErro
 }
 
 pub fn inspect_legacy(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
+    crate::coord::ensure_private_directory(Path::new(&args[0]))?;
     let coordinator = WriteCoordinator::new(Path::new(&args[0]));
     let pending = coordinator
         .inspect_move_for_adoption()
@@ -99,6 +102,7 @@ pub fn adopt(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError>
     if args[4] != "--confirm" {
         return Err(CliError::usage("move-adopt requires --confirm"));
     }
+    crate::coord::ensure_private_directory(Path::new(&args[0]))?;
     let coordinator = WriteCoordinator::new(Path::new(&args[0]));
     let pending = coordinator
         .inspect_move_for_adoption()
@@ -180,7 +184,10 @@ pub fn acknowledge(args: &[OsString], writer: &mut impl Write) -> Result<(), Cli
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::{fs, os::unix::fs::symlink};
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
 
     #[test]
     fn classifies_uncertain_move_failures_and_pre_write_conflicts() {
@@ -210,6 +217,7 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let state = root.join("state");
         fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             state.join("move-coordinator"),
             b"exponential move coordination v1\n",

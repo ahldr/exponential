@@ -124,7 +124,10 @@ register the bounded read methods
 request, reuse a bounded in-memory derived snapshot while unchanged, and never
 write vault or coordination files. On macOS, `VaultMutations` exposes
 validated core/Org commands, exact byte previews, stop-on-stale batch apply,
-bounded retries and process-local undo/redo.
+bounded retries and process-local undo/redo. Complete CLI and service mutations
+share one operation-scoped writer gate in the private coordination directory;
+concurrent cooperating writers serialize or fail on stale revisions, while
+pending move and write journals block both paths with exact bytes preserved.
 Deterministic performance fixtures and the opt-in baseline harness are
 documented in [web performance](docs/web-performance.md).
 

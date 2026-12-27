@@ -4,14 +4,16 @@ use exponential_org::{EditTarget, FileRevision, MoveEndpoint, WriteCoordinator};
 use serde::Serialize;
 
 use super::{
-    check_revision, open_for_write,
+    check_revision,
     refile::{validate_graph, validate_pair},
     text_arg,
 };
 use crate::{
     exit::CliError,
+    files::FilesRequest,
     move_journal::move_error,
     output::{self, OutputFormat},
+    vault::LoadedVault,
 };
 
 #[derive(Serialize)]
@@ -26,7 +28,13 @@ pub struct MoveReport {
 
 pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
     let lock_dir = Path::new(&args[1]);
-    let (root, _, vault) = open_for_write(Path::new(&args[0]), lock_dir)?;
+    let (root, locks) = crate::coord::resolve_write_dirs(Path::new(&args[0]), lock_dir)?;
+    let coordinator = WriteCoordinator::new(&locks).with_vault_root(&root);
+    let writer = crate::coord::lock_writer(&coordinator)?;
+    let vault = LoadedVault::open_for_mutation(&FilesRequest {
+        vault: root.clone(),
+        excludes: Vec::new(),
+    })?;
     let moving = vault.resolve_node(text_arg(args, 2)?)?;
     let parent = vault.resolve_node(text_arg(args, 4)?)?;
     if moving.path == parent.path {
@@ -47,8 +55,9 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
     check_revision(&parent.path, destination_revision, text_arg(args, 5)?)?;
     let id = validate_graph(&vault, source, &moving, &parent)?;
 
-    let revisions = WriteCoordinator::new(lock_dir)
-        .move_subtree_checked_with_metadata_guard(
+    let revisions = coordinator
+        .move_subtree_checked_with_metadata_guard_locked(
+            &writer,
             MoveEndpoint {
                 path: &root.join(&moving.path),
                 revision: source_revision,

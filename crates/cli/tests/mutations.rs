@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::unix::fs::DirBuilderExt,
     path::PathBuf,
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -27,7 +28,10 @@ impl Fixture {
             std::process::id()
         ));
         fs::create_dir_all(root.join("vault")).unwrap();
-        fs::create_dir(root.join("locks")).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(root.join("locks"))
+            .unwrap();
         Self { root }
     }
 

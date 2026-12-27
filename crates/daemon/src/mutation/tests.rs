@@ -3,7 +3,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process;
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use exponential_index::Index;
@@ -33,6 +33,19 @@ impl Vault {
 
     fn source(&self) -> PathBuf {
         self.0.join("org/tasks.org")
+    }
+
+    fn vault(&self) -> PathBuf {
+        self.0.join("org")
+    }
+
+    fn write(&self, relative: &str, contents: &str) {
+        fs::write(self.vault().join(relative), contents).unwrap();
+    }
+
+    fn revision(&self, relative: &str) -> String {
+        let bytes = fs::read(self.vault().join(relative)).unwrap();
+        FileRevision::from_bytes(&bytes).to_string()
     }
 
     fn service(&self) -> VaultMutations {
@@ -141,6 +154,157 @@ fn authenticate(client: &mut BufReader<TcpStream>) {
         )["result"]["authenticated"],
         true
     );
+}
+
+#[derive(Clone)]
+struct BatchCheckpoint {
+    root: PathBuf,
+    entered: Arc<(Mutex<bool>, Condvar)>,
+    release: Arc<(Mutex<bool>, Condvar)>,
+}
+
+static BATCH_CHECKPOINT: Mutex<Option<BatchCheckpoint>> = Mutex::new(None);
+
+pub(super) fn after_batch_item(vault: &exponential_index::VaultConfig, index: usize) {
+    let checkpoint = BATCH_CHECKPOINT.lock().ok().and_then(|guard| guard.clone());
+    let Some(checkpoint) = checkpoint else {
+        return;
+    };
+    if index != 0 || vault.root() != checkpoint.root {
+        return;
+    }
+    let (entered_lock, entered_cv) = &*checkpoint.entered;
+    *entered_lock.lock().unwrap() = true;
+    entered_cv.notify_all();
+    let (release_lock, release_cv) = &*checkpoint.release;
+    let mut released = release_lock.lock().unwrap();
+    while !*released {
+        released = release_cv.wait(released).unwrap();
+    }
+}
+
+#[test]
+fn batch_apply_holds_writer_ownership_across_all_items() {
+    let vault = Vault::new("batch-ownership");
+    let a_before = "* TODO A\n:PROPERTIES:\n:ID: a\n:END:\n";
+    let b_before = "* TODO B\n:PROPERTIES:\n:ID: b\n:END:\n";
+    let c_before = "* TODO C\n:PROPERTIES:\n:ID: c\n:END:\n";
+    vault.write("a.org", a_before);
+    vault.write("b.org", b_before);
+    vault.write("c.org", c_before);
+    let canonical_vault = fs::canonicalize(vault.vault()).unwrap();
+    let canonical_state = fs::canonicalize(vault.0.join("state")).unwrap();
+    let service = Arc::new(vault.service());
+    let scope = service.scope.clone();
+    let checkpoint = BatchCheckpoint {
+        root: canonical_vault.clone(),
+        entered: Arc::new((Mutex::new(false), Condvar::new())),
+        release: Arc::new((Mutex::new(false), Condvar::new())),
+    };
+    *BATCH_CHECKPOINT.lock().unwrap() = Some(checkpoint.clone());
+    let entered = Arc::clone(&checkpoint.entered);
+    let release = Arc::clone(&checkpoint.release);
+    let params = json!({
+        "retry_scope": scope,
+        "retry_key": "batch-ownership-1",
+        "items": [
+            {
+                "method": "node.set_priority",
+                "params": {
+                    "id": "a",
+                    "priority": "high",
+                    "expected_revisions": {"a.org": vault.revision("a.org")},
+                },
+            },
+            {
+                "method": "node.set_priority",
+                "params": {
+                    "id": "b",
+                    "priority": "low",
+                    "expected_revisions": {"b.org": vault.revision("b.org")},
+                },
+            },
+        ],
+    });
+    let batch = {
+        let service = Arc::clone(&service);
+        std::thread::spawn(move || service.batch_apply(Some(params)))
+    };
+    {
+        let (lock, cv) = &*entered;
+        let mut ready = lock.lock().unwrap();
+        while !*ready {
+            let (next, timeout) = cv.wait_timeout(ready, Duration::from_secs(5)).unwrap();
+            ready = next;
+            if timeout.timed_out() && !*ready {
+                drop(ready);
+                let (lock, cv) = &*release;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+                *BATCH_CHECKPOINT.lock().unwrap() = None;
+                panic!("batch never reached the post-item checkpoint");
+            }
+        }
+    }
+    let (done_tx, done_rx) = mpsc::channel();
+    let external = {
+        let c = canonical_vault.join("c.org");
+        let worker_vault = canonical_vault.clone();
+        let worker_state = canonical_state.clone();
+        let revision = FileRevision::from_bytes(c_before.as_bytes());
+        std::thread::spawn(move || {
+            let coordinator = WriteCoordinator::new(&worker_state).with_vault_root(&worker_vault);
+            let result = coordinator.write_durable_with_metadata_guard(
+                &c,
+                revision,
+                b"* TODO C external\n:PROPERTIES:\n:ID: c\n:END:\n",
+            );
+            done_tx.send(result).unwrap();
+        })
+    };
+    let early = done_rx.recv_timeout(Duration::from_millis(200));
+    let early_blocked = early.is_err();
+    let c_during = fs::read_to_string(canonical_vault.join("c.org")).unwrap();
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    *BATCH_CHECKPOINT.lock().unwrap() = None;
+    let external_result = match early {
+        Ok(result) => {
+            external.join().unwrap();
+            result
+        }
+        Err(_) => {
+            let result = done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("external writer did not finish after batch released");
+            external.join().unwrap();
+            result
+        }
+    };
+    let batch_result = batch.join().unwrap();
+    assert!(early_blocked, "external write ran during batch execution");
+    assert_eq!(c_during, c_before);
+    let batch = batch_result.unwrap();
+    assert_eq!(batch["changed"], true);
+    assert_eq!(batch["results"][0]["status"], "applied");
+    assert_eq!(batch["results"][1]["status"], "applied");
+    external_result.unwrap();
+    assert_eq!(
+        fs::read_to_string(canonical_vault.join("a.org")).unwrap(),
+        a_before.replace("TODO A", "TODO [#A] A")
+    );
+    assert_eq!(
+        fs::read_to_string(canonical_vault.join("b.org")).unwrap(),
+        b_before.replace("TODO B", "TODO [#C] B")
+    );
+    assert_eq!(
+        fs::read_to_string(canonical_vault.join("c.org")).unwrap(),
+        "* TODO C external\n:PROPERTIES:\n:ID: c\n:END:\n"
+    );
+    assert!(!canonical_state.join("write.journal").exists());
 }
 
 #[test]
@@ -677,6 +841,103 @@ fn command_interruption_child() {
     let expected = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
     let request = priority_request(&service.scope, "priority-1", &expected, "high");
     let _ = service.apply_command("node.set_priority", Some(request));
+    panic!("expected abrupt process exit");
+}
+
+#[test]
+fn http_command_interruptions_stay_uncertain_and_never_guess_from_bytes() {
+    for (stage, changed) in [("command-reserved", false), ("command-written", true)] {
+        let vault = Vault::new(&format!("http-command-{stage}"));
+        let scope = vault.service().scope.clone();
+        let output = process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mutation::tests::http_command_interruption_child",
+            ])
+            .env("EXP_TEST_RPC_STAGE", stage)
+            .env("EXP_TEST_RPC_ROOT", &vault.0)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(74),
+            "child never reached {stage}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if changed {
+            assert!(
+                fs::read_to_string(vault.source())
+                    .unwrap()
+                    .contains("[#A] Before")
+            );
+        } else {
+            assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+        }
+        let external = "* TODO External\n:PROPERTIES:\n:ID: task\n:END:\n";
+        fs::write(vault.source(), external).unwrap();
+        let (restarted, token) = web_server(&vault);
+        let expected = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
+        let request = priority_request(&scope, "priority-http-1", &expected, "high");
+        let response = http_edit(
+            restarted.local_addr(),
+            &token,
+            "node.set_priority",
+            json!(request),
+        );
+        assert_eq!(response["error"]["code"], UNCERTAIN_OUTCOME, "{response}");
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), external);
+        let (retried, token) = {
+            drop(restarted);
+            web_server(&vault)
+        };
+        let response = http_edit(
+            retried.local_addr(),
+            &token,
+            "node.set_priority",
+            json!(priority_request(
+                &scope,
+                "priority-http-1",
+                &expected,
+                "high"
+            )),
+        );
+        assert_eq!(response["error"]["code"], UNCERTAIN_OUTCOME, "{response}");
+        assert_eq!(fs::read_to_string(vault.source()).unwrap(), external);
+        retried.shutdown();
+    }
+}
+
+#[test]
+fn http_command_interruption_child() {
+    let Some(root) = std::env::var_os("EXP_TEST_RPC_ROOT") else {
+        return;
+    };
+    let service = VaultMutations::open(
+        &PathBuf::from(&root).join("org"),
+        &PathBuf::from(&root).join("state"),
+        ChangeFeed::new("child").unwrap(),
+    )
+    .unwrap();
+    let scope = service.scope.clone();
+    let mut registry = MethodRegistry::new();
+    service.feed.register(&mut registry).unwrap();
+    service.register(&mut registry).unwrap();
+    let token = crate::WebToken::generate().unwrap();
+    let secret = token.expose().to_owned();
+    let server = crate::WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
+    let expected = FileRevision::from_bytes(BEFORE.as_bytes()).to_string();
+    let _ = http_edit(
+        server.local_addr(),
+        &secret,
+        "node.set_priority",
+        json!(priority_request(
+            &scope,
+            "priority-http-1",
+            &expected,
+            "high"
+        )),
+    );
     panic!("expected abrupt process exit");
 }
 

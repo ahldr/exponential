@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
@@ -31,7 +32,11 @@ impl Fixture {
         ));
         let state = root.join("state");
         let vault = root.join("vault");
-        fs::create_dir_all(&state).unwrap();
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&state)
+            .unwrap();
         fs::create_dir_all(&vault).unwrap();
         let source = vault.join("source.org");
         let destination = vault.join("destination.org");

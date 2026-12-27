@@ -144,15 +144,28 @@ and file name and is kept in place to avoid unlink races.
   the parent directory on Unix. Failed writes remove their temporary file.
   Identical contents return the current revision without rewriting the file.
 
-- `write_checked_with_metadata_guard` is the CLI's fail-closed replacement
-  path. On macOS it refuses source or staged files with extended attributes,
-  ACL entries, flags or multiple hard links, and refuses differing ownership,
-  group or mode, and preserves creation time. It fails on metadata inspection
-  or creation-time preservation errors. On other platforms it refuses
-  replacements; identical contents remain a no-op. Stop external
+- `write_checked_with_metadata_guard` and
+  `write_durable_with_metadata_guard` are the fail-closed replacement paths;
+  the CLI uses the durable variant, which also requires a canonical parent and
+  syncs required ancestor directories before replacement and the parent after
+  replacement. On macOS both refuse source or staged files with extended
+  attributes, ACL entries, flags or multiple hard links, and refuse differing
+  ownership, group or mode, and preserve creation time. They fail on metadata
+  inspection or creation-time preservation errors. On other platforms they
+  refuse replacements; identical contents remain a no-op. Stop external
   writers, including metadata changes, through replacement: these checks are
   not atomic with the final rename. The older `write_checked` and v1/v2
   journal replay use the original replacement policy.
+
+`lock_writer()` acquires exclusive coordinated-writer ownership for a complete
+read-plan-write operation and returns a `WriterGuard`. While the guard is held,
+other cooperating writers wait on the same `move-gate.lock`. The locked write,
+batch, recovery, move and replay methods require that guard and reuse the held
+ownership without acquiring the gate again, so daemon and web-service
+operations stay serialized from snapshot read through commit, journal
+publication and history update. A guard from another coordination directory is
+rejected. Keep the guard for the whole operation and drop it before recording
+out-of-band completion state.
 
 All cooperating writers must use the same persistent lock directory. The
 caller prepares edits from the snapshot before submitting them. The

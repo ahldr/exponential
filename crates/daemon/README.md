@@ -502,7 +502,14 @@ rejects group- or world-accessible mode bits on the directory and ledger
 (`0700` and `0600` recommended), requires a regular ledger file, and holds an
 exclusive advisory lock on the coordination directory for the ledger's
 lifetime; the embedder must still exclude shared ACLs. Use the same coordination
-directory as other cooperating writers. The default registry and browser
+directory as other cooperating writers. Every mutating call from TCP or HTTP
+acquires the shared writer gate before reading or planning and holds it through
+its writes, journal publication and history update: title edits, validated
+commands, the complete `batch.apply` item sequence and `history.undo`/`redo`
+serialize as whole operations. Direct `exp` CLI mutations and move-journal
+commands use the same gate, so concurrent CLI and service writes either
+complete in order or fail with `-32003`/exit code 5 without overwriting each
+other. The default registry and browser
 preview without `--lock-dir` do not install mutations. On macOS, `--lock-dir`
 registers these RPC methods, but the bundled S1 workspace does not call them.
 The service also registers previews, batch apply and process-local undo
@@ -560,9 +567,10 @@ check; a receipt is not a lock or a fresh read.
 The same coordination directory also holds the private `write.journal` for
 multi-file undo/redo writes; keep it with the writer locks and retry ledger,
 outside synced vaults. Pending write journals are rolled forward on service open
-or the next coordinated write when files match their recorded before/after
-images; unexpected content retains the journal and blocks writes with
-`-32003`. Do not copy back or delete an unresolved journal.
+or the next coordinated write (service or direct CLI) when files match their
+recorded before/after images; unexpected content retains the journal and blocks
+writes with `-32003` or CLI exit code 5. Do not copy back or delete an
+unresolved journal.
 
 ## Validated commands, preview, batch and history
 
