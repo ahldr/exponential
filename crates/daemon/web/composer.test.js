@@ -271,6 +271,8 @@ test("relative create placement helpers choose declared active states and round-
     anchor_title: "Child",
     anchor_path: "tasks.org",
     anchor_level: "2",
+    anchor_state: "REVIEW",
+    anchor_terminal: "true",
   };
   assert.deepEqual(Composer.relativeFromFields(fields), {
     intent: "sibling-above",
@@ -279,6 +281,8 @@ test("relative create placement helpers choose declared active states and round-
     anchorTitle: "Child",
     anchorPath: "tasks.org",
     anchorLevel: 2,
+    anchorState: "REVIEW",
+    anchorTerminal: true,
   });
   assert.equal(Composer.relativeFromFields({ placement: "before" }), null);
   assert.deepEqual(
@@ -315,4 +319,37 @@ test("relative create placement helpers choose declared active states and round-
     Composer.relativeFromFields({ placement: "end_of_file", anchor_path: "tasks.org" }).placement,
     "end_of_file"
   );
+  const clearedState = {
+    title: "Cleared state",
+    destination: "tasks.org",
+    file: custom,
+    stateValue: "",
+    placement: "after",
+    intent: "sibling-below",
+    anchorTitle: "Parent",
+    anchorState: "REVIEW",
+    anchorTerminal: false,
+  };
+  assert.equal(Composer.isManaged(clearedState), true);
+  assert.equal(Composer.modeFor(clearedState), "managed");
+  assert.equal(Composer.resolveState(clearedState), "REVIEW");
+  const clearedSummary = Composer.destinationSummary(clearedState);
+  assert.equal(clearedSummary.mode, "managed");
+  assert.equal(clearedSummary.keyword, "REVIEW");
+  assert.match(
+    clearedSummary.text,
+    /Managed task · Destination: tasks\.org · Position: sibling below “Parent” · Goes to REVIEW · fresh UUIDv7 ID/
+  );
+  const clearedValidation = Composer.validateComposer(clearedState);
+  assert.equal(clearedValidation.ok, true);
+  assert.equal(clearedValidation.mode, "managed");
+  assert.equal(clearedValidation.state, "REVIEW");
+  const captureSummary = Composer.destinationSummary({
+    destination: "tasks.org",
+    file: { ...custom, capture_state: "INBOX", active_states: ["INBOX", "REVIEW"] },
+    stateValue: "",
+    placement: null,
+  });
+  assert.equal(captureSummary.mode, "capture");
+  assert.doesNotMatch(captureSummary.text, /Position:/);
 });

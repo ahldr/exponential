@@ -739,9 +739,12 @@ function createServer(options = {}) {
         const files = hidden
           ? state.snapshot.files.filter((file) => file.path !== "inbox.org")
           : state.snapshot.files;
-        const nodes = hidden
+        let nodes = hidden
           ? state.snapshot.nodes.filter((node) => node.path !== "inbox.org")
           : state.snapshot.nodes;
+        if (options.omitNodeTitle) {
+          nodes = nodes.filter((node) => node.title !== options.omitNodeTitle);
+        }
         return rpcResponse({
           snapshot_revision: state.snapshot.snapshot_revision,
           known_revision: state.snapshot.snapshot_revision,
@@ -2542,6 +2545,8 @@ test("file nodes fall back to appending top-level tasks for both sibling-below a
   assert.equal(harness.app.state.composer.relative.placement, "end_of_file");
   assert.equal(harness.app.state.composer.relative.anchorId, null);
   assert.match(allText(harness.doc.byId("composer-footer")), /Position: end of file \(top level\)/);
+  assert.match(composerText(harness), /New task/);
+  assert.doesNotMatch(composerText(harness), /New sibling (below|above)/);
   typeTitle(harness, "Top level one");
   pressModEnter(harness);
   await settle();
@@ -2644,6 +2649,7 @@ test("relative draft saves destination, state, placement and anchor, resumes exp
   assert.equal(envelope.drafts[0].fields.state, "OPEN");
   assert.equal(envelope.drafts[0].fields.placement, "after");
   assert.equal(envelope.drafts[0].fields.anchor_id, "parent");
+  assert.equal(envelope.drafts[0].fields.anchor_state, "OPEN");
   const escape = keydown(first.doc, first.doc.byId("composer-title"), "Escape", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
   await first.doc.byId("composer-save-draft").click();
@@ -2808,4 +2814,276 @@ test("Mod+Shift+O from task detail creates a sub-task under the detail task and 
   const toast = allElements(harness.doc.byId("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast"))[0];
   assert.ok(toast);
   assert.match(allText(toast), /Created “Detail child”/);
+});
+
+
+test("relative composer clearing State keeps managed placement and submits node.create with declared default state", async () => {
+  const server = customRelativeServer();
+  const harness = setup(server);
+  await connect(harness);
+  const before = server.state.contents["tasks.org"];
+  await selectRelativeRow(harness, "Parent");
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyM", { key: "m" });
+  keydown(harness.doc, view, "KeyO", { key: "o" });
+  await settle();
+  harness.doc.byId("composer-properties-toggle").click();
+  await settle();
+  const stateSelect = harness.doc.byId("composer-state");
+  assert.equal(stateSelect.value, "OPEN");
+  assert.match(allText(stateSelect), /Default \(OPEN\)/);
+  selectValue(stateSelect, "");
+  await settle();
+  assert.equal(harness.app.state.composer.stateValue, "");
+  assert.equal(harness.app.state.composer.relative.placement, "after");
+  const footer = allText(harness.doc.byId("composer-footer"));
+  assert.match(footer, /Managed task/);
+  assert.match(footer, /Position: sibling below “Parent”/);
+  assert.match(footer, /Goes to OPEN/);
+  typeTitle(harness, "Cleared state");
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "inbox.capture"), 0);
+  assert.equal(countSent(harness.client, "node.create"), 1);
+  const preview = harness.client.sent.find((entry) => entry.method === "command.preview");
+  const apply = harness.client.sent.find((entry) => entry.method === "node.create");
+  assert.equal(preview.params.command, "node.create");
+  assert.equal(preview.params.params.state, "OPEN");
+  assert.equal(preview.params.params.placement, "after");
+  assert.equal(preview.params.params.anchor_id, "parent");
+  assert.match(
+    apply.params.id,
+    /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  );
+  assert.equal(apply.params.state, "OPEN");
+  const expected =
+    before.slice(0, before.indexOf("* OPEN Sibling")) +
+    relativeBlock(apply.params.id, 1, "OPEN", "Cleared state") +
+    before.slice(before.indexOf("* OPEN Sibling"));
+  assert.equal(server.state.contents["tasks.org"], expected);
+});
+
+test("relative create toast never binds a previous undo entry when history cannot record the new mutation", async () => {
+  const capabilities = {
+    protocol: 1,
+    vault: "TestVault",
+    vault_id: "vault-small-history",
+    editing: true,
+    previews: true,
+    undo: true,
+    methods: [
+      "vault.snapshot",
+      "vault.files",
+      "mutations.retry_scope",
+      "node.edit_title",
+      "inbox.capture",
+      "node.create",
+      "command.preview",
+      "history.undo",
+      "history.redo",
+    ],
+    limits: { history_entries: 200, history_bytes: 50 },
+  };
+  const server = customRelativeServer({
+    capabilities,
+    tasksRevision: `${"a".repeat(64)} (100 bytes)`,
+  });
+  const harness = setup(server);
+  await connect(harness);
+  const previous = harness.app.recordAppliedMutation("node.edit_title", {
+    files: [{ path: "tasks.org", before_revision: "prev-a", after_revision: "prev-b" }],
+  });
+  assert.equal(previous.recorded, true);
+  assert.equal(harness.app.state.history.canUndo(), true);
+  await selectRelativeRow(harness, "Parent");
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyM", { key: "m" });
+  keydown(harness.doc, view, "KeyO", { key: "o" });
+  await settle();
+  typeTitle(harness, "Unrecorded sibling");
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "node.create"), 1);
+  assert.equal(harness.app.state.composer, null);
+  assert.equal(allElements(harness.doc.byId("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast")).length, 0);
+  assert.equal(harness.app.state.history.peekUndo().label, "Edit title");
+  assert.match(allText(harness.doc.byId("composer-feedback")), /Created “Unrecorded sibling”/);
+});
+
+test("relative create outside the current filtered view restores invoking focus and offers Open task", async () => {
+  const server = customRelativeServer({
+    capabilities: PAGED_EDITING_CAPABILITIES,
+    omitNodeTitle: "Filtered sibling",
+  });
+  const harness = setup(server);
+  await connect(harness);
+  await harness.app.navigate("/tasks");
+  await settle();
+  await selectRelativeRow(harness, "Parent");
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyM", { key: "m" });
+  keydown(harness.doc, view, "KeyO", { key: "o" });
+  await settle();
+  typeTitle(harness, "Filtered sibling");
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "node.create"), 1);
+  assert.equal(harness.app.engine.topLayer(), null);
+  assert.match(allText(harness.doc.byId("composer-feedback")), /Created “Filtered sibling”/);
+  assert.equal(harness.doc.byId("composer-open-task").hidden, false);
+  assert.equal(harness.doc.byId("composer-open-task").textContent, "Open task");
+  assert.equal(harness.doc.activeElement.classList.contains("node"), true);
+  assert.match(allText(harness.doc.activeElement), /Parent/);
+  assert.notEqual(harness.doc.activeElement, harness.doc.body);
+});
+test("relative creation refuses unmanaged no-ID headlines locally with zero RPCs and writes", async () => {
+  const server = customRelativeServer({
+    nodes: [
+      relativeNode({
+        line: 2,
+        byte_start: 25,
+        byte_end: 40,
+        level: 1,
+        id: null,
+        title: "Unmanaged task",
+      }),
+    ],
+  });
+  server.state.contents["tasks.org"] = "#+TODO: OPEN REVIEW | DONE\r\n* OPEN Unmanaged task\r\n";
+  const harness = setup(server);
+  await connect(harness);
+  await selectRelativeRow(harness, "Unmanaged task");
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyM", { key: "m" });
+  keydown(harness.doc, view, "KeyO", { key: "o" });
+  await settle();
+  assert.equal(harness.app.engine.topLayer(), null);
+  assert.match(harness.doc.byId("announcer").textContent, /no Org ID|identified headline/i);
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "node.create"), 0);
+  assert.equal(server.state.writes, 0);
+});
+
+test("pristine relative composer closes cleanly without draft prompt or local draft", async () => {
+  const storage = memoryStorage();
+  const server = customRelativeServer();
+  const harness = setup(server, { storage });
+  await connect(harness);
+  await selectRelativeRow(harness, "Parent");
+  const view = harness.doc.byId("view");
+  keydown(harness.doc, view, "KeyM", { key: "m" });
+  keydown(harness.doc, view, "KeyO", { key: "o" });
+  await settle();
+  assert.equal(harness.app.engine.topLayer().kind, "composer");
+  assert.equal(harness.doc.byId("composer-save-draft"), null);
+  keydown(harness.doc, harness.doc.byId("composer-title"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(harness.app.engine.topLayer(), null);
+  assert.equal(harness.doc.byId("modal-root").children.length, 0);
+  assert.equal(storage.getItem("exponential.web.drafts.vault-1"), null);
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "node.create"), 0);
+  assert.equal(server.state.writes, 0);
+});
+
+test("legacy relative drafts derive anchor metadata and capture-only services refuse resume without false success", async () => {
+  const legacyDraft = {
+    id: "capture:new:capture",
+    kind: "capture",
+    target: "new",
+    field: "capture",
+    content: "Legacy relative draft",
+    fields: {
+      destination: "tasks.org",
+      state: "",
+      placement: "before",
+      intent: "sibling-above",
+      anchor_id: "child",
+      anchor_title: "Child",
+      anchor_path: "tasks.org",
+      anchor_level: "2",
+    },
+    base_revisions: { "tasks.org": "rev-tasks-1" },
+    created_at: 1798372800000,
+    updated_at: 1798372800000,
+    expires_at: 1798372800000 + 7 * 24 * 60 * 60 * 1000,
+  };
+  const storage = memoryStorage();
+  storage.setItem(
+    "exponential.web.drafts.vault-1",
+    JSON.stringify({
+      schema: "exponential.web.drafts",
+      schemaVersion: 1,
+      drafts: [legacyDraft],
+    })
+  );
+  const server = customRelativeServer();
+  const harness = setup(server, { storage });
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  await harness.doc.byId("composer-resume").click();
+  await settle();
+  assert.equal(harness.app.state.composer.relative.anchorState, "REVIEW");
+  assert.equal(harness.app.state.composer.relative.anchorTerminal, false);
+  assert.equal(harness.app.state.composer.stateValue, "REVIEW");
+  const before = server.state.contents["tasks.org"];
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  const apply = harness.client.sent.find((entry) => entry.method === "node.create");
+  assert.equal(apply.params.state, "REVIEW");
+  assert.equal(apply.params.placement, "before");
+  assert.equal(apply.params.anchor_id, "child");
+  const expected =
+    before.slice(0, before.indexOf("** REVIEW Child")) +
+    relativeBlock(apply.params.id, 2, "REVIEW", "Legacy relative draft") +
+    before.slice(before.indexOf("** REVIEW Child"));
+  assert.equal(server.state.contents["tasks.org"], expected);
+
+  const captureOnly = {
+    ...PAGED_EDITING_CAPABILITIES,
+    vault_id: "vault-capture-only-draft",
+    methods: PAGED_EDITING_CAPABILITIES.methods.filter((method) => method !== "node.create"),
+  };
+  const captureOnlyStorage = memoryStorage();
+  captureOnlyStorage.setItem(
+    "exponential.web.drafts.vault-capture-only-draft",
+    JSON.stringify({
+      schema: "exponential.web.drafts",
+      schemaVersion: 1,
+      drafts: [legacyDraft],
+    })
+  );
+  const restrictedServer = customRelativeServer({ capabilities: captureOnly });
+  const restricted = setup(restrictedServer, { storage: captureOnlyStorage });
+  await connect(restricted);
+  assert.equal(restricted.app.state.mode, "paged");
+  const resumeFromList = allElements(
+    restricted.doc.byId("drafts-list"),
+    (node) => node.getAttribute && node.getAttribute("data-draft-action") === "recover"
+  )[0];
+  assert.ok(resumeFromList);
+  await resumeFromList.click();
+  await settle();
+  assert.equal(restricted.app.engine.topLayer(), null);
+  assert.match(restricted.doc.byId("announcer").textContent, /requires node\.create/);
+  assert.doesNotMatch(restricted.doc.byId("announcer").textContent, /Capture draft resumed/);
+  assert.equal(countSent(restricted.client, "command.preview"), 0);
+  assert.equal(countSent(restricted.client, "node.create"), 0);
+  // Opening the normal composer and clicking Resume draft must also refuse
+  // without mutating the composer or claiming success.
+  openViaKey(restricted);
+  await settle();
+  const resumeButton = restricted.doc.byId("composer-resume");
+  if (resumeButton) {
+    await resumeButton.click();
+    await settle();
+  }
+  assert.equal(restricted.app.state.composer ? restricted.app.state.composer.relative : null, null);
+  assert.doesNotMatch(restricted.doc.byId("announcer").textContent, /Capture draft resumed/);
+  assert.equal(restrictedServer.state.writes, 0);
 });

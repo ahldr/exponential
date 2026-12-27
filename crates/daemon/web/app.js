@@ -2490,6 +2490,8 @@ function createApp(options) {
       if (current.relative.anchorTitle) fields.anchor_title = String(current.relative.anchorTitle);
       if (current.relative.anchorPath) fields.anchor_path = String(current.relative.anchorPath);
       if (current.relative.anchorLevel) fields.anchor_level = String(current.relative.anchorLevel);
+      if (current.relative.anchorState) fields.anchor_state = String(current.relative.anchorState);
+      if (current.relative.anchorTerminal) fields.anchor_terminal = "true";
     }
     return fields;
   }
@@ -2719,12 +2721,12 @@ function createApp(options) {
         applyCaptureDraftToComposer(draft);
         return;
       }
-      openComposer({
+      const opened = openComposer({
         draft,
         source: "draft",
         returnTarget: currentReturnTarget(),
       });
-      announce("Capture draft resumed.");
+      if (opened) announce("Capture draft resumed.");
       return;
     }
     announce("Capture drafts are stored locally and resume explicitly from the composer or Drafts list.");
@@ -14690,8 +14692,50 @@ function createApp(options) {
     return null;
   }
 
+  function relativeWithAnchorMetadata(relative) {
+    if (!relative || relative.placement === "end_of_file" || relative.anchorState) {
+      return relative;
+    }
+    const anchorId = String(relative.anchorId || "");
+    if (!anchorId) return relative;
+    let node =
+      currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === anchorId
+      ) || null;
+    if (
+      !node &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node &&
+      String(state.detail.model.node.id || "") === anchorId
+    ) {
+      node = state.detail.model.node;
+    }
+    if (
+      !node &&
+      isPaged() &&
+      state.peekOpen &&
+      currentPeekFrame() &&
+      currentPeekFrame().model &&
+      currentPeekFrame().model.node &&
+      String(currentPeekFrame().model.node.id || "") === anchorId
+    ) {
+      node = currentPeekFrame().model.node;
+    }
+    if (!node) return relative;
+    const anchorState = String(
+      node.keyword || (node.state && node.state.keyword) || ""
+    );
+    const anchorTerminal =
+      typeof node.is_terminal === "boolean"
+        ? node.is_terminal
+        : Boolean(node.state && node.state.isTerminal);
+    return { ...relative, anchorState, anchorTerminal };
+  }
+
   function relativeComposerHeading(relative) {
     if (!relative) return "New task";
+    if (relative.placement === "end_of_file") return "New task";
     if (relative.intent === "sibling-below") return "New sibling below";
     if (relative.intent === "sibling-above") return "New sibling above";
     if (relative.intent === "subtask" || relative.intent === "subtask-detail") {
@@ -15048,6 +15092,9 @@ function createApp(options) {
       priority: current.priority,
       placement: relative ? relative.placement : null,
       anchorTitle: relative ? relative.anchorTitle : "",
+      intent: relative ? relative.intent : null,
+      anchorState: relative ? relative.anchorState : "",
+      anchorTerminal: relative ? relative.anchorTerminal : false,
     });
   }
 
@@ -15290,11 +15337,20 @@ function createApp(options) {
   }
 
   function applyCaptureDraftToComposer(draft) {
-    if (!composerOpen() || !draft) return;
+    if (!composerOpen() || !draft) return false;
     const composer = state.composer;
     const fields = draft.fields && typeof draft.fields === "object" ? draft.fields : {};
+    const relative = Modules.composer
+      ? relativeWithAnchorMetadata(Modules.composer.relativeFromFields(fields))
+      : null;
+    if (relative) {
+      const unavailable = relativeCreateDisabledReason();
+      if (unavailable) {
+        announce(unavailable);
+        return false;
+      }
+    }
     cancelCaptureDraftTimer();
-    const relative = Modules.composer ? Modules.composer.relativeFromFields(fields) : null;
     composer.relative = relative;
     composer.defaultStateValue = "";
     composer.title = typeof draft.content === "string" ? draft.content : "";
@@ -15318,6 +15374,8 @@ function createApp(options) {
             file,
             placement: relative.placement,
             intent: relative.intent,
+            anchorState: relative.anchorState,
+            anchorTerminal: relative.anchorTerminal,
           })
         : "";
     } else {
@@ -15338,6 +15396,7 @@ function createApp(options) {
     syncBackgroundInert();
     syncComposerLayer();
     announce("Capture draft resumed.");
+    return true;
   }
 
   function openComposer(options) {
@@ -15353,11 +15412,12 @@ function createApp(options) {
     }
     const draft = config.draft || null;
     const draftFields = draft && draft.fields && typeof draft.fields === "object" ? draft.fields : {};
-    const requestedRelative =
+    const requestedRelative = relativeWithAnchorMetadata(
       config.relative ||
-      (Modules.composer && draftFields.placement
-        ? Modules.composer.relativeFromFields(draftFields)
-        : null);
+        (Modules.composer && draftFields.placement
+          ? Modules.composer.relativeFromFields(draftFields)
+          : null)
+    );
     const unavailable = requestedRelative
       ? relativeCreateDisabledReason()
       : captureCreateDisabledReason();
@@ -15855,7 +15915,22 @@ function createApp(options) {
       updateEditPanel();
     }
     syncEngineState();
-    return focusNodeByKey(key);
+    focusNodeByKey(key);
+    return true;
+  }
+
+  function restoreRelativeInvokingFocus(sourceComposer) {
+    const composer = sourceComposer || {};
+    if (composer.returnTarget && restoreDomFocus(composer.returnTarget)) return;
+    if (composer.opener && typeof composer.opener.focus === "function") {
+      try {
+        composer.opener.focus();
+        if (doc.activeElement === composer.opener) return;
+      } catch (error) {
+        // Best effort focus restoration for minimal DOM hosts.
+      }
+    }
+    focusActiveOrView();
   }
 
   function finalizeComposerConfirmed(feedback) {
@@ -15897,6 +15972,9 @@ function createApp(options) {
       !selectedRelative &&
       isPaged() &&
       (route.kind === "detail" || route.kind === "key");
+    if (wasRelative && !selectedRelative && !openCreatedDetail) {
+      restoreRelativeInvokingFocus(composer);
+    }
     const nodes = currentNodes();
     const visible =
       openCreatedDetail ||
@@ -15937,13 +16015,15 @@ function createApp(options) {
       };
     }
     const present = () => {
-      if (wasRelative && changed && id) {
-        const topUndo = historyStore ? historyStore.peekUndo() : null;
+      const outcome = composer.historyOutcome || null;
+      const recordedHistory =
+        outcome && outcome.recorded && outcome.entry && outcome.entry.id;
+      if (wasRelative && changed && id && recordedHistory) {
         showLifecycleToast({
           title: `Created “${title}”`,
           body: `In ${destination}${keyword ? ` · ${keyword}` : ""}`,
           actionLabel: "Undo",
-          historyEntryId: topUndo ? topUndo.id : null,
+          historyEntryId: outcome.entry.id,
         });
       }
       if (actionLabel) {
@@ -16016,12 +16096,18 @@ function createApp(options) {
       return { kind: "blocked" };
     }
     const file = composerFileFor(composer.destination);
+    const relative = composer.relative || null;
     const validation = Modules.composer.validateComposer({
       title: composer.title,
       destination: composer.destination,
       file,
       stateValue: composer.stateValue,
       priority: composer.priority,
+      placement: relative ? relative.placement : null,
+      anchorTitle: relative ? relative.anchorTitle : "",
+      intent: relative ? relative.intent : null,
+      anchorState: relative ? relative.anchorState : "",
+      anchorTerminal: relative ? relative.anchorTerminal : false,
     });
     if (!validation.ok) {
       if (validation.field === "title") composer.titleError = validation.error;
@@ -16034,7 +16120,14 @@ function createApp(options) {
       }
       return { kind: "validation", error: validation.error };
     }
-    const mode = validation.mode;
+    const mode = relative ? "managed" : validation.mode;
+    if (relative && validation.mode !== "managed") {
+      const message = "Relative task creation requires a declared active state and a managed node.create request.";
+      composer.error = message;
+      updateComposerUi();
+      announce(message);
+      return { kind: "validation", error: message };
+    }
     const command = mode === "managed" ? "node.create" : "inbox.capture";
     if (!captureCreateAvailable(command)) {
       const message =
@@ -16136,7 +16229,7 @@ function createApp(options) {
                   changed: !result || result.changed !== false,
                 },
               ];
-        recordAppliedMutation(
+        composer.historyOutcome = recordAppliedMutation(
           command,
           { ...(result || {}), files },
           {
@@ -16481,7 +16574,15 @@ function createApp(options) {
           ? destinationFile.active_states.slice()
           : [];
       const defaultState = Modules.composer
-        ? Modules.composer.managedDefaultState(destinationFile)
+        ? composer.relative
+          ? Modules.composer.relativeDefaultState({
+              file: destinationFile,
+              placement: composer.relative.placement,
+              intent: composer.relative.intent,
+              anchorState: composer.relative.anchorState,
+              anchorTerminal: composer.relative.anchorTerminal,
+            })
+          : Modules.composer.managedDefaultState(destinationFile)
         : null;
       const stateLabel = element("label", "exp-field-label", "State");
       stateLabel.setAttribute("for", "composer-state");

@@ -187,6 +187,9 @@
     const fields = input || {};
     const placement = normalizePlacement(fields.placement);
     if (!placement) return null;
+    const anchorState =
+      typeof fields.anchor_state === "string" ? fields.anchor_state : "";
+    const anchorTerminal = fields.anchor_terminal === "true" || fields.anchor_terminal === "1";
     if (placement === "end_of_file") {
       return {
         intent: RELATIVE_INTENTS.includes(fields.intent) ? fields.intent : null,
@@ -195,6 +198,8 @@
         anchorTitle: "",
         anchorPath: typeof fields.anchor_path === "string" ? fields.anchor_path : "",
         anchorLevel: 0,
+        anchorState,
+        anchorTerminal,
       };
     }
     if (typeof fields.anchor_id !== "string" || !fields.anchor_id) return null;
@@ -207,6 +212,8 @@
       anchorLevel: Number.isFinite(Number(fields.anchor_level))
         ? Math.max(1, Number(fields.anchor_level))
         : 1,
+      anchorState,
+      anchorTerminal,
     };
   }
 
@@ -255,7 +262,8 @@
   function isManaged(input) {
     const fields = input || {};
     return Boolean(
-      (typeof fields.stateValue === "string" && fields.stateValue.trim()) ||
+      normalizePlacement(fields.placement) ||
+        (typeof fields.stateValue === "string" && fields.stateValue.trim()) ||
         (typeof fields.priority === "string" && fields.priority.trim())
     );
   }
@@ -267,7 +275,12 @@
   function resolveState(input) {
     const fields = input || {};
     if (!isManaged(fields)) return null;
-    if (fields.stateValue) return fields.stateValue;
+    if (typeof fields.stateValue === "string" && fields.stateValue.trim()) {
+      return fields.stateValue;
+    }
+    if (normalizePlacement(fields.placement)) {
+      return relativeDefaultState(fields) || null;
+    }
     return managedDefaultState(fields.file);
   }
 
@@ -283,7 +296,7 @@
     const fields = input || {};
     const mode = modeFor(fields);
     const destination = fields.destination ? String(fields.destination) : "";
-    const placement = placementSummary(fields);
+    const placement = mode === "managed" ? placementSummary(fields) : "";
     const position = placement ? ` · ${placement}` : "";
     if (!destination) {
       return {
