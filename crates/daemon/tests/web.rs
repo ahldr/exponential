@@ -898,7 +898,14 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
     let addr = server.local_addr();
     let html = request(addr, "GET", "/", &format!("Host: {addr}\r\n"), "");
     assert_eq!(status(&html), 200);
-    for asset in ["commands.js", "keys.js", "palette.js", "help.js", "app.js"] {
+    for asset in [
+        "commands.js",
+        "keys.js",
+        "palette.js",
+        "help.js",
+        "remap.js",
+        "app.js",
+    ] {
         assert!(
             html.contains(&format!("src=\"/{asset}\"")),
             "missing script {asset}"
@@ -909,6 +916,7 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
         ("/keys.js", "createKeyEngine"),
         ("/palette.js", "createPaletteModel"),
         ("/help.js", "buildHelpModel"),
+        ("/remap.js", "loadPersistedKeymap"),
     ] {
         let response = request(addr, "GET", path, &format!("Host: {addr}\r\n"), "");
         assert_eq!(status(&response), 200);

@@ -30,6 +30,7 @@ const STATIC_TYPES = {
   "/keys.js": ["keys.js", "text/javascript; charset=utf-8"],
   "/palette.js": ["palette.js", "text/javascript; charset=utf-8"],
   "/help.js": ["help.js", "text/javascript; charset=utf-8"],
+  "/remap.js": ["remap.js", "text/javascript; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/pwa-policy.js": ["pwa-policy.js", "text/javascript; charset=utf-8"],
   "/pwa.js": ["pwa.js", "text/javascript; charset=utf-8"],

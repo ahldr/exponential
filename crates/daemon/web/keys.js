@@ -818,6 +818,45 @@
       return { ok: true, removed, errors: [] };
     }
 
+    function removeCustomBinding(commandId, chordInput, options) {
+      const config = options || {};
+      const canonical = canonicalizeChord(chordInput);
+      if (!canonical) {
+        return {
+          ok: false,
+          removed: [],
+          errors: [{ code: "invalid-chord", message: "Binding chord is not valid." }],
+        };
+      }
+      const scope = config.scope || null;
+      const removed = [];
+      custom = custom.filter((entry) => {
+        if (entry.commandId !== commandId) return true;
+        if (entry.chord !== canonical) return true;
+        if (scope && entry.scope !== scope) return true;
+        removed.push({
+          commandId: entry.commandId,
+          chord: entry.chord,
+          scope: entry.scope,
+          source: "custom",
+        });
+        return false;
+      });
+      if (removed.length === 0) {
+        return {
+          ok: false,
+          removed: [],
+          errors: [
+            {
+              code: "unknown-binding",
+              message: `No custom binding matches ${formatChord(canonical, platform)}${scope ? ` in ${scope} scope` : ""}.`,
+            },
+          ],
+        };
+      }
+      return { ok: true, removed, errors: [] };
+    }
+
     function resetCommand(commandId) {
       for (const entry of defaults) {
         if (entry.commandId === commandId) unmapped.delete(entry.key);
@@ -978,6 +1017,7 @@
       addBinding,
       unmapChord,
       unmapCommand,
+      removeCustomBinding,
       resetCommand,
       resetAll,
       exportDocument,
@@ -1162,6 +1202,7 @@
         selectionCount: selectedOrdered.length || selected.length,
         hasTarget: targetIds.length > 0,
         targetIds,
+        mode: state.mode === "visual" ? "visual" : "normal",
         hasView: Boolean(env.hasView),
         undoAvailable: Boolean(env.undoAvailable),
         redoAvailable: Boolean(env.redoAvailable),
@@ -1730,21 +1771,29 @@
         input.keyCode === 229 ||
         input.key === "Process";
       if (composing) {
-        return suppress("composition");
+        const result = suppress("composition");
+        state.lastResult = result;
+        return result;
       }
       if (input.key === "Dead") {
         state.deadKeyPending = true;
-        return suppress("dead-key");
+        const result = suppress("dead-key");
+        state.lastResult = result;
+        return result;
       }
       if (state.deadKeyPending) {
         state.deadKeyPending = false;
-        return suppress("dead-key");
+        const result = suppress("dead-key");
+        state.lastResult = result;
+        return result;
       }
       const altGraph =
         (typeof input.getModifierState === "function" && input.getModifierState("AltGraph")) ||
         (Boolean(input.ctrlKey) && Boolean(input.altKey));
       if (altGraph) {
-        return suppress("altgr");
+        const result = suppress("altgr");
+        state.lastResult = result;
+        return result;
       }
       if (isComposedOrMismatchedKey(input)) {
         const hadPending = state.pending.tokens.length > 0 || state.pending.count > 0;

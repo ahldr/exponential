@@ -127,6 +127,7 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/views.js\"",
         "src=\"/surfaces.js\"",
         "src=\"/conflicts.js\"",
+        "src=\"/remap.js\"",
         "src=\"/dom.js\"",
         "src=\"/workspace.js\"",
         "href=\"/favicon.ico\"",
@@ -160,6 +161,11 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         html.matches("src=\"/conflicts.js\"").count(),
         1,
         "conflicts script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/remap.js\"").count(),
+        1,
+        "remap script tag must appear once"
     );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
@@ -322,6 +328,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/views.js", "text/javascript"),
         ("/surfaces.js", "text/javascript"),
         ("/conflicts.js", "text/javascript"),
+        ("/remap.js", "text/javascript"),
         ("/dom.js", "text/javascript"),
         ("/workspace.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),

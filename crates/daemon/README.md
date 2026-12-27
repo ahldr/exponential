@@ -167,7 +167,8 @@ is reported as uncertain without auto-retry.
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
 `signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
-`workspace.js`, `dom.js`, `export.js`, `pwa-policy.js`, `pwa.js`, `sw.js`) and
+`workspace.js`, `dom.js`, `export.js`, `remap.js`, `pwa-policy.js`, `pwa.js`,
+`sw.js`) and
 `node --test` on `crates/daemon/web/app.test.js`,
 `crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
 `crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
@@ -200,13 +201,18 @@ ambiguity, search, diagnostics, stale cursor) against a temporary vault and
 asserts zero bytes changed.
 
 Key-engine checks also run with `node --check` on
-`crates/daemon/web/commands.js`, `keys.js`, `palette.js` and `help.js`, and
-`node --test` on `crates/daemon/web/vim.test.js` and
-`crates/daemon/web/web-keys.test.js`. Those tests cover key modes, sequences,
-counts, remap conflicts, IME suppression, palette, help, disabled reasons and
-focus restoration with a minimal DOM/fetch harness; real browser shortcut
-conflicts, native screen-reader behavior and live IME/clipboard input remain
-platform verification items.
+`crates/daemon/web/commands.js`, `keys.js`, `palette.js`, `help.js` and
+`remap.js`, and `node --test` on `crates/daemon/web/vim.test.js`,
+`crates/daemon/web/web-keys.test.js` and `crates/daemon/web/remap.test.js`.
+Those tests cover key modes, sequences, counts, remap conflicts, IME
+suppression, palette, help, disabled reasons and focus restoration with a
+minimal DOM/fetch harness. The shortcut editor adds device-local vault-keyed
+remap persistence and legacy migrations, per-context conflict diagnostics and
+resolution, command search over generated help, validated JSON import/export
+with a preview dialog and focus-trapped keyboard confirmation/picker dialogs;
+see [`docs/web-keymap.md`](../../docs/web-keymap.md). Real browser shortcut
+conflicts, native screen-reader behavior, native file pickers and live
+IME/clipboard input remain platform verification items.
 
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of
@@ -235,7 +241,7 @@ is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
 `/export.js`, `/conflicts.js` and the shell modules, `/commands.js`, `/keys.js`,
-`/palette.js`, `/help.js`, `/pwa-policy.js`, `/pwa.js`, `/sw.js`,
+`/palette.js`, `/help.js`, `/remap.js`, `/pwa-policy.js`, `/pwa.js`, `/sw.js`,
 `/asset-version.json`, `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and
 the local fonts) are bundled in the daemon binary. The egui preview is not bundled or served by this initial
 service.

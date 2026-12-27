@@ -359,6 +359,12 @@
         capability: "settings",
         paletteSection: "Device",
       }),
+      makeCommand("keymap.edit", "Edit keyboard shortcuts", "Device", {
+        bindings: [],
+        aliases: ["remap", "keymap", "shortcuts", "bindings", "preferences"],
+        capability: "help",
+        paletteSection: "Device",
+      }),
       makeCommand("edit.undo", "Undo", "Undo", {
         bindings: [binding("Mod+Z", "global")],
         aliases: ["revert"],
