@@ -3737,3 +3737,71 @@ test("unmanaged peek return requires exact revision and span, never title matchi
   assert.match(spanRun.doc.byId("announcer").textContent, /reselect/i);
   assert.notEqual(spanRun.app.state.selectedKey, "inbox.org\u000041");
 });
+
+
+test("reload pruning a non-current nested peek frame keeps the current frame scroll and refreshes detail", async () => {
+  const fixture = makePeekFixture();
+  const { doc, app, server } = await setup({ path: "/tasks", server: fixture.serverOptions });
+  const main = doc.byId("main-content");
+  main.getBoundingClientRect = () => ({
+    top: 0,
+    left: 0,
+    width: 800,
+    height: 600,
+    bottom: 600,
+    right: 800,
+  });
+  const rectFor = function () {
+    if (
+      !this.classList ||
+      (!this.classList.contains("exp-row-main") && !this.classList.contains("exp-board-card"))
+    ) {
+      return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 };
+    }
+    const titleNode =
+      this.querySelector(".exp-row-title") || this.querySelector(".exp-card-title");
+    const title = titleNode ? titleNode.textContent : "";
+    const base = title === "Call the plumber" ? 300 : 260;
+    const top = base - (Number(main.scrollTop) || 0);
+    return { top, left: 40, width: 300, height: 40, bottom: top + 40, right: 340 };
+  };
+  for (const node of allElements(
+    doc.byId("view"),
+    (element) =>
+      element.classList &&
+      (element.classList.contains("exp-row-main") || element.classList.contains("exp-board-card"))
+  )) {
+    node.getBoundingClientRect = rectFor;
+  }
+  const originalCreate = doc.createElement.bind(doc);
+  doc.createElement = function patchedCreate(tag) {
+    const created = originalCreate(tag);
+    created.getBoundingClientRect = rectFor;
+    return created;
+  };
+  main.scrollTop = 30;
+  await rowPeekButton(doc, "task-a").click();
+  await flush();
+  await rowPeekButton(doc, "task-b").click();
+  await flush();
+  await rowPeekButton(doc, "task-c").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-c");
+  assert.equal(app.state.peekStack.length, 2);
+  fixture.removed.add("task-b");
+  fixture.revision = "rev-2";
+  fixture.fileRevision = "file-rev-2";
+  const detailCalls = callsOf(server, "node.detail").length;
+  await app.reloadCurrentRoute();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekCurrentId, "task-c");
+  assert.equal(app.state.peekStack.length, 1);
+  assert.equal(app.state.peekStack[0].id, "task-a");
+  assert.ok(allText(peekPanel(doc)).includes("C-1"));
+  assert.equal(app.state.selectedKey, "peek.org\u0000300");
+  assert.equal(main.scrollTop, 30, "middle-frame prune must not jump view scroll");
+  assert.equal(doc.byId("announcer").textContent.includes("Moved out"), false);
+  assert.equal(callsOf(server, "node.detail").length, detailCalls + 1);
+  assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-c");
+});

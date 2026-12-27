@@ -4926,9 +4926,7 @@ function createApp(options) {
         } else {
           const currentSurvived =
             survivingFrames[survivingFrames.length - 1] === previousCurrent;
-          if (survivingFrames.length !== state.peekFrames.length || !currentSurvived) {
-            peekPopped = true;
-          }
+          if (!currentSurvived) peekPopped = true;
           state.peekFrames = survivingFrames;
           syncPeekCompat();
           const current = currentPeekFrame();

@@ -69,7 +69,9 @@ Explicit reload runs the same reconciliation for the view response:
   scroll and pixel offset, and preserves focus in the sheet. If a nested frame
   disappeared while the origin survived, the sheet pops to the nearest
   surviving frame, selects it and refreshes its detail without moving to a list
-  neighbor or announcing a view deletion.
+  neighbor or announcing a view deletion. If only a non-current middle frame
+  was pruned while the current frame survived, the current frame, its captured
+  scroll and its detail refresh are retained.
 - A `node.detail` reload failure is not hidden behind the old model: `-32009`,
   ambiguous/network failures and disconnects render the Peek error state,
   discard the stale model and fold into the normal reload-failure stale/error
@@ -112,7 +114,8 @@ checks:
   header controls with no resize endpoint; scrim and Escape return focus to
   the originating row;
 - explicit reload keeping Peek and the same ID within 1 CSS px, nested frame
-  reconciliation and detail reload failure folding, board and list deletion
+  reconciliation (including middle-frame pruning without scroll jump),
+  detail reload failure folding, board and list deletion
   neighbor/previous fallbacks, group header, board column title and empty-view
   heading fallbacks with `Moved out of this view.` once, preserved checked IDs,
   and offscreen-cursor stability;
