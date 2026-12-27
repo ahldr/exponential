@@ -138,10 +138,11 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 snapshot fallback with a named message when a service lacks those reads.
 Navigation, search, filtering, saved views, theme/density changes and
 diagnostics send no mutation RPCs and write no vault bytes; paged title/field
-editing, capture/New task, in-file structure edits (promote/demote depth,
-sibling reorder and same-file subtree moves) and their session undo/redo are
-the vault writes, enabled only when the service advertises editing and the
-corresponding methods (and history for undo/redo).
+editing, capture/New task, task complete/reopen, in-file structure edits
+(promote/demote depth, sibling reorder and same-file subtree moves) and their
+session undo/redo are the vault writes, enabled only when the service
+advertises editing and the corresponding methods (plus lifecycle methods for
+complete/reopen and history for undo/redo).
 The paged workspace and legacy snapshot fallback
 provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
@@ -162,7 +163,7 @@ Reload latest and Copy mine, and stale or lost-reply outcomes preserve the
 draft without automatic replay or a second vault state. Read-only services
 (`editing: false`), read-only snapshots and unmanaged nodes without an Org ID
 refuse title and field edits without preview/mutation RPCs or writes; other
-field mutations remain disabled.
+paged mutations remain disabled unless their advertised capability is enabled.
 Detail and Peek also expose editable controls for priority, local tags (with
 inherited tags locked and their origin shown), scheduled/deadline dates,
 effort, energy, body notes and checklist toggles, each wired to its shared
@@ -205,13 +206,19 @@ only in-memory labels/revisions/byte sizes while exact before/after bytes stay
 in the daemon history, new mutations clear redo, external edits or multi-file
 revision mismatches refuse with named paths and zero writes, delete eviction
 warns in `#history-feedback`, and `Ctrl+R` remains browser reload. See
-[web session undo and redo](docs/web-history.md). Completion/reopen remains
-VIM-9. In-file structure edits use shared validated commands for
-promote/demote depth, sibling reorder and same-file subtree moves with preview,
-exact byte preservation, stale/read-only refusals and session undo;
-device-local folding persists per view, keyboard, palette and drag/drop share
-the same named commands, and cross-file moves stay in VIM-13, as documented in
-[web structure edits](docs/web-structure.md). Keyboard shortcuts have a device-local editor with
+[web session undo and redo](docs/web-history.md). Task detail and Peek also
+complete or reopen managed tasks with `x` or the explicit Complete/Reopen
+commands through the shared preview/apply dispatcher, explicit local
+completion time and CLOSED/LOGBOOK metadata, custom `#+TODO` workflow
+resolution, parent confirmation without completing children, repeater/habit
+refusal and undoable history/toast, as documented in
+[web complete and reopen](docs/web-completion.md). In-file structure edits use
+shared validated commands for promote/demote depth, sibling reorder and
+same-file subtree moves with preview, exact byte preservation, stale/read-only
+refusals and session undo; device-local folding persists per view, keyboard,
+palette and drag/drop share the same named commands, and cross-file moves stay
+in VIM-13, as documented in [web structure edits](docs/web-structure.md).
+Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

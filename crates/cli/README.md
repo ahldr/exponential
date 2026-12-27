@@ -28,8 +28,8 @@ exp capture VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
 exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
 exp create-task VAULT LOCK_DIR FILE REVISION STATE TITLE [--json | --format human|json]
 exp set-rank VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
-exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
-exp reopen VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
+exp complete VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] --at "YYYY-MM-DD HH:MM" [--json | --format human|json]
+exp reopen VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] --at "YYYY-MM-DD HH:MM" [--json | --format human|json]
 exp refile VAULT LOCK_DIR ID_OR_KEY REVISION PARENT_ID_OR_KEY [--json | --format human|json]
 exp move VAULT LOCK_DIR ID_OR_KEY SOURCE_REV PARENT_ID_OR_KEY DEST_REV [--json | --format human|json]
 exp move-inspect STATE_DIR
@@ -139,12 +139,22 @@ workflow state (including file nodes and plain notes), already-terminal targets
 for `complete`, already-active targets for `reopen`, unknown states, and
 wrong-polarity states all fail with exit code `3` without writing.
 
-`complete` and `reopen` patch only the headline workflow keyword and preserve
-unrelated bytes, fast-selection keys, logging suffixes, planning lines, drawers
-and body text. They do not add or remove `CLOSED:` timestamps, write
-`:LOGBOOK:` state-change entries, or advance repeaters. Completing a repeating
-task (a `SCHEDULED` or `DEADLINE` timestamp carrying a repeater) or a habit
-(`STYLE: habit`) is unsupported and fails with exit code `3` without writing.
+`complete` and `reopen` require the explicit `--at "YYYY-MM-DD HH:MM"` local
+wall-clock time and share the validated commands plan with the RPC adapter.
+Ordinary completion replaces the headline workflow keyword, adds
+`CLOSED: [YYYY-MM-DD Day HH:MM]` (after existing planning fields when present,
+or as the planning line) only when absent, prepends one
+`- State "<new>" from "<old>" [<stamp>]` entry to `:LOGBOOK:` (creating the
+drawer after properties when absent), and preserves unrelated bytes,
+fast-selection keys, logging suffixes, planning lines, drawers, existing log
+entries and body text. Reopen replaces the keyword, removes the `CLOSED`
+planning token and prepends the reopen `LOGBOOK` state entry; it does not touch
+repeaters or children. Completing/reopening a repeating task (a `SCHEDULED` or
+`DEADLINE` timestamp carrying a repeater) or a habit (`STYLE: habit`) is
+unsupported by the current shared lifecycle policy and fails without writing.
+Shared edge/structure rejection remains exit code `5` (`conflict`) where it
+matches the daemon command error mapping and validation failures use exit code
+`3`.
 
 `refile` appends an existing headline and its descendants as the destination
 headline's last child. Both headlines must have unique IDs and be in the same
@@ -759,10 +769,14 @@ listener or per-action approval is added.
   required here.
 - Complete and reopen use `exp complete`/`exp reopen`, `node.complete`/
   `node.reopen`, or MCP `complete`/`reopen`. Pass an explicit declared `STATE`
-  when the workflow has multiple candidate states; omission refuses with exit
-  code 3 without writing. JSON mutation results include explicit
-  `state`/`previous_state` where applicable and the actor fields above; no
-  assignment or team fields are returned or written to Org.
+  when the workflow has multiple candidate states and always pass the explicit
+  local completion time (`--at "YYYY-MM-DD HH:MM"` or MCP `completed_at`);
+  omission of time refuses without writing. Ordinary completion writes `CLOSED`
+  and one `LOGBOOK` state entry; reopen removes `CLOSED` and prepends its
+  `LOGBOOK` entry; repeaters and habits remain refused by shared policy. JSON
+  mutation results include explicit `state`/`previous_state` where applicable
+  and the actor fields above; no assignment or team fields are returned or
+  written to Org.
 - Undo and redo use `exp undo`/`exp redo`. MCP has no undo/redo tool, but named
   CLI mutations and MCP mutation tools record into the same vault-bound
   `cli-history.json` in the shared coordination directory, so CLI undo restores

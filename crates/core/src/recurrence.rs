@@ -371,21 +371,27 @@ pub struct CompletionLogEntry {
     pub note: Option<String>,
 }
 
+/// Format a local wall-clock instant as an Org planning timestamp `[YYYY-MM-DD Dow HH:MM]`.
+pub fn format_org_timestamp(completed_at: LocalNow) -> String {
+    let dt = completed_at.0;
+    let (year, month, day) = dt.date.to_ymd();
+    let dow = weekday_abbr(dt.date);
+    format!(
+        "[{year:04}-{month:02}-{day:02} {dow} {:02}:{:02}]",
+        dt.time.hour(),
+        dt.time.minute()
+    )
+}
+
 impl CompletionLogEntry {
     /// Format in Emacs Org-mode `LOGBOOK` state-change syntax.
     ///
     /// Example without note: `- State "DONE"       from "TODO"       [2026-12-19 Sat 09:30]`
     pub fn format_org_entry(&self) -> String {
-        let dt = self.completed_at.0;
-        let (year, month, day) = dt.date.to_ymd();
-        let dow = weekday_abbr(dt.date);
         let to_quoted = format!("\"{}\"", self.to_state);
         let from_quoted = format!("\"{}\"", self.from_state);
-        let header = format!(
-            "- State {to_quoted:<12} from {from_quoted:<12} [{year:04}-{month:02}-{day:02} {dow} {:02}:{:02}]",
-            dt.time.hour(),
-            dt.time.minute()
-        );
+        let timestamp = format_org_timestamp(self.completed_at);
+        let header = format!("- State {to_quoted:<12} from {from_quoted:<12} {timestamp}");
         let Some(note) = self.note.as_deref().filter(|note| !note.is_empty()) else {
             return header;
         };

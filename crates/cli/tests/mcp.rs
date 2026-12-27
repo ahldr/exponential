@@ -711,6 +711,7 @@ fn exposes_validated_mutations_and_coordinated_move_through_mcp() {
             "retry_key": "complete-1",
             "target": created_id,
             "expected_revision": revision,
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_eq!(completed["isError"], false, "{completed}");
@@ -730,6 +731,7 @@ fn exposes_validated_mutations_and_coordinated_move_through_mcp() {
             "retry_key": "reopen-1",
             "target": created_id,
             "expected_revision": revision,
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_eq!(reopened["isError"], false, "{reopened}");
@@ -1391,7 +1393,8 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
                 "retry_scope": scope.clone(),
                 "retry_key": "rejected-complete",
                 "target": SECRET_ID,
-                "expected_revision": secret_revision
+                "expected_revision": secret_revision,
+                "completed_at": "2026-12-27 12:00"
             }),
         ),
         (
@@ -1400,7 +1403,8 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
                 "retry_scope": scope.clone(),
                 "retry_key": "rejected-reopen",
                 "target": SECRET_ID,
-                "expected_revision": secret_revision
+                "expected_revision": secret_revision,
+                "completed_at": "2026-12-27 12:00"
             }),
         ),
         (
@@ -1602,7 +1606,8 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
                 "retry_scope": scope,
                 "retry_key": "visible-complete",
                 "target": created_id,
-                "expected_revision": tasks_revision
+                "expected_revision": tasks_revision,
+                "completed_at": "2026-12-27 12:00"
             }),
         );
         assert_eq!(completed["isError"], false, "{completed}");
@@ -1614,7 +1619,8 @@ fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
                 "retry_scope": scope,
                 "retry_key": "visible-reopen",
                 "target": created_id,
-                "expected_revision": tasks_revision
+                "expected_revision": tasks_revision,
+                "completed_at": "2026-12-27 12:00"
             }),
         );
         assert_eq!(reopened["isError"], false, "{reopened}");

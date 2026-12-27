@@ -182,7 +182,7 @@ help with effective bindings, context differences, disabled reasons, remap
 entry and browser-conflict fallbacks. The preview wires `Mod+K`, `:`, `?`,
 navigation, selection, layout toggle, title editing and reload to the same
 named commands used by pointer controls; the `:` command line routes `:view`,
-`:query`, `:reload`, `:save`, `:undo`, `:redo`, `:map` and `:unmap` through the shared
+`:query`, `:reload`, `:save`, `:complete`, `:reopen`, `:undo`, `:redo`, `:map` and `:unmap` through the shared
 parser and named commands, and invalid lines announce an inline error without
 fuzzy-matching a command. The built-in Inbox task queue maps to the Triage
 scope (`s` schedules, `1`/`2`/`3` triage commands, `h` snoozes, `a` archives);
@@ -190,7 +190,13 @@ a notification-Inbox view uses the separate Inbox scope (`u`, `Alt+U`, `h`
 snooze and `Backspace` dismissal) with no Triage commands leaking across.
 On board cards, task focus adds `h` reminder and `Shift+M` milestone actions
 while `x` stays row selection; task detail and Peek use the full task scope
-where `x` completes/reopens and disabled reasons are announced. Palette and
+where `x` completes/reopens through previewed `node.complete`/`node.reopen`
+with explicit local `completed_at`, custom `#+TODO` resolution, parent
+confirmation, repeater/habit refusal, refreshed views and undoable history;
+the CLI/Org lifecycle writes `CLOSED` and one `LOGBOOK` state entry on ordinary
+completion and removes `CLOSED` with a reopen `LOGBOOK` entry on reopen.
+Explicit Complete/Reopen palette/Help commands, pending edit/save/lifecycle
+and read-only/archived/missing-ID/note/retry-scope reasons are announced. Palette and
 Help trap focus, make background content inert while open, and restore focus to
 the active item or opener; the palette footer hint group is focusable but not
 an activation target, so Enter on it never runs a command. Commands whose
@@ -226,13 +232,20 @@ advertises `editing: true` with `node.edit_title` and
 (`node.set_priority`, `node.set_tags`, `node.set_scheduled`,
 `node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.edit_body`,
 `node.toggle_checklist`), capture and managed create when
-`inbox.capture`/`node.create` are advertised, in-file structure commands per
-advertised method, and session undo/redo when it also advertises
+`inbox.capture`/`node.create` are advertised, complete/reopen when
+`node.complete` and `node.reopen` are advertised, in-file structure commands
+per advertised method, and session undo/redo when it also advertises
 `undo: true` with `history.undo` and `history.redo`. Other edit, archive,
 delete, drag, batch and saved-view vault writes remain disabled with a
-readable read-only or unavailable reason. A paged service without editing
-capability, a read-only snapshot and unmanaged nodes without IDs refuse title
-and field edits with zero preview or mutation RPCs and zero vault bytes. The legacy
+readable read-only or unavailable reason. Complete and reopen require an
+explicit `completed_at` local wall-clock time, write the resolved workflow
+keyword plus `CLOSED` and one `LOGBOOK` state entry for ordinary tasks (reopen
+removes `CLOSED` and prepends its state entry), and keep unrelated
+bytes/line endings/children intact; repeaters and habits remain refused by
+shared lifecycle policy. A paged service without editing capability, a
+read-only snapshot, archived tasks, notes/no-workflow nodes and unmanaged nodes
+without IDs refuse title, field and lifecycle edits with zero preview or
+mutation RPCs and zero vault bytes. The legacy
 snapshot-only fallback used when a service lacks paged reads keeps the same
 revision-checked `node.edit_title` preview path (including `--lock-dir` title
 edits) for compatibility with snapshot-only embedders; it is not used by the
@@ -244,9 +257,8 @@ file-level nodes or unsupported bodies; edits preview/apply through the shared
 dispatcher, preserve exact CRLF/drawers through the shared commands, retain
 stale/uncertain drafts without auto-replay, refresh current surfaces preserving
 focus/scroll and record session history. The ledger and pending move journals
-still apply as described below. Other mutations, completion/reopen (VIM-9),
-batch apply and conflict dialogs are not available from the bundled workspace
-yet (WEB-14).
+still apply as described below. Other mutations, batch apply and conflict
+dialogs are not available from the bundled workspace yet (WEB-14).
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -382,7 +394,10 @@ they cover session entry metadata/caps/eviction warnings, multi-step undo/redo,
 two-tab history, external-edit and multi-file refusal, read-only/capability
 gating, paged and fallback refresh, Windows/Linux `Ctrl+Y`, editable/IME guards
 and the topbar Undo/Redo status; see
-[`docs/web-history.md`](../../docs/web-history.md).
+[`docs/web-history.md`](../../docs/web-history.md). Complete/reopen checks run
+with `node --test crates/daemon/web/web-complete.test.js` and the Rust HTTP
+test `browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_detail_metadata`;
+see [`docs/web-completion.md`](../../docs/web-completion.md).
 
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of
@@ -528,7 +543,9 @@ still returns `-32602` even when `known_revision` matches.
   span and `offset` for `node.toggle_checklist`, `relations` (`outgoing` and
   `incoming` with resolution `resolved`/`missing`/`ambiguous` and target
   summaries), sorted `activity` evidence (`state_log`, `clock`, `closed`) with
-  `activity_recorded`, file `diagnostics`, and `truncated`. Duplicate IDs or
+  `activity_recorded`, file `workflow` (`supported`, `declaration`, `active`,
+  `terminal`), `lifecycle` (`habit`, `repeating`), direct `children` summaries
+  and `open_subtasks` count, file `diagnostics`, and `truncated`. Duplicate IDs or
   keys return `-32010` with every `path:line` location in `error.data.matches`;
   missing nodes return `-32009`. Every detail list (properties, planning,
   checklists, relations, targets, diagnostics, tags, activity) caps at 200
@@ -838,7 +855,8 @@ object with:
   optional canonical UUIDv7 `id`, optional `priority` `high` | `medium` |
   `low`), `inbox.capture` (`path`, `title`),
   `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
-  (`id`, optional `state`), `node.set_rank` (`id`, `rank`),
+  (`id`, optional `state`, required local `completed_at` in `YYYY-MM-DD HH:MM`
+  form), `node.set_rank` (`id`, `rank`),
   `node.set_parent` (`id`, `parent`), `node.promote_subtree` /
   `node.demote_subtree` (`id`), `node.reorder_subtree` (`id`, exactly one of
   `before` or `after` sibling ID), `node.set_priority` (`id`, `high` |
@@ -863,7 +881,11 @@ headline tags only and refuses adding `ARCHIVE` to a node with children like
 core workflow transition policy with the CLI: invalid, duplicate or additive
 `EXP_TYPE` properties are rejected, declared workflow polarity/ambiguity rules
 apply, and transitions into a terminal state or reopen transitions reject
-habit and repeating tasks consistently. `node.set_parent` refiles within one
+habit and repeating tasks consistently. Ordinary `node.complete` writes the
+terminal keyword, adds one `CLOSED: [YYYY-MM-DD Day HH:MM]` when absent and
+prepends one `LOGBOOK` state entry at the supplied `completed_at`;
+`node.reopen` removes `CLOSED` and prepends its `LOGBOOK` state entry while
+preserving existing entries and unrelated bytes. `node.set_parent` refiles within one
 file through shared span edits; moving between files uses the metadata-guarded
 journaled move and returns `journal_retained: true`. Both paths validate the
 shared parent graph (including cross-file `EXP_PARENT` ancestry) before writing

@@ -73,6 +73,7 @@ function createApp(options) {
   const statusLine = doc.querySelector("#status");
   const staleLine = doc.querySelector("#stale");
   let titleFeedbackLine = doc.querySelector("#title-feedback");
+  let lifecycleFeedbackLine = doc.querySelector("#lifecycle-feedback");
   const historyFeedbackLine = doc.querySelector("#history-feedback");
   const historyUndoButton = doc.querySelector("#history-undo");
   const historyRedoButton = doc.querySelector("#history-redo");
@@ -187,6 +188,14 @@ function createApp(options) {
     historyNotice: "",
     historyNoticeKind: "success",
     historyEvictionWarning: "",
+    lifecyclePending: null,
+    lifecyclePendingElements: [],
+    lifecycleNotice: "",
+    lifecycleNoticeKind: "info",
+    lifecycleToast: null,
+    lifecycleToastTimer: null,
+    lifecycleSeq: 0,
+    completeConfirm: null,
     inlineEditor: null,
     fieldEditor: null,
     fieldDrafts: new Map(),
@@ -400,6 +409,16 @@ function createApp(options) {
     return `${year}-${month}-${day}`;
   }
 
+  function localDateTimeString() {
+    const date = now();
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    const hour = String(date.getHours()).padStart(2, "0");
+    const minute = String(date.getMinutes()).padStart(2, "0");
+    return `${year}-${month}-${day} ${hour}:${minute}`;
+  }
+
   function nodeKey(node) {
     return `${node.path}\u0000${node.byte_start}`;
   }
@@ -556,6 +575,18 @@ function createApp(options) {
     return typeof method === "string" && methods.includes(method);
   }
 
+  function pagedCompleteEnabled() {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    return (
+      caps.editing === true &&
+      methods.includes("node.complete") &&
+      methods.includes("node.reopen") &&
+      methods.includes("mutations.retry_scope")
+    );
+  }
+
   function vaultEditingAllowed() {
     if (isPaged()) {
       return (
@@ -613,11 +644,11 @@ function createApp(options) {
     const parts = [];
     if (pagedTitleEditingEnabled()) parts.push("title editing");
     if (pagedFieldEditingEnabled()) parts.push("field editing");
+    if (pagedCompleteEnabled()) parts.push("task completion");
     if (pagedStructureEditingEnabled()) parts.push("structure edits");
     if (pagedCaptureServiceEnabled()) parts.push("capture/New task");
     if (parts.length === 0) return "read-only S1";
     if (parts.length === 1) return parts[0];
-    if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
     return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
   }
 
@@ -630,6 +661,7 @@ function createApp(options) {
       state.displayModal ||
         state.saveViewModal ||
         state.structurePicker ||
+        state.completeConfirm ||
         state.keymapDialogs.length > 0 ||
         composerOpen()
     );
@@ -647,7 +679,11 @@ function createApp(options) {
   }
 
   function pagedWritableService() {
-    return pagedTitleEditingEnabled() || pagedCaptureServiceEnabled();
+    return (
+      pagedTitleEditingEnabled() ||
+      pagedCaptureServiceEnabled() ||
+      pagedCompleteEnabled()
+    );
   }
 
   function composerMutationPending() {
@@ -801,6 +837,96 @@ function createApp(options) {
     return null;
   }
 
+  function setLifecycleFeedback(message, kind) {
+    const text = String(message || "");
+    state.lifecycleNotice = text;
+    state.lifecycleNoticeKind = kind || "info";
+    if (!text) {
+      if (lifecycleFeedbackLine) {
+        lifecycleFeedbackLine.textContent = "";
+        lifecycleFeedbackLine.hidden = true;
+        if (typeof lifecycleFeedbackLine.setAttribute === "function") {
+          lifecycleFeedbackLine.setAttribute("hidden", "");
+        }
+      }
+      return;
+    }
+    if (!lifecycleFeedbackLine) {
+      if (typeof doc.createElement !== "function") return;
+      const region =
+        typeof doc.querySelector === "function" ? doc.querySelector("#banner-region") : null;
+      lifecycleFeedbackLine = doc.createElement("p");
+      lifecycleFeedbackLine.setAttribute("id", "lifecycle-feedback");
+      if (region && typeof region.append === "function") region.append(lifecycleFeedbackLine);
+    }
+    if (!lifecycleFeedbackLine) return;
+    const danger = kind === "danger" || kind === "warning";
+    const resolvedKind = kind || "info";
+    lifecycleFeedbackLine.className = `exp-banner exp-banner-${resolvedKind} exp-lifecycle-feedback`;
+    lifecycleFeedbackLine.setAttribute("role", danger ? "alert" : "status");
+    lifecycleFeedbackLine.setAttribute("aria-live", danger ? "assertive" : "polite");
+    lifecycleFeedbackLine.setAttribute("aria-atomic", "true");
+    lifecycleFeedbackLine.setAttribute("data-kind", resolvedKind);
+    lifecycleFeedbackLine.textContent = text;
+    lifecycleFeedbackLine.hidden = false;
+    if (typeof lifecycleFeedbackLine.removeAttribute === "function") {
+      lifecycleFeedbackLine.removeAttribute("hidden");
+    }
+  }
+
+  function clearLifecycleFeedback() {
+    setLifecycleFeedback("", "info");
+  }
+
+  function dismissLifecycleToast() {
+    if (state.lifecycleToastTimer) {
+      clearScheduledTimeout(state.lifecycleToastTimer);
+      state.lifecycleToastTimer = null;
+    }
+    state.lifecycleToast = null;
+    if (toastViewport && typeof toastViewport.replaceChildren === "function") {
+      toastViewport.replaceChildren();
+    }
+  }
+
+  function showLifecycleToast(options) {
+    if (!toastViewport || !ExpDom || typeof ExpDom.toast !== "function") {
+      return;
+    }
+    const config = options || {};
+    dismissLifecycleToast();
+    state.lifecycleSeq += 1;
+    const id = `lifecycle-${state.lifecycleSeq}`;
+    const node = ExpDom.toast(doc, {
+      id,
+      kind: "success",
+      title: config.title || "Task updated",
+      body: config.body || "",
+      actionLabel: config.actionLabel || "Undo",
+      onAction: () => {
+        const expectedId = config.historyEntryId || null;
+        const top = historyStore ? historyStore.peekUndo() : null;
+        dismissLifecycleToast();
+        if (expectedId && (!top || String(top.id) !== String(expectedId))) {
+          announce("That change is no longer the latest undo step.");
+          return;
+        }
+        executeHistoryStep("undo");
+      },
+      onDismiss: () => dismissLifecycleToast(),
+    });
+    toastViewport.replaceChildren(node);
+    state.lifecycleToast = {
+      id,
+      title: config.title || "Task updated",
+      historyEntryId: config.historyEntryId || null,
+    };
+    state.lifecycleToastTimer = scheduleTimeout(() => {
+      state.lifecycleToastTimer = null;
+      if (state.lifecycleToast && state.lifecycleToast.id === id) dismissLifecycleToast();
+    }, 8000);
+  }
+
   function renderHistoryFeedback() {
     if (!historyFeedbackLine) return;
     const notice = state.historyNotice || "";
@@ -899,6 +1025,8 @@ function createApp(options) {
       (command ? command.title : commandId) ||
       "Edit vault";
     clearHistoryFeedback();
+    clearLifecycleFeedback();
+    dismissLifecycleToast();
     commandDispatcher.forgetRetry("history");
     const outcome = historyStore.record({
       command: commandId,
@@ -923,6 +1051,8 @@ function createApp(options) {
       state.historyNoticeKind = "success";
       state.historyEvictionWarning = "";
       renderHistoryFeedback();
+      clearLifecycleFeedback();
+      dismissLifecycleToast();
     }
     state.historyVaultKey = key;
   }
@@ -957,25 +1087,46 @@ function createApp(options) {
     ) {
       node = state.detail.model.node;
     }
-    if (!node) return;
-    const key = nodeKey(node);
-    if (state.selectedKey !== key) {
-      state.selectedKey = key;
-      if (editTitle && !titleEditorActive()) editTitle.value = node.title;
-      if (isPaged()) {
-        refreshPagedSelectionDom();
-        updatePagedControls();
-      } else {
-        renderView();
-        updateEditPanel();
+    if (!node && isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      if (
+        frame &&
+        frame.model &&
+        frame.model.node &&
+        String(frame.model.node.id || "") === targetId
+      ) {
+        node = frame.model.node;
+      }
+    }
+    if (node) {
+      const key = nodeKey(node);
+      if (state.selectedKey !== key) {
+        state.selectedKey = key;
+        if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+        if (isPaged()) {
+          refreshPagedSelectionDom();
+          updatePagedControls();
+        } else {
+          renderView();
+          updateEditPanel();
+        }
       }
     }
     if (isPaged()) {
-      const button = state.nodeButtons.get(key);
-      if (button && typeof button.focus === "function") button.focus();
-      else focusActiveOrView();
-    } else if (!focusNodeByKey(key)) {
-      focusActiveOrView();
+      if (state.peekOpen) {
+        restoreLifecycleFocus({ surface: "peek", nodeId: targetId });
+      } else {
+        const route = state.route || {};
+        if (route.kind === "detail" || route.kind === "key") {
+          restoreLifecycleFocus({ surface: "detail", nodeId: targetId });
+        } else if (node) {
+          const button = state.nodeButtons.get(nodeKey(node));
+          if (button && typeof button.focus === "function") button.focus();
+          else focusActiveOrView();
+        }
+      }
+    } else if (node) {
+      if (!focusNodeByKey(nodeKey(node))) focusActiveOrView();
     }
     syncEngineState();
   }
@@ -5440,6 +5591,7 @@ function createApp(options) {
         frozenTargets: false,
         editorPending: false,
         dragging: false,
+        lifecyclePending: false,
       });
       engine.setView({
         viewId: "conflicts",
@@ -5527,6 +5679,7 @@ function createApp(options) {
       frozenTargets: Boolean(state.structurePending),
       editorPending: titleSavePending() || composerPending() || Boolean(state.structurePending),
       dragging: Boolean(state.drag),
+      lifecyclePending: Boolean(state.lifecyclePending),
     });
     engine.setView({
       viewId: active && (paged ? Boolean(state.workspace) : state.snapshot) ? active.id : null,
@@ -7878,6 +8031,8 @@ function createApp(options) {
   }
 
   async function executeHistoryStep(direction) {
+    dismissLifecycleToast();
+    clearLifecycleFeedback();
     const reason = historyDisabledReason(direction);
     if (reason) {
       announce(reason);
@@ -8107,6 +8262,693 @@ function createApp(options) {
       return { kind: "unavailable" };
     }
     return openFieldEditor(field, node, surface, {});
+  }
+
+  function lifecycleCommandTitle(intent) {
+    return intent === "reopen" ? "Reopen task" : "Complete task";
+  }
+
+  function intentOf(method) {
+    return method === "node.reopen" ? "reopen" : "complete";
+  }
+
+  function lifecycleUnavailableReason(method, targetId) {
+    const intent = intentOf(method);
+    const verb = intent === "reopen" ? "reopen" : "complete";
+    if (isConflictsRoute()) return "Read-only conflicts view: that action is not available.";
+    if (!state.connected) return "Not connected to the local service.";
+    if (!isPaged()) {
+      return `${lifecycleCommandTitle(intent)} is not available from this service yet.`;
+    }
+    const caps = state.capabilities || {};
+    if (caps.editing !== true || !vaultEditingAllowed()) return "Vault is read-only.";
+    if (!pagedCompleteEnabled()) {
+      return `${lifecycleCommandTitle(intent)} is not available from this service yet.`;
+    }
+    if (!state.retryScope) {
+      return "Cannot change status because the retry scope is unavailable; reload before trying again.";
+    }
+    if (state.stale) return `Cannot ${verb} while the vault is stale; reload first.`;
+    if (titleEditorActive()) return "Finish or cancel the active edit before changing status.";
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (titleSavePending()) return "Wait for the current save before changing status.";
+    if (!String(targetId || "").trim()) {
+      return "This item has no Org ID, so it cannot be completed or reopened.";
+    }
+    if (state.lifecyclePending) {
+      return state.lifecyclePending.id === targetId
+        ? `${intent === "reopen" ? "Reopen" : "Completion"} is already in progress.`
+        : "Another status change is already in progress.";
+    }
+    const prior = commandDispatcher.getState(`${method}:${targetId}`);
+    if (prior && prior.phase === "uncertain" && !prior.reconciled) {
+      return `Reload before retrying the uncertain ${verb}.`;
+    }
+    return null;
+  }
+
+  function reportLifecycleError(message) {
+    const text = String(message || "");
+    if (!text) return;
+    setLifecycleFeedback(text, "danger");
+    announce(text);
+    announceAssertive(text);
+  }
+
+  function lifecyclePendingSurface(surface) {
+    if (surface === "detail" && view) {
+      return findByClass(view, "exp-detail") || view || null;
+    }
+    if (surface === "peek" && peekRegion) {
+      return findByClass(peekRegion, "exp-peek") || null;
+    }
+    return null;
+  }
+
+  function detachDomNode(parent, child) {
+    if (!parent || !child) return;
+    if (typeof parent.removeChild === "function") {
+      try {
+        parent.removeChild(child);
+        return;
+      } catch (error) {
+        // Fall back to direct child-list cleanup in minimal DOM harnesses.
+      }
+    }
+    if (Array.isArray(parent.children)) {
+      const index = parent.children.indexOf(child);
+      if (index >= 0) parent.children.splice(index, 1);
+    }
+    if (child.parentNode === parent) child.parentNode = null;
+  }
+
+  function clearLifecyclePendingDom() {
+    const tracked = state.lifecyclePendingElements || [];
+    for (const entry of tracked) {
+      if (entry.root && typeof entry.root.setAttribute === "function") {
+        entry.root.setAttribute("data-pending", "false");
+        entry.root.setAttribute("aria-busy", "false");
+      }
+      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
+    }
+    state.lifecyclePendingElements = [];
+  }
+
+  function syncLifecyclePendingDom() {
+    clearLifecyclePendingDom();
+    const pending = state.lifecyclePending;
+    if (!pending || !isPaged()) return;
+    const target = pending.target || {};
+    let root = null;
+    let labelParent = null;
+    if (target.surface === "detail") {
+      root = lifecyclePendingSurface("detail");
+      labelParent = root;
+    } else if (target.surface === "peek") {
+      root = lifecyclePendingSurface("peek");
+      labelParent = root ? findByClass(root, "exp-peek-body") || root : null;
+    } else {
+      const node = currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === String(target.nodeId || "")
+      );
+      const button = node ? state.nodeButtons.get(nodeKey(node)) : null;
+      root = button && button.parentNode ? button.parentNode : null;
+      labelParent = root;
+    }
+    if (!root) return;
+    root.setAttribute("data-pending", "true");
+    root.setAttribute("aria-busy", "true");
+    if (!labelParent) return;
+    const label = element(
+      target.surface === "detail" || target.surface === "peek" ? "p" : "span",
+      target.surface === "detail" || target.surface === "peek"
+        ? "exp-lifecycle-pending"
+        : "exp-lifecycle-pending exp-node-pending",
+      pending.saving ? "Saving…" : "Updating status…"
+    );
+    label.setAttribute("role", "status");
+    label.setAttribute("aria-live", "polite");
+    label.setAttribute("data-lifecycle-pending-id", String(target.nodeId || ""));
+    labelParent.append(label);
+    state.lifecyclePendingElements.push({ root, parent: labelParent, label });
+  }
+
+  function updateLifecyclePendingDom(pending, target) {
+    if (target && target.surface === "detail" && state.detail) {
+      state.detail.pending = Boolean(pending);
+    }
+    syncLifecyclePendingDom();
+    syncEngineState();
+  }
+
+  function workspaceOpenSubtaskInfo(nodeId) {
+    const id = String(nodeId || "");
+    if (!id || !state.workspace || !Array.isArray(state.workspace.nodes)) {
+      return { count: 0, titles: [] };
+    }
+    const nodes = state.workspace.nodes.filter((node) => node && node.id);
+    const parentById = new Map();
+    for (const node of nodes) {
+      parentById.set(String(node.id), node.parent_id ? String(node.parent_id) : null);
+    }
+    const titles = [];
+    let count = 0;
+    for (const node of nodes) {
+      const candidateId = String(node.id);
+      if (candidateId === id) continue;
+      let parent = parentById.get(candidateId);
+      let descendant = false;
+      let guard = 0;
+      while (parent && guard < 64) {
+        if (parent === id) {
+          descendant = true;
+          break;
+        }
+        parent = parentById.get(parent) || null;
+        guard += 1;
+      }
+      if (
+        !descendant ||
+        node.is_terminal !== false ||
+        !String(node.keyword || node.kind || "").trim() ||
+        (node.kind && String(node.kind).toLowerCase() === "note")
+      ) {
+        continue;
+      }
+      count += 1;
+      if (titles.length < 5) titles.push(String(node.title || candidateId));
+    }
+    return { count, titles };
+  }
+
+  function openSubtaskInfo(model, nodeId) {
+    const titles = [];
+    for (const child of Array.isArray(model.children) ? model.children : []) {
+      if (child.isTerminal !== false || !String(child.keyword || "").trim()) continue;
+      if (titles.length < 5) titles.push(child.title || child.id || child.key);
+    }
+    let count = Math.max(0, Number(model.openSubtasks) || 0);
+    count = Math.max(count, titles.length);
+    const workspaceInfo = workspaceOpenSubtaskInfo(nodeId);
+    if (workspaceInfo.count > count) count = workspaceInfo.count;
+    if (titles.length === 0 && workspaceInfo.titles.length > 0) {
+      titles.push(...workspaceInfo.titles);
+    }
+    return { count, titles };
+  }
+
+  async function lifecycleTargetFromNode(surface, node) {
+    if (!node || !String(node.id || "").trim()) {
+      throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
+    }
+    const id = String(node.id);
+    const response = await rpc("node.detail", { id });
+    const model = Modules.workspace.detailToModel(response, localIsoDate());
+    if (!model.node || String(model.node.id || "") !== id) {
+      throw new Error("The task detail could not be loaded for this target.");
+    }
+    return {
+      surface,
+      model,
+      node: model.node,
+      nodeId: id,
+      path: model.node.path,
+      revision: model.revision,
+      frame: surface === "peek" ? currentPeekFrame() : undefined,
+    };
+  }
+
+  async function resolveLifecycleTarget() {
+    if (!isPaged()) {
+      throw new Error("Completing tasks is not available in the snapshot fallback.");
+    }
+    if (state.peekOpen) {
+      const frame = currentPeekFrame();
+      if (!frame) throw new Error("Open a task in Peek before changing status.");
+      if (frame.model && frame.model.node) {
+        const peekId = String(frame.model.node.id || "").trim();
+        if (!peekId) {
+          throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
+        }
+        return {
+          surface: "peek",
+          model: frame.model,
+          node: frame.model.node,
+          nodeId: peekId,
+          path: frame.model.node.path,
+          revision: frame.model.revision,
+          frame,
+        };
+      }
+      if (frame.node) return lifecycleTargetFromNode("peek", frame.node);
+      throw new Error("Wait for the task detail to load before changing status.");
+    }
+    const route = state.route || {};
+    if (route.kind === "detail" || route.kind === "key") {
+      if (state.detail && state.detail.model && state.detail.model.node) {
+        const model = state.detail.model;
+        const detailId = String(model.node.id || "").trim();
+        if (!detailId) {
+          throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
+        }
+        return {
+          surface: "detail",
+          model,
+          node: model.node,
+          nodeId: detailId,
+          path: model.node.path,
+          revision: model.revision,
+        };
+      }
+      throw new Error("Wait for task detail to load before changing status.");
+    }
+    const node = selectedNode();
+    if (!node) throw new Error("Select a task before completing or reopening it.");
+    return lifecycleTargetFromNode("view", node);
+  }
+
+  function restoreLifecycleFocus(target) {
+    if (!isPaged() || !target) return;
+    if (target.surface === "peek") {
+      if (!state.peekOpen || !peekRegion) return;
+      const panel = findByClass(peekRegion, "exp-peek");
+      if (!panel) return;
+      const active = doc.activeElement;
+      if (active && active !== doc.body && nodeContains(panel, active)) return;
+      const heading = findDescendant(
+        panel,
+        (node) => node.classList && node.classList.contains("exp-peek-title")
+      );
+      const focusTarget = heading || panel;
+      if (focusTarget === panel && typeof panel.setAttribute === "function") {
+        panel.setAttribute("tabindex", "-1");
+      } else if (focusTarget && typeof focusTarget.setAttribute === "function") {
+        focusTarget.setAttribute("tabindex", "-1");
+      }
+      focusLiveElement(focusTarget, { preventScroll: true });
+      return;
+    }
+    if (target.surface === "detail") {
+      if (state.peekOpen || !view) return;
+      const route = state.route || {};
+      if (route.kind !== "detail" && route.kind !== "key") return;
+      const heading = findDescendant(
+        view,
+        (node) => node.classList && node.classList.contains("exp-detail-title")
+      );
+      if (heading) {
+        if (typeof heading.setAttribute === "function") heading.setAttribute("tabindex", "-1");
+        if (focusLiveElement(heading, { preventScroll: true })) return;
+      }
+      focusActiveOrView();
+      return;
+    }
+    if (state.peekOpen) return;
+    const entry = visibleEntries().find((item) => item.id === target.nodeId);
+    if (entry) {
+      state.selectedKey = entry.key;
+      focusNodeByKey(entry.key);
+    }
+  }
+
+  async function refreshPagedAfterLifecycle(target) {
+    const route = state.route || {};
+    let ok = true;
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+    } else if (route.kind === "detail" || route.kind === "key") {
+      ok = (await loadDetailTarget({ id: target.nodeId }, { reload: true })) && ok;
+    }
+    if (state.peekOpen && currentPeekFrame()) {
+      ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+    }
+    if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+    state.connected = true;
+    setStatus("Connected");
+    if (!state.stale) setStale(null);
+    restoreLifecycleFocus(target);
+    return state.workspace || state.detail || true;
+  }
+
+  function openCompleteConfirm(intent, target, resolution, info) {
+    const title = target.model.title || target.node.title || "(untitled)";
+    state.completeConfirm = {
+      kind: "complete-parent",
+      intent,
+      target,
+      resolution,
+      count: info.count,
+      titles: info.titles || [],
+      title,
+    };
+    state.modalFocusKey = "complete:cancel";
+    const active = activeViewEntry();
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: {
+          surface: target.surface === "detail" ? "detail" : target.surface === "peek" ? "peek" : "view",
+          viewId: active ? active.id : null,
+          itemId: target.nodeId,
+          triggerId: null,
+          fieldId: null,
+          inlineTitle: target.surface === "detail" || target.surface === "peek",
+          fallbackOrder: ["heading", "next", "previous", "first", "primaryAction"],
+        },
+        data: { modalKind: "complete-confirm", targetId: target.nodeId },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+    const cancel = findElementById(modalRoot, "complete-parent-cancel");
+    if (cancel && typeof cancel.focus === "function") cancel.focus();
+    announce(
+      `“${title}” has ${info.count} open sub-${info.count === 1 ? "task" : "tasks"}. Confirm to complete only the parent.`
+    );
+    return { kind: "confirm-required", targetId: target.nodeId };
+  }
+
+  function resolveCompleteConfirm(confirmed) {
+    const pending = state.completeConfirm;
+    if (!pending) return;
+    state.completeConfirm = null;
+    state.modalFocusKey = null;
+    if (modalRoot) modalRoot.replaceChildren();
+    if (
+      engine &&
+      engine.topLayer() &&
+      engine.topLayer().kind === "modal" &&
+      engine.topLayer().data &&
+      engine.topLayer().data.modalKind === "complete-confirm"
+    ) {
+      engine.closeLayer({ restoreFocus: true });
+    }
+    syncBackgroundInert();
+    updatePagedControls();
+    if (!confirmed) {
+      announce("Completion cancelled.");
+      return;
+    }
+    return performLifecycle(
+      pending.intent,
+      pending.target,
+      pending.resolution,
+      { confirmedParent: true }
+    );
+  }
+
+  async function performLifecycle(intent, target, resolution, options) {
+    const config = options || {};
+    const method = resolution.command || (intent === "reopen" ? "node.reopen" : "node.complete");
+    const verb = intent === "reopen" ? "reopen" : "complete";
+    const past = intent === "reopen" ? "Reopened" : "Completed";
+    const title = target.model.title || target.node.title || "(untitled)";
+    const reason = lifecycleUnavailableReason(method, target.nodeId);
+    if (reason) {
+      reportLifecycleError(reason);
+      return { kind: "disabled", reason };
+    }
+    if (!target.path || !target.revision) {
+      reportLifecycleError("Cannot find the file revision for this task.");
+      return { kind: "failed", reason: "missing revision" };
+    }
+    if (intent === "complete" && !config.confirmedParent) {
+      const subtasks = openSubtaskInfo(target.model, target.nodeId);
+      if (subtasks.count > 0) {
+        return openCompleteConfirm(intent, target, resolution, subtasks);
+      }
+    }
+    const params = {
+      id: target.nodeId,
+      expected_revisions: { [target.path]: target.revision },
+      completed_at: localDateTimeString(),
+    };
+    if (resolution.state) params.state = resolution.state;
+    const dispatchKey = `${method}:${target.nodeId}`;
+    const label = lifecycleCommandTitle(intent);
+    const pendingRef = {
+      method,
+      id: target.nodeId,
+      key: dispatchKey,
+      target,
+      saving: false,
+    };
+    state.lifecyclePending = pendingRef;
+    updateLifecyclePendingDom(true, target);
+    clearLifecycleFeedback();
+    const settlePending = () => {
+      if (state.lifecyclePending === pendingRef) state.lifecyclePending = null;
+      updateLifecyclePendingDom(false, target);
+    };
+    const onState = (feedback) => {
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving") {
+        state.lifecyclePending = pendingRef;
+        pendingRef.saving = phase === "saving";
+        updateLifecyclePendingDom(true, target);
+        if (phase === "saving") setLifecycleFeedback("Saving…", "info");
+        return;
+      }
+      if (phase === "acknowledged") {
+        state.lifecyclePending = pendingRef;
+        pendingRef.saving = false;
+        updateLifecyclePendingDom(true, target);
+        setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+        return;
+      }
+      if (phase === "confirmed") {
+        settlePending();
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        if (unchanged) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const result = feedback.result || {};
+        const previous = result.previous_state || target.model.keyword || "";
+        const nextState = result.state || resolution.state || "";
+        const message = `${past} “${title}”.`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
+        showLifecycleToast({
+          title: `${past} “${title}”`,
+          body: previous && nextState ? `State ${previous} → ${nextState}` : "",
+          actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
+        });
+        return;
+      }
+      if (phase === "stale") {
+        settlePending();
+        const message =
+          "This file changed since this snapshot. Nothing was saved. Reload to continue.";
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus(`Connected — stale ${verb}`);
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        settlePending();
+        const message = `${label} was refused by a retry conflict; reload before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus(`Connected — ${verb} retry conflict`);
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "uncertain") {
+        settlePending();
+        const message = `We couldn’t confirm the ${verb}. Check the file before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during ${verb}; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus(`Connected — uncertain ${verb}`);
+          setStale(
+            `${label} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        settlePending();
+        const message = `${past} task, but reloading the vault failed. Reconnect and reload before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        if (transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+        } else if (!state.connected) {
+          setStatus(`Disconnected: ${detail}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "failed") {
+        settlePending();
+        const error = feedback.error || {};
+        const detail = error.message || "unknown error";
+        const message = `${label} failed: ${detail}`;
+        setLifecycleFeedback(message, "danger");
+        announce(message);
+        announceAssertive(message);
+        if (error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else {
+          setStatus(`Connected — ${verb} failed`);
+        }
+        syncEngineState();
+      }
+    };
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch({
+        command: method,
+        key: dispatchKey,
+        targetId: target.nodeId,
+        retryScope: state.retryScope,
+        params,
+        actorLabel: "browser-preview",
+        onApplied: ({ result, preview }) => {
+          const files =
+            Array.isArray(result.files) && result.files.length > 0
+              ? result.files
+              : [
+                  {
+                    path: target.path,
+                    before_revision: target.revision,
+                    after_revision:
+                      result.revision ||
+                      (preview &&
+                        preview.files &&
+                        preview.files[0] &&
+                        preview.files[0].after_revision),
+                    changed: result.changed !== false,
+                  },
+                ];
+          recordAppliedMutation(
+            method,
+            { ...result, files },
+            { targetId: target.nodeId, label }
+          );
+        },
+        refresh: async () => refreshPagedAfterLifecycle(target),
+        onState,
+      });
+    } finally {
+      if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
+        settlePending();
+      }
+    }
+    if (outcome.kind === "blocked") {
+      settlePending();
+      const message = `We couldn’t confirm the previous ${verb}. Check the file before trying again.`;
+      reportLifecycleError(message);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      const stillPending = commandDispatcher.isPending(dispatchKey);
+      if (!stillPending) settlePending();
+      announce(`${label} is already in progress.`);
+      return outcome;
+    }
+    settlePending();
+    return outcome;
+  }
+
+  async function executeLifecycleCommand(commandId, intent, config) {
+    const method = commandId === "node.reopen" ? "node.reopen" : "node.complete";
+    const gatingTargetId = (() => {
+      if (
+        state.peekOpen &&
+        currentPeekFrame() &&
+        currentPeekFrame().model &&
+        currentPeekFrame().model.node
+      ) {
+        return String(currentPeekFrame().model.node.id || "");
+      }
+      if (state.detail && state.detail.model && state.detail.model.node) {
+        return String(state.detail.model.node.id || "");
+      }
+      const node = selectedNode();
+      return node && node.id ? String(node.id) : "";
+    })();
+    const gating = lifecycleUnavailableReason(method, gatingTargetId);
+    if (gating) {
+      reportLifecycleError(gating);
+      return { kind: "disabled", reason: gating };
+    }
+    let target;
+    try {
+      target = await resolveLifecycleTarget();
+    } catch (error) {
+      reportLifecycleError(error && error.message ? error.message : "Could not resolve the task.");
+      return { kind: "failed", reason: error && error.message };
+    }
+    let effectiveIntent = intent;
+    if (commandId === "node.complete" && config && config.source === "key") {
+      const terminal =
+        target.model.state && typeof target.model.state.isTerminal === "boolean"
+          ? target.model.state.isTerminal
+          : Boolean(target.node.is_terminal);
+      effectiveIntent = terminal ? "reopen" : "complete";
+    }
+    const resolution = Modules.workspace.resolveLifecycle(target.model, effectiveIntent);
+    if (!resolution.ok) {
+      reportLifecycleError(resolution.reason);
+      return { kind: "disabled", reason: resolution.reason, code: resolution.code };
+    }
+    const commandMethod =
+      resolution.command || (effectiveIntent === "reopen" ? "node.reopen" : "node.complete");
+    const stillGating = lifecycleUnavailableReason(commandMethod, target.nodeId);
+    if (stillGating) {
+      reportLifecycleError(stillGating);
+      return { kind: "disabled", reason: stillGating };
+    }
+    state.lifecycleNotice = "";
+    return performLifecycle(effectiveIntent, target, resolution, {});
   }
 
   function executeCommand(commandId, target, options) {
@@ -8771,6 +9613,10 @@ function createApp(options) {
         return executeStructureCommand(commandId, target, config);
       case "drag.cancel":
         return cancelDrag({ announce: false });
+      case "node.complete":
+        return executeLifecycleCommand("node.complete", "complete", config);
+      case "node.reopen":
+        return executeLifecycleCommand("node.reopen", "reopen", config);
       case "edit.undo":
         return executeHistoryStep("undo");
       case "edit.redo":
@@ -8878,7 +9724,11 @@ function createApp(options) {
       template: false,
       settings: true,
       workflow: !limitedWriting,
-      complete: !limitedWriting,
+      complete:
+        !conflictsRoute &&
+        (pagedCompleteEnabled() ||
+          !state.capabilities ||
+          state.capabilities.editing !== true),
       priority: !conflictsRoute && pagedFieldCommandAvailable("node.set_priority"),
       scheduled: !conflictsRoute && pagedFieldCommandAvailable("node.set_scheduled"),
       deadline: !conflictsRoute && pagedFieldCommandAvailable("node.set_deadline"),
@@ -9630,7 +10480,11 @@ function createApp(options) {
     persistDisplayOverride();
     if (config.closeModal !== false) closeModal({ restoreFocus: false });
     const shouldFocus = () =>
-      config.focus !== false && !state.displayModal && !state.saveViewModal && !composerOpen();
+      config.focus !== false &&
+      !state.displayModal &&
+      !state.saveViewModal &&
+      !composerOpen() &&
+      !state.completeConfirm;
     const spec = state.route ? Modules.workspace.routeQuerySpec(state.route, state.savedViews) : null;
     if (spec && !state.stale) {
       loadViewQuery(spec, { keepSelection: true }).then(() => {
@@ -10570,6 +11424,7 @@ function createApp(options) {
         : null;
       if (more) view.append(more);
     }
+    syncLifecyclePendingDom();
     syncEngineState();
   }
 
@@ -12653,6 +13508,7 @@ function createApp(options) {
       onCopyId: () => copyText(String(model.node.id || model.key), "Task ID"),
     };
     view.append(ExpDom.detailPage(doc, detailModel));
+    syncLifecyclePendingDom();
     syncEngineState();
   }
 
@@ -13496,6 +14352,7 @@ function createApp(options) {
       }
     }
     state.peekRenderedFrame = panel ? frame : null;
+    syncLifecyclePendingDom();
     syncPeekShell();
     syncEngineState();
   }
@@ -13859,7 +14716,15 @@ function createApp(options) {
     if (!peekIsNarrow()) return;
     if (paletteModel && paletteModel.getState().open) return;
     if (helpLayer && !helpLayer.hidden) return;
-    if (state.displayModal || state.saveViewModal || state.structurePicker || state.keymapDialogs.length > 0) return;
+    if (
+      state.displayModal ||
+      state.saveViewModal ||
+      state.structurePicker ||
+      state.completeConfirm ||
+      state.keymapDialogs.length > 0
+    ) {
+      return;
+    }
     const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
     if (top && top.kind !== "peek") return;
     const panel = peekRegion && typeof peekRegion.querySelector === "function"
@@ -14321,6 +15186,9 @@ function createApp(options) {
     state.displayModal = null;
     state.saveViewModal = null;
     state.structurePicker = null;
+    const hadConfirm = Boolean(state.completeConfirm);
+    state.completeConfirm = null;
+    if (hadConfirm) announce("Completion cancelled.");
     if (modalRoot) modalRoot.replaceChildren();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
@@ -17735,7 +18603,12 @@ function createApp(options) {
       renderStructurePicker();
       return;
     }
-    if (state.keymapDialogs.length > 0 && !state.displayModal && !state.saveViewModal) {
+    if (
+      state.keymapDialogs.length > 0 &&
+      !state.displayModal &&
+      !state.saveViewModal &&
+      !state.completeConfirm
+    ) {
       renderKeymapModal();
       return;
     }
@@ -17750,7 +18623,7 @@ function createApp(options) {
       focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
     }
     modalRoot.replaceChildren();
-    if (!state.displayModal && !state.saveViewModal) return;
+    if (!state.displayModal && !state.saveViewModal && !state.completeConfirm) return;
     const focusTargets = [];
     const registerFocus = (node, key) => {
       node.setAttribute("data-focus-key", key);
@@ -17769,7 +18642,54 @@ function createApp(options) {
       });
     });
     layer.append(scrim);
-    if (state.displayModal) {
+    if (state.completeConfirm) {
+      const pending = state.completeConfirm;
+      const dialog = element("div", "exp-picker exp-confirm-dialog exp-complete-confirm");
+      dialog.setAttribute("role", "alertdialog");
+      dialog.setAttribute("aria-modal", "true");
+      dialog.setAttribute("aria-labelledby", "complete-confirm-title");
+      dialog.setAttribute("aria-describedby", "complete-confirm-message");
+      dialog.setAttribute("data-width", "400");
+      const heading = element("h2", "exp-detail-heading", "Complete parent task?");
+      heading.id = "complete-confirm-title";
+      dialog.append(heading);
+      const count = Number(pending.count) || 0;
+      const message = element(
+        "p",
+        "exp-field-hint",
+        `“${pending.title}” has ${count} open sub-${count === 1 ? "task" : "tasks"}. Completing this task changes only the parent; its sub-tasks stay open.`
+      );
+      message.id = "complete-confirm-message";
+      dialog.append(message);
+      if (Array.isArray(pending.titles) && pending.titles.length > 0) {
+        const list = element("ul", "exp-subtask-list exp-complete-confirm-subtasks");
+        for (const title of pending.titles) list.append(element("li", "", String(title)));
+        if (count > pending.titles.length) {
+          list.append(element("li", "exp-more-label", `+${count - pending.titles.length} more`));
+        }
+        dialog.append(list);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "complete:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "complete-parent-cancel";
+      cancel.addEventListener("click", () => resolveCompleteConfirm(false));
+      const accept = registerFocus(
+        element("button", "exp-btn exp-btn-primary exp-btn-sm", "Complete parent"),
+        "complete:confirm"
+      );
+      accept.type = "button";
+      accept.id = "complete-parent-confirm";
+      accept.addEventListener("click", () => {
+        resolveCompleteConfirm(true);
+      });
+      actions.append(cancel, accept);
+      dialog.append(actions);
+      layer.append(dialog);
+    } else if (state.displayModal) {
       const display = Modules.workspace.normalizeDisplay(state.display);
       const dialog = element("div", "exp-picker exp-display-dialog");
       dialog.setAttribute("role", "dialog");
@@ -18063,6 +18983,8 @@ function createApp(options) {
       state.loadMoreSeq += 1;
       state.loadingMore = false;
       setTitleFeedback("");
+      clearLifecycleFeedback();
+      dismissLifecycleToast();
       closeViewMenu({ restoreFocus: false });
       state.viewError = null;
       state.detailError = null;
@@ -18164,6 +19086,8 @@ function createApp(options) {
   async function reloadCurrentRoute() {
     if (!isPaged()) return reloadVault();
     setTitleFeedback("");
+    clearLifecycleFeedback();
+    dismissLifecycleToast();
     const route = currentLocationRoute();
     state.route = route;
     state.filterText = route.filter || state.filterText || "";
@@ -18195,8 +19119,16 @@ function createApp(options) {
         }
       } else if (route.kind === "detail") {
         readOk = (await loadDetailTarget({ id: route.orgId }, { reload: true })) && readOk;
+        if (state.peekOpen && currentPeekFrame()) {
+          const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+          if (!detailReloaded) readOk = false;
+        }
       } else if (route.kind === "key") {
         readOk = (await loadDetailTarget({ key: route.key }, { reload: true })) && readOk;
+        if (state.peekOpen && currentPeekFrame()) {
+          const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+          if (!detailReloaded) readOk = false;
+        }
       } else if (route.kind === "search") {
         state.search.q = route.q || state.search.q;
         state.search.scope = route.scope || "vault";

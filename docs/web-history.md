@@ -185,10 +185,10 @@ history.undo/redo byte restoration.
 
 Title editing, detail/Peek field edits (priority, labels, scheduled,
 deadline, effort, energy, body and checklist toggles), capture/new task
-(`inbox.capture` and `node.create`) and in-file structure edits record history
-through the same `recordAppliedMutation` hook and dispatcher today; future
-VIM-9/VIM-10/VIM-11/VIEW-4 mutation tickets should use the same hook without
-adding a second vault state or history path. The browser session
+(`inbox.capture` and `node.create`), task Complete/Reopen and in-file structure
+edits record history through the same `recordAppliedMutation` hook and
+dispatcher today; future VIM-10/VIM-11/VIEW-4 mutation tickets should use the
+same hook without adding a second vault state or history path. The browser session
 history is intentionally lost on page reload, and daemon history is
 process-local and lost on service restart, matching RPC-6; retained cross-file
 move journals still require CLI acknowledgement. Real-browser IME, screen

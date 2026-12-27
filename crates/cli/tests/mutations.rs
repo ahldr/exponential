@@ -60,7 +60,9 @@ impl Fixture {
         if let Some(state) = state {
             cmd.arg(state);
         }
-        cmd.arg("--json").output().unwrap()
+        cmd.args(["--at", "2026-12-27 12:00", "--json"])
+            .output()
+            .unwrap()
     }
 
     fn run_create(&self, revision: &str, state: &str, title: &str) -> std::process::Output {
@@ -78,6 +80,18 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+const CLOSED_STAMP: &str = "[2026-12-27 Sun 12:00]";
+
+fn log_entry_at(to: &str, from: &str, stamp: &str) -> String {
+    let to = format!("\"{to}\"");
+    let from = format!("\"{from}\"");
+    format!("- State {to:<12} from {from:<12} {stamp}")
+}
+
+fn log_entry(to: &str, from: &str) -> String {
+    log_entry_at(to, from, CLOSED_STAMP)
 }
 
 #[test]
@@ -573,7 +587,21 @@ fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
     assert_eq!(report["data"]["id"], "task-id");
     assert_eq!(report["data"]["previous_state"], "TODO");
     assert_eq!(report["data"]["state"], "DONE");
-    let after_complete = before.replacen("*\tTODO  ", "*\tDONE  ", 1);
+    let after_complete = before
+        .replacen("*\tTODO  ", "*\tDONE  ", 1)
+        .replacen(
+            "SCHEDULED: <2026-12-21 Mon>\r\n",
+            &format!("SCHEDULED: <2026-12-21 Mon> CLOSED: {CLOSED_STAMP}\r\n"),
+            1,
+        )
+        .replacen(
+            ":EXTRA: keep\r\n:END:\r\n",
+            &format!(
+                ":EXTRA: keep\r\n:END:\r\n:LOGBOOK:\r\n{}\r\n:END:\r\n",
+                log_entry("DONE", "TODO")
+            ),
+            1,
+        );
     assert_eq!(fs::read_to_string(&path).unwrap(), after_complete);
     let rev2 = report["data"]["revision"].as_str().unwrap().to_owned();
     assert_eq!(
@@ -589,7 +617,7 @@ fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
         .arg("reopen")
         .arg(fixture.root.join("vault"))
         .arg(fixture.root.join("locks"))
-        .args(["task-id", &rev2])
+        .args(["task-id", &rev2, "--at", "2026-12-27 12:00"])
         .output()
         .unwrap();
     assert!(
@@ -597,7 +625,16 @@ fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
         "{}",
         String::from_utf8_lossy(&reopened.stderr)
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    let after_reopen = before.replacen(
+        ":EXTRA: keep\r\n:END:\r\n",
+        &format!(
+            ":EXTRA: keep\r\n:END:\r\n:LOGBOOK:\r\n{}\r\n{}\r\n:END:\r\n",
+            log_entry("TODO", "DONE"),
+            log_entry("DONE", "TODO")
+        ),
+        1,
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), after_reopen);
     let human = String::from_utf8(reopened.stdout).unwrap();
     assert!(human.contains("tasks.org: task-id (DONE -> TODO, revision: "));
 }
@@ -618,7 +655,10 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let shipped = single_custom.replace("* OPEN ", "* SHIPPED ");
+    let shipped = format!(
+        "#+TODO: OPEN | SHIPPED\n* SHIPPED Ship release\nCLOSED: {CLOSED_STAMP}\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n:END:\n",
+        log_entry("SHIPPED", "OPEN")
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
     let rev = FileRevision::from_bytes(shipped.as_bytes()).to_string();
     let out = fixture.run_state("reopen", "task", &rev, None);
@@ -627,7 +667,12 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), single_custom);
+    let reopened_single = format!(
+        "#+TODO: OPEN | SHIPPED\n* OPEN Ship release\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n{}\n:END:\n",
+        log_entry("OPEN", "SHIPPED"),
+        log_entry("SHIPPED", "OPEN")
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), reopened_single);
 
     let implicit_terminal =
         "#+TODO: BACKLOG DOING SHIPPED\n* DOING Build\n:PROPERTIES:\n:ID: task\n:END:\n";
@@ -639,7 +684,10 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "{}",
         String::from_utf8_lossy(&out.stdout)
     );
-    let shipped = implicit_terminal.replace("* DOING ", "* SHIPPED ");
+    let shipped = format!(
+        "#+TODO: BACKLOG DOING SHIPPED\n* SHIPPED Build\nCLOSED: {CLOSED_STAMP}\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n:END:\n",
+        log_entry("SHIPPED", "DOING")
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
     let rev = FileRevision::from_bytes(shipped.as_bytes()).to_string();
     let ambiguous_reopen = fixture.run_state("reopen", "task", &rev, None);
@@ -651,7 +699,12 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "{}",
         String::from_utf8_lossy(&explicit_reopen.stdout)
     );
-    assert_eq!(fs::read_to_string(&path).unwrap(), implicit_terminal);
+    let implicit_reopened = format!(
+        "#+TODO: BACKLOG DOING SHIPPED\n* DOING Build\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n{}\n:END:\n",
+        log_entry("DOING", "SHIPPED"),
+        log_entry("SHIPPED", "DOING")
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), implicit_reopened);
 
     let multi = concat!(
         "#+TODO: OPEN(o) WORKING(w) | SHIPPED(s!) DROPPED(d@)\n",
@@ -676,7 +729,10 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "{}",
         String::from_utf8_lossy(&cancelled.stdout)
     );
-    let dropped = multi.replace("* WORKING ", "* DROPPED ");
+    let dropped = format!(
+        "#+TODO: OPEN(o) WORKING(w) | SHIPPED(s!) DROPPED(d@)\n* DROPPED Feature\nCLOSED: {CLOSED_STAMP}\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n:END:\n",
+        log_entry("DROPPED", "WORKING")
+    );
     assert_eq!(fs::read_to_string(&path).unwrap(), dropped);
     let rev = FileRevision::from_bytes(dropped.as_bytes()).to_string();
     let reopened = fixture.run_state("reopen", "task", &rev, Some("OPEN"));
@@ -685,10 +741,12 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "{}",
         String::from_utf8_lossy(&reopened.stdout)
     );
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        multi.replace("* WORKING ", "* OPEN ")
+    let multi_reopened = format!(
+        "#+TODO: OPEN(o) WORKING(w) | SHIPPED(s!) DROPPED(d@)\n* OPEN Feature\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n{}\n:END:\n",
+        log_entry("OPEN", "DROPPED"),
+        log_entry("DROPPED", "WORKING")
     );
+    assert_eq!(fs::read_to_string(&path).unwrap(), multi_reopened);
 }
 
 #[test]
@@ -776,7 +834,7 @@ fn complete_and_reopen_reject_invalid_ambiguous_and_unsupported_cases_without_wr
             "complete",
             None,
             3,
-            "headline with a workflow state",
+            "target must be a headline",
         ),
         (
             "#+TODO: OPEN | SHIPPED\n* TODO Unrecognized\n:PROPERTIES:\n:ID: task\n:END:\n",
@@ -817,21 +875,21 @@ fn complete_and_reopen_reject_invalid_ambiguous_and_unsupported_cases_without_wr
             "* COMMENT Hidden\n** TODO Inside comment\n:PROPERTIES:\n:ID: task\n:END:\n",
             "complete",
             None,
-            3,
+            5,
             "COMMENT subtree",
         ),
         (
             ":PROPERTIES:\n:EXP_SCHEMA: 2\n:END:\n* TODO Future\n:PROPERTIES:\n:ID: task\n:END:\n",
             "complete",
             None,
-            3,
+            5,
             "schema marker",
         ),
         (
             "* TODO Conflicted\n:PROPERTIES:\n:ID: task\n:END:\n<<<<<<< HEAD\n",
             "complete",
             None,
-            3,
+            5,
             "conflict marker",
         ),
         (
@@ -975,6 +1033,7 @@ fn complete_preserves_metadata_protection_and_accepts_format_flag_positions() {
             .arg(fixture.root.join("locks"))
             .args(["task", &rev])
             .args(after_args)
+            .args(["--at", "2026-12-27 12:00"])
             .output()
             .unwrap();
         assert!(
@@ -1027,4 +1086,109 @@ fn noop_edit_title_and_set_rank_skip_durable_replacement() {
         assert_eq!(metadata.mtime_nsec(), after.mtime_nsec());
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn complete_and_reopen_preserve_existing_logbook_and_remove_closed() {
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = concat!(
+        "#+TODO: TODO NEXT | DONE CANCELLED\n",
+        "* NEXT With history\n",
+        "SCHEDULED: <2026-12-30 Wed>\n",
+        ":PROPERTIES:\n",
+        ":ID: task\n",
+        ":END:\n",
+        ":LOGBOOK:\n",
+        "- State \"NEXT\"       from \"TODO\"       [2026-12-20 Sun 08:00]\n",
+        "- existing note\n",
+        ":END:\n",
+        "Body  keep\n",
+    );
+    fs::write(&path, before).unwrap();
+    let rev = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let original_rev = rev.clone();
+    let completed = fixture.run_state("complete", "task", &rev, Some("DONE"));
+    assert!(
+        completed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&completed.stdout)
+    );
+    let after_complete = concat!(
+        "#+TODO: TODO NEXT | DONE CANCELLED\n",
+        "* DONE With history\n",
+        "SCHEDULED: <2026-12-30 Wed> CLOSED: [2026-12-27 Sun 12:00]\n",
+        ":PROPERTIES:\n",
+        ":ID: task\n",
+        ":END:\n",
+        ":LOGBOOK:\n",
+        "- State \"DONE\"       from \"NEXT\"       [2026-12-27 Sun 12:00]\n",
+        "- State \"NEXT\"       from \"TODO\"       [2026-12-20 Sun 08:00]\n",
+        "- existing note\n",
+        ":END:\n",
+        "Body  keep\n",
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), after_complete);
+    let report: Value = serde_json::from_slice(&completed.stdout).unwrap();
+    let rev = report["data"]["revision"].as_str().unwrap().to_owned();
+    let reopened = fixture.run_state("reopen", "task", &rev, Some("NEXT"));
+    assert!(
+        reopened.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reopened.stdout)
+    );
+    let after_reopen = concat!(
+        "#+TODO: TODO NEXT | DONE CANCELLED\n",
+        "* NEXT With history\n",
+        "SCHEDULED: <2026-12-30 Wed>\n",
+        ":PROPERTIES:\n",
+        ":ID: task\n",
+        ":END:\n",
+        ":LOGBOOK:\n",
+        "- State \"NEXT\"       from \"DONE\"       [2026-12-27 Sun 12:00]\n",
+        "- State \"DONE\"       from \"NEXT\"       [2026-12-27 Sun 12:00]\n",
+        "- State \"NEXT\"       from \"TODO\"       [2026-12-20 Sun 08:00]\n",
+        "- existing note\n",
+        ":END:\n",
+        "Body  keep\n",
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), after_reopen);
+
+    fs::write(&path, before).unwrap();
+    let missing_at = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("complete")
+        .arg(fixture.root.join("vault"))
+        .arg(fixture.root.join("locks"))
+        .args(["task", &original_rev, "DONE"])
+        .output()
+        .unwrap();
+    assert_eq!(missing_at.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+
+    let custom_time = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .arg("complete")
+        .arg(fixture.root.join("vault"))
+        .arg(fixture.root.join("locks"))
+        .args([
+            "task",
+            &original_rev,
+            "DONE",
+            "--at",
+            "2026-12-28 08:30",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        custom_time.status.success(),
+        "{}",
+        String::from_utf8_lossy(&custom_time.stdout)
+    );
+    let custom_stamp = "[2026-12-28 Mon 08:30]";
+    let custom_expected = format!(
+        "#+TODO: TODO NEXT | DONE CANCELLED\n* DONE With history\nSCHEDULED: <2026-12-30 Wed> CLOSED: {custom_stamp}\n:PROPERTIES:\n:ID: task\n:END:\n:LOGBOOK:\n{}\n- State \"NEXT\"       from \"TODO\"       [2026-12-20 Sun 08:00]\n- existing note\n:END:\nBody  keep\n",
+        log_entry_at("DONE", "NEXT", custom_stamp)
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom_expected);
 }

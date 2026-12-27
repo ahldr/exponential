@@ -184,10 +184,9 @@ offer Compare/Copy text/Discard, and confirmed creates remove the draft.
 Limits: title drafts are wired on paged/fallback inline rows/board cards plus
 paged detail/Peek; field drafts are wired for priority, labels, dates, effort,
 energy and body on paged detail and Peek (checklist toggles are immediate and
-keep no draft). Other field editors, completion/reopen (VIM-9) and modal
-conflict dialogs remain VIM-4/VIM-9 work; session undo/redo history is
-implemented in `history.js` and documented in
-[web session undo and redo](web-history.md). Real-browser clipboard permission
+keep no draft). Modal conflict dialogs and other mutations remain later
+tickets; session undo/redo history is implemented in `history.js` and
+documented in [web session undo and redo](web-history.md). Real-browser clipboard permission
 fallback, native screen-reader announcements and cross-browser
 storage/BroadcastChannel behavior remain platform verification rather than
 claimed by the Node DOM harness.

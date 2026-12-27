@@ -14,7 +14,10 @@ capability also advertises its shared RPC method (`node.set_priority`,
 `node.set_tags`, `node.set_scheduled`, `node.set_deadline`, `node.set_effort`,
 `node.set_energy`, `node.edit_body` or `node.toggle_checklist`). Missing
 capabilities, file-level nodes, missing Org IDs and unsupported body structures
-render disabled controls with an explicit inline reason. A genuinely read-only
+render disabled controls with an explicit inline reason. Complete/reopen is
+enabled only when the service also advertises `node.complete` and `node.reopen`
+(see [web complete and reopen](web-completion.md)), and other paged mutations
+stay disabled with a readable reason. A genuinely read-only
 paged service (`editing: false` or missing methods) never calls the dispatcher
 or sends preview/mutation RPCs from rows, board cards, peek or detail.
 
@@ -110,14 +113,16 @@ cannot cancel a write that the dispatcher is still confirming. A detached
 Peek/detail model invalidates and closes/replaces the editor rather than
 falling back to a workspace row.
 
-Conflict dialogs beyond the inline stale copy, other surfaces (including
-completion/reopen VIM-9) and bulk actions remain in their own tickets; session
-undo/redo history is provided by `history.js` (see
+Completion/reopen uses the same dispatcher preview/apply lifecycle,
+pending/acknowledged/stale/uncertain/refresh-failed outcomes and refresh-gated
+confirmation; see [web complete and reopen](web-completion.md). Conflict dialogs
+beyond the inline stale copy, other surfaces and bulk actions remain in their
+own tickets; session undo/redo history is provided by `history.js` (see
 [web session undo and redo](web-history.md)). Durable device-local drafts are
-provided by `drafts.js` for paged and fallback title editors and for paged
-detail/Peek field editors (see [web device-local drafts](web-drafts.md)); this
-module owns the request state machine and feedback semantics shared by all
-surfaces.
+provided by `drafts.js` for paged and fallback title editors, for paged
+detail/Peek field editors and for the capture composer (see
+[web device-local drafts](web-drafts.md)); this module owns the request state
+machine and feedback semantics shared by all surfaces.
 
 ## Request lifecycle
 
@@ -305,16 +310,19 @@ vault.
 
 ## Limitations
 
-- Paged inline title editing is enabled only when the service advertises
-  `editing: true` with `node.edit_title` and `mutations.retry_scope`; detail and
-  Peek field editing is enabled per advertised field method with the same
-  editing capability and retry scope, and capture/managed create additionally
-  require `inbox.capture`/`node.create` (see [web capture](web-capture.md)).
-  Other paged mutations, completion/reopen (VIM-9), conflict dialogs and bulk
-  actions remain disabled/read-only until later tickets. A paged service
-  without editing capabilities and an unmanaged/no-ID target refuse without
-  writes. Durable 7-day drafts live in `drafts.js` for title and field editors
-  and the capture composer and are documented in
+- Title editing is enabled when the service advertises `editing: true` with
+  `node.edit_title` and `mutations.retry_scope`; detail and Peek field editing
+  is enabled per advertised field method with the same editing capability and
+  retry scope, capture and managed create additionally require
+  `inbox.capture`/`node.create` (see [web capture](web-capture.md)),
+  complete/reopen additionally require `node.complete` and `node.reopen` (see
+  [web complete and reopen](web-completion.md)), and in-file structure edits
+  use their advertised shared commands. Other paged mutations, conflict dialogs
+  and bulk actions remain disabled/read-only until later tickets. A paged
+  service without editing capabilities and an unmanaged/no-ID target refuse
+  without writes. Durable 7-day drafts live in `drafts.js` for paged and
+  fallback title editors, paged detail/Peek field editors and the capture
+  composer, and are documented in
   [web device-local drafts](web-drafts.md); session undo/redo history lives in
   `history.js` and is documented in [web session undo and redo](web-history.md).
 - Priority clearing, removing `EXP_ENERGY` to inherit, clearing planning dates

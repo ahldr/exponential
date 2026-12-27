@@ -1109,6 +1109,205 @@
     return rows;
   }
 
+  function hasRepeaterTimestamp(value) {
+    if (!value) return false;
+    return /<\d{4}-\d{2}-\d{2}[^>]*\s(?:\+\+|\.\+|\+)\d/.test(String(value));
+  }
+
+  function normalizeWorkflowInfo(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const active = Array.isArray(raw.active)
+      ? raw.active.map((entry) => String(entry)).filter(Boolean)
+      : [];
+    const terminal = Array.isArray(raw.terminal)
+      ? raw.terminal.map((entry) => String(entry)).filter(Boolean)
+      : [];
+    return {
+      supported: raw.supported !== false,
+      declaration: raw.declaration ? String(raw.declaration) : null,
+      active,
+      terminal,
+    };
+  }
+
+  function lifecycleInfo(source, node) {
+    const raw =
+      source && source.lifecycle && typeof source.lifecycle === "object"
+        ? source.lifecycle
+        : {};
+    const properties = Array.isArray(source && source.properties) ? source.properties : [];
+    const style = properties.find(
+      (entry) =>
+        entry &&
+        String(entry.name || "")
+          .replace(/\+$/, "")
+          .toUpperCase() === "STYLE"
+    );
+    const habit =
+      Boolean(raw.habit) ||
+      Boolean(style && /\bhabit\b/i.test(String(style.value || "")));
+    const repeating =
+      Boolean(raw.repeating) ||
+      hasRepeaterTimestamp(node && node.scheduled) ||
+      hasRepeaterTimestamp(node && node.deadline);
+    return { habit, repeating };
+  }
+
+  function normalizeChildren(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((entry) => entry && typeof entry === "object")
+      .map((entry) => ({
+        id: entry.id ? String(entry.id) : "",
+        key: entry.key || entry.exp_key ? String(entry.key || entry.exp_key) : "",
+        title: entry.title ? String(entry.title) : "(untitled)",
+        keyword: entry.keyword ? String(entry.keyword) : "",
+        isTerminal:
+          typeof entry.is_terminal === "boolean"
+            ? entry.is_terminal
+            : typeof entry.isTerminal === "boolean"
+              ? entry.isTerminal
+              : null,
+        level: Number(entry.level) || 0,
+        line: Number(entry.line) || 0,
+        byte_start: Number(entry.byte_start) || 0,
+      }));
+  }
+
+  function reopenStateFromLogbook(model, active) {
+    const raw = model && model.raw && Array.isArray(model.raw.activity) ? model.raw.activity : [];
+    const entries =
+      raw.length > 0
+        ? raw.slice()
+        : (model && Array.isArray(model.activity) ? model.activity : [])
+            .slice()
+            .reverse()
+            .map((entry) => ({ text: entry && entry.text, kind: "state_log" }));
+    for (const entry of entries) {
+      const text = entry && entry.text ? String(entry.text) : "";
+      if (entry && entry.kind && entry.kind !== "state_log") continue;
+      const match = /State\s+"([^"]+)"\s+from\s+"([^"]+)"/.exec(text);
+      if (match && active.includes(match[2])) return match[2];
+    }
+    return null;
+  }
+
+  function resolveLifecycle(modelInput, intent) {
+    const model = modelInput || {};
+    const node = model.node || {};
+    const action = intent === "reopen" ? "reopen" : "complete";
+    const command = action === "reopen" ? "node.reopen" : "node.complete";
+    const verb = action === "reopen" ? "reopen" : "complete";
+    const title = model.title || node.title || "(untitled)";
+    const keyword = String(model.keyword || node.keyword || "");
+    const terminal =
+      model.state && typeof model.state.isTerminal === "boolean"
+        ? model.state.isTerminal
+        : Boolean(node.is_terminal);
+    const kind = String(node.kind || "").toLowerCase();
+    if (model.archived || node.archived) {
+      return {
+        ok: false,
+        code: "archived",
+        reason: `Cannot ${verb} archived task “${title}”; archived tasks are read-only.`,
+      };
+    }
+    if (!keyword) {
+      return {
+        ok: false,
+        code: "missing_state",
+        reason: `Cannot ${verb} “${title}”: only tasks with a workflow state can change status.`,
+      };
+    }
+    if (kind && kind !== "task") {
+      return {
+        ok: false,
+        code: "not_task",
+        reason: `Cannot ${verb} “${title}”: only tasks have workflow states.`,
+      };
+    }
+    const lifecycle = model.lifecycle || lifecycleInfo(model.raw, node);
+    if (lifecycle.habit) {
+      return {
+        ok: false,
+        code: "habit",
+        reason: `Cannot ${verb} habit task “${title}” with plain ${verb}. Habit tasks need the repeat-aware lifecycle path, which this service does not support yet.`,
+      };
+    }
+    if (lifecycle.repeating) {
+      return {
+        ok: false,
+        code: "repeater",
+        reason: `Cannot ${verb} repeating task “${title}” with plain ${verb}. Repeating tasks need the repeat-aware completion path, which this service does not support yet.`,
+      };
+    }
+    if (action === "complete" && terminal) {
+      return {
+        ok: false,
+        code: "terminal",
+        reason: `Cannot complete task already in terminal state "${keyword || "unknown"}".`,
+      };
+    }
+    if (action === "reopen" && !terminal) {
+      return {
+        ok: false,
+        code: "active",
+        reason: `Cannot reopen task already in active state "${keyword || "unknown"}".`,
+      };
+    }
+    const workflow = model.workflow || normalizeWorkflowInfo(model.raw && model.raw.workflow);
+    let state = null;
+    if (workflow) {
+      if (!workflow.supported) {
+        return {
+          ok: false,
+          code: "workflow",
+          reason: `Workflow declaration unsupported; inspect ${model.sourceText || "the task file"}.`,
+        };
+      }
+      if (keyword && !workflow.active.includes(keyword) && !workflow.terminal.includes(keyword)) {
+        return {
+          ok: false,
+          code: "workflow",
+          reason: `Workflow does not declare state "${keyword}" for “${title}”.`,
+        };
+      }
+      if (action === "complete") {
+        if (workflow.terminal.length === 0) {
+          return {
+            ok: false,
+            code: "workflow",
+            reason: `Workflow for “${title}” declares no terminal state.`,
+          };
+        }
+        state = workflow.terminal[0];
+      } else {
+        if (workflow.active.length === 0) {
+          return {
+            ok: false,
+            code: "workflow",
+            reason: `Workflow for “${title}” declares no active state.`,
+          };
+        }
+        const previous = reopenStateFromLogbook(model, workflow.active);
+        if (previous) {
+          state = previous;
+        } else {
+          const inbox = workflow.active.indexOf("INBOX");
+          if (inbox >= 0) {
+            state =
+              inbox + 1 < workflow.active.length
+                ? workflow.active[inbox + 1]
+                : workflow.active[inbox];
+          } else {
+            state = workflow.active[0];
+          }
+        }
+      }
+    }
+    return { ok: true, command, action, state, verb };
+  }
+
   function detailToModel(detail, todayIso) {
     const source = detail || {};
     const node = source.node || {};
@@ -1158,6 +1357,16 @@
     const localEnergy = propertyByName(source.properties || [], "EXP_ENERGY");
     const bodyText =
       typeof body.text === "string" ? body.text : null;
+    const workflow = normalizeWorkflowInfo(source.workflow);
+    const lifecycle = lifecycleInfo(source, node);
+    const children = normalizeChildren(source.children);
+    const openFromChildren = children.filter(
+      (child) => child.keyword && child.isTerminal === false
+    ).length;
+    const openSubtasks =
+      source.open_subtasks !== undefined && source.open_subtasks !== null
+        ? Math.max(0, Number(source.open_subtasks) || 0)
+        : openFromChildren;
     return {
       node,
       file,
@@ -1198,6 +1407,10 @@
       energyEffective: node.energy || "",
       sourceText: `${file.path || node.path || "(unknown)"}:${location.line || node.line || 0}`,
       revision: file.revision || "",
+      workflow,
+      lifecycle,
+      children,
+      openSubtasks,
       truncated: Boolean(source.truncated),
     };
   }
@@ -1222,7 +1435,10 @@
           : detail.descriptionUnavailable,
       properties,
       relations,
-      subtasks: [],
+      subtasks: (detail.children || []).map((child) => ({
+        title: child.title,
+        state: { keyword: child.keyword, isTerminal: child.isTerminal },
+      })),
       checklists: detail.checklists || [],
       activity: detail.activity,
     };
@@ -1418,6 +1634,9 @@
     groupedRelations,
     detailToModel,
     peekModel,
+    hasRepeaterTimestamp,
+    normalizeWorkflowInfo,
+    resolveLifecycle,
     byteSegments,
     hitModel,
     normalizeVaultStorageKey,

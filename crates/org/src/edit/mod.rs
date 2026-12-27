@@ -59,6 +59,7 @@ pub enum Edit<'a> {
     Priority(Priority),
     Tags(&'a str),
     Planning(PlanningKind, &'a str),
+    RemovePlanning(PlanningKind),
     Property {
         name: &'a str,
         value: &'a str,
@@ -150,6 +151,7 @@ pub fn edit(
         Edit::Planning(kind, timestamp) => {
             metadata::planning_patch(&doc, node.headline()?, kind, timestamp)?
         }
+        Edit::RemovePlanning(kind) => metadata::remove_planning_patch(node.headline()?, kind)?,
         Edit::Property { name, value } => metadata::property_patch(&doc, node, name, value)?,
         Edit::Checkbox { line, state } => body::checkbox_patch(node.headline()?, line, state)?,
         Edit::PrependLog(entry) => body::prepend_log(&doc, node.headline()?, entry)?,

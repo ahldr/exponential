@@ -921,9 +921,9 @@ test("app command search opens a binding editor, confirms shadows with a focus-t
   const { doc, app } = await setup();
   const editor = await openKeymapEditor(doc, app);
   const search = findId(doc, "keymap-search");
-  search.value = "complete or reopen";
+  search.value = "complete task";
   search.emit("input", { target: search });
-  assert.match(allText(dialog(doc)), /Complete or reopen task/);
+  assert.match(allText(dialog(doc)), /Complete task/);
   const down = domEvent(search, "ArrowDown", { key: "ArrowDown" });
   search.emit("keydown", down);
   assert.equal(down.defaultPrevented, true);
@@ -967,12 +967,12 @@ test("app command search opens a binding editor, confirms shadows with a focus-t
   assert.match(allText(doc.byId("modal-root")), /Session changes are not saved to this device yet/);
   const conflictRow = byClass(doc.byId("modal-root"), "exp-keymap-conflict")[0];
   assert.ok(conflictRow);
-  assert.match(allText(conflictRow), /Complete or reopen task/);
+  assert.match(allText(conflictRow), /Complete task/);
   assert.match(allText(conflictRow), /shadows Open command palette/);
   assert.equal(byClass(doc.byId("modal-root"), "exp-keymap-conflict").length, 1);
 
   const resolutionButtons = allElements(conflictRow, (node) => node.tagName === "BUTTON");
-  const remove = resolutionButtons.find((button) => /Remove .*Complete or reopen task/.test(button.textContent));
+  const remove = resolutionButtons.find((button) => /Remove .*Complete task/.test(button.textContent));
   assert.ok(remove);
   await remove.click();
   assert.equal(byClass(doc.byId("modal-root"), "exp-keymap-conflict").length, 0);
