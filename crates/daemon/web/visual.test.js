@@ -645,7 +645,7 @@ function assertReadingRows(report, expectedHeight, label) {
   assert.equal(custom.keyword, "REVIEW", `${label}: custom workflow keyword`);
   assert.match(custom.dateText, /2026-12-20/, `${label}: overdue date`);
   const unbroken = report.reading.rows.find((row) => row.id === "fn-35");
-  assert.ok(unbroken.titleText.length >= 80, `${label}: long title`);
+  assert.equal(unbroken.titleText.length, 90, `${label}: long 90-character title`);
   assert.equal(/\s/.test(unbroken.titleText), false, `${label}: unbroken title has no spaces`);
 
   const selected = report.reading.rows.find((row) => row.id === "fn-32");

@@ -15,8 +15,11 @@ to `crates/daemon/web/index.html`, `app.css`, `app.js` and `views.js`.
   overflow root itself is not a scroll container; the submenu owns its bounded
   vertical scroll so focus and hit-testing stay on visible export items. The
   unavailable toolbar Save view control is removed; device-local saved views
-  remain available through `Alt-V`, the palette and the existing modal, which
-  restores focus to the actual invoking control on dismissal.
+  remain available through `Alt-V`, the palette, `:save` on the command line and
+  the existing modal. The modal captures only a live, visible opener, prefers
+  the palette/command-line pre-open return target, verifies focus lands on a
+  visible non-inert control with fallback to the view heading, and leaves modal
+  focus untouched while open.
 - The active query remains in `#view-query` and is also shown in the filter bar
   as a readable query label, with the filter input linked to `#view-query`;
   active temporary constraints remain removable chips. `#modal-root` and the
@@ -70,13 +73,18 @@ Chrome 159.0.8154.113 at 1x with reduced motion emulation and asserts:
 
 Deterministic Node tests cover the interactive menu and modal behavior that the
 static headless fixture does not run: `web-workspace.test.js` opens **More →
-Export** from pointer and keyboard, checks arrow/Home/End navigation, submenu
-open/close, `Esc` focus return to the submenu item and then the More trigger,
+Export** from pointer and keyboard, checks ArrowRight/ArrowLeft, ArrowDown/Up,
+Home/End, Enter/Space opening the Export submenu and activating CSV/Markdown
+with confirmation/download/focus assertions, submenu close back to the Export
+item, `Esc` focus return to the submenu item and then the More trigger,
 outside-click dismissal, `Tab`/`Shift+Tab` closing without `preventDefault`,
 below/start to above/end edge flipping with mock rectangles, byte-for-byte
-export parity with `view.exportCsv` / `view.exportMarkdown`, zero RPC/mutation
-calls, filter query/accessible query preservation, and saved-view modal focus
-return to its actual invoking control through both `Esc` and the Close button.
+export parity with `view.exportCsv` / `view.exportMarkdown`, and zero
+RPC/mutation calls. It also covers filter query/accessible query preservation,
+saved-view modal focus return to its actual invoking control through `Esc` and
+the Close button, and opening Save view through palette accept and `:save`
+command line: the modal input keeps focus while open and dismissal restores a
+live control rather than hidden `#palette-input`.
 `components.test.js` verifies the static shell, warning retention, row grid
 reservation, rail/focus styling and DOM priority/date semantics. `cargo test
 --locked -p exponential-daemon --test web_assets` verifies the bundled shell

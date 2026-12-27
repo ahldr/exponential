@@ -1451,6 +1451,10 @@
     if (name === "query") {
       return { kind: "command", commandId: "view.query", args: { query: rest } };
     }
+    if (name === "save") {
+      if (rest) return { kind: "error", error: ":save takes no arguments." };
+      return { kind: "command", commandId: "view.save" };
+    }
     if (name === "export") {
       const format = rest.toLowerCase();
       if (format === "csv") {

@@ -173,6 +173,8 @@ function createApp(options) {
     displayModal: null,
     saveViewModal: null,
     saveViewOpener: null,
+    saveViewReturnTarget: null,
+    commandReturnTarget: null,
     viewMenuOpen: false,
     viewMenuSubmenu: false,
     savedViews: [],
@@ -1157,13 +1159,16 @@ function createApp(options) {
       closeViewMenu({ restoreFocus: true });
       return;
     }
-    if (
-      (key === "Enter" || key === " " || key === "Spacebar") &&
-      menuName === "view" &&
-      doc.activeElement === viewMenuExport
-    ) {
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      openViewExportSubmenu();
+    if (key === "Enter" || key === " " || key === "Spacebar") {
+      if (menuName === "view" && doc.activeElement === viewMenuExport) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        openViewExportSubmenu();
+        return;
+      }
+      if (menuName === "view-export" && items.includes(doc.activeElement)) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        if (typeof doc.activeElement.click === "function") doc.activeElement.click();
+      }
     }
   }
 
@@ -2210,12 +2215,95 @@ function createApp(options) {
     modeIndicator.setAttribute("data-pending", String(label !== "NORMAL"));
   }
 
-  function focusNodeByKey(key) {
-    const button = state.nodeButtons.get(key);
-    if (button && typeof button.focus === "function") {
-      button.focus();
+  function insideModalRoot(element) {
+    if (!modalRoot || !element || typeof element !== "object") return false;
+    if (element === modalRoot || nodeWithin(element, modalRoot)) return true;
+    return isOverlayControlActive(element, focusableElements(modalRoot));
+  }
+
+  function hiddenOverlayControl(element) {
+    if (!element) return true;
+    if (
+      paletteLayer &&
+      paletteLayer.hidden &&
+      (element === paletteLayer ||
+        nodeWithin(element, paletteLayer) ||
+        isOverlayControlActive(element, [paletteInput, paletteFooter, paletteClose]))
+    ) {
       return true;
     }
+    if (
+      helpLayer &&
+      helpLayer.hidden &&
+      (element === helpLayer ||
+        nodeWithin(element, helpLayer) ||
+        isOverlayControlActive(element, [helpSearch, helpClose]))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function hasHiddenOrInertAncestor(element) {
+    let current = element;
+    while (current && current !== doc.body && current !== doc.documentElement) {
+      if (current.hidden === true || current.inert === true) return true;
+      if (typeof current.getAttribute === "function") {
+        if (current.getAttribute("inert") !== null) return true;
+        if (current.getAttribute("aria-hidden") === "true") return true;
+      }
+      current = current.parentNode || null;
+    }
+    return false;
+  }
+
+  function isHiddenFocusTarget(element) {
+    if (!element || element === doc.body || element === doc.documentElement) return true;
+    if (element.isConnected === false || element.disabled === true || element.hidden === true) return true;
+    if (hiddenOverlayControl(element)) return true;
+    return hasHiddenOrInertAncestor(element);
+  }
+
+  function isSaveViewOpenerCandidate(element) {
+    if (isHiddenFocusTarget(element)) return false;
+    if (insideModalRoot(element)) return false;
+    if (
+      paletteLayer &&
+      (element === paletteLayer ||
+        nodeWithin(element, paletteLayer) ||
+        isOverlayControlActive(element, [paletteInput, paletteFooter, paletteClose]))
+    ) {
+      return false;
+    }
+    if (
+      helpLayer &&
+      (element === helpLayer ||
+        nodeWithin(element, helpLayer) ||
+        isOverlayControlActive(element, [helpSearch, helpClose]))
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function focusLiveElement(element) {
+    if (isHiddenFocusTarget(element)) return false;
+    if (
+      insideModalRoot(element) &&
+      !state.displayModal &&
+      !state.saveViewModal &&
+      state.keymapDialogs.length === 0
+    ) {
+      return false;
+    }
+    if (typeof element.focus !== "function") return false;
+    element.focus();
+    return doc.activeElement === element && !isHiddenFocusTarget(element);
+  }
+
+  function focusNodeByKey(key) {
+    const button = state.nodeButtons.get(key);
+    if (button && focusLiveElement(button)) return true;
     return false;
   }
 
@@ -2228,27 +2316,25 @@ function createApp(options) {
         findElementById(helpContent, locator.triggerId) ||
         findElementById(modalRoot, locator.triggerId) ||
         findElementById(view, locator.triggerId);
-      if (trigger && !trigger.disabled && typeof trigger.focus === "function") {
-        trigger.focus();
-        return true;
-      }
+      if (trigger && focusLiveElement(trigger)) return true;
     }
     if (locator.fieldId === "edit-title" && editTitle) {
-      if (editTitle.disabled) return false;
-      if (typeof editTitle.focus === "function") {
-        editTitle.focus();
-        return true;
-      }
-      return false;
+      return focusLiveElement(editTitle);
     }
     if (locator.fieldId === "save-view-opener") {
       const opener = state.saveViewOpener;
-      if (!opener || opener.disabled || opener.isConnected === false || typeof opener.focus !== "function") {
-        return false;
-      }
-      opener.focus();
       state.saveViewOpener = null;
-      return true;
+      if (opener && focusLiveElement(opener)) return true;
+      const returnTarget = state.saveViewReturnTarget;
+      state.saveViewReturnTarget = null;
+      if (
+        returnTarget &&
+        returnTarget.fieldId !== "save-view-opener" &&
+        restoreDomFocus(returnTarget)
+      ) {
+        return true;
+      }
+      return false;
     }
     const entries = visibleEntries();
     if (locator.itemId) {
@@ -2258,8 +2344,7 @@ function createApp(options) {
       editTitle.value = entry.node.title;
       renderView();
       updateEditPanel();
-      focusNodeByKey(entry.key);
-      return true;
+      return focusNodeByKey(entry.key);
     }
     if (locator.fallback) {
       if (["first", "next", "previous"].includes(locator.fallback) && entries.length > 0) {
@@ -2268,23 +2353,24 @@ function createApp(options) {
         editTitle.value = entry.node.title;
         renderView();
         updateEditPanel();
-        focusNodeByKey(entry.key);
-        return true;
+        return focusNodeByKey(entry.key);
       }
       if (locator.fallback === "heading" && viewTitle) {
-        if (typeof viewTitle.focus === "function") {
-          if (typeof viewTitle.getAttribute === "function" && viewTitle.getAttribute("tabindex") === null) {
-            viewTitle.setAttribute("tabindex", "-1");
-          }
-          viewTitle.focus();
-          return true;
+        if (
+          typeof viewTitle.getAttribute === "function" &&
+          viewTitle.getAttribute("tabindex") === null
+        ) {
+          viewTitle.setAttribute("tabindex", "-1");
         }
+        if (focusLiveElement(viewTitle)) return true;
       }
       if (locator.fallback === "primaryAction" && connectButton) {
-        if (typeof connectButton.focus === "function") {
-          connectButton.focus();
-          return true;
-        }
+        if (focusLiveElement(connectButton)) return true;
+      }
+    }
+    if (!locator.fallback && Array.isArray(locator.fallbackOrder)) {
+      for (const fallback of locator.fallbackOrder) {
+        if (restoreDomFocus({ ...locator, fallback, fallbackOrder: null })) return true;
       }
     }
     return false;
@@ -2451,6 +2537,7 @@ function createApp(options) {
     if (!active) return false;
     if (doc.body && active === doc.body) return false;
     if (helpLayer && !helpLayer.hidden && nodeContains(helpLayer, active)) return true;
+    if (isHiddenFocusTarget(active)) return false;
     if (
       (state.keymapDialogs.length > 0 || state.displayModal || state.saveViewModal) &&
       modalRoot &&
@@ -2458,6 +2545,7 @@ function createApp(options) {
     ) {
       return true;
     }
+    if (insideModalRoot(active)) return true;
     if (!paletteLayer || paletteLayer.hidden) {
       if (active === paletteInput || active === paletteFooter || active === paletteClose) {
         return false;
@@ -2492,6 +2580,9 @@ function createApp(options) {
   }
 
   function ensureFocusAfterOverlayCommand(opener) {
+    if (state.displayModal || state.saveViewModal || state.keymapDialogs.length > 0) return false;
+    const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal") return false;
     const active = doc.activeElement;
     if (!activeOverlayHidden(active) && activeElementIsLive()) return false;
     if (opener && restoreDomFocus(opener)) {
@@ -3134,11 +3225,17 @@ function createApp(options) {
     if (parsed.kind === "command") {
       const opener = engine.topLayer() ? engine.topLayer().returnTarget : null;
       closePaletteLayer({ reason: "command-line", restoreFocus: false });
-      const invocation = engine.invoke(parsed.commandId, {
-        source: "command-line",
-        target: engine.targetFor(parsed.commandId, 1),
-        args: parsed.args || {},
-      });
+      let invocation;
+      state.commandReturnTarget = opener || null;
+      try {
+        invocation = engine.invoke(parsed.commandId, {
+          source: "command-line",
+          target: engine.targetFor(parsed.commandId, 1),
+          args: parsed.args || {},
+        });
+      } finally {
+        state.commandReturnTarget = null;
+      }
       ensureFocusAfterOverlayCommand(opener);
       if (invocation.result && typeof invocation.result.then === "function") {
         return invocation.result.then((value) => {
@@ -3350,11 +3447,17 @@ function createApp(options) {
           if (engine.topLayer() && engine.topLayer().kind === "palette") {
             engine.closeLayer({ restoreFocus: false });
           }
-          const invocation = engine.invoke(outcome.commandId, {
-            source: "palette",
-            target: engine.targetFor(outcome.commandId, 1),
-            args: {},
-          });
+          let invocation;
+          state.commandReturnTarget = opener || null;
+          try {
+            invocation = engine.invoke(outcome.commandId, {
+              source: "palette",
+              target: engine.targetFor(outcome.commandId, 1),
+              args: {},
+            });
+          } finally {
+            state.commandReturnTarget = null;
+          }
           if (invocation.result && typeof invocation.result.then === "function") {
             return invocation.result.then((value) => {
               ensureFocusAfterOverlayCommand(opener);
@@ -6257,8 +6360,12 @@ function createApp(options) {
     }
     if (!modalRoot) return;
     closeViewMenu({ restoreFocus: false });
-    state.saveViewOpener =
-      doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
+    state.saveViewReturnTarget = state.commandReturnTarget || null;
+    state.saveViewOpener = state.saveViewReturnTarget
+      ? null
+      : isSaveViewOpenerCandidate(doc.activeElement)
+        ? doc.activeElement
+        : null;
     state.saveViewModal = { kind: "save-view", spec, value: "" };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({

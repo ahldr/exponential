@@ -186,8 +186,9 @@ grouping/selection order, filename sanitization and the browser download
 adapter. `app.test.js` covers the confirmation warning, explicit download,
 selection scope, empty/disabled states, zero RPC calls during export and
 download-failure announcements. `web-workspace.test.js` covers the overflow
-menu keyboard path, submenu focus return, edge flipping and byte-for-byte
-export parity with the named commands. `cargo test -p exponential-daemon --test
+menu keyboard path (ArrowRight/Left, ArrowDown/Up, Home/End, Enter/Space
+activation, Escape/Tab focus return), submenu focus return, edge flipping and
+byte-for-byte export parity with the named commands. `cargo test -p exponential-daemon --test
 web_assets --locked` verifies `/export.js` is served locally with the strict
 asset headers.
 

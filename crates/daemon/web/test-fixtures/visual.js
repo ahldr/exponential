@@ -160,7 +160,7 @@
   }
   function renderReading() {
     const filteredEmpty = params.get("filter") === "empty";
-    const longUnbrokenTitle = "UnbrokenTitleIdentifier" + "x".repeat(72);
+    const longUnbrokenTitle = "UnbrokenTitleIdentifier" + "x".repeat(67);
     const groups = [
       {
         label: "Field notes",

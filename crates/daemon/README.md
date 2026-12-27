@@ -46,7 +46,8 @@ view name and count together, wires Filter, Display, List/Board, Search and
 Peek, and exposes a keyboard-accessible **More** overflow menu with the
 protected-vault warning and **Export → CSV / Markdown** items; the unsupported
 toolbar Save view control is omitted (device-local save stays available through
-`Alt-V`, the palette and the modal). The in-view filter shows the readable
+`Alt-V`, the palette, `:save` and the modal, whose dismissal restores a live
+opener). The in-view filter shows the readable
 active query and temporary-filter chips, sends shared `view.query` requests
 and keeps the temporary filter in the URL;
 Display opens a focus-trapped dialog with grouping, ordering, direction and
@@ -97,7 +98,7 @@ help with effective bindings, context differences, disabled reasons, remap
 entry and browser-conflict fallbacks. The preview wires `Mod+K`, `:`, `?`,
 navigation, selection, layout toggle, title editing and reload to the same
 named commands used by pointer controls; the `:` command line routes `:view`,
-`:query`, `:reload`, `:undo`, `:redo`, `:map` and `:unmap` through the shared
+`:query`, `:reload`, `:save`, `:undo`, `:redo`, `:map` and `:unmap` through the shared
 parser and named commands, and invalid lines announce an inline error without
 fuzzy-matching a command. The built-in Inbox task queue maps to the Triage
 scope (`s` schedules, `1`/`2`/`3` triage commands, `h` snoozes, `a` archives);

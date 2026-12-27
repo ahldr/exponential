@@ -1191,6 +1191,8 @@ async function setup(options = {}) {
     fetch: server.fetch,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
+    ...(options.confirm ? { confirm: options.confirm } : {}),
+    ...(options.download ? { download: options.download } : {}),
   });
   doc.byId("token").value = "secret-token";
   await doc.byId("connect").click();
@@ -2561,6 +2563,130 @@ test("view overflow menu is keyboard accessible, returns focus and keeps export 
   keydown(doc, exportItem, "Escape", { key: "Escape" });
   await flush();
   assert.equal(menu.hidden, true);
+});
+
+test("view menu keyboard covers Home/End, submenu back, and Enter/Space activation", async () => {
+  const downloads = [];
+  const confirmations = [];
+  const { doc, server } = await setup({
+    path: "/tasks",
+    confirm(message) {
+      confirmations.push(message);
+      return true;
+    },
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+  });
+  const overflow = doc.byId("view-overflow");
+  const menu = doc.byId("view-menu");
+  const exportItem = doc.byId("view-menu-export");
+  const exportMenu = doc.byId("view-export-menu");
+  const csv = doc.byId("export-csv");
+  const markdown = doc.byId("export-markdown");
+
+  await overflow.click();
+  assert.equal(doc.activeElement, exportItem);
+  keydown(doc, exportItem, "Enter", { key: "Enter" });
+  assert.equal(exportMenu.hidden, false);
+  assert.equal(doc.activeElement, csv);
+  keydown(doc, csv, "End", { key: "End" });
+  assert.equal(doc.activeElement, markdown);
+  keydown(doc, markdown, "Home", { key: "Home" });
+  assert.equal(doc.activeElement, csv);
+  keydown(doc, csv, "ArrowLeft", { key: "ArrowLeft" });
+  assert.equal(exportMenu.hidden, true);
+  assert.equal(menu.hidden, false);
+  assert.equal(doc.activeElement, exportItem);
+
+  keydown(doc, exportItem, " ", { key: " " });
+  assert.equal(exportMenu.hidden, false);
+  assert.equal(doc.activeElement, csv);
+  keydown(doc, doc.byId("view"), "Escape", { key: "Escape" });
+  // The doc-level Escape closes the submenu back to Export, then the menu.
+  assert.equal(exportItem.getAttribute("aria-expanded"), "false");
+  keydown(doc, exportItem, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(menu.hidden, true);
+  assert.equal(doc.activeElement, overflow);
+
+  await overflow.click();
+  keydown(doc, exportItem, "Enter", { key: "Enter" });
+  keydown(doc, csv, "Enter", { key: "Enter" });
+  await flush();
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0], /Exports leave the protected vault/);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-list-2026-12-23.csv");
+  assert.equal(menu.hidden, true);
+  assert.equal(doc.activeElement, overflow);
+
+  await overflow.click();
+  keydown(doc, exportItem, " ", { key: " " });
+  assert.equal(doc.activeElement, csv);
+  keydown(doc, csv, "ArrowDown", { key: "ArrowDown" });
+  assert.equal(doc.activeElement, markdown);
+  keydown(doc, markdown, " ", { key: " " });
+  await flush();
+  assert.equal(confirmations.length, 2);
+  assert.equal(downloads.length, 2);
+  assert.equal(downloads[1].filename, "exponential-list-2026-12-23.md");
+  assert.equal(menu.hidden, true);
+  assert.equal(doc.activeElement, overflow);
+  assert.equal(server.state.calls.filter((call) => call.method === "view.query").length > 0, true);
+  assert.equal(server.state.mutations.length, 0);
+});
+
+test("save view opened from palette or command line restores a live opener after modal dismissal", async () => {
+  const { doc, app } = await setup({ path: "/tasks" });
+  const filterInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  filterInput.value = "priority:B";
+  filterInput.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(doc.byId("view").querySelector(".exp-row-open") !== null, true);
+
+  // Palette accept opens the modal; modal focus must stay in the modal.
+  const view = doc.byId("view");
+  view.focus();
+  keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
+  await flush();
+  const paletteInput = doc.byId("palette-input");
+  paletteInput.focus();
+  paletteInput.value = "save current view";
+  paletteInput.emit("input", { target: paletteInput });
+  assert.equal(app.paletteModel.snapshot().activeItem.commandId, "view.save");
+  keydown(doc, paletteInput, "Enter", { key: "Enter" });
+  await flush();
+  const modalInput = doc.byId("modal-root").querySelector("#save-view-label");
+  assert.ok(modalInput);
+  assert.equal(doc.activeElement, modalInput);
+  keydown(doc, modalInput, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(doc.byId("modal-root").children.length, 0);
+  assert.notEqual(doc.activeElement, paletteInput);
+  assert.notEqual(doc.activeElement, doc.body);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-row-open"));
+
+  // Command line :save follows the same path and restores a live control.
+  doc.byId("view").focus();
+  const colon = keydown(doc, doc.byId("view"), "Semicolon", { shiftKey: true, key: ":" });
+  assert.equal(colon.defaultPrevented, true);
+  const lineInput = doc.byId("palette-input");
+  lineInput.value = ":save";
+  lineInput.emit("input", { target: lineInput });
+  keydown(doc, lineInput, "Enter", { key: "Enter" });
+  await flush();
+  const lineModalInput = doc.byId("modal-root").querySelector("#save-view-label");
+  assert.ok(lineModalInput);
+  assert.equal(doc.activeElement, lineModalInput);
+  assert.equal(doc.byId("modal-root").children.length, 1);
+  keydown(doc, lineModalInput, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(doc.byId("modal-root").children.length, 0);
+  assert.notEqual(doc.activeElement, lineInput);
+  assert.notEqual(doc.activeElement, doc.body);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-row-open"));
 });
 
 test("paged /conflicts route preserves the read-only conflict centre, navigation and stale reload", async () => {

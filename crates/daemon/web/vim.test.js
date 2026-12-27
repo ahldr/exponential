@@ -715,6 +715,8 @@ test("session map commands, single-key rejection and keymap export/import valida
   assert.equal(invalid.ok, false);
   assert.ok(invalid.errors[0].ctx || invalid.errors[0].context);
   assert.deepEqual(Commands.parseCommandLine(":reload"), { kind: "command", commandId: "vault.reload" });
+  assert.deepEqual(Commands.parseCommandLine(":save"), { kind: "command", commandId: "view.save" });
+  assert.match(Commands.parseCommandLine(":save extra").error, /:save takes no arguments/);
   assert.deepEqual(Commands.parseCommandLine(":undo"), { kind: "command", commandId: "edit.undo" });
   assert.deepEqual(Commands.parseCommandLine(":redo"), { kind: "command", commandId: "edit.redo" });
   assert.deepEqual(Commands.parseCommandLine(":view board"), {
