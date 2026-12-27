@@ -310,6 +310,9 @@
         savingVisible: false,
         result,
       });
+      if (typeof intent.onApplied === "function") {
+        intent.onApplied({ result, preview: preview || null });
+      }
 
       try {
         await refreshAfterApply(intent, result, preview);

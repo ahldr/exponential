@@ -203,6 +203,10 @@
       key: "1-9",
       note: "Begin a count on list, board and outline surfaces in Normal or Visual mode; act as Triage commands on the Triage surface.",
     },
+    {
+      key: "Mod+Z / Mod+Shift+Z",
+      note: "Undoes or redoes the last applied vault mutation outside text fields; Ctrl+Y is redo on Windows/Linux and Ctrl+R stays browser reload.",
+    },
   ]);
 
   const FIXED_KEYS = Object.freeze([
@@ -367,10 +371,10 @@
       }),
       makeCommand("edit.undo", "Undo", "Undo", {
         bindings: [binding("Mod+Z", "global")],
-        aliases: ["revert"],
+        aliases: ["revert", "undo", "history"],
         mutation: true,
         requiresUndo: "undo",
-        capability: null,
+        capability: "undo",
         paletteSection: "Actions",
       }),
       makeCommand("edit.redo", "Redo", "Undo", {
@@ -378,10 +382,10 @@
           binding("Mod+Shift+Z", "global"),
           binding("Mod+Y", "global", { platforms: ["non-mac"] }),
         ],
-        aliases: ["reapply"],
+        aliases: ["reapply", "redo", "history"],
         mutation: true,
         requiresUndo: "redo",
-        capability: null,
+        capability: "redo",
         paletteSection: "Actions",
       }),
       makeCommand("editor.commit", "Commit active editor", "Edit", {
@@ -1308,6 +1312,12 @@
     if (command.schemaGated) {
       return { applicable: true, enabled: false, reason: command.schemaGated };
     }
+    if (
+      (command.requiresUndo === "undo" || command.requiresUndo === "redo") &&
+      ctx.readOnly
+    ) {
+      return { applicable: true, enabled: false, reason: "Vault is read-only." };
+    }
     if (command.capability && !capabilities[command.capability]) {
       return {
         applicable: true,
@@ -1395,7 +1405,13 @@
         };
       }
       if (command.requiresUndo === "undo" && !ctx.undoAvailable) {
-        return { applicable: true, enabled: false, reason: "Nothing to undo." };
+        return {
+          applicable: true,
+          enabled: false,
+          reason: ctx.undoEvictedDelete
+            ? "Nothing to undo; a deleted item can no longer be undone because history was evicted."
+            : "Nothing to undo.",
+        };
       }
       if (command.requiresUndo === "redo" && !ctx.redoAvailable) {
         return { applicable: true, enabled: false, reason: "Nothing to redo." };

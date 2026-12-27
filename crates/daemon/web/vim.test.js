@@ -53,6 +53,8 @@ function allCapabilities(overrides = {}) {
     "quickOpen",
     "triage",
     "inbox",
+    "undo",
+    "redo",
   ]) {
     caps[name] = true;
   }
