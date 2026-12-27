@@ -443,12 +443,12 @@
 
   await Promise.all(
     [
-      '400 14px "IBM Plex Sans"',
-      '500 14px "IBM Plex Sans"',
-      '600 14px "IBM Plex Sans"',
-      '400 12px "IBM Plex Mono"',
-      '500 12px "IBM Plex Mono"',
-      '600 12px "IBM Plex Mono"',
+      '400 14px "Exponential Sans"',
+      '500 14px "Exponential Sans"',
+      '600 14px "Exponential Sans"',
+      '400 12px "Exponential Mono"',
+      '500 12px "Exponential Mono"',
+      '600 12px "Exponential Mono"',
     ].map((spec) => document.fonts.load(spec).catch(() => null))
   );
   await document.fonts.ready;
@@ -629,12 +629,12 @@
     },
     fonts: {
       bodyFamily: getComputedStyle(doc.body).fontFamily,
-      sans400: doc.fonts.check('400 14px "IBM Plex Sans"'),
-      sans500: doc.fonts.check('500 14px "IBM Plex Sans"'),
-      sans600: doc.fonts.check('600 14px "IBM Plex Sans"'),
-      mono400: doc.fonts.check('400 12px "IBM Plex Mono"'),
-      mono500: doc.fonts.check('500 12px "IBM Plex Mono"'),
-      mono600: doc.fonts.check('600 12px "IBM Plex Mono"'),
+      sans400: doc.fonts.check('400 14px "Exponential Sans"'),
+      sans500: doc.fonts.check('500 14px "Exponential Sans"'),
+      sans600: doc.fonts.check('600 14px "Exponential Sans"'),
+      mono400: doc.fonts.check('400 12px "Exponential Mono"'),
+      mono500: doc.fonts.check('500 12px "Exponential Mono"'),
+      mono600: doc.fonts.check('600 12px "Exponential Mono"'),
       status: doc.fonts.status,
     },
     colors: {
