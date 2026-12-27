@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use exponential_core::{
     Query, QueryGroupKey, QueryParseError, QuerySort, SortDirection, parse_query,
 };
-use exponential_org::{Workflow, parse};
+use exponential_org::{TEMPLATE_FILE, Workflow, parse};
 
 pub mod source;
 
@@ -271,7 +271,11 @@ fn board_columns(source: &LoadedSource, items: Vec<usize>) -> Vec<BoardColumn> {
 }
 
 fn board_workflows(source: &LoadedSource) -> Vec<Vec<(String, bool)>> {
-    let mut files: Vec<_> = source.files.iter().collect();
+    let mut files: Vec<_> = source
+        .files
+        .iter()
+        .filter(|(path, _)| path != TEMPLATE_FILE)
+        .collect();
     files.sort_unstable_by_key(|(path, _)| path);
     files
         .into_iter()
@@ -300,15 +304,19 @@ fn map_query_results(nodes: &[Node], results: &IndexedQueryResults) -> QueryEval
         .enumerate()
         .map(|(index, node)| ((node.path.as_str(), node.byte_start), index))
         .collect();
-    let index_of = |node: &crate::IndexedNode| indices[&(node.path.as_str(), node.byte_start)];
+    let index_of =
+        |node: &crate::IndexedNode| indices.get(&(node.path.as_str(), node.byte_start)).copied();
     match results {
         IndexedQueryResults::Flat(items) => {
-            QueryEvaluation::Flat(items.iter().map(index_of).collect())
+            QueryEvaluation::Flat(items.iter().filter_map(index_of).collect())
         }
         IndexedQueryResults::Grouped(groups) => QueryEvaluation::Grouped(
             groups
                 .iter()
-                .map(|(key, items)| (key.clone(), items.iter().map(index_of).collect()))
+                .filter_map(|(key, items)| {
+                    let mapped: Vec<usize> = items.iter().filter_map(index_of).collect();
+                    (!mapped.is_empty()).then_some((key.clone(), mapped))
+                })
                 .collect(),
         ),
     }
@@ -385,5 +393,140 @@ fn format_group_key(key: &QueryGroupKey) -> String {
         QueryGroupKey::State(state) => state.clone(),
         QueryGroupKey::Priority(priority) => format!("PRIORITY {priority}"),
         QueryGroupKey::Missing => "UNSPECIFIED".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::{Index, IndexedNode, local_date_from_ymd};
+
+    fn stale_node(path: &str, byte_start: usize, title: &str) -> IndexedNode {
+        IndexedNode {
+            path: path.to_owned(),
+            byte_start,
+            byte_end: byte_start + 10,
+            level: 1,
+            id: Some("stale-id".to_owned()),
+            parent_id: None,
+            parent_is_external: false,
+            title: title.to_owned(),
+            kind: "task".to_owned(),
+            keyword: Some("TODO".to_owned()),
+            is_terminal: Some(false),
+            priority: None,
+            exp_key: None,
+            rank: None,
+            energy: None,
+            scheduled: None,
+            deadline: None,
+            closed: None,
+            tags: Vec::new(),
+            aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn evaluate_view_skips_mismatched_index_nodes_without_panicking() {
+        let source_text = "* TODO Real task\n:PROPERTIES:\n:ID: real-1\n:END:\n";
+        let source = parse_snapshot(source_text);
+        let index = Index::from_files([("TODO.org", source_text)]).unwrap();
+        let today = local_date_from_ymd(2026, 12, 27).unwrap();
+        let mut flat = index
+            .query_str("kind:task archived:false", today)
+            .unwrap()
+            .flat()
+            .unwrap();
+        flat.push(stale_node("TODO.org", 9999, "Stale offset"));
+        flat.push(stale_node("missing.org", 0, "Deleted file"));
+        let flat_results = IndexedQueryResults::Flat(flat.clone());
+
+        for built_in in [
+            BuiltInView::List,
+            BuiltInView::Backlog,
+            BuiltInView::Outline,
+            BuiltInView::Board,
+        ] {
+            let evaluated = evaluate_view(&source, &built_in.definition(), &flat_results);
+            assert_eq!(evaluated.visible_order(), vec![0]);
+        }
+
+        let mut groups = BTreeMap::new();
+        groups.insert(
+            QueryGroupKey::State("TODO".to_owned()),
+            vec![flat[0].clone(), stale_node("missing.org", 0, "Missing")],
+        );
+        groups.insert(
+            QueryGroupKey::State("DONE".to_owned()),
+            vec![stale_node("deleted.org", 0, "Only stale")],
+        );
+        let grouped_view =
+            ViewDefinition::from_query("g", "Grouped", "group:state", ViewLayout::List).unwrap();
+        let evaluated = evaluate_view(
+            &source,
+            &grouped_view,
+            &IndexedQueryResults::Grouped(groups),
+        );
+        assert_eq!(
+            evaluated,
+            EvaluatedView::Grouped(vec![ViewSection {
+                label: "TODO".to_owned(),
+                items: vec![0],
+            }])
+        );
+    }
+
+    #[test]
+    fn template_file_and_template_subtrees_do_not_appear_or_alter_board_columns() {
+        let templates = "\
+#+TODO: DRAFT CUSTOM | SHIPPED
+* DRAFT Template task
+:PROPERTIES:
+:ID: tpl-file-task
+:END:
+";
+        let tasks = "\
+* TODO Visible task
+:PROPERTIES:
+:ID: visible-1
+:END:
+* TODO Template subtree
+:PROPERTIES:
+:ID: tpl-sub
+:EXP_TEMPLATE: task
+:END:
+** TODO Nested template child
+:PROPERTIES:
+:ID: tpl-child
+:END:
+";
+        let files = [("templates.org", templates), ("tasks.org", tasks)];
+        let nodes = parse_org_files(files);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].id, "visible-1");
+
+        let source = LoadedSource {
+            title: "Vault".to_owned(),
+            badge: "VAULT",
+            file_count: 2,
+            files: files
+                .iter()
+                .map(|(path, content)| ((*path).to_owned(), (*content).to_owned()))
+                .collect(),
+            nodes,
+        };
+        let index = Index::from_files(files).unwrap();
+        let today = local_date_from_ymd(2026, 12, 27).unwrap();
+        let board = BuiltInView::Board.definition();
+        let results = index.query(&board.query, today).unwrap();
+        let evaluated = evaluate_view(&source, &board, &results);
+        let EvaluatedView::Board(columns) = evaluated else {
+            panic!("expected board layout");
+        };
+        let labels: Vec<&str> = columns.iter().map(|col| col.label.as_str()).collect();
+        assert_eq!(labels, ["TO DO", "IN PROGRESS", "WAITING", "COMPLETE"]);
+        assert_eq!(columns[0].items, vec![0]);
     }
 }

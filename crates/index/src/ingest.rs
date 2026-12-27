@@ -183,7 +183,7 @@ pub(crate) fn index_file_with_stamp(
         });
         let priority = headline
             .priority
-            .map(|(priority, _)| priority_char(priority));
+            .map(|(priority, _)| priority_str(priority));
         let scheduled = planning_value(&headline.section, PlanningKind::Scheduled);
         let deadline = planning_value(&headline.section, PlanningKind::Deadline);
         let closed = planning_value(&headline.section, PlanningKind::Closed);
@@ -417,7 +417,11 @@ fn resolve_parent<'a>(
     }
 }
 
-fn effective_tags(document: &Document<'_>, index: usize, file_tags: &[String]) -> Vec<String> {
+pub(crate) fn effective_tags(
+    document: &Document<'_>,
+    index: usize,
+    file_tags: &[String],
+) -> Vec<String> {
     let mut chain = Vec::new();
     let mut cursor = Some(index);
     while let Some(current) = cursor {
@@ -463,7 +467,7 @@ fn effective_attach_dir<'a>(
     file_attach_dir
 }
 
-fn dedupe_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+pub(crate) fn dedupe_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for tag in tags {
@@ -474,7 +478,7 @@ fn dedupe_tags<'a>(tags: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     out
 }
 
-fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
+pub(crate) fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
     section
         .properties
         .as_ref()?
@@ -485,7 +489,7 @@ fn property<'a>(section: &Section<'a>, name: &str) -> Option<&'a str> {
         .filter(|value| !value.is_empty())
 }
 
-fn planning_value<'a>(section: &Section<'a>, kind: PlanningKind) -> Option<&'a str> {
+pub(crate) fn planning_value<'a>(section: &Section<'a>, kind: PlanningKind) -> Option<&'a str> {
     section
         .planning
         .iter()
@@ -493,7 +497,15 @@ fn planning_value<'a>(section: &Section<'a>, kind: PlanningKind) -> Option<&'a s
         .map(|entry| entry.timestamp.as_str())
 }
 
-fn priority_char(priority: Priority) -> &'static str {
+pub(crate) fn priority_char(priority: Priority) -> char {
+    match priority {
+        Priority::High => 'A',
+        Priority::Normal => 'B',
+        Priority::Low => 'C',
+    }
+}
+
+fn priority_str(priority: Priority) -> &'static str {
     match priority {
         Priority::High => "A",
         Priority::Normal => "B",
