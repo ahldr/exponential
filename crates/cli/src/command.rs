@@ -408,6 +408,7 @@ pub fn history_step(
         &replay_files,
         move_pair,
         undo,
+        "history",
         &vault_root,
         &coordinator,
         &guard,

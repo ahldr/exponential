@@ -733,6 +733,7 @@ impl VaultMutations {
             &replay_files,
             move_pair,
             undo,
+            "undo history",
             self.vault.root(),
             &self.coordinator,
             writer,

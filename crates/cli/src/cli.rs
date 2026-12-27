@@ -1513,4 +1513,144 @@ mod tests {
                 .contains("unknown option \"unexpected\"")
         );
     }
+
+    #[test]
+    fn duplicate_flags_and_error_format_resolution_stay_consistent_across_parsers() {
+        let cases: &[(&[&str], &str, OutputFormat)] = &[
+            (
+                &["preview", "--vault", "a", "--vault", "b", "--json", "m"],
+                "specify --vault only once",
+                OutputFormat::Json,
+            ),
+            (
+                &[
+                    "index-rebuild",
+                    "--index",
+                    "a",
+                    "--index",
+                    "b",
+                    "--format",
+                    "json",
+                ],
+                "specify --index only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["git-links", "--repo", "a", "--repo", "b", "--json"],
+                "specify --repo only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["git-links", "--cache", "a", "--cache", "b", "--json"],
+                "specify --cache only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["git-links", "--task", "A", "--task", "B", "--json"],
+                "specify --task only once",
+                OutputFormat::Json,
+            ),
+            (
+                &[
+                    "git-links",
+                    "--max-commits",
+                    "5",
+                    "--max-commits",
+                    "10",
+                    "--json",
+                ],
+                "specify --max-commits only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["git-links", "--refresh", "--refresh", "--json"],
+                "specify --refresh only once",
+                OutputFormat::Json,
+            ),
+            (
+                &[
+                    "copy-branch",
+                    "--repo",
+                    "a",
+                    "--repo",
+                    "b",
+                    "--json",
+                    "EXP-1",
+                ],
+                "specify --repo only once",
+                OutputFormat::Json,
+            ),
+            (
+                &[
+                    "copy-branch",
+                    "--slug",
+                    "a",
+                    "--slug",
+                    "b",
+                    "--format",
+                    "json",
+                    "EXP-1",
+                ],
+                "specify --slug only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["mcp", "--lock-dir", "a", "--lock-dir", "b"],
+                "specify --lock-dir only once",
+                OutputFormat::Human,
+            ),
+            (
+                &[
+                    "template-preview",
+                    "--vault",
+                    "a",
+                    "--vault",
+                    "b",
+                    "--json",
+                    "tpl",
+                    "a.org",
+                    "T",
+                ],
+                "specify --vault only once",
+                OutputFormat::Json,
+            ),
+            (
+                &[
+                    "list",
+                    "--today",
+                    "2026-12-27",
+                    "--today",
+                    "2026-12-28",
+                    "--json",
+                ],
+                "specify --today only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["list", "--format", "human", "--json"],
+                "specify output format only once",
+                OutputFormat::Json,
+            ),
+            (
+                &["list", "--format", "human", "--format", "human"],
+                "specify output format only once",
+                OutputFormat::Human,
+            ),
+            (
+                &["query", "--json", "--format", "json", "state:TODO"],
+                "specify output format only once",
+                OutputFormat::Json,
+            ),
+        ];
+
+        for (args, expected_msg, expected_format) in cases {
+            let err = parse(args).unwrap_err();
+            assert!(
+                err.error.message().contains(expected_msg),
+                "args={args:?}: expected {expected_msg:?} in {:?}",
+                err.error.message()
+            );
+            assert_eq!(err.format, *expected_format, "args={args:?}");
+        }
+    }
 }

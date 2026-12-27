@@ -965,73 +965,263 @@ mod tests {
         FileRevision::from_bytes(b"* TODO Sample\n").to_string()
     }
 
+    fn assert_mutation_args_parity<T>(
+        expected_tool: &str,
+        valid_input: Value,
+        expected_serialized: &str,
+        invalid_input: Value,
+    ) -> T
+    where
+        T: MutationArgs + DeserializeOwned,
+    {
+        assert_eq!(T::TOOL, expected_tool);
+        let parsed: T = parse_args(expected_tool, valid_input.clone())
+            .ok()
+            .unwrap_or_else(|| panic!("{expected_tool} valid args should deserialize"));
+        assert!(
+            parsed.validate().is_ok(),
+            "{expected_tool} valid args failed validate: {:?}",
+            parsed.validate()
+        );
+        let serialized = serde_json::to_string(&NormalizedRequest {
+            tool: T::TOOL,
+            arguments: &parsed,
+        })
+        .unwrap();
+        assert_eq!(
+            serialized, expected_serialized,
+            "{expected_tool} normalized JSON field order mismatch"
+        );
+
+        let mut with_extra = valid_input;
+        with_extra
+            .as_object_mut()
+            .expect("object")
+            .insert("unexpected".into(), json!(true));
+        assert!(
+            parse_args::<T>(expected_tool, with_extra).is_err(),
+            "{expected_tool} must deny unknown fields"
+        );
+
+        let invalid: T = parse_args(expected_tool, invalid_input)
+            .ok()
+            .unwrap_or_else(|| panic!("{expected_tool} invalid args should deserialize"));
+        assert!(
+            invalid.validate().is_err(),
+            "{expected_tool} invalid args should fail validate"
+        );
+        parsed
+    }
+
     #[test]
-    fn mutation_args_preserve_tool_names_field_order_unknown_field_rejection_and_excludes() {
+    fn all_nine_mutation_args_preserve_schema_order_defaults_validation_and_excludes() {
         let rev = sample_revision();
-        let capture: CaptureArgs = parse_args(
+        let excludes = [PathBuf::from("archive")];
+
+        let tpl: TemplateInstantiateArgs = assert_mutation_args_parity(
+            "template_instantiate",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-tpl",
+                "template": "tpl-1",
+                "file": "archive/inbox.org",
+                "expected_revision": rev,
+                "title": "Weekly",
+            }),
+            &format!(
+                r#"{{"tool":"template_instantiate","arguments":{{"retry_scope":"scope-1","retry_key":"k-tpl","actor_label":null,"template":"tpl-1","file":"archive/inbox.org","expected_revision":"{rev}","title":"Weekly","state":null}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-tpl",
+                "template": "tpl-1",
+                "file": "../escape.org",
+                "expected_revision": rev,
+                "title": "Weekly",
+            }),
+        );
+        assert!(tpl.validate_excludes(&excludes).is_err());
+        assert!(tpl.validate_excludes(&[PathBuf::from("other")]).is_ok());
+
+        let capture: CaptureArgs = assert_mutation_args_parity(
             "capture",
             json!({
                 "retry_scope": "scope-1",
-                "retry_key": "key-1",
+                "retry_key": "k-cap",
                 "file": "archive/inbox.org",
                 "expected_revision": rev,
                 "title": "Buy milk",
             }),
-        )
-        .ok()
-        .expect("capture args parse");
-        assert_eq!(CaptureArgs::TOOL, "capture");
-        assert!(capture.validate().is_ok());
+            &format!(
+                r#"{{"tool":"capture","arguments":{{"retry_scope":"scope-1","retry_key":"k-cap","actor_label":null,"file":"archive/inbox.org","expected_revision":"{rev}","title":"Buy milk"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-cap",
+                "file": "archive/inbox.org",
+                "expected_revision": rev,
+                "title": " untrimmed ",
+            }),
+        );
+        assert!(capture.validate_excludes(&excludes).is_err());
+        assert!(capture.validate_excludes(&[PathBuf::from("other")]).is_ok());
+
+        let create_task: CreateTaskArgs = assert_mutation_args_parity(
+            "create_task",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-create",
+                "actor_label": "cli",
+                "file": "archive/tasks.org",
+                "expected_revision": rev,
+                "state": "TODO",
+                "title": "Ship fix",
+            }),
+            &format!(
+                r#"{{"tool":"create_task","arguments":{{"retry_scope":"scope-1","retry_key":"k-create","actor_label":"cli","file":"archive/tasks.org","expected_revision":"{rev}","state":"TODO","title":"Ship fix"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-create",
+                "file": "archive/tasks.org",
+                "expected_revision": rev,
+                "state": " TODO ",
+                "title": "Ship fix",
+            }),
+        );
+        assert!(create_task.validate_excludes(&excludes).is_err());
         assert!(
-            capture
-                .validate_excludes(&[PathBuf::from("archive")])
-                .is_err()
-        );
-        let serialized = serde_json::to_string(&NormalizedRequest {
-            tool: CaptureArgs::TOOL,
-            arguments: &capture,
-        })
-        .unwrap();
-        assert_eq!(
-            serialized,
-            format!(
-                r#"{{"tool":"capture","arguments":{{"retry_scope":"scope-1","retry_key":"key-1","actor_label":null,"file":"archive/inbox.org","expected_revision":"{rev}","title":"Buy milk"}}}}"#
-            )
+            create_task
+                .validate_excludes(&[PathBuf::from("other")])
+                .is_ok()
         );
 
-        let extra = json!({
-            "retry_scope": "scope-1",
-            "retry_key": "key-1",
-            "target": "EXP-1",
-            "expected_revision": rev,
-            "title": "Updated",
-            "unexpected": true,
-        });
-        assert!(parse_args::<EditTitleArgs>("edit_title", extra).is_err());
+        let _edit_title: EditTitleArgs = assert_mutation_args_parity(
+            "edit_title",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-edit",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "title": "Updated",
+            }),
+            &format!(
+                r#"{{"tool":"edit_title","arguments":{{"retry_scope":"scope-1","retry_key":"k-edit","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","title":"Updated"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-edit",
+                "target": " EXP-1 ",
+                "expected_revision": rev,
+                "title": "Updated",
+            }),
+        );
 
-        let moved: MoveArgs = parse_args(
+        let _set_rank: SetRankArgs = assert_mutation_args_parity(
+            "set_rank",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-rank",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "rank": "m2",
+            }),
+            &format!(
+                r#"{{"tool":"set_rank","arguments":{{"retry_scope":"scope-1","retry_key":"k-rank","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","rank":"m2"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-rank",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "rank": "bad-rank!",
+            }),
+        );
+
+        let _complete: CompleteMutationArgs = assert_mutation_args_parity(
+            "complete",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-complete",
+                "target": "EXP-1",
+                "expected_revision": rev,
+            }),
+            &format!(
+                r#"{{"tool":"complete","arguments":{{"retry_scope":"scope-1","retry_key":"k-complete","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","state":null}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-complete",
+                "target": "EXP-1",
+                "expected_revision": "not-a-rev",
+            }),
+        );
+
+        let _reopen: ReopenMutationArgs = assert_mutation_args_parity(
+            "reopen",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-reopen",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "state": "NEXT",
+            }),
+            &format!(
+                r#"{{"tool":"reopen","arguments":{{"retry_scope":"scope-1","retry_key":"k-reopen","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","state":"NEXT"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-reopen",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "state": "",
+            }),
+        );
+
+        let _refile: RefileArgs = assert_mutation_args_parity(
+            "refile",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-refile",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "parent": "EXP-2",
+            }),
+            &format!(
+                r#"{{"tool":"refile","arguments":{{"retry_scope":"scope-1","retry_key":"k-refile","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","parent":"EXP-2"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-refile",
+                "target": "EXP-1",
+                "expected_revision": rev,
+                "parent": "",
+            }),
+        );
+
+        let moved: MoveArgs = assert_mutation_args_parity(
             "move",
             json!({
                 "retry_scope": "scope-1",
-                "retry_key": "key-2",
+                "retry_key": "k-move",
                 "actor_label": "agent",
                 "target": "EXP-1",
                 "source_revision": rev,
                 "parent": "EXP-2",
                 "destination_revision": rev,
             }),
-        )
-        .ok()
-        .expect("move args parse");
-        assert_eq!(MoveArgs::TOOL, "move");
+            &format!(
+                r#"{{"tool":"move","arguments":{{"retry_scope":"scope-1","retry_key":"k-move","actor_label":"agent","target":"EXP-1","source_revision":"{rev}","parent":"EXP-2","destination_revision":"{rev}"}}}}"#
+            ),
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "k-move",
+                "target": "EXP-1",
+                "source_revision": rev,
+                "parent": "EXP-2",
+                "destination_revision": "bad",
+            }),
+        );
         assert_eq!(moved.actor_label(), Some("agent"));
-        assert!(moved.validate().is_ok());
-        assert_eq!(TemplateInstantiateArgs::TOOL, "template_instantiate");
-        assert_eq!(CreateTaskArgs::TOOL, "create_task");
-        assert_eq!(EditTitleArgs::TOOL, "edit_title");
-        assert_eq!(SetRankArgs::TOOL, "set_rank");
-        assert_eq!(CompleteMutationArgs::TOOL, "complete");
-        assert_eq!(ReopenMutationArgs::TOOL, "reopen");
-        assert_eq!(RefileArgs::TOOL, "refile");
     }
 }

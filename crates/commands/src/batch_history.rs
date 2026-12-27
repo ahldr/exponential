@@ -114,6 +114,7 @@ pub fn replay_history_files(
     files: &[HistoryReplayFile<'_>],
     move_operation: Option<(&str, &str)>,
     undo: bool,
+    history_label: &str,
     vault_root: &Path,
     coordinator: &WriteCoordinator,
     guard: &WriterGuard<'_>,
@@ -143,9 +144,9 @@ pub fn replay_history_files(
     }
     if let Some((source_rel, destination_rel)) = move_operation {
         if files.len() != 2 {
-            return Err(CommandError::conflict(
-                "cannot replay history mixing a cross-file move with other files",
-            )
+            return Err(CommandError::conflict(format!(
+                "cannot replay {history_label} mixing a cross-file move with other files"
+            ))
             .into());
         }
         let source = files
