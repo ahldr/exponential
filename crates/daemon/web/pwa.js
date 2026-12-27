@@ -239,6 +239,12 @@
     function trackWorker(worker) {
       if (!worker || typeof worker.addEventListener !== "function") return;
       worker.addEventListener("statechange", () => {
+        if (
+          state.installingWorker === worker &&
+          ["installed", "activated", "redundant"].includes(worker.state)
+        ) {
+          state.installingWorker = null;
+        }
         if (worker.state !== "installed") return;
         const serviceWorker = nav && nav.serviceWorker;
         if (state.activationRequested) {
@@ -289,7 +295,7 @@
         activateWaitingWorker();
         return;
       }
-      if (state.installingWorker) return;
+      if (state.installingWorker && state.installingWorker.state === "installing") return;
       if (location && typeof location.reload === "function") location.reload();
     }
 

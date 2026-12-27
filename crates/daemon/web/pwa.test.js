@@ -940,3 +940,51 @@ test("PWA policy covers every shell script, linked asset and server shell route"
     path: "/tags",
   }), "navigation");
 });
+
+test("installing worker clears on installed, activated and redundant so reload is never stalled", async () => {
+  for (const nextState of ["installed", "activated", "redundant"]) {
+    const registration = fakeRegistration();
+    const serviceWorker = fakeServiceWorker(registration, VERSION_A);
+    const installing = worker(VERSION_B, { state: "installing" });
+    const { fetch } = versionFetch([VERSION_A]);
+    const { controller, doc, win } = setupController({
+      fetch,
+      navigator: { serviceWorker },
+    });
+    await controller.start();
+    registration.installing = installing;
+    registration.emit("updatefound");
+    assert.equal(controller.state.installingWorker, installing, nextState);
+    installing.state = nextState;
+    installing.emit("statechange");
+    assert.equal(controller.state.installingWorker, null, nextState);
+    if (nextState !== "installed") {
+      await controller.reloadForUpdate();
+      await flush();
+      assert.equal(win.location.reloadCalls, 1, `${nextState} must not stall reload`);
+    } else {
+      assert.ok(doc.getElementById("update-available"), "installed worker still offers explicit update");
+    }
+    controller.stop();
+  }
+
+  const registration = fakeRegistration();
+  const serviceWorker = fakeServiceWorker(registration, VERSION_A);
+  const stillInstalling = worker(VERSION_B, { state: "installing" });
+  const { fetch } = versionFetch([VERSION_A]);
+  const { controller, win } = setupController({ fetch, navigator: { serviceWorker } });
+  await controller.start();
+  registration.installing = stillInstalling;
+  registration.emit("updatefound");
+  await controller.reloadForUpdate();
+  await flush();
+  assert.equal(controller.state.installingWorker, stillInstalling);
+  assert.equal(win.location.reloadCalls, 0, "actively installing worker defers reload until state changes");
+  stillInstalling.state = "redundant";
+  stillInstalling.emit("statechange");
+  assert.equal(controller.state.installingWorker, null);
+  await controller.reloadForUpdate();
+  await flush();
+  assert.equal(win.location.reloadCalls, 1);
+  controller.stop();
+});

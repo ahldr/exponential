@@ -19,7 +19,7 @@
   const theme =
     preferences.theme === "light" || preferences.theme === "dark"
       ? preferences.theme
-      : viewport && typeof viewport.matches === "function" && viewport.matches("(prefers-color-scheme: light)")
+      : typeof viewport === "function" && viewport("(prefers-color-scheme: light)").matches
         ? "light"
         : "dark";
   const density =
