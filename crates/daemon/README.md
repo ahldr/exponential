@@ -758,9 +758,11 @@ and browser preview without `--lock-dir` do not install mutations. On macOS,
 `command.preview`, `node.edit_title`, `node.promote_subtree`,
 `node.demote_subtree`, `node.reorder_subtree`, `node.set_parent` and
 `history.undo`/`history.redo` when capabilities advertise editing and the
-corresponding methods (and undo), while the remaining field/delete command
-methods and `batch.apply` are available to API clients but not yet wired to UI
-surfaces (WEB-14). The service also registers previews, batch apply and
+corresponding methods (and undo), including paged selection preview and
+`batch.apply` for bulk field/state/archive/delete actions (VIEW-4; see
+`docs/web-bulk.md`), while the remaining single-item field/delete command
+methods and other mutations stay API-only until later web tickets (WEB-14).
+The service also registers previews, batch apply and
 process-local undo described below; the retry ledger is not an undo store or a
 second vault replica.
 

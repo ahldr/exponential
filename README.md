@@ -24,10 +24,12 @@ display overrides and saved views, diagnostics, explicit
 stale/disconnect/reload states, revision-checked inline title editing, detail
 and Peek field editing (priority, tags, scheduled/deadline dates, effort,
 energy, body notes and checklist toggles), capture/New task with managed and
-unmanaged paths, and session undo/redo when the service advertises those
-capabilities. A snapshot fallback remains when a service does not advertise the
-paged reads. `RPC-6` and the shared key engine in `VIM-12` are complete; other
-S2 mutation editing is tracked by `WEB-14`.
+unmanaged paths, paged multi-selection with exact read-only per-item previews
+before `batch.apply` for field, state, archive and delete actions, and session
+undo/redo when the service advertises those capabilities (see
+[web bulk selection](docs/web-bulk.md)). A snapshot fallback remains when a
+service does not advertise the paged reads. `RPC-6` and the shared key engine
+in `VIM-12` are complete; other S2 mutation editing is tracked by `WEB-14`.
 
 ## Roadmap
 
@@ -139,10 +141,12 @@ snapshot fallback with a named message when a service lacks those reads.
 Navigation, search, filtering, saved views, theme/density changes and
 diagnostics send no mutation RPCs and write no vault bytes; paged title/field
 editing, capture/New task, task complete/reopen, in-file structure edits
-(promote/demote depth, sibling reorder and same-file subtree moves) and their
-session undo/redo are the vault writes, enabled only when the service
-advertises editing and the corresponding methods (plus lifecycle methods for
-complete/reopen and history for undo/redo).
+(promote/demote depth, sibling reorder and same-file subtree moves), paged
+bulk field/state/archive/delete actions (exact preview then `batch.apply`, at
+most 64 items per request) and their session undo/redo are the vault writes,
+enabled only when the service advertises editing and the corresponding methods
+(plus lifecycle methods for complete/reopen, preview/batch methods for bulk
+and history for undo/redo).
 The paged workspace and legacy snapshot fallback
 provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
@@ -218,6 +222,8 @@ same-file subtree moves with preview, exact byte preservation, stale/read-only
 refusals and session undo; device-local folding persists per view, keyboard,
 palette and drag/drop share the same named commands, and cross-file moves stay
 in VIM-13, as documented in [web structure edits](docs/web-structure.md).
+Paged selection and bulk preview/apply contracts are documented in
+[web bulk selection](docs/web-bulk.md).
 Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only

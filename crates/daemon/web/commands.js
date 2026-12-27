@@ -284,6 +284,7 @@
       requiresUndo: config.requiresUndo || null,
       requiresEditor: Boolean(config.requiresEditor),
       requiresDirtyView: Boolean(config.requiresDirtyView),
+      bulkAction: Boolean(config.bulkAction),
       schemaGated: config.schemaGated || null,
       unavailableReason: config.unavailableReason || null,
       countAware: Boolean(config.countAware),
@@ -660,9 +661,9 @@
         requiresSelectionAnchor: true,
         paletteSection: "Actions",
       }),
-      makeCommand("selection.selectAll", "Select all visible", "Views", {
+      makeCommand("selection.selectAll", "Select all results in this view", "Views", {
         bindings: [binding("Mod+A", "view")],
-        aliases: ["select all"],
+        aliases: ["select all", "select all visible", "select all results"],
         capability: "selection",
         requiresView: true,
         paletteSection: "Actions",
@@ -894,6 +895,89 @@
         hiddenFromPalette: true,
       }),
 
+      makeCommand("bulk.setStatus", "Set status for selection", "Status", {
+        bindings: [],
+        aliases: ["bulk status", "selection status", "set status", "bulk workflow"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setPriority", "Set priority for selection", "Priority", {
+        bindings: [],
+        aliases: ["bulk priority", "selection priority", "set priority"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setTags", "Edit labels for selection", "Labels", {
+        bindings: [],
+        aliases: ["bulk labels", "bulk tags", "selection tags", "edit labels"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setScheduled", "Set scheduled date for selection", "Dates", {
+        bindings: [],
+        aliases: ["bulk schedule", "selection schedule", "set scheduled date"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setDeadline", "Set deadline for selection", "Dates", {
+        bindings: [],
+        aliases: ["bulk deadline", "selection deadline", "set deadline"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setEffort", "Set effort for selection", "Priority", {
+        bindings: [],
+        aliases: ["bulk effort", "selection effort", "set effort"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setEnergy", "Set energy for selection", "Priority", {
+        bindings: [],
+        aliases: ["bulk energy", "selection energy", "set energy"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.archive", "Archive selected tasks", "Triage", {
+        bindings: [],
+        aliases: ["bulk archive", "selection archive", "archive selected"],
+        capability: "bulk",
+        mutation: true,
+        destructive: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.delete", "Delete selected tasks", "Edit", {
+        bindings: [],
+        aliases: ["bulk delete", "selection delete", "delete selected"],
+        capability: "bulk",
+        mutation: true,
+        destructive: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
       makeCommand("node.set_workflow_state", "Set status", "Status", {
         bindings: bothViewTask("s"),
         aliases: ["state", "status", "workflow"],
@@ -1357,6 +1441,13 @@
     if (command.schemaGated) {
       return { applicable: true, enabled: false, reason: command.schemaGated };
     }
+    if (command.bulkAction && ctx.bulkReasons && ctx.bulkReasons[command.id]) {
+      return {
+        applicable: true,
+        enabled: false,
+        reason: ctx.bulkReasons[command.id],
+      };
+    }
     if (
       (command.requiresUndo === "undo" || command.requiresUndo === "redo") &&
       ctx.connected === false
@@ -1530,6 +1621,7 @@
         reason: "No view changes to save.",
       };
     }
+
     return { applicable: true, enabled: true, reason: null };
   }
 
