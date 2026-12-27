@@ -1,6 +1,6 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run, the WEB-14 S2 editing/command run and the WEB-20 shell payload reduction.
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run, the WEB-14 S2 editing/command run, the WEB-22 `node.detail` read-cache restoration and the WEB-20 shell payload reduction.
 
 **Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
 baseline was based on master `130895f`; WEB-9 follow-up runs were based on
@@ -32,18 +32,19 @@ passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
 **Current shell budget status (2026-12-27, updated for WEB-20):** the complete
-served shell is 44 assets, **1,878,118 bytes raw and 491,726 bytes gzip
-(480.20 KB)** after replacing the six complete WOFF2 fonts with renamed local
+served shell is 44 assets, **1,878,197 bytes raw and 491,760 bytes gzip
+(480.23 KB)** after replacing the six complete WOFF2 fonts with renamed local
 Latin subsets. The 135,498 bytes of subset fonts (gzip) are included; `app.js`,
 all other JS modules, HTML, PWA assets, icons and `/icons/NOTICE.txt` are
 unchanged, while `app.css` changes only its font-family names and stacks and
 `/fonts/NOTICE.txt` was updated for the rename, coverage and layout-feature
 notes. The harness reports
 `shell_transfer_compressed` as **PASS** against the unchanged 500 KB
-`SHELL_BUDGET_KB` budget (19.80 KB headroom) with **0 remote references**. The
-release `--no-browser --json` run still exits non-zero for pre-existing
-unrelated latency failures tracked as WEB-21/WEB-22 (and, on the final shared
-host run, a cold-index spike); see the WEB-20 section below. The final
+`SHELL_BUDGET_KB` budget (19.77 KB headroom) with **0 remote references**. The
+release `--no-browser --json` run on the merged tree still exits non-zero for
+pre-existing unrelated WEB-21 preview/field/priority latency budgets and
+shared-host load spikes in cold-index/title-apply rows (`node.detail` now
+passes via WEB-22); see the WEB-20 section below. The final
 pre-WEB-20 WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and
 691,728 bytes gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes
 raw; complete WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0`
@@ -442,12 +443,12 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
 | `node.edit_title` apply including atomic write/fsync p95 | 84.89 ms | ≤ 150 ms | PASS; 20 samples, 77.93–88.78 ms |
 | `node.set_priority` apply including atomic write/fsync p95 | 190.58 ms | ≤ 150 ms | **FAIL**; 20 samples, 183.38–200.94 ms; shared command planning path differs from the specialized title edit path |
 | `history.undo` after fresh title edit p95 | 68.91 ms | ≤ 150 ms | PASS; 20 samples, 63.96–75.77 ms; exact restored bytes verified after every sample |
-| `node.detail` p95 | 36.97 ms | ≤ 20 ms | **FAIL**; 20 samples, 36.16–37.31 ms; current merged detail path parses the file/child metadata and is slower than the historical WEB-13 reading; not optimized in WEB-14 |
+| `node.detail` p95 | 36.97 ms | ≤ 20 ms | **FAIL** (historical WEB-14 run; resolved by WEB-22 below); 20 samples, 36.16–37.31 ms; merged detail path parsed the file/child metadata and was slower than the historical WEB-13 reading |
 | `view.query` page 50 p95 | 38.77 ms | ≤ 100 ms | PASS; 20 samples, 38.06–41.33 ms |
 | `search.query` page 50 p95 | 38.22 ms | ≤ 150 ms | PASS; 20 samples, 37.76–38.54 ms |
 | Cold index one file p95 | 113.81 ms | ≤ 250 ms | PASS |
 | Cold index 1,000 files p95 | 757.49 ms | ≤ 1,000 ms | PASS |
-| Shell transfer compressed (final WEB-14 tree, pre-WEB-20) | 675.52 KB | ≤ 500 KB | Historical **FAIL**; 44 served shell assets, raw 2,077,184 B, gzip 691,728 B (`app.js` 1,003,959 B raw after review fixes), complete fonts 336,335 B already compressed, 0 remote references; 175.52 KB over. The initial `b6bfde0` reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip). Current WEB-20 result is 468.03 KB PASS in the section below |
+| Shell transfer compressed (final WEB-14 tree, pre-WEB-20) | 675.52 KB | ≤ 500 KB | Historical **FAIL**; 44 served shell assets, raw 2,077,184 B, gzip 691,728 B (`app.js` 1,003,959 B raw after review fixes), complete fonts 336,335 B already compressed, 0 remote references; 175.52 KB over. The initial `b6bfde0` reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip). Current WEB-20 result is 480.23 KB PASS in the section below |
 | Service idle CPU | 0.00% | < 1% | PASS; 3.01 s window |
 | Mutation pending UI | unavailable | ≤ 16 ms | `mutation_pending_ui_ms` remains an explicit unavailable check: immediate `data-pending`/`aria-busy` and the 300 ms `Saving…` label are deterministic DOM tests, not a browser paint/input measurement |
 
@@ -464,26 +465,90 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   path. Previews on the same shared command path likewise exceed 100 ms for the
   same per-request index build. These are recorded as real failures rather
   than relaxed; optimizing shared command snapshot reuse is tracked as WEB-21.
-- `node.detail` currently measures about 37 ms against the 20 ms budget on the
-  merged tree (the detail path parses the file and computes child metadata per
-  request); this is pre-existing S1/S2 read-path performance debt surfaced by
-  rerunning the harness, tracked as WEB-22, and not hidden by the WEB-14
-  changes.
-- The shell transfer budget remains failed due to the accumulated bundled
+- `node.detail` measured about 37 ms against the 20 ms budget on the merged
+  tree (the detail path parsed the file and computed child metadata per
+  request); this pre-existing S1/S2 read-path performance debt surfaced by
+  rerunning the harness was tracked as WEB-22 and is resolved in the WEB-22
+  section below.
+- The historical shell transfer budget failed due to the accumulated bundled
   JavaScript payload (including fonts); WEB-14 did not add a served asset, but
-  the final review tree is over the unchanged 500 KB limit (675.52 KB,
+  the final review tree was over the unchanged 500 KB limit (675.52 KB,
   175.52 KB over; the initial `b6bfde0` reference was 674.26 KB) as recorded
-  above and is tracked as WEB-20.
+  above. WEB-20 resolves this in the section below without raising the budget.
 - Browser-only checks (real paint/input pending latency, IME, screen reader,
   cross-browser keys, board drag) remain separate platform verification for
   WEB-4/VIM-6/VIEW-7/WEB-19 and the browser probe run is explicitly skipped
   with `--no-browser` here.
 
 
+## WEB-22 `node.detail` read-cache restoration
+
+**Run:** 2026-12-27, release build on the same Apple M1 reference host,
+`--no-browser --json`, against the generated 10,000-task single-file fixture
+and a private temporary coordination directory; fixtures were removed
+afterwards. The shared host carried load averages 12.78 / 8.67 / 5.52 at the
+start and 9.30 / 8.29 / 5.51 at the end of the recorded run because parallel
+worktrees were active. Command:
+
+```sh
+nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
+```
+
+The detail path now reuses the WEB-9 derived read snapshot instead of parsing
+the file and computing capture/child metadata on every request. `ReadVault`
+caches successful detail responses per resolved `(path, byte_start)` inside the
+snapshot `Arc`, bounded to 64 entries, 8 MiB encoded bytes and 1 MiB per entry;
+oversized entries are not cached. A new snapshot (content edit detected by
+content-hash revision, add, rename, delete or separate vault) creates a fresh
+`ReadVault`, and `invalidate_read_cache()` drops the old snapshot and its detail
+entries, so responses cannot outlive the bytes they were derived from. Detail
+file metadata reuses the snapshot `FileRecord` computed from the same source
+bytes, and `read_vault` compares disk path/revision against cached records
+before parsing capture metadata, reusing metadata for unchanged files. Reads
+still enumerate/read/hash vault files on every request and write nothing.
+The first request for a node after a snapshot change still pays the parse cost;
+repeated detail reads for the same node reuse the cached response.
+
+Added tests cover exact warm/cold detail parity for metadata, properties,
+planning, editable body, checklists, children, limits/truncation and workflow
+metadata; invalidation after same-size/same-mtime content edits, file adds,
+renames, deletes and vault isolation; zero writes; and bounded cache
+eviction/oversize skipping (`node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_changes`,
+`node_detail_cache_preserves_children_checklist_and_limit_parity`,
+`detail_cache_bounds_entries_bytes_and_isolates_keys`).
+
+### WEB-22 measured rows
+
+| Check | Value | Budget | Status / notes |
+| --- | ---: | ---: | --- |
+| `node.detail` p95 | 6.28 ms | ≤ 20 ms | **PASS**; 20 samples, 4.27–7.03 ms. An earlier run on the same tree under heavier host load also passed at 19.16 ms (20 samples, 5.54–28.44 ms). |
+| `view.query` page 50 p95 | 55.45 ms | ≤ 100 ms | **PASS**; 20 samples, 34.92–56.53 ms (earlier loaded run 73.23 ms, also pass). |
+| `search.query` page 50 p95 | 42.04 ms | ≤ 150 ms | **PASS**; 20 samples, 32.33–44.97 ms (earlier loaded run 43.37 ms, also pass). |
+| Cold index one file p95 | 142.02 ms | ≤ 250 ms | **PASS**; 10,000 nodes, 3 runs. |
+| Cold index 1,000 files p95 | 867.44 ms | ≤ 1,000 ms | **PASS**; 10,000 nodes, 3 runs. |
+| `shell_transfer_compressed` | 675.52 KB | ≤ 500 KB | **FAIL** in this pre-WEB-20 base run; unchanged 44-asset shell measurement, tracked as WEB-20; now PASS at 480.23 KB after WEB-20 (see WEB-20 section). |
+| `command.preview` `node.edit_title` p95 | 161.47 ms | ≤ 100 ms | **FAIL**; read-only preview, zero vault bytes changed, tracked as WEB-21. |
+| `command.preview` `node.set_priority` p95 | 160.81 ms | ≤ 100 ms | **FAIL**; read-only field preview, tracked as WEB-21. |
+| `node.edit_title` apply p95 | 268.69 ms | ≤ 150 ms | **FAIL** in this loaded run; range 86.97–298.26 ms, previously 84.89 ms pass in WEB-14; shared-host contention affected the upper samples. |
+| `node.set_priority` apply p95 | 430.87 ms | ≤ 150 ms | **FAIL**; range 192.05–442.53 ms, tracked as WEB-21. |
+| `history.undo` fresh p95 | 288.10 ms | ≤ 150 ms | **FAIL** in this loaded run; range 59.99–303.13 ms, previously 68.91 ms pass in WEB-14; shared-host contention affected the upper samples. |
+| Service idle CPU | 0.00% | < 1% | **PASS**; 3.01 s window. |
+
+The recorded `--no-browser` run exited non-zero because six measured budgets
+failed: shell transfer (since resolved by WEB-20), both previews, priority
+apply, and the transient loaded title-apply/undo rows; 7 checks passed, 6
+failed, 19 rows were `SKIP`/unavailable (14 `browser_*` rows plus 5 other
+unavailable checks with `--no-browser`), and 14 measurements were
+informational. The unchanged `node.detail` 20 ms budget now passes with wide
+margin in both release runs alongside the view/search read budgets; no budget
+was raised, skipped or proxied.
+
+
 ## WEB-20 shell payload reduction
 
 **Run:** 2026-12-27, release build on the same Apple M1 reference host.
-Source base: `master` `bd9b767` plus the WEB-20 worktree changes. Command:
+Source base: merged `origin/master` `9f0b07f` (WEB-22) plus the WEB-20 worktree
+changes. Command:
 
 ```sh
 nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
@@ -529,7 +594,10 @@ GSUB `aalt`, `ccmp`, `dnom`, `frac`, `lnum`, `locl`, `numr`, `onum`, `ordn`,
 The Cyrillic-only stylistic sets (Sans `ss06`, Mono `ss07`) are omitted because
 all of their upstream glyphs fall outside the subset. TrueType hinting is
 removed. `fonts/NOTICE.txt` records the subset ranges, dropped glyph families,
-retained/omitted features and rename.
+retained/omitted features and rename and is 2,406 B raw / 1,180 B gzip;
+`/icons/NOTICE.txt` is unchanged, apart from the version hash all other JS,
+HTML, PWA and icon assets are byte-identical, and `app.css` changes only the
+font-family names/stacks.
 
 `asset-parity.test.js` now decodes the WOFF2 directories and Brotli table
 streams to assert required ASCII/Latin-1/UI glyph coverage (including `×`,
@@ -545,12 +613,12 @@ was raised and no remote reference was added.
 | Shell measurement | Pre-WEB-20 | WEB-20 | Change |
 | --- | ---: | ---: | ---: |
 | Served shell assets | 44 | 44 | 0 |
-| Raw bytes | 2,077,184 B | 1,878,118 B | -199,066 B |
-| Gzip bytes | 691,728 B | 491,726 B | -200,002 B |
-| Compressed transfer | 675.52 KB | **480.20 KB** | -195.31 KB |
+| Raw bytes | 2,077,184 B | 1,878,197 B | -198,987 B |
+| Gzip bytes | 691,728 B | 491,760 B | -199,968 B |
+| Compressed transfer | 675.52 KB | **480.23 KB** | -195.28 KB |
 | Font gzip bytes | 336,335 B | 135,498 B | -200,837 B |
 | Remote references | 0 | 0 | 0 |
-| Budget status | FAIL (+175.52 KB) | **PASS (19.80 KB headroom)** | |
+| Budget status | FAIL (+175.52 KB) | **PASS (19.77 KB headroom)** | |
 
 Subset font sizes (raw / gzip): `IBMPlexSans-Regular.woff2` 24,324 / 24,347 B,
 `IBMPlexSans-Medium.woff2` 25,872 / 25,895 B,
@@ -559,12 +627,13 @@ Subset font sizes (raw / gzip): `IBMPlexSans-Regular.woff2` 24,324 / 24,347 B,
 `IBMPlexMono-Medium.woff2` 19,728 / 19,751 B and
 `IBMPlexMono-SemiBold.woff2` 19,884 / 19,907 B (135,360 B raw, 135,498 B
 gzip total). The final release run reported `shell_transfer_compressed` PASS
-(480.20 KB, budget ≤ 500 KB), `shell_remote_asset_references` PASS (0), and
+(480.23 KB, budget ≤ 500 KB), `shell_remote_asset_references` PASS (0), and
 `shell_assets_tested` 44. Its exit status remained non-zero for pre-existing
-unrelated timing budgets under shared-host load: `node.detail` 398.09 ms vs
-≤ 20 ms, title preview 157.81 ms and field preview 155.57 ms vs ≤ 100 ms,
-priority apply 495.02 ms vs ≤ 150 ms, and loaded-host spikes on title
-mutation 157.74 ms and undo 349.29 ms vs ≤ 150 ms (both passed in earlier
-clean runs). No shell/asset budget was changed, raised or skipped.
+unrelated latency budgets under shared-host load: title preview 153.02 ms and
+field preview 530.65 ms vs ≤ 100 ms, title apply 194.91 ms and priority apply
+331.07 ms vs ≤ 150 ms, and cold-index 1,000-file/one-file spike rows at
+1254.15 ms and 515.53 ms (vs ≤ 1,000/250 ms); `node.detail` now passes at
+4.27 ms after the merged WEB-22 change and no shell/asset budget was changed,
+raised or skipped.
 `nix develop -c just web-check` passed 476 tests including headless Chrome
 visual/font/CSP/PWA/asset-parity checks.

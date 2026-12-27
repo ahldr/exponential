@@ -96,13 +96,17 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
         }
     };
 
+    if let Some(cached) = vault.cached_detail(&indexed.path, indexed.byte_start) {
+        return Ok(cached);
+    }
+
     let mut truncated = false;
     let mut summary = vault.summary_for_indexed(indexed)?;
     truncate_summary(&mut summary, &mut truncated);
-    let file_revision = vault
-        .file_revision(&indexed.path)
-        .ok_or_else(|| super::unavailable(format!("missing file revision for {}", indexed.path)))?
-        .to_owned();
+    let file_record = vault
+        .file_record(&indexed.path)
+        .ok_or_else(|| super::unavailable(format!("missing file revision for {}", indexed.path)))?;
+    let file_revision = file_record.revision.clone();
     let source_text = vault
         .source_text(&indexed.path)
         .ok_or_else(|| super::unavailable(format!("missing source for {}", indexed.path)))?;
@@ -261,18 +265,16 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
     let inherited_tags = inherited_tag_sources(&document, headline, &local_tags, &effective_tags);
     let vault_name = cap_text(&views.name, &mut truncated);
     let output_path = cap_text(&indexed.path, &mut truncated);
-    let (capture_state, active_states, terminal_states, workflow_supported) =
-        super::capture_metadata(source_text);
-    Ok(json!({
+    let response = json!({
         "vault": vault_name,
         "node": summary,
         "file": FileRecord {
             path: cap_text(&indexed.path, &mut truncated),
             revision: cap_text(&file_revision, &mut truncated),
-            capture_state,
-            active_states,
-            terminal_states,
-            workflow_supported,
+            capture_state: file_record.capture_state,
+            active_states: file_record.active_states.clone(),
+            terminal_states: file_record.terminal_states.clone(),
+            workflow_supported: file_record.workflow_supported,
         },
         "location": {
             "path": output_path,
@@ -315,7 +317,9 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
         "open_subtasks": open_subtasks,
         "diagnostics": diagnostics,
         "truncated": truncated,
-    }))
+    });
+    vault.cache_detail(&indexed.path, indexed.byte_start, &response);
+    Ok(response)
 }
 
 fn inherited_tag_sources(
