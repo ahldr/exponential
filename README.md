@@ -21,10 +21,11 @@ stdio (`mcp`). The bundled browser frontend implements the S1 daily workspace
 over paged RPCs: deep-link routes for tasks by ID or unique key, the five
 built-in views, detail and peek, global search, in-view filters, device-local
 display overrides and saved views, diagnostics, explicit
-stale/disconnect/reload states, and revision-checked inline title editing when
-the service advertises editing capabilities. A snapshot fallback remains when
-a service does not advertise the paged reads. Other S2 mutation editing is
-tracked by `WEB-14`, with `RPC-6` and the shared key engine in `VIM-12`.
+stale/disconnect/reload states, revision-checked inline title editing and
+session undo/redo when the service advertises those capabilities. A snapshot
+fallback remains when a service does not advertise the paged reads. `RPC-6`
+and the shared key engine in `VIM-12` are complete; other S2 mutation editing
+is tracked by `WEB-14`.
 
 ## Roadmap
 
@@ -260,11 +261,12 @@ Use a temporary copy when testing the CLI.
 | [0007](docs/adr/0007-agent-interfaces.md) | Accepted | Offline CLI, authenticated local APIs and validated declarative automation |
 | [0008](docs/adr/0008-org-roam-interoperability.md) | Accepted | Interoperate with Org Agenda and Org-roam using native IDs, links and planning |
 | [0009](docs/adr/0009-progressive-org-schema.md) | Accepted | Native Org schema with lightweight capture and stable identities for managed nodes |
+| [0010](docs/adr/0010-cross-file-move-recovery.md) | Superseded | Recover cross-file moves with a local journal; superseded by [0011](docs/adr/0011-retain-move-journals.md) |
 | [0011](docs/adr/0011-retain-move-journals.md) | Accepted | Retain cross-file move journals until explicit reconciliation and acknowledgement |
 | [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |
 | [0013](docs/adr/0013-neovim-motion-daemon.md) | Superseded | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback; superseded by [0015](docs/adr/0015-web-first-local-frontend.md) |
 | [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |
 | [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments; Android timing amended by 0018 |
 | [0016](docs/adr/0016-shared-validated-command-execution.md) | Accepted | Shared validated command planning, previews, batches and history for CLI and RPC |
-| [0017](docs/adr/0017-local-web-launch-token.md) | Proposed | One-shot local web launch URL token for `--open`/`just web`, stripped before connect with fail-closed fallback |
+| [0017](docs/adr/0017-local-web-launch-token.md) | Accepted | One-shot local web launch URL token for `--open`/`just web`, stripped before connect with fail-closed fallback |
 | [0018](docs/adr/0018-native-android-client.md) | Accepted | Native Kotlin/Compose Android phone client using local Org files and shared core contracts, after web MVP and device prerequisites; mobile web best-effort only |

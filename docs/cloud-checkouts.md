@@ -224,18 +224,18 @@ mutation without inspecting the affected files first.
 
 ### When a local service is needed
 
-Plain files and the standalone CLI need no local service. The native desktop
-preview reads a vault without modifying it and needs no daemon.
+Plain files and the standalone CLI need no local service.
 
 The embeddable loopback TCP and HTTP services described in
 [crates/daemon/README.md](../crates/daemon/README.md) exist for browser and
 API clients. There is no standalone daemon executable, standard service
 discovery or hosted backend. An embedding application supplies the address,
 token and registered methods, keeps credentials out of the vault, and
-authenticates each connection or request. The bundled browser preview is
-read-only and requires the printed token; optional retry-keyed title editing
-is installed only by an embedder on macOS with a private coordination
-directory and retry ledger. `exp mcp` uses only stdio and a private
-coordination directory, not the TCP or HTTP service. A browser frontend
-therefore needs its local service, while a checkout, script or agent using
-plain files, `exp` or `exp mcp` does not.
+authenticates each connection or request. The bundled browser preview
+requires the printed token and is read-only by default; on macOS, starting the
+web example with `--lock-dir PATH` and a private coordination directory
+installs `VaultMutations`, enabling revision-checked title editing and
+session undo/redo when capabilities advertise them. `exp mcp` uses only stdio
+and a private coordination directory, not the TCP or HTTP service. A browser
+frontend therefore needs its local service, while a checkout, script or agent
+using plain files, `exp` or `exp mcp` does not.

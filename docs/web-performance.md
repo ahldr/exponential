@@ -256,25 +256,28 @@ p95, all traced to per-request index rebuilds and resolved by the read cache.
   (`-32601`). `command.preview` and `history.undo` are now registered, but the
   harness's empty-parameter probes are rejected (`-32602`), so preview and
   fresh-undo budgets remain unavailable follow-up work rather than passed.
-- Preview/undo stale refusal and mutation pending UI are not wired in the
-  current preview; pending UI belongs to WEB-14.
+- At the WEB-9 baseline, preview/undo stale refusal and mutation pending UI
+  were not wired in the preview; title-edit pending/stale feedback later
+  arrived with WEB-16, and remaining field-editor UI belongs to WEB-14.
 - First-result timing for `search.query` is recorded unavailable because the
   single-paged RPC returns the complete first page; first-result ≤ 100 ms
   cannot be separated from complete-page ≤ 150 ms without streaming.
-- The 10k fixture cannot connect through the bundled snapshot-only browser
-  preview because `vault.snapshot` returns `-32008` (`response too large`) even
-  though the WEB-7 paged read RPCs are registered. The S1 browser workspace
-  consuming those paged RPCs is pending WEB-13. Therefore 10k view switch,
-  keyboard selection/focus, scroll frame and mounted row budgets, palette
-  open/keystroke, in-view filter, global search UI and 10k tab heap are recorded
-  unavailable pending WEB-13.
-- The current preview has no virtualization or keyboard navigation; the mixed
-  diagnostics show all 215 rows mounted after a view switch and no selection
-  movement on `j`. These do not satisfy the 1,000-row budget conditions.
+- At the WEB-9 baseline, the 10k fixture could not connect through the
+  snapshot-only browser preview because `vault.snapshot` returned `-32008`
+  (`response too large`) even though the WEB-7 paged read RPCs were registered;
+  the S1 browser workspace consuming those paged RPCs was still pending
+  WEB-13. The baseline therefore recorded 10k view switch, keyboard
+  selection/focus, scroll frame and mounted row budgets, palette open/keystroke,
+  in-view filter, global search UI and 10k tab heap as unavailable. Current S1
+  results are in the WEB-13 section below.
+- The WEB-9 preview had no virtualization or keyboard navigation; its mixed
+  diagnostics showed all 215 rows mounted after a view switch and no selection
+  movement on `j`. Those historical values did not satisfy the 1,000-row budget
+  conditions.
 - Resident service RSS for a 10k view and full cold-process usability on 10k
-  cannot be measured until the S1 workspace is measured; the transient RSS
-  after the failed snapshot request (about 200–250 MB across local runs,
-  including the retained derived cache) is not a serving baseline.
+  could not be measured before the S1 workspace was measured; the baseline
+  transient RSS after the failed snapshot request (about 200–250 MB across
+  local runs, including the retained derived cache) is not a serving baseline.
 - Mutation latency excluding fsync and browser IME/touch/native checks are not
   measurable with this harness.
 
@@ -386,5 +389,6 @@ fixes recorded:
   composition and cross-browser keyboard-conflict checks remain follow-up
   platform verification, not passed by automated headless checks.
 
-The historical WEB-8/WEB-9 results below remain as recorded for those base
-commits; the WEB-9 read-cache RPC values above are from the WEB-13 release run.
+The historical WEB-8/WEB-9 results above remain as recorded for those base
+commits; the read-cache RPC values in the WEB-13 section above are from that
+release run.

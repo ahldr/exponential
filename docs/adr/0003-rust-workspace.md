@@ -13,8 +13,9 @@ independently.
 Use a Cargo workspace with Rust 2024 and a Nix development shell. Put command
 validation, planning and query semantics in `exponential-core`. Keep parsing
 and file edits in `exponential-org` and derived storage in `exponential-index`.
-The CLI, daemon and GUI compose the pieces they need. The core cannot depend
-on its adapters. Browser builds must not pull in native SQLite or file watching.
+The CLI, daemon and web frontend compose the pieces they need. The core cannot
+depend on its adapters. Browser builds must not pull in native SQLite or file
+watching.
 ADR 0016 amends this placement for filesystem- and SQLite-dependent adapter
 command planning: pure domain commands and query semantics stay in
 `exponential-core`, while shared validated command specs, snapshots, previews,

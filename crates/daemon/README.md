@@ -10,7 +10,9 @@ browser (`open` on macOS, `xdg-open` on Linux) at
 `http://127.0.0.1:PORT/?token=SECRET` after the server binds and the token is
 generated. If the browser helper fails, the example prints a warning with the
 base URL and stays usable through the printed token. The bundled
-page is the S1 read-only daily workspace. On connect it performs
+page is the S1 daily workspace, read-only unless the service advertises
+editing and history capabilities for revision-checked inline title editing and
+session undo/redo. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
 instead of `vault.snapshot`; `diagnostics.list` feeds the read-only diagnostics
@@ -180,10 +182,9 @@ the active item or opener; the palette footer hint group is focusable but not
 an activation target, so Enter on it never runs a command. Commands whose
 pickers or mutations are not implemented yet remain visible with an explicit
 disabled reason rather than writing to the vault. The key-engine API validates
-JSON keymap export/import with file/context errors; its user-facing file-pick
-dialog remains follow-up work. Remaps are device-local and never written to
-Org. Native input, IME composition, dead keys, AltGraph and browser-reserved
-chords are never intercepted as shortcuts. The inline DOM title editor on list
+JSON keymap export/import with file/context errors. Remaps are device-local and
+never written to Org. Native input, IME composition, dead keys, AltGraph and
+browser-reserved chords are never intercepted as shortcuts. The inline DOM title editor on list
 rows, board cards, peek and detail is IME-safe: composition, dead keys,
 AltGraph and text editing keys never trigger commands or commit early; Enter
 or Mod-Enter commits through `node.edit_title` with the captured view/detail
@@ -205,19 +206,20 @@ automatically; stale conflicts preserve editor content and require explicit
 Reload and reapply. Capture drafts are supported by the same store while
 capture composer resume remains WEB-17.
 
-The paged workspace enables only revision-checked title editing when the
-service advertises `editing: true` with `node.edit_title` and
-`mutations.retry_scope`; all other create, edit, archive, delete, drag, undo,
-body and saved-view vault writes remain disabled with a readable read-only or
-unavailable reason. A paged service without editing capability, a read-only
-snapshot and unmanaged nodes without IDs refuse title edits with zero preview
-or mutation RPCs and zero vault bytes. The legacy snapshot-only fallback used
-when a service lacks paged reads keeps the same revision-checked
-`node.edit_title` preview path (including `--lock-dir` title edits) for
-compatibility with snapshot-only embedders; it is not used by the bundled
-service. The ledger and pending move journals still apply as described below.
-Other mutations, previews, undo and unmanaged nodes without IDs are not
-available from the bundled workspace yet (WEB-14).
+The paged workspace enables revision-checked title editing when the service
+advertises `editing: true` with `node.edit_title` and
+`mutations.retry_scope`, and session undo/redo when it also advertises
+`undo: true` with `history.undo` and `history.redo`; all other create, edit,
+archive, delete, drag, body, batch and saved-view vault writes remain disabled
+with a readable read-only or unavailable reason. A paged service without
+editing capability, a read-only snapshot and unmanaged nodes without IDs refuse
+title edits with zero preview or mutation RPCs and zero vault bytes. The legacy
+snapshot-only fallback used when a service lacks paged reads keeps the same
+revision-checked `node.edit_title` preview path (including `--lock-dir` title
+edits) for compatibility with snapshot-only embedders; it is not used by the
+bundled service. The ledger and pending move journals still apply as described
+below. Other mutations, batch apply and field editors are not available from
+the bundled workspace yet (WEB-14).
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -269,6 +271,9 @@ Browser asset checks can be run with `just web-check` (or
 and MJS file and fixture under `crates/daemon/web/` and `node --test` on every
 `*.test.js` and `*.test.mjs` suite there, including the asset-parity test that
 keeps `web.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
+`perf_browser.test.mjs` covers the opt-in performance browser probe's startup,
+timeout, signal and cleanup paths; see
+[web performance](../../docs/web-performance.md).
 Inline title-editor tests cover IME/dead-key/
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
 fresh retry keys, delayed pending and duplicate suppression, refresh-gated
@@ -323,6 +328,15 @@ Key-engine checks also run with `node --check` on
 `crates/daemon/web/commands.js`, `keys.js`, `palette.js`, `help.js` and
 `remap.js`, and `node --test` on `crates/daemon/web/vim.test.js`,
 `crates/daemon/web/web-keys.test.js` and `crates/daemon/web/remap.test.js`.
+They cover key modes, sequences, counts, remap conflicts, IME suppression,
+palette, help, disabled reasons and focus restoration with a minimal DOM/fetch
+harness. The shortcut editor adds device-local vault-keyed remap persistence
+and legacy migrations, per-context conflict diagnostics and resolution, command
+search over generated help, validated JSON import/export with a preview dialog
+and focus-trapped keyboard confirmation/picker dialogs; see
+[`docs/web-keymap.md`](../../docs/web-keymap.md). Real browser shortcut
+conflicts, native screen-reader behavior, native file pickers and live
+IME/clipboard input remain platform verification items.
 Shared command feedback checks run with `node --check` on
 `crates/daemon/web/dispatcher.js` and `node --test` on
 `crates/daemon/web/dispatcher.test.js` and `crates/daemon/web/web-feedback.test.js`;
@@ -337,15 +351,6 @@ two-tab history, external-edit and multi-file refusal, read-only/capability
 gating, paged and fallback refresh, Windows/Linux `Ctrl+Y`, editable/IME guards
 and the topbar Undo/Redo status; see
 [`docs/web-history.md`](../../docs/web-history.md).
-Those tests cover key modes, sequences, counts, remap conflicts, IME
-suppression, palette, help, disabled reasons and focus restoration with a
-minimal DOM/fetch harness. The shortcut editor adds device-local vault-keyed
-remap persistence and legacy migrations, per-context conflict diagnostics and
-resolution, command search over generated help, validated JSON import/export
-with a preview dialog and focus-trapped keyboard confirmation/picker dialogs;
-see [`docs/web-keymap.md`](../../docs/web-keymap.md). Real browser shortcut
-conflicts, native screen-reader behavior, native file pickers and live
-IME/clipboard input remain platform verification items.
 
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of
@@ -383,10 +388,6 @@ timers or other connections. Do not expose this service through a proxy or to
 untrusted local users.
 
 The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
-return HTTP 204. JSON responses, notifications and error statuses carry
-`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
-is per request, so `auth.authenticate` is not available over HTTP. Error
-envelopes and method registration otherwise match the TCP protocol below.
 return HTTP 204. JSON responses, notifications and error statuses carry
 `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
 is per request, so `auth.authenticate` is not available over HTTP. Error
@@ -542,8 +543,11 @@ service discovery mechanism; keep tokens outside the vault.
 ## Version and transport
 
 Requests and responses use JSON-RPC **2.0**: every request must include
-`"jsonrpc":"2.0"`. This is the only supported protocol version. There is no
-separate application protocol version or version-negotiation method yet.
+`"jsonrpc":"2.0"`. This is the only supported JSON-RPC message version. The
+`VaultViews` web `system.capabilities` handler reports application
+`protocol_version` (`1`) and the live registered `methods` (the base registry
+fallback reports `protocol` `"2.0"` and its registered methods); there is no
+version-negotiation method.
 
 Connect to the configured IPv4 or IPv6 loopback address. Send one UTF-8 JSON
 object or batch array per line, terminated by LF or CRLF; responses are UTF-8 JSON values
@@ -618,8 +622,9 @@ or an empty array. They are present when the embedding application uses
 `MethodRegistry::with_builtins()`. `system.commands` lists the shared domain
 command names, not the registered RPC methods or their parameter schemas.
 Those names are not automatically callable over RPC. An embedding application
-may register additional methods; there is no RPC method enumeration yet. For
-domain command schemas, see `exp schema` and the
+may register additional methods; `system.capabilities` reports the live
+registered `methods` list, including methods added after `VaultViews`
+registration. For domain command schemas, see `exp schema` and the
 [CLI reference](../cli/README.md).
 
 ## Optional change feed
@@ -682,12 +687,15 @@ shortcuts; a retained move journal blocks even unchanged commands with
 `-32003`, while an already finished retry key still replays its recorded
 receipt. Direct `exp` CLI mutations and move-journal commands use the same
 gate, so concurrent CLI and service writes either complete in order or fail
-with `-32003`/exit code 5 without overwriting each other. The default registry and browser
-preview without `--lock-dir` do not install mutations. On macOS, `--lock-dir`
-registers these RPC methods, but the bundled S1 workspace does not call them.
-The service also registers previews, batch apply and process-local undo
-described below; the retry ledger is not an undo store or a second vault
-replica.
+with `-32003`/exit code 5 without overwriting each other. The default registry
+and browser preview without `--lock-dir` do not install mutations. On macOS,
+`--lock-dir` registers these RPC methods; the bundled workspace calls
+`command.preview`, `node.edit_title` and `history.undo`/`history.redo` when
+capabilities advertise editing and undo, while the remaining command methods
+and `batch.apply` are available to API clients but not yet wired to UI
+surfaces (WEB-14). The service also registers previews, batch apply and
+process-local undo described below; the retry ledger is not an undo store or a
+second vault replica.
 
 After authentication, call `mutations.retry_scope` without parameters. Retain
 the returned `retry_scope` together with a fresh, unique `retry_key` and your
@@ -755,11 +763,13 @@ exact preview hunks, execution and batch primitives; the same crate backs the
 offline `exp preview`, `exp apply`, `exp batch`, `exp undo` and `exp redo`
 commands. Every method requires authentication on TCP or the per-instance
 bearer token on HTTP. The
-registry also answers `system.capabilities` with no parameters, reporting the
-protocol version, flags (`editing`, `previews`, `undo`, `notifications`,
-`search`, `changeFeed`), registered methods and limits. Flags are derived from
-the registered methods, so a read-only registry reports editing, previews and
-undo as false. Methods not registered by the embedder return `-32601`.
+base registry also answers `system.capabilities` with no parameters, reporting
+`protocol` (`"2.0"`), flags (`editing`, `previews`, `undo`, `notifications`,
+`search`, `changeFeed`), registered `methods` and basic limits; the `VaultViews`
+handler adds `protocol_version` (`1`), `asset_version`, `vault_id`, `vault` and
+the fuller limits described under Web read methods. Flags are derived from the
+registered methods, so a read-only registry reports editing, previews and undo
+as false. Methods not registered by the embedder return `-32601`.
 
 Command methods share the same validation and Org span edits as the CLI where
 the CLI has an equivalent operation. `node.edit_title` keeps its existing

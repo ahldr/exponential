@@ -1,6 +1,6 @@
 # 0015. Adopt a web-first local frontend
 
-**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) (proposed) for one-shot local loopback launch URL token provisioning, and by [0018](0018-native-android-client.md) for D-10 and Android platform timing (native Kotlin/Compose phone client; mobile web best-effort only).
+**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) for one-shot local loopback launch URL token provisioning, and by [0018](0018-native-android-client.md) for D-10 and Android platform timing (native Kotlin/Compose phone client; mobile web best-effort only).
 
 ## Context
 
@@ -206,7 +206,7 @@ before any RPC or auto-connect, fail closed to a stripped reload/manual entry
 if stripping fails, preserve the token only in page memory afterwards, and keep
 `/api` and change-feed query strings token-free. Service restart and reload
 after stripping require re-entry. Deep links never embed tokens. Use strict
-`default-src 'self'` CSP, `no-store` API responses, no CORS or LAN binding,
+`default-src 'none'` CSP, `no-store` API responses, no CORS or LAN binding,
 exact Host/Origin checks, vault content rendered as text nodes (never
 `innerHTML` or executable Org), external link allowlists, CSV formula
 neutralisation and bounded request/response/handler resources. Tokens and paths

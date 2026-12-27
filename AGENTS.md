@@ -175,19 +175,21 @@ without a display, GPU renderer or sleeps.
 For mutations, record commands at the UI boundary. For example, select one
 of two same-title tasks and verify that confirming deletion emits exactly
 one `DeleteNode` for its ID. Cancelling must emit none. Test persistence
-separately. Reserve image comparisons for visual regressions and native
-checks for platform behavior such as IME composition and screen readers.
+separately. Reserve image comparisons for visual regressions and real-browser
+or device checks for platform behavior such as IME composition and screen
+readers.
 
-For quick visual checks, prefer opt-in offscreen rendering when available;
-keep deterministic headless interaction tests in the normal workspace suite.
-At milestones, use Peekaboo MCP for slower native macOS window checks when
-available and authorized. Report unavailable tooling or permissions, and do
-not treat offscreen or browser checks as proof of native input, IME or screen
+For quick visual checks, use the opt-in headless Chrome visual suite when a
+browser is available; keep deterministic headless interaction tests in the
+normal workspace suite. At milestones, use real-browser or target-device checks
+for slower platform verification such as IME composition, clipboard behavior,
+focus and screen readers. Report unavailable tooling or permissions, and do not
+treat headless DOM or offscreen checks as proof of native input, IME or screen
 reader behavior.
 
-For now, target the US English keyboard layout for native keyboard acceptance.
-Do not treat that scope as verification of other layouts or as permission to
-intercept text input or IME composition.
+For now, target the US English keyboard layout for browser and device keyboard
+acceptance. Do not treat that scope as verification of other layouts or as
+permission to intercept text input or IME composition.
 
 ## Development
 
