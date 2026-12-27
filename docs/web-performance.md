@@ -31,6 +31,15 @@ reported as `SKIP` with the concrete reason instead of being approximated or
 passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
+**Current shell budget status (2026-12-27):** the complete served shell is
+currently 41 assets, 1,430,227 bytes raw and 570,182 bytes gzip (556.82 KB).
+That **exceeds the unchanged 500 KB `SHELL_BUDGET_KB` budget by 56.82 KB**;
+the harness reports `shell_transfer_compressed` as `FAIL` and exits non-zero
+for that measured failure. The overshoot comes from added or expanded bundled
+browser modules (including `/remap.js`, `/dispatcher.js`, `/drafts.js` and
+`/history.js`). The budget is not raised or disabled here; reducing the shell
+payload remains a known optimization follow-up.
+
 ## Fixtures
 
 `crates/index/src/fixtures.rs` is the committed deterministic fixture generator.
@@ -96,10 +105,10 @@ personal vault and makes no non-loopback requests.
 
 Measurement definitions:
 
-- **Shell transfer:** GET all 37 shell resources served by the local service:
+- **Shell transfer:** GET all 41 shell resources served by the local service:
   `/`, `/sw.js`, `/asset-version.json`, every bundled JS module (including the
-  conflicts centre, PWA policy/controller and workspace/exporter modules),
-  `/app.css`,
+  conflicts centre, PWA policy/controller, workspace/exporter, dispatcher,
+  drafts, remap and session history modules), `/app.css`,
   `/manifest.webmanifest`, `/favicon.ico`, the local icons and license notices,
   and all six bundled WOFF2 font files (plus their license/notice text).
   Default gzip compression is applied to every file; fonts are reported
@@ -243,8 +252,10 @@ p95, all traced to per-request index rebuilds and resolved by the read cache.
 
 ### Unavailable checks recorded as `SKIP`
 
-- `command.preview` and `undo.apply` are not registered (`-32601`); preview and
-  undo budgets wait on RPC-6.
+- At the WEB-9 baseline `command.preview` and `undo.apply` were not registered
+  (`-32601`). `command.preview` and `history.undo` are now registered, but the
+  harness's empty-parameter probes are rejected (`-32602`), so preview and
+  fresh-undo budgets remain unavailable follow-up work rather than passed.
 - Preview/undo stale refusal and mutation pending UI are not wired in the
   current preview; pending UI belongs to WEB-14.
 - First-result timing for `search.query` is recorded unavailable because the
@@ -297,10 +308,17 @@ the 10k S1 connection status. The workspace itself serves
 `system.capabilities`, `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` with the WEB-9 derived read cache.
 
-The shell transfer measurement now includes every served shell asset and all
-six WOFF2 fonts (37 resources, now including `/conflicts.js` from WEB-10):
-1,097,887 bytes raw and 502,864 bytes gzip (491.08 KB, including 336,335 bytes
-of already-compressed fonts), within the 500 KB budget. Fresh reruns after the reviewer fixes recorded:
+The historical WEB-13 run measured every served shell asset and all six WOFF2
+fonts as 37 resources (including `/conflicts.js` from WEB-10): 1,097,887 bytes
+raw and 502,864 bytes gzip (491.08 KB, including 336,335 bytes of
+already-compressed fonts), within the 500 KB budget. On the current merged tree
+the same measurement covers 41 served shell assets, now including
+`/remap.js`, `/dispatcher.js`, `/drafts.js` and `/history.js`: 1,430,227 bytes
+raw and 570,182 bytes gzip (556.82 KB), which **exceeds the 500 KB budget by
+56.82 KB** (`shell_transfer_compressed` is `FAIL` and the harness exits
+non-zero). The budget remains 500 KB and payload reduction is a known
+optimization follow-up. The original fresh reruns after the WEB-13 reviewer
+fixes recorded:
 
 - Full browser run exited zero: **15 pass, 0 fail, 15 unavailable, 21 info**.
 - `--no-browser` exited zero: **9 pass, 0 fail, 21 unavailable, 14 info**.
@@ -309,7 +327,8 @@ of already-compressed fonts), within the 500 KB budget. Fresh reruns after the r
 
 | Check | Value | Budget | Notes |
 | --- | ---: | ---: | --- |
-| Shell transfer compressed | 491.08 KB | ≤ 500 KB | 37 served shell assets including `/conflicts.js` and 6 WOFF2 fonts; raw 1,097,887 B, gzip 502,864 B, fonts 336,335 B gzip; 0 remote references |
+| Shell transfer compressed (current) | 556.82 KB (FAIL) | ≤ 500 KB | 41 served shell assets including `/history.js` and 6 WOFF2 fonts; raw 1,430,227 B, gzip 570,182 B, fonts 336,335 B gzip; 0 remote references; exceeds budget by 56.82 KB, optimization follow-up |
+| Shell transfer compressed (historical WEB-13 run) | 491.08 KB | ≤ 500 KB | 37 served shell assets at base `b8aac71` including `/conflicts.js` and 6 WOFF2 fonts; raw 1,097,887 B, gzip 502,864 B, fonts 336,335 B gzip; 0 remote references |
 | Browser FCP p95 | 56.00 ms | ≤ 300 ms | 5 warm loopback shell loads (24–56 ms), HTTP cache disabled |
 | Browser shell interactive p95 | 85.10 ms | ≤ 1,000 ms | token input focus and frame after load |
 | Browser non-loopback requests | 0 | 0 | 30 observed requests, all loopback |
@@ -356,8 +375,10 @@ of already-compressed fonts), within the 500 KB budget. Fresh reruns after the r
 - **Search first-result RPC latency:** the single-paged `search.query` response
   returns the complete page; first-result timing cannot be separated without
   streaming.
-- **Preview/undo:** `batch.preview`/`history.undo` remain pending `RPC-6`; the
-  S1 workspace sends no mutations.
+- **Preview/undo:** `command.preview` and `history.undo`/`history.redo` are now
+  registered, but the harness still has no contract-valid preview or fresh-undo
+  scenario (empty-parameter probes return `-32602`) and records both
+  unavailable; the S1 read-only benchmark sends no mutations.
 - **Resident service RSS for a dedicated 10k view:** the harness records RSS
   after the failed full-snapshot request (137.56 MB) and after the mixed
   snapshot (13.20 MB), but does not sample a separate resident 10k paged view.

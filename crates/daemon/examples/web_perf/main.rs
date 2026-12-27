@@ -32,7 +32,7 @@ const IDLE_SECONDS: u64 = 3;
 const KB: f64 = 1024.0;
 const MB: f64 = 1024.0 * 1024.0;
 const SHELL_BUDGET_KB: f64 = 500.0;
-const SHELL_ASSET_PATHS: [&str; 40] = [
+const SHELL_ASSET_PATHS: [&str; 41] = [
     "/",
     "/sw.js",
     "/asset-version.json",
@@ -57,6 +57,7 @@ const SHELL_ASSET_PATHS: [&str; 40] = [
     "/workspace.js",
     "/dispatcher.js",
     "/drafts.js",
+    "/history.js",
     "/favicon.ico",
     "/app.css",
     "/manifest.webmanifest",
@@ -515,7 +516,7 @@ fn measure_rpc_surfaces(
     }
     for (method, name, label) in [
         ("command.preview", "preview_round_trip_p95_ms", "preview"),
-        ("undo.apply", "undo_fresh_p95_ms", "fresh undo"),
+        ("history.undo", "undo_fresh_p95_ms", "fresh undo"),
     ] {
         match probe_method(service, method, &json!({}))? {
             MethodProbe::Missing(error) => report.unavailable(
