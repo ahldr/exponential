@@ -169,7 +169,8 @@ not-found task verification marking drafts stale, plus preserving an
 in-debounce draft before a paged stale poll.
 
 Capture drafts are wired to the capture/create composer (see
-[web capture](web-capture.md)): title, destination, state and priority persist
+[web capture](web-capture.md)): title, destination, state, priority and
+relative intent/placement/anchor fields persist
 with the destination file revision from the bounded paged `vault.files`
 metadata index (or the fallback snapshot), the composer offers explicit
 **Resume draft** with destination and age without swapping into fresh typing,

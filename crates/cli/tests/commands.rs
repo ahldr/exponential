@@ -2018,3 +2018,77 @@ fn structure_refusals_and_noops_match_daemon_parity_without_history() {
     );
     assert_eq!(fixture.read("tasks.org"), BEFORE);
 }
+
+#[test]
+fn create_node_placement_preview_apply_batch_and_undo_have_cli_parity() {
+    let fixture = Fixture::new("create-placement");
+    const BEFORE: &str = "#+TODO: OPEN REVIEW | DONE\r\n* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\n** REVIEW Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n";
+    fixture.write("tasks.org", BEFORE);
+    let id = uuid::Uuid::now_v7().to_string();
+    let params = json!({
+        "path": "tasks.org",
+        "state": "OPEN",
+        "title": "CLI child",
+        "expected_revisions": {"tasks.org": revision(BEFORE)},
+        "id": id,
+        "placement": "last_child",
+        "anchor_id": "parent",
+    })
+    .to_string();
+    let (code, preview, output) =
+        fixture.json(&["preview", "--vault", "vault", "node.create", &params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(preview["data"]["changed"], true);
+    assert_eq!(preview["data"]["placement"], "last_child");
+    assert_eq!(preview["data"]["anchor_id"], "parent");
+    let block =
+        format!("** OPEN CLI child\r\n:PROPERTIES:\r\n:ID: {id}\r\n:EXP_TYPE: task\r\n:END:\r\n");
+    let expected = BEFORE.replace("* OPEN Sibling", &format!("{block}* OPEN Sibling"));
+    assert_eq!(
+        reconstruct(
+            BEFORE,
+            preview["data"]["files"][0]["hunks"].as_array().unwrap()
+        ),
+        expected
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let (code, applied, output) =
+        fixture.json(&["apply", "vault", "locks", "node.create", &params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    assert_eq!(applied["data"]["id"], id);
+    assert_eq!(applied["data"]["placement"], "last_child");
+    assert_eq!(fixture.read("tasks.org"), expected);
+    let rev_after = revision(&expected);
+
+    let mut batch_item = json!({
+        "method": "node.create",
+        "params": {
+            "path": "tasks.org",
+            "state": "REVIEW",
+            "title": "CLI top",
+            "expected_revisions": {"tasks.org": rev_after},
+            "placement": "end_of_file",
+        },
+    });
+    batch_item["params"]["id"] = json!(uuid::Uuid::now_v7().to_string());
+    let items = json!([batch_item]).to_string();
+    let (code, batched, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(batched["data"]["results"][0]["status"], "applied");
+    let generated_id = batch_item["params"]["id"].as_str().unwrap();
+    let after_batch = format!(
+        "{expected}* REVIEW CLI top\r\n:PROPERTIES:\r\n:ID: {generated_id}\r\n:EXP_TYPE: task\r\n:END:\r\n"
+    );
+    assert_eq!(fixture.read("tasks.org"), after_batch);
+
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), expected);
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(undone["data"]["changed"], true);
+}

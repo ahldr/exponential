@@ -728,6 +728,40 @@ function createApp(options) {
     return null;
   }
 
+  function relativeCreateDisabledReason() {
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: creating tasks is not available.";
+    }
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      const methods = Array.isArray(caps.methods) ? caps.methods : [];
+      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+        return "Vault is read-only; creating tasks is disabled.";
+      }
+    } else if (!(state.snapshot && state.snapshot.editing)) {
+      return "Vault is read-only; creating tasks is disabled.";
+    }
+    if (!state.connected) {
+      return "Reconnect and reload before creating tasks.";
+    }
+    if (state.stale) {
+      return "Reload the stale view before creating tasks.";
+    }
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before creating tasks.";
+    }
+    if (titleEditorActive()) {
+      return "Finish or cancel title editing before creating a task.";
+    }
+    if (!state.retryScope) {
+      return "Task creation is unavailable: the service did not provide a retry scope.";
+    }
+    if (!captureCreateAvailable("node.create")) {
+      return "Creating sibling and sub-tasks requires node.create from this service.";
+    }
+    return null;
+  }
+
   function historyCapability(direction) {
     const caps = state.capabilities;
     if (!caps || typeof caps !== "object") return true;
@@ -2449,15 +2483,24 @@ function createApp(options) {
     if (current.destination) fields.destination = String(current.destination);
     if (current.stateValue) fields.state = String(current.stateValue);
     if (current.priority) fields.priority = String(current.priority);
+    if (current.relative) {
+      if (current.relative.intent) fields.intent = String(current.relative.intent);
+      fields.placement = current.relative.placement;
+      if (current.relative.anchorId) fields.anchor_id = String(current.relative.anchorId);
+      if (current.relative.anchorTitle) fields.anchor_title = String(current.relative.anchorTitle);
+      if (current.relative.anchorPath) fields.anchor_path = String(current.relative.anchorPath);
+      if (current.relative.anchorLevel) fields.anchor_level = String(current.relative.anchorLevel);
+    }
     return fields;
   }
 
   function captureDraftHasContent(composer) {
     const current = composer || state.composer;
     if (!current) return false;
+    const baselineState = current.defaultStateValue || "";
     return Boolean(
       String(current.title || "").length > 0 ||
-        current.stateValue ||
+        (current.stateValue && current.stateValue !== baselineState) ||
         current.priority
     );
   }
@@ -4982,6 +5025,9 @@ function createApp(options) {
       quickOpen: false,
       goRoutes: false,
       create: !conflictsRoute && captureCreateAnyAvailable(),
+      createTask:
+        !conflictsRoute &&
+        (captureCreateAvailable("node.create") || !state.snapshot || !state.snapshot.editing),
       template: false,
       settings: false,
       workflow: false,
@@ -8355,6 +8401,120 @@ function createApp(options) {
     return performLifecycle(effectiveIntent, target, resolution, {});
   }
 
+  function relativeCreateTargetNode(target, commandId) {
+    if (isPaged()) {
+      if (state.peekOpen && currentPeekFrame()) {
+        const frame = currentPeekFrame();
+        if (frame && frame.model && frame.model.node) return frame.model.node;
+      }
+      if (
+        state.route &&
+        (state.route.kind === "detail" || state.route.kind === "key") &&
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node
+      ) {
+        return state.detail.model.node;
+      }
+    }
+    const direct = structureTargetNode(target);
+    if (direct) return direct;
+    const context = contextNode();
+    if (context) return context;
+    return null;
+  }
+
+  function executeRelativeCreate(commandId, target, config) {
+    if (!registry || !Modules.commands || !Modules.composer) {
+      announce("Creating sibling tasks is not available from this service yet.");
+      return { kind: "disabled", reason: "Creating sibling tasks is not available from this service yet." };
+    }
+    const command = registry.get(commandId);
+    const status = command
+      ? Modules.commands.commandStatus(command, engine ? engine.getContext() : {})
+      : { enabled: false, reason: "This command is not registered." };
+    if (!status.enabled) {
+      const reason = status.reason || "Creating sibling tasks is not available.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const reason = relativeCreateDisabledReason();
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = relativeCreateTargetNode(target, commandId);
+    if (!node) {
+      const message = "Select a task before creating a sibling or sub-task.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const path = String(node.path || "");
+    if (!path) {
+      const message = "Cannot determine the Org file for the selected item.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const isFileNode =
+      Number(node.level) <= 0 || String(node.kind || "").toLowerCase() === "file";
+    if (!isFileNode && !String(node.id || "").trim()) {
+      const message =
+        "The selected item has no Org ID; relative task creation requires an identified headline and no changes were written.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const intents = {
+      "task.createSiblingBelow": "sibling-below",
+      "task.createSiblingAbove": "sibling-above",
+      "task.createSubtask": "subtask",
+      "task.createSubtaskFromDetail": "subtask-detail",
+    };
+    const placements = {
+      "task.createSiblingBelow": "after",
+      "task.createSiblingAbove": "before",
+      "task.createSubtask": "last_child",
+      "task.createSubtaskFromDetail": "last_child",
+    };
+    const intent = intents[commandId];
+    const placement = isFileNode ? "end_of_file" : placements[commandId];
+    const anchorState = String(
+      node.keyword || (node.state && node.state.keyword) || ""
+    );
+    const anchorTerminal =
+      typeof node.is_terminal === "boolean"
+        ? node.is_terminal
+        : Boolean(node.state && node.state.isTerminal);
+    const file = relativeFileMetadata(path, isFileNode ? node : null);
+    if (
+      file &&
+      (file.workflow_supported === false ||
+        !Array.isArray(file.active_states) ||
+        file.active_states.length === 0)
+    ) {
+      const message =
+        file.workflow_supported === false
+          ? `Cannot create a task in ${path}: its workflow is unsupported; no changes were written.`
+          : `Cannot create a task in ${path}: its workflow declares no active state; no changes were written.`;
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const relative = {
+      intent,
+      placement,
+      anchorId: isFileNode ? null : String(node.id),
+      anchorTitle: isFileNode ? node.title || path : node.title || "(untitled)",
+      anchorPath: path,
+      anchorLevel: Number(node.level) || 0,
+      anchorState,
+      anchorTerminal,
+    };
+    return openComposer({
+      source: config.source || "key",
+      returnTarget: config.source === "pointer" ? currentReturnTarget() : currentReturnTarget(),
+      relative,
+    });
+  }
+
   function executeCommand(commandId, target, options) {
     const config = options || {};
     const command = registry ? registry.get(commandId) : null;
@@ -8992,6 +9152,11 @@ function createApp(options) {
           source: config.source || "key",
           returnTarget: currentReturnTarget(),
         });
+      case "task.createSiblingBelow":
+      case "task.createSiblingAbove":
+      case "task.createSubtask":
+      case "task.createSubtaskFromDetail":
+        return executeRelativeCreate(commandId, target, config);
       case "node.edit_title":
         return executeEditTitle(target, config);
       case "fold.toggle":
@@ -9106,6 +9271,11 @@ function createApp(options) {
       quickOpen: false,
       goRoutes: true,
       create: !conflictsRoute && captureService,
+      createTask:
+        !conflictsRoute &&
+        (captureCreateAvailable("node.create") ||
+          !state.capabilities ||
+          state.capabilities.editing !== true),
       template: false,
       settings: true,
       workflow: !limitedWriting,
@@ -14492,6 +14662,47 @@ function createApp(options) {
     return null;
   }
 
+  function relativeFileMetadata(path, target) {
+    const direct = composerFileFor(path);
+    if (direct) return direct;
+    const fallback = fallbackCaptureEntries().find((entry) => entry.path === path);
+    if (fallback) return fallback;
+    if (!Modules.composer) return null;
+    const detailModel = state.detail && state.detail.model ? state.detail.model : null;
+    if (
+      detailModel &&
+      detailModel.raw &&
+      detailModel.raw.file &&
+      detailModel.raw.file.path === path
+    ) {
+      return Modules.composer.fileMetadata(detailModel.raw.file, []);
+    }
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      const model = frame && frame.model;
+      if (model && model.raw && model.raw.file && model.raw.file.path === path) {
+        return Modules.composer.fileMetadata(model.raw.file, []);
+      }
+    }
+    if (target && target.path === path && typeof target.active_states !== "undefined") {
+      return Modules.composer.fileMetadata(target, []);
+    }
+    return null;
+  }
+
+  function relativeComposerHeading(relative) {
+    if (!relative) return "New task";
+    if (relative.intent === "sibling-below") return "New sibling below";
+    if (relative.intent === "sibling-above") return "New sibling above";
+    if (relative.intent === "subtask" || relative.intent === "subtask-detail") {
+      return "New sub-task";
+    }
+    if (relative.placement === "after") return "New sibling below";
+    if (relative.placement === "before") return "New sibling above";
+    if (relative.placement === "last_child") return "New sub-task";
+    return "New task";
+  }
+
   function preferredCapturePath() {
     const raw = loadDeviceData("capture", {});
     const prefs = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -14829,20 +15040,24 @@ function createApp(options) {
   function composerSummary(composer) {
     if (!Modules.composer) return { mode: "capture", keyword: null, valid: false, text: "" };
     const current = composer || state.composer || {};
+    const relative = current.relative || null;
     return Modules.composer.destinationSummary({
       destination: current.destination,
       file: composerFileFor(current.destination),
       stateValue: current.stateValue,
       priority: current.priority,
+      placement: relative ? relative.placement : null,
+      anchorTitle: relative ? relative.anchorTitle : "",
     });
   }
 
   function composerIsDirty() {
     const composer = state.composer;
     if (!composer) return false;
+    const baselineState = composer.defaultStateValue || "";
     return Boolean(
       String(composer.title || "").length > 0 ||
-        composer.stateValue ||
+        (composer.stateValue && composer.stateValue !== baselineState) ||
         composer.priority
     );
   }
@@ -15079,12 +15294,34 @@ function createApp(options) {
     const composer = state.composer;
     const fields = draft.fields && typeof draft.fields === "object" ? draft.fields : {};
     cancelCaptureDraftTimer();
+    const relative = Modules.composer ? Modules.composer.relativeFromFields(fields) : null;
+    composer.relative = relative;
+    composer.defaultStateValue = "";
     composer.title = typeof draft.content === "string" ? draft.content : "";
-    composer.stateValue = typeof fields.state === "string" ? fields.state : "";
     composer.priority = typeof fields.priority === "string" ? fields.priority : "";
-    if (typeof fields.destination === "string" && fields.destination) {
-      composer.destination = fields.destination;
-      composer.requestedDestination = fields.destination;
+    const destination =
+      relative && relative.anchorPath
+        ? relative.anchorPath
+        : typeof fields.destination === "string"
+          ? fields.destination
+          : "";
+    if (destination) {
+      composer.destination = destination;
+      composer.requestedDestination = destination;
+    }
+    if (typeof fields.state === "string" && fields.state) {
+      composer.stateValue = fields.state;
+    } else if (relative) {
+      const file = relativeFileMetadata(relative.anchorPath || destination, null);
+      composer.stateValue = Modules.composer
+        ? Modules.composer.relativeDefaultState({
+            file,
+            placement: relative.placement,
+            intent: relative.intent,
+          })
+        : "";
+    } else {
+      composer.stateValue = "";
     }
     composer.propertiesOpen = Boolean(composer.stateValue || composer.priority);
     composer.resumeDraftId = draft.id;
@@ -15114,32 +15351,70 @@ function createApp(options) {
       blockSelectionWhileEditing("Finish or cancel title editing before creating a task.");
       return null;
     }
-    const unavailable = captureCreateDisabledReason();
+    const draft = config.draft || null;
+    const draftFields = draft && draft.fields && typeof draft.fields === "object" ? draft.fields : {};
+    const requestedRelative =
+      config.relative ||
+      (Modules.composer && draftFields.placement
+        ? Modules.composer.relativeFromFields(draftFields)
+        : null);
+    const unavailable = requestedRelative
+      ? relativeCreateDisabledReason()
+      : captureCreateDisabledReason();
     if (unavailable) {
       announce(unavailable);
       return null;
     }
-    const draft = config.draft || null;
     const returnTarget =
       config.returnTarget ||
       currentReturnTarget();
     const previous = doc.activeElement;
     state.composerSeq += 1;
     const preferred = preferredCapturePath();
+    const relative = requestedRelative
+      ? {
+          intent: requestedRelative.intent || null,
+          placement: requestedRelative.placement,
+          anchorId: requestedRelative.anchorId || null,
+          anchorTitle: requestedRelative.anchorTitle || "",
+          anchorPath: requestedRelative.anchorPath || "",
+          anchorLevel: Number(requestedRelative.anchorLevel) || (requestedRelative.placement === "end_of_file" ? 0 : 1),
+          anchorState: requestedRelative.anchorState || "",
+          anchorTerminal: Boolean(requestedRelative.anchorTerminal),
+        }
+      : null;
+    const relativeDestination = relative && relative.anchorPath ? relative.anchorPath : "";
+    const draftDestination =
+      typeof draftFields.destination === "string" && draftFields.destination
+        ? draftFields.destination
+        : "";
+    const destination = relativeDestination || draftDestination || preferred;
+    const relativeFile = relative
+      ? relativeFileMetadata(relativeDestination || destination, relative.targetFile || null)
+      : null;
+    const relativeState =
+      relative && Modules.composer
+        ? Modules.composer.relativeDefaultState({
+            file: relativeFile,
+            placement: relative.placement,
+            intent: relative.intent,
+            anchorState: relative.anchorState,
+            anchorTerminal: relative.anchorTerminal,
+          })
+        : "";
+    const stateValue =
+      typeof draftFields.state === "string" && draftFields.state
+        ? draftFields.state
+        : relativeState;
     const composer = {
       open: true,
       seq: state.composerSeq,
       title: draft && typeof draft.content === "string" ? draft.content : "",
-      destination:
-        draft && draft.fields && typeof draft.fields.destination === "string" && draft.fields.destination
-          ? draft.fields.destination
-          : preferred,
-      requestedDestination:
-        draft && draft.fields && typeof draft.fields.destination === "string" && draft.fields.destination
-          ? draft.fields.destination
-          : preferred,
-      stateValue:
-        draft && draft.fields && typeof draft.fields.state === "string" ? draft.fields.state : "",
+      destination,
+      requestedDestination: destination,
+      stateValue,
+      defaultStateValue: relative && !draft ? stateValue : "",
+      relative,
       priority:
         draft && draft.fields && typeof draft.fields.priority === "string"
           ? draft.fields.priority
@@ -15229,6 +15504,24 @@ function createApp(options) {
         composer.error = "";
       }
       reconcileComposerDestination(composer);
+      if (composer.relative && !draft && !composer.stateValue) {
+        const file =
+          composerFileFor(composer.destination) ||
+          relativeFileMetadata(composer.relative.anchorPath || composer.destination, null);
+        const defaultState = Modules.composer
+          ? Modules.composer.relativeDefaultState({
+              file,
+              placement: composer.relative.placement,
+              intent: composer.relative.intent,
+              anchorState: composer.relative.anchorState,
+              anchorTerminal: composer.relative.anchorTerminal,
+            })
+          : "";
+        if (defaultState) {
+          composer.stateValue = defaultState;
+          composer.defaultStateValue = defaultState;
+        }
+      }
       renderDrafts();
       if (composer.resumeDraftId) {
         const offered = (state.drafts || []).find(
@@ -15248,7 +15541,8 @@ function createApp(options) {
       syncBackgroundInert();
       syncComposerLayer();
     });
-    announce("New task composer. Title focused.");
+    const composerHeading = relativeComposerHeading(relative);
+    announce(`${composerHeading}. Title focused.`);
     return composer;
   }
 
@@ -15531,6 +15825,39 @@ function createApp(options) {
     updateComposerUi();
   }
 
+  function selectRelativeCreatedNode(id, title, path, keyword) {
+    let node = null;
+    if (id) {
+      node =
+        currentNodes().find(
+          (candidate) => candidate && candidate.id && String(candidate.id) === String(id)
+        ) || null;
+    }
+    if (!node) {
+      node =
+        currentNodes().find(
+          (candidate) =>
+            candidate &&
+            String(candidate.path || "") === String(path || "") &&
+            candidate.title === title &&
+            (!keyword || !candidate.keyword || candidate.keyword === keyword)
+        ) || null;
+    }
+    if (!node) return false;
+    const key = nodeKey(node);
+    state.selectedKey = key;
+    if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+    if (isPaged()) {
+      renderPagedView();
+      updatePagedControls();
+    } else {
+      renderView();
+      updateEditPanel();
+    }
+    syncEngineState();
+    return focusNodeByKey(key);
+  }
+
   function finalizeComposerConfirmed(feedback) {
     if (!composerOpen()) return;
     const composer = state.composer;
@@ -15555,10 +15882,24 @@ function createApp(options) {
     })));
     const title = submitted.title || composer.title;
     const mode = submitted.mode || "capture";
+    const wasRelative = Boolean(composer.relative);
     clearCaptureDraft();
-    closeComposer({ restoreFocus: true });
+    closeComposer({ restoreFocus: !wasRelative });
+    let selectedRelative = false;
+    if (wasRelative && changed && id) {
+      selectedRelative = selectRelativeCreatedNode(id, title, destination, keyword);
+    }
+    const route = state.route || {};
+    const openCreatedDetail =
+      wasRelative &&
+      changed &&
+      Boolean(id) &&
+      !selectedRelative &&
+      isPaged() &&
+      (route.kind === "detail" || route.kind === "key");
     const nodes = currentNodes();
     const visible =
+      openCreatedDetail ||
       (id && nodes.some((node) => node.id && String(node.id) === String(id))) ||
       nodes.some(
         (node) =>
@@ -15595,15 +15936,34 @@ function createApp(options) {
         navigate("/tasks");
       };
     }
-    if (actionLabel) {
-      setComposerFeedback(message, { actionLabel, actionId, onAction });
-      announce(`${message} ${actionLabel}.`);
-    } else {
-      setComposerFeedback(message, {});
-      announce(message);
+    const present = () => {
+      if (wasRelative && changed && id) {
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
+        showLifecycleToast({
+          title: `Created “${title}”`,
+          body: `In ${destination}${keyword ? ` · ${keyword}` : ""}`,
+          actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
+        });
+      }
+      if (actionLabel) {
+        setComposerFeedback(message, { actionLabel, actionId, onAction });
+        announce(`${message} ${actionLabel}.`);
+      } else {
+        setComposerFeedback(message, {});
+        announce(message);
+      }
+      updateShellControls();
+      if (isPaged()) updatePagedControls();
+    };
+    if (openCreatedDetail) {
+      Promise.resolve(navigate(Modules.workspace.idPath(id))).then(() => {
+        restoreLifecycleFocus({ surface: "detail", nodeId: String(id) });
+        present();
+      });
+      return;
     }
-    updateShellControls();
-    if (isPaged()) updatePagedControls();
+    present();
   }
 
   async function reloadComposerTarget() {
@@ -15720,6 +16080,8 @@ function createApp(options) {
             priority: validation.priority,
             id,
             revision,
+            placement: composer.relative ? composer.relative.placement : null,
+            anchorId: composer.relative ? composer.relative.anchorId : null,
           })
         : Modules.composer.captureCommandParams({
             path: composer.destination,
@@ -15737,6 +16099,7 @@ function createApp(options) {
       priority: validation.priority,
       id,
       revision,
+      relative: composer.relative ? { ...composer.relative } : null,
     };
     composer.notice = "";
     composer.phase = "pending";
@@ -15783,6 +16146,19 @@ function createApp(options) {
         );
       },
       refresh: async () => {
+        if (
+          composer.relative &&
+          composer.managedId &&
+          isPaged() &&
+          state.route &&
+          (state.route.kind === "view" ||
+            state.route.kind === "query" ||
+            state.route.kind === "tag" ||
+            state.route.kind === "saved-view" ||
+            state.route.kind === "my-work")
+        ) {
+          state.pendingSelectId = composer.managedId;
+        }
         const refreshed = await refreshAfterComposer();
         return refreshed;
       },
@@ -15913,7 +16289,7 @@ function createApp(options) {
       return;
     }
     const header = element("div", "exp-display-header exp-composer-header");
-    const heading = element("h2", "exp-detail-heading", "New task");
+    const heading = element("h2", "exp-detail-heading", relativeComposerHeading(composer.relative));
     heading.setAttribute("id", "composer-heading");
     header.append(heading);
     const close = register(
@@ -16035,6 +16411,11 @@ function createApp(options) {
       composer.missingDestination = null;
       persistCapturePath(next);
       const file = composerFileFor(next);
+      if (composer.relative && composer.relative.anchorPath && next !== composer.relative.anchorPath) {
+        composer.relative = null;
+        composer.defaultStateValue = "";
+        composer.notice = `Relative position cleared; tasks will be added at the end of ${next}.`;
+      }
       if (composer.stateValue) {
         const active = file && Array.isArray(file.active_states) ? file.active_states : [];
         if (active.length > 0 && !active.includes(composer.stateValue)) {
@@ -16058,6 +16439,20 @@ function createApp(options) {
     missing.hidden = true;
     destinationRow.append(missing);
     body.append(destinationRow);
+    if (composer.relative) {
+      const position = element(
+        "p",
+        "exp-field-hint exp-composer-placement",
+        Modules.composer
+          ? Modules.composer.placementSummary({
+              placement: composer.relative.placement,
+              anchorTitle: composer.relative.anchorTitle,
+            })
+          : ""
+      );
+      position.setAttribute("id", "composer-placement");
+      body.append(position);
+    }
     const propertiesToggle = register(
       element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-composer-properties-toggle", ""),
       "composer:properties-toggle"
