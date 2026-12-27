@@ -2594,6 +2594,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "params": {
                 "id": "parent",
                 "state": "SHIPPED",
+                "completed_at": "2026-12-27 12:00",
                 "expected_revisions": {"tasks.org": before_revision},
             }
         }),
@@ -2605,7 +2606,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
     );
     assert_eq!(
         preview["result"]["files"][0]["hunks"][0]["after"],
-        "* SHIPPED Parent\r\n"
+        "* SHIPPED Parent\r\nCLOSED: [2026-12-27 Sun 12:00]\r\n"
     );
     assert_eq!(
         fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
@@ -2619,13 +2620,20 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "retry_key": "complete-parent-1",
             "id": "parent",
             "state": "SHIPPED",
+            "completed_at": "2026-12-27 12:00",
             "expected_revisions": {"tasks.org": before_revision},
         }),
     );
     assert_eq!(completed["result"]["changed"], true, "{completed}");
     assert_eq!(completed["result"]["previous_state"], "OPEN");
     assert_eq!(completed["result"]["state"], "SHIPPED");
-    let after_complete = ORIGINAL.replacen("* OPEN Parent", "* SHIPPED Parent", 1);
+    let after_complete = with_web_completion(
+        ORIGINAL,
+        "* OPEN Parent",
+        "* SHIPPED Parent",
+        "OPEN",
+        "SHIPPED",
+    );
     assert_eq!(
         fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
         after_complete
@@ -2644,6 +2652,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "retry_key": "reopen-stale",
             "id": "parent",
             "state": "REVIEW",
+            "completed_at": "2026-12-27 12:00",
             "expected_revisions": {"tasks.org": before_revision},
         }),
     );
@@ -2659,6 +2668,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "retry_key": "reopen-active-child",
             "id": "child-open",
             "state": "OPEN",
+            "completed_at": "2026-12-27 12:00",
             "expected_revisions": {"tasks.org": after_revision},
         }),
     );
@@ -2670,6 +2680,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "retry_key": "complete-terminal-child",
             "id": "child-done",
             "state": "REJECTED",
+            "completed_at": "2026-12-27 12:00",
             "expected_revisions": {"tasks.org": after_revision},
         }),
     );
@@ -2688,6 +2699,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "params": {
                 "id": "repeat",
                 "state": "SHIPPED",
+                "completed_at": "2026-12-27 12:00",
                 "expected_revisions": {"tasks.org": after_revision},
             }
         }),
@@ -2709,6 +2721,7 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "retry_key": "complete-repeater",
             "id": "repeat",
             "state": "SHIPPED",
+            "completed_at": "2026-12-27 12:00",
             "expected_revisions": {"tasks.org": after_revision},
         }),
     );
@@ -2725,14 +2738,13 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
             "retry_key": "reopen-parent-1",
             "id": "parent",
             "state": "REVIEW",
+            "completed_at": "2026-12-27 12:00",
             "expected_revisions": {"tasks.org": after_revision},
         }),
     );
     assert_eq!(reopened["result"]["changed"], true, "{reopened}");
     assert_eq!(reopened["result"]["state"], "REVIEW");
-    let after_reopen = ORIGINAL
-        .replacen("* OPEN Parent", "* SHIPPED Parent", 1)
-        .replacen("* SHIPPED Parent", "* REVIEW Parent", 1);
+    let after_reopen = with_web_reopen(&after_complete);
     assert_eq!(
         fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
         after_reopen
@@ -2761,4 +2773,42 @@ fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_det
         fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
         ORIGINAL
     );
+}
+
+#[cfg(target_os = "macos")]
+fn with_web_completion(
+    source: &str,
+    from_header: &str,
+    to_header: &str,
+    from: &str,
+    to: &str,
+) -> String {
+    let mut out = source.replacen(
+        &format!("{from_header}\r\n"),
+        &format!("{to_header}\r\nCLOSED: [2026-12-27 Sun 12:00]\r\n"),
+        1,
+    );
+    let start = out.find(&format!("{to_header}\r\n")).unwrap();
+    let end = out[start..].find(":END:\r\n").unwrap() + start + ":END:\r\n".len();
+    out.insert_str(
+        end,
+        &format!(
+            ":LOGBOOK:\r\n- State {:<12} from {:<12} [2026-12-27 Sun 12:00]\r\n:END:\r\n",
+            format!("\"{to}\""),
+            format!("\"{from}\"")
+        ),
+    );
+    out
+}
+
+#[cfg(target_os = "macos")]
+fn with_web_reopen(after_complete: &str) -> String {
+    after_complete
+        .replacen("* SHIPPED Parent\r\n", "* REVIEW Parent\r\n", 1)
+        .replacen("CLOSED: [2026-12-27 Sun 12:00]\r\n", "", 1)
+        .replacen(
+            ":LOGBOOK:\r\n",
+            ":LOGBOOK:\r\n- State \"REVIEW\"     from \"SHIPPED\"    [2026-12-27 Sun 12:00]\r\n",
+            1,
+        )
 }

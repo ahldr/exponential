@@ -6,7 +6,10 @@ the RPC-6 command surface and is wired to the inline DOM title editor in both
 the bundled paged workspace and the snapshot fallback. Paged title editing is
 enabled only when `system.capabilities` advertises `editing: true` together
 with `node.edit_title` and `mutations.retry_scope` and `mutations.retry_scope`
-returns a scope; other paged mutations stay disabled with a readable reason.
+returns a scope; complete/reopen is enabled only when the service also
+advertises `node.complete` and `node.reopen` (see
+[web complete and reopen](web-completion.md)), and other paged mutations stay
+disabled with a readable reason.
 A genuinely read-only paged service (`editing: false` or missing methods) never
 calls the dispatcher or sends preview/mutation RPCs from rows, board cards,
 peek or detail.

@@ -130,6 +130,34 @@ pub struct LocalDateTime {
     pub time: LocalTime,
 }
 
+/// Parse an explicit local wall-clock value in `YYYY-MM-DD HH:MM` form.
+pub fn parse_local_datetime(raw: &str) -> Option<LocalDateTime> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 16
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b' '
+        || bytes[13] != b':'
+        || !bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7 | 10 | 13) || byte.is_ascii_digit())
+    {
+        return None;
+    }
+    let year = raw[0..4].parse().ok()?;
+    let month: u8 = raw[5..7].parse().ok()?;
+    let day: u8 = raw[8..10].parse().ok()?;
+    let hour: u16 = raw[11..13].parse().ok()?;
+    let minute: u16 = raw[14..16].parse().ok()?;
+    if hour >= 24 || minute >= 60 {
+        return None;
+    }
+    let date = LocalDate::from_ymd(year, month, day)?;
+    let time = LocalTime::from_minutes(hour.checked_mul(60)?.checked_add(minute)?)?;
+    Some(LocalDateTime { date, time })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PlanningTime {
     Date(LocalDate),
@@ -293,6 +321,24 @@ mod tests {
                 .evaluate(LocalNow(dt(10, 700)))
                 .reminder_suppressed
         );
+    }
+
+    #[test]
+    fn parses_explicit_local_wall_clock_completion_times() {
+        let parsed = parse_local_datetime("2026-12-27 08:30").unwrap();
+        assert_eq!(parsed.date.to_ymd(), (2026, 12, 27));
+        assert_eq!(parsed.time.hour(), 8);
+        assert_eq!(parsed.time.minute(), 30);
+        for invalid in [
+            "2026-12-27",
+            "2026-12-27T08:30",
+            "2026-02-29 08:30",
+            "2026-12-27 24:00",
+            "2026-12-27 08:60",
+            " 2026-12-27 08:30",
+        ] {
+            assert!(parse_local_datetime(invalid).is_none(), "{invalid}");
+        }
     }
 
     fn empty() -> PlanningConstraints {

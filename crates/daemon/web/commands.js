@@ -1390,6 +1390,33 @@
           reason: "Resolve or reload the conflict before changing the vault.",
         };
       }
+      if (
+        (command.capability === "complete" || command.capability === "workflow") &&
+        ctx.editorActive
+      ) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Finish or cancel the active edit before changing status.",
+        };
+      }
+      if (
+        (command.capability === "complete" || command.capability === "workflow") &&
+        ctx.editorPending
+      ) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Wait for the current save before changing status.",
+        };
+      }
+      if (command.capability === "complete" && ctx.lifecyclePending) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Wait for the active status change to finish before changing status.",
+        };
+      }
       if (ctx.historyPending) {
         return {
           applicable: true,

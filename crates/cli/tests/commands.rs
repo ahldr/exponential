@@ -995,11 +995,11 @@ fn web_command_parity_covers_create_capture_fields_relations_archive_and_delete(
         },
         {
             "method": "node.complete",
-            "params": {"id": created_id, "state": "DONE", "expected_revisions": revisions}
+            "params": {"id": created_id, "state": "DONE", "expected_revisions": revisions, "completed_at": "2026-12-27 12:00"}
         },
         {
             "method": "node.reopen",
-            "params": {"id": created_id, "state": "TODO", "expected_revisions": revisions}
+            "params": {"id": created_id, "state": "TODO", "expected_revisions": revisions, "completed_at": "2026-12-27 12:00"}
         },
         {
             "method": "node.set_tags",

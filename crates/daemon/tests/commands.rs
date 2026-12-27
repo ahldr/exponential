@@ -590,7 +590,7 @@ fn create_capture_and_field_commands_preserve_unrelated_bytes() {
         &mut client,
         "node.complete",
         "done-1",
-        json!({"id":"alpha","state":"DONE"}),
+        json!({"id":"alpha","state":"DONE","completed_at":"2026-12-27 12:00"}),
     );
     assert_eq!(completed["previous_state"], "TODO");
     assert_eq!(completed["state"], "DONE");
@@ -603,7 +603,7 @@ fn create_capture_and_field_commands_preserve_unrelated_bytes() {
         &mut client,
         "node.reopen",
         "reopen-1",
-        json!({"id":"alpha","state":"NEXT"}),
+        json!({"id":"alpha","state":"NEXT","completed_at":"2026-12-27 12:00"}),
     );
     assert_eq!(reopened["state"], "NEXT");
     let workflow = step(
@@ -624,6 +624,7 @@ fn create_capture_and_field_commands_preserve_unrelated_bytes() {
                 json!({
                     "id": "beta",
                     "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+                    "completed_at": "2026-12-27 12:00",
                 })
             )
         ),
@@ -1701,6 +1702,7 @@ fn workflow_metadata_habit_and_repeater_rules_match_cli_for_all_transitions() {
                 json!({
                     "id": "task",
                     "expected_revisions": {"tasks.org": revision},
+                    "completed_at": "2026-12-27 12:00",
                 }),
             ),
             "reopen" => (
@@ -1708,6 +1710,7 @@ fn workflow_metadata_habit_and_repeater_rules_match_cli_for_all_transitions() {
                 json!({
                     "id": "task",
                     "expected_revisions": {"tasks.org": revision},
+                    "completed_at": "2026-12-27 12:00",
                 }),
             ),
             "set-done" => (

@@ -4891,3 +4891,32 @@ svg {
   font: inherit;
   color: inherit;
 }
+
+/* Lifecycle completion pending state */
+.exp-detail[data-pending="true"],
+.exp-peek[data-pending="true"] {
+  position: relative;
+  cursor: progress;
+}
+
+.exp-row[data-pending="true"],
+.exp-card-wrap[data-pending="true"],
+.exp-board-card[data-pending="true"] {
+  cursor: progress;
+}
+
+.exp-lifecycle-pending {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  color: var(--text-accent);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  font-weight: var(--fw-medium);
+}
+
+.exp-row .exp-lifecycle-pending,
+.exp-card-wrap .exp-lifecycle-pending {
+  margin: 0 0 0 var(--space-2);
+}

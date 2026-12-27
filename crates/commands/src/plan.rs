@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use exponential_core::{
-    Command, DomainState, EntityKind, EntityType, LifecycleError, NodeId, NodeRelationship,
-    Relationship as CoreRelationship, TransitionError, WorkflowTransitionKind, apply,
-    plan_workflow_transition,
+    Command, CompletionLogEntry, DomainState, EntityKind, EntityType, LifecycleError, LocalNow,
+    NodeId, NodeRelationship, Relationship as CoreRelationship, TransitionError,
+    WorkflowTransitionKind, apply, format_org_timestamp, plan_workflow_transition,
 };
 use exponential_index::VaultConfig;
 use exponential_org::{
-    CheckboxState, Edit, EditTarget, FileRevision, PlanningKind,
+    CheckboxState, Edit, EditTarget, FileRevision, LogEntry, PlanningKind,
     RelationshipKind as OrgRelationship, Section, append_capture, append_task, edit, parse,
     refile_subtree, refile_subtree_to_checked,
 };
@@ -269,28 +269,36 @@ pub fn plan_in_snapshot(
         Spec::Complete {
             id,
             state,
+            completed_at,
             expected_revisions,
         } => plan_transition(
             snapshot,
             base,
-            method,
-            id,
-            state.as_deref(),
-            expected_revisions,
-            true,
+            TransitionPlan {
+                method,
+                id,
+                requested: state.as_deref(),
+                completed_at: *completed_at,
+                expected_revisions,
+                complete: true,
+            },
         ),
         Spec::Reopen {
             id,
             state,
+            completed_at,
             expected_revisions,
         } => plan_transition(
             snapshot,
             base,
-            method,
-            id,
-            state.as_deref(),
-            expected_revisions,
-            false,
+            TransitionPlan {
+                method,
+                id,
+                requested: state.as_deref(),
+                completed_at: *completed_at,
+                expected_revisions,
+                complete: false,
+            },
         ),
         Spec::SetRank {
             id,
@@ -653,15 +661,28 @@ fn transition_error(error: TransitionError) -> CommandError {
     CommandError::invalid_params(error.to_string())
 }
 
+struct TransitionPlan<'a> {
+    method: &'static str,
+    id: &'a str,
+    requested: Option<&'a str>,
+    completed_at: LocalNow,
+    expected_revisions: &'a BTreeMap<String, String>,
+    complete: bool,
+}
+
 fn plan_transition(
     snapshot: &Snapshot,
     base: &BTreeMap<String, FileRevision>,
-    method: &'static str,
-    id: &str,
-    requested: Option<&str>,
-    expected_revisions: &BTreeMap<String, String>,
-    complete: bool,
+    request: TransitionPlan<'_>,
 ) -> Result<Plan, CommandError> {
+    let TransitionPlan {
+        method,
+        id,
+        requested,
+        completed_at,
+        expected_revisions,
+        complete,
+    } = request;
     let target = locate_headline(snapshot, id)?;
     check_expected(snapshot, base, expected_revisions, &[&target.path])?;
     let source = snapshot.file(&target.path)?;
@@ -676,18 +697,60 @@ fn plan_transition(
     let planned =
         plan_workflow_transition(&workflow, transition_subject(headline), kind, requested)
             .map_err(transition_error)?;
+    let previous_keyword = planned.previous.keyword().to_owned();
     let next_keyword = planned.next.keyword().to_owned();
-    let after = edit(
+    let has_closed = headline
+        .section
+        .planning
+        .iter()
+        .any(|item| item.kind == PlanningKind::Closed);
+    let timestamp = format_org_timestamp(completed_at);
+    let log_entry = CompletionLogEntry {
+        from_state: previous_keyword.clone(),
+        to_state: next_keyword.clone(),
+        completed_at,
+        note: None,
+    }
+    .format_org_entry();
+    let log_body = log_entry.strip_prefix("- ").unwrap_or(&log_entry);
+    let mut after = edit(
         source,
         source,
         EditTarget::Id(id),
         Edit::Keyword(&next_keyword),
     )
     .map_err(edit_error)?;
+    if complete {
+        if !has_closed {
+            after = edit(
+                &after,
+                &after,
+                EditTarget::Id(id),
+                Edit::Planning(PlanningKind::Closed, &timestamp),
+            )
+            .map_err(edit_error)?;
+        }
+    } else if has_closed {
+        after = edit(
+            &after,
+            &after,
+            EditTarget::Id(id),
+            Edit::RemovePlanning(PlanningKind::Closed),
+        )
+        .map_err(edit_error)?;
+    }
+    after = edit(
+        &after,
+        &after,
+        EditTarget::Id(id),
+        Edit::PrependLog(LogEntry::Note(log_body)),
+    )
+    .map_err(edit_error)?;
     let mut extras = Map::new();
     extras.insert("id".into(), json!(id));
-    extras.insert("previous_state".into(), json!(planned.previous.keyword()));
+    extras.insert("previous_state".into(), json!(previous_keyword));
     extras.insert("state".into(), json!(next_keyword));
+    extras.insert("completed_at".into(), json!(timestamp));
     Ok(make_plan(
         snapshot,
         method,

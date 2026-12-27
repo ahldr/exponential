@@ -178,6 +178,7 @@ function createApp(options) {
     historyNoticeKind: "success",
     historyEvictionWarning: "",
     lifecyclePending: null,
+    lifecyclePendingElements: [],
     lifecycleNotice: "",
     lifecycleNoticeKind: "info",
     lifecycleToast: null,
@@ -375,6 +376,16 @@ function createApp(options) {
     const month = String(date.getMonth() + 1).padStart(2, "0");
     const day = String(date.getDate()).padStart(2, "0");
     return `${year}-${month}-${day}`;
+  }
+
+  function localDateTimeString() {
+    const date = now();
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    const hour = String(date.getHours()).padStart(2, "0");
+    const minute = String(date.getMinutes()).padStart(2, "0");
+    return `${year}-${month}-${day} ${hour}:${minute}`;
   }
 
   function nodeKey(node) {
@@ -625,13 +636,23 @@ function createApp(options) {
       body: config.body || "",
       actionLabel: config.actionLabel || "Undo",
       onAction: () => {
+        const expectedId = config.historyEntryId || null;
+        const top = historyStore ? historyStore.peekUndo() : null;
         dismissLifecycleToast();
+        if (expectedId && (!top || String(top.id) !== String(expectedId))) {
+          announce("That change is no longer the latest undo step.");
+          return;
+        }
         executeHistoryStep("undo");
       },
       onDismiss: () => dismissLifecycleToast(),
     });
     toastViewport.replaceChildren(node);
-    state.lifecycleToast = { id, title: config.title || "Task updated" };
+    state.lifecycleToast = {
+      id,
+      title: config.title || "Task updated",
+      historyEntryId: config.historyEntryId || null,
+    };
     state.lifecycleToastTimer = scheduleTimeout(() => {
       state.lifecycleToastTimer = null;
       if (state.lifecycleToast && state.lifecycleToast.id === id) dismissLifecycleToast();
@@ -737,6 +758,7 @@ function createApp(options) {
       "Edit vault";
     clearHistoryFeedback();
     clearLifecycleFeedback();
+    dismissLifecycleToast();
     commandDispatcher.forgetRetry("history");
     const outcome = historyStore.record({
       command: commandId,
@@ -761,6 +783,8 @@ function createApp(options) {
       state.historyNoticeKind = "success";
       state.historyEvictionWarning = "";
       renderHistoryFeedback();
+      clearLifecycleFeedback();
+      dismissLifecycleToast();
     }
     state.historyVaultKey = key;
   }
@@ -795,25 +819,46 @@ function createApp(options) {
     ) {
       node = state.detail.model.node;
     }
-    if (!node) return;
-    const key = nodeKey(node);
-    if (state.selectedKey !== key) {
-      state.selectedKey = key;
-      if (editTitle && !titleEditorActive()) editTitle.value = node.title;
-      if (isPaged()) {
-        refreshPagedSelectionDom();
-        updatePagedControls();
-      } else {
-        renderView();
-        updateEditPanel();
+    if (!node && isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      if (
+        frame &&
+        frame.model &&
+        frame.model.node &&
+        String(frame.model.node.id || "") === targetId
+      ) {
+        node = frame.model.node;
+      }
+    }
+    if (node) {
+      const key = nodeKey(node);
+      if (state.selectedKey !== key) {
+        state.selectedKey = key;
+        if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+        if (isPaged()) {
+          refreshPagedSelectionDom();
+          updatePagedControls();
+        } else {
+          renderView();
+          updateEditPanel();
+        }
       }
     }
     if (isPaged()) {
-      const button = state.nodeButtons.get(key);
-      if (button && typeof button.focus === "function") button.focus();
-      else focusActiveOrView();
-    } else if (!focusNodeByKey(key)) {
-      focusActiveOrView();
+      if (state.peekOpen) {
+        restoreLifecycleFocus({ surface: "peek", nodeId: targetId });
+      } else {
+        const route = state.route || {};
+        if (route.kind === "detail" || route.kind === "key") {
+          restoreLifecycleFocus({ surface: "detail", nodeId: targetId });
+        } else if (node) {
+          const button = state.nodeButtons.get(nodeKey(node));
+          if (button && typeof button.focus === "function") button.focus();
+          else focusActiveOrView();
+        }
+      }
+    } else if (node) {
+      if (!focusNodeByKey(nodeKey(node))) focusActiveOrView();
     }
     syncEngineState();
   }
@@ -4490,6 +4535,7 @@ function createApp(options) {
         filterOpen: false,
         frozenTargets: false,
         editorPending: false,
+        lifecyclePending: false,
       });
       engine.setView({
         viewId: "conflicts",
@@ -4580,6 +4626,7 @@ function createApp(options) {
       filterOpen: Boolean(paged && state.filterText.trim()),
       frozenTargets: false,
       editorPending: titleSavePending(),
+      lifecyclePending: Boolean(state.lifecyclePending),
     });
     engine.setView({
       viewId: active && (paged ? Boolean(state.workspace) : state.snapshot) ? active.id : null,
@@ -5980,6 +6027,8 @@ function createApp(options) {
   }
 
   async function executeHistoryStep(direction) {
+    dismissLifecycleToast();
+    clearLifecycleFeedback();
     const reason = historyDisabledReason(direction);
     if (reason) {
       announce(reason);
@@ -6199,12 +6248,18 @@ function createApp(options) {
     if (!pagedCompleteEnabled()) {
       return `${lifecycleCommandTitle(intent)} is not available from this service yet.`;
     }
+    if (!state.retryScope) {
+      return "Cannot change status because the retry scope is unavailable; reload before trying again.";
+    }
     if (state.stale) return `Cannot ${verb} while the vault is stale; reload first.`;
     if (titleEditorActive()) return "Finish or cancel the active edit before changing status.";
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before changing the vault.";
     }
     if (titleSavePending()) return "Wait for the current save before changing status.";
+    if (!String(targetId || "").trim()) {
+      return "This item has no Org ID, so it cannot be completed or reopened.";
+    }
     if (state.lifecyclePending) {
       return state.lifecyclePending.id === targetId
         ? `${intent === "reopen" ? "Reopen" : "Completion"} is already in progress.`
@@ -6235,15 +6290,79 @@ function createApp(options) {
     return null;
   }
 
-  function updateLifecyclePendingDom(pending, target) {
-    const elementNode = target && target.surface ? lifecyclePendingSurface(target.surface) : null;
-    if (elementNode) {
-      elementNode.setAttribute("data-pending", String(Boolean(pending)));
-      elementNode.setAttribute("aria-busy", String(Boolean(pending)));
+  function detachDomNode(parent, child) {
+    if (!parent || !child) return;
+    if (typeof parent.removeChild === "function") {
+      try {
+        parent.removeChild(child);
+        return;
+      } catch (error) {
+        // Fall back to direct child-list cleanup in minimal DOM harnesses.
+      }
     }
+    if (Array.isArray(parent.children)) {
+      const index = parent.children.indexOf(child);
+      if (index >= 0) parent.children.splice(index, 1);
+    }
+    if (child.parentNode === parent) child.parentNode = null;
+  }
+
+  function clearLifecyclePendingDom() {
+    const tracked = state.lifecyclePendingElements || [];
+    for (const entry of tracked) {
+      if (entry.root && typeof entry.root.setAttribute === "function") {
+        entry.root.setAttribute("data-pending", "false");
+        entry.root.setAttribute("aria-busy", "false");
+      }
+      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
+    }
+    state.lifecyclePendingElements = [];
+  }
+
+  function syncLifecyclePendingDom() {
+    clearLifecyclePendingDom();
+    const pending = state.lifecyclePending;
+    if (!pending || !isPaged()) return;
+    const target = pending.target || {};
+    let root = null;
+    let labelParent = null;
+    if (target.surface === "detail") {
+      root = lifecyclePendingSurface("detail");
+      labelParent = root;
+    } else if (target.surface === "peek") {
+      root = lifecyclePendingSurface("peek");
+      labelParent = root ? findByClass(root, "exp-peek-body") || root : null;
+    } else {
+      const node = currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === String(target.nodeId || "")
+      );
+      const button = node ? state.nodeButtons.get(nodeKey(node)) : null;
+      root = button && button.parentNode ? button.parentNode : null;
+      labelParent = root;
+    }
+    if (!root) return;
+    root.setAttribute("data-pending", "true");
+    root.setAttribute("aria-busy", "true");
+    if (!labelParent) return;
+    const label = element(
+      target.surface === "detail" || target.surface === "peek" ? "p" : "span",
+      target.surface === "detail" || target.surface === "peek"
+        ? "exp-lifecycle-pending"
+        : "exp-lifecycle-pending exp-node-pending",
+      pending.saving ? "Saving…" : "Updating status…"
+    );
+    label.setAttribute("role", "status");
+    label.setAttribute("aria-live", "polite");
+    label.setAttribute("data-lifecycle-pending-id", String(target.nodeId || ""));
+    labelParent.append(label);
+    state.lifecyclePendingElements.push({ root, parent: labelParent, label });
+  }
+
+  function updateLifecyclePendingDom(pending, target) {
     if (target && target.surface === "detail" && state.detail) {
       state.detail.pending = Boolean(pending);
     }
+    syncLifecyclePendingDom();
     syncEngineState();
   }
 
@@ -6273,7 +6392,14 @@ function createApp(options) {
         parent = parentById.get(parent) || null;
         guard += 1;
       }
-      if (!descendant || node.is_terminal) continue;
+      if (
+        !descendant ||
+        node.is_terminal !== false ||
+        !String(node.keyword || node.kind || "").trim() ||
+        (node.kind && String(node.kind).toLowerCase() === "note")
+      ) {
+        continue;
+      }
       count += 1;
       if (titles.length < 5) titles.push(String(node.title || candidateId));
     }
@@ -6283,7 +6409,7 @@ function createApp(options) {
   function openSubtaskInfo(model, nodeId) {
     const titles = [];
     for (const child of Array.isArray(model.children) ? model.children : []) {
-      if (child.isTerminal) continue;
+      if (child.isTerminal !== false || !String(child.keyword || "").trim()) continue;
       if (titles.length < 5) titles.push(child.title || child.id || child.key);
     }
     let count = Math.max(0, Number(model.openSubtasks) || 0);
@@ -6297,8 +6423,8 @@ function createApp(options) {
   }
 
   async function lifecycleTargetFromNode(surface, node) {
-    if (!node || !node.id) {
-      throw new Error("Only managed tasks with an Org ID can be completed or reopened.");
+    if (!node || !String(node.id || "").trim()) {
+      throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
     }
     const id = String(node.id);
     const response = await rpc("node.detail", { id });
@@ -6325,11 +6451,15 @@ function createApp(options) {
       const frame = currentPeekFrame();
       if (!frame) throw new Error("Open a task in Peek before changing status.");
       if (frame.model && frame.model.node) {
+        const peekId = String(frame.model.node.id || "").trim();
+        if (!peekId) {
+          throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
+        }
         return {
           surface: "peek",
           model: frame.model,
           node: frame.model.node,
-          nodeId: String(frame.model.node.id || ""),
+          nodeId: peekId,
           path: frame.model.node.path,
           revision: frame.model.revision,
           frame,
@@ -6342,11 +6472,15 @@ function createApp(options) {
     if (route.kind === "detail" || route.kind === "key") {
       if (state.detail && state.detail.model && state.detail.model.node) {
         const model = state.detail.model;
+        const detailId = String(model.node.id || "").trim();
+        if (!detailId) {
+          throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
+        }
         return {
           surface: "detail",
           model,
           node: model.node,
-          nodeId: String(model.node.id || ""),
+          nodeId: detailId,
           path: model.node.path,
           revision: model.revision,
         };
@@ -6527,11 +6661,18 @@ function createApp(options) {
     const params = {
       id: target.nodeId,
       expected_revisions: { [target.path]: target.revision },
+      completed_at: localDateTimeString(),
     };
     if (resolution.state) params.state = resolution.state;
     const dispatchKey = `${method}:${target.nodeId}`;
     const label = lifecycleCommandTitle(intent);
-    const pendingRef = { method, id: target.nodeId, key: dispatchKey };
+    const pendingRef = {
+      method,
+      id: target.nodeId,
+      key: dispatchKey,
+      target,
+      saving: false,
+    };
     state.lifecyclePending = pendingRef;
     updateLifecyclePendingDom(true, target);
     clearLifecycleFeedback();
@@ -6543,12 +6684,14 @@ function createApp(options) {
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
         state.lifecyclePending = pendingRef;
+        pendingRef.saving = phase === "saving";
         updateLifecyclePendingDom(true, target);
         if (phase === "saving") setLifecycleFeedback("Saving…", "info");
         return;
       }
       if (phase === "acknowledged") {
         state.lifecyclePending = pendingRef;
+        pendingRef.saving = false;
         updateLifecyclePendingDom(true, target);
         setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
         return;
@@ -6567,10 +6710,12 @@ function createApp(options) {
         const message = `${past} “${title}”.`;
         setLifecycleFeedback(message, "success");
         announce(message);
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
         showLifecycleToast({
           title: `${past} “${title}”`,
           body: previous && nextState ? `State ${previous} → ${nextState}` : "",
           actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
         });
         return;
       }
@@ -9155,6 +9300,7 @@ function createApp(options) {
         : null;
       if (more) view.append(more);
     }
+    syncLifecyclePendingDom();
     syncEngineState();
   }
 
@@ -9586,6 +9732,7 @@ function createApp(options) {
       onCopyId: () => copyText(String(model.node.id || model.key), "Task ID"),
     };
     view.append(ExpDom.detailPage(doc, detailModel));
+    syncLifecyclePendingDom();
     syncEngineState();
   }
 
@@ -10390,6 +10537,7 @@ function createApp(options) {
       }
     }
     state.peekRenderedFrame = panel ? frame : null;
+    syncLifecyclePendingDom();
     syncPeekShell();
     syncEngineState();
   }
@@ -13162,6 +13310,7 @@ function createApp(options) {
       state.loadingMore = false;
       setTitleFeedback("");
       clearLifecycleFeedback();
+      dismissLifecycleToast();
       closeViewMenu({ restoreFocus: false });
       state.viewError = null;
       state.detailError = null;
@@ -13264,6 +13413,7 @@ function createApp(options) {
     if (!isPaged()) return reloadVault();
     setTitleFeedback("");
     clearLifecycleFeedback();
+    dismissLifecycleToast();
     const route = currentLocationRoute();
     state.route = route;
     state.filterText = route.filter || state.filterText || "";
@@ -13295,8 +13445,16 @@ function createApp(options) {
         }
       } else if (route.kind === "detail") {
         readOk = (await loadDetailTarget({ id: route.orgId }, { reload: true })) && readOk;
+        if (state.peekOpen && currentPeekFrame()) {
+          const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+          if (!detailReloaded) readOk = false;
+        }
       } else if (route.kind === "key") {
         readOk = (await loadDetailTarget({ key: route.key }, { reload: true })) && readOk;
+        if (state.peekOpen && currentPeekFrame()) {
+          const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+          if (!detailReloaded) readOk = false;
+        }
       } else if (route.kind === "search") {
         state.search.q = route.q || state.search.q;
         state.search.scope = route.scope || "vault";

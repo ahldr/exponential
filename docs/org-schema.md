@@ -114,6 +114,12 @@ through `last_completion + max` (or `scheduled` without a max bound), counts
 consecutive completions within the allowed interval (still alive while due),
 and counts missed occurrences strictly before `today`.
 
+Ordinary non-repeating completion replaces the workflow keyword with the
+resolved terminal keyword, adds `CLOSED: [YYYY-MM-DD Day HH:MM]` when absent
+and prepends one structured `:LOGBOOK:` state entry at the caller-supplied
+local completion time; reopen selects an active keyword, removes `CLOSED` and
+prepends the matching state entry without touching repeaters or children.
+
 Completing a repeating task retains its `ID`, advances each `SCHEDULED` or
 `DEADLINE` timestamp that carries a repeater, resets the workflow keyword to
 the explicit reopen state (or the workflow's first active state) and records a

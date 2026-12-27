@@ -38,8 +38,8 @@ Usage:
   exp template-preview TEMPLATE_ID_OR_KEY FILE TITLE [STATE] [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp template-instantiate [--json | --format human|json] VAULT LOCK_DIR TEMPLATE_ID_OR_KEY FILE REVISION TITLE [STATE] [--json | --format human|json]
   exp set-rank [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION RANK [--json | --format human|json]
-  exp complete [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
-  exp reopen [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] [--json | --format human|json]
+  exp complete [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] --at \"YYYY-MM-DD HH:MM\" [--json | --format human|json]
+  exp reopen [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION [STATE] --at \"YYYY-MM-DD HH:MM\" [--json | --format human|json]
   exp refile [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION PARENT_ID_OR_KEY [--json | --format human|json]
   exp move [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY SOURCE_REV PARENT_ID_OR_KEY DEST_REV [--json | --format human|json]
   exp move-inspect STATE_DIR
@@ -338,17 +338,11 @@ pub fn parse_args(
             format,
             Invocation::SetRank,
         ),
-        Some("complete") => parse_mutation_command(
-            "complete",
-            4,
-            5,
-            false,
-            &mut iter,
-            format,
-            Invocation::Complete,
-        ),
+        Some("complete") => {
+            parse_transition_command("complete", 4, 5, &mut iter, format, Invocation::Complete)
+        }
         Some("reopen") => {
-            parse_mutation_command("reopen", 4, 5, false, &mut iter, format, Invocation::Reopen)
+            parse_transition_command("reopen", 4, 5, &mut iter, format, Invocation::Reopen)
         }
         Some("move") => {
             parse_mutation_command("move", 6, 6, false, &mut iter, format, Invocation::Move)
@@ -1202,6 +1196,161 @@ fn parse_template_preview(
             title,
             state,
         }),
+    })
+}
+
+fn parse_transition_command(
+    name: &'static str,
+    min_args: usize,
+    max_args: usize,
+    iter: &mut std::slice::Iter<'_, OsString>,
+    mut format: Option<OutputFormat>,
+    build: impl FnOnce(Vec<OsString>) -> Invocation,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let fail =
+        |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
+            format: resolve_error_format(format, remaining),
+            command: Some(name),
+            error,
+        };
+    let mut at: Option<String> = None;
+    let mut options_ended = false;
+    while let Some(arg) = iter.clone().next() {
+        let option = arg.to_string_lossy();
+        if matches!(option.as_ref(), "--help" | "-h") {
+            return Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: Invocation::Help,
+            });
+        }
+        if option == "--" {
+            iter.next();
+            options_ended = true;
+            break;
+        }
+        if option == "--at" {
+            iter.next();
+            let value = iter
+                .next()
+                .and_then(|value| value.to_str())
+                .ok_or_else(|| {
+                    fail(
+                        CliError::usage("--at requires a local time value YYYY-MM-DD HH:MM"),
+                        iter.as_slice(),
+                        format,
+                    )
+                })?;
+            if at.replace(value.to_owned()).is_some() {
+                return Err(fail(
+                    CliError::usage("specify --at only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            continue;
+        }
+        if option != "--json" && option != "--format" {
+            break;
+        }
+        iter.next();
+        try_parse_format_flag(&option, iter, &mut format)
+            .map_err(|error| fail(error, iter.as_slice(), format))?;
+    }
+    let mut args: Vec<_> = iter.cloned().collect();
+    if !options_ended {
+        loop {
+            if args
+                .last()
+                .is_some_and(|arg| arg == "--help" || arg == "-h")
+            {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
+                });
+            }
+            if args.last().is_some_and(|arg| arg == "--json") {
+                args.pop();
+                if format.replace(OutputFormat::Json).is_some() {
+                    return Err(fail(
+                        CliError::usage("specify output format only once"),
+                        &args,
+                        format,
+                    ));
+                }
+            } else if args.last().is_some_and(|arg| arg == "--format") {
+                return Err(fail(
+                    CliError::usage(format!("--format requires human or json\n{USAGE}")),
+                    &args,
+                    format,
+                ));
+            } else if args.len() >= 2 && args[args.len() - 2] == "--format" {
+                let value = args.pop().unwrap_or_default();
+                args.pop();
+                let parsed = value
+                    .to_str()
+                    .and_then(OutputFormat::parse)
+                    .ok_or_else(|| {
+                        fail(
+                            CliError::usage("expected human or json output format"),
+                            &args,
+                            format,
+                        )
+                    })?;
+                if let Some(previous) = format.replace(parsed) {
+                    let error_format = if matches!(previous, OutputFormat::Json)
+                        || matches!(parsed, OutputFormat::Json)
+                    {
+                        OutputFormat::Json
+                    } else {
+                        parsed
+                    };
+                    return Err(ParseFailure {
+                        format: error_format,
+                        command: Some(name),
+                        error: CliError::usage("specify output format only once"),
+                    });
+                }
+            } else if args.len() >= 2 && args[args.len() - 2] == "--at" {
+                let value = args.pop().unwrap_or_default();
+                args.pop();
+                let value = value
+                    .to_str()
+                    .ok_or_else(|| {
+                        fail(
+                            CliError::usage("--at requires a UTF-8 local time value"),
+                            &args,
+                            format,
+                        )
+                    })?
+                    .to_owned();
+                if at.replace(value).is_some() {
+                    return Err(fail(
+                        CliError::usage("specify --at only once"),
+                        &args,
+                        format,
+                    ));
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    if !(min_args..=max_args).contains(&args.len()) {
+        return Err(fail(CliError::usage(USAGE), &args, format));
+    }
+    let Some(at) = at else {
+        return Err(fail(
+            CliError::usage(format!(
+                "{name} requires --at \"YYYY-MM-DD HH:MM\" explicit local completion time"
+            )),
+            &args,
+            format,
+        ));
+    };
+    args.push(OsString::from(at));
+    Ok(ParsedInvocation {
+        format: format.unwrap_or_default(),
+        invocation: build(args),
     })
 }
 

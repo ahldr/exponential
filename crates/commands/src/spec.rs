@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use exponential_core::{LocalNow, parse_local_datetime};
 use exponential_org::{CheckboxState, Priority, RelationshipKind};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -198,6 +199,8 @@ struct TransitionSpec {
     id: String,
     #[serde(default)]
     state: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
     expected_revisions: BTreeMap<String, String>,
 }
 
@@ -327,11 +330,13 @@ pub enum Spec {
     Complete {
         id: String,
         state: Option<String>,
+        completed_at: LocalNow,
         expected_revisions: BTreeMap<String, String>,
     },
     Reopen {
         id: String,
         state: Option<String>,
+        completed_at: LocalNow,
         expected_revisions: BTreeMap<String, String>,
     },
     SetRank {
@@ -584,16 +589,30 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
             if let Some(state) = &parsed.state {
                 validate_state_name(state)?;
             }
+            let completed_at_raw = parsed.completed_at.as_deref().ok_or_else(|| {
+                CommandError::invalid_params(
+                    "completed_at is required in YYYY-MM-DD HH:MM local time format",
+                )
+            })?;
+            let completed_at = parse_local_datetime(completed_at_raw)
+                .map(LocalNow)
+                .ok_or_else(|| {
+                    CommandError::invalid_params(
+                        "completed_at must be a valid local time in YYYY-MM-DD HH:MM format",
+                    )
+                })?;
             if method == "node.complete" {
                 Spec::Complete {
                     id: parsed.id,
                     state: parsed.state,
+                    completed_at,
                     expected_revisions: parsed.expected_revisions,
                 }
             } else {
                 Spec::Reopen {
                     id: parsed.id,
                     state: parsed.state,
+                    completed_at,
                     expected_revisions: parsed.expected_revisions,
                 }
             }

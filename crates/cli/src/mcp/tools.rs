@@ -535,6 +535,15 @@ fn validate_optional_state(value: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_completed_at(value: &str) -> Result<(), String> {
+    if exponential_core::parse_local_datetime(value).is_none() {
+        return Err(
+            "completed_at must be a valid local time in YYYY-MM-DD HH:MM format".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_rank(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 128
@@ -907,6 +916,7 @@ struct CompleteMutationArgs {
     expected_revision: String,
     #[serde(default)]
     state: Option<String>,
+    completed_at: String,
 }
 
 impl MutationArgs for CompleteMutationArgs {
@@ -928,7 +938,8 @@ impl MutationArgs for CompleteMutationArgs {
         validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
         validate_selector_field(&self.target, "target")?;
         validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_optional_state(self.state.as_deref())
+        validate_optional_state(self.state.as_deref())?;
+        validate_completed_at(&self.completed_at)
     }
 
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
@@ -940,6 +951,7 @@ impl MutationArgs for CompleteMutationArgs {
         if let Some(state) = &self.state {
             args.push(state.clone().into());
         }
+        args.push(self.completed_at.clone().into());
         let report = mutate::run(
             mutate::MutationKind::Complete,
             &args,
@@ -960,6 +972,7 @@ struct ReopenMutationArgs {
     expected_revision: String,
     #[serde(default)]
     state: Option<String>,
+    completed_at: String,
 }
 
 impl MutationArgs for ReopenMutationArgs {
@@ -981,7 +994,8 @@ impl MutationArgs for ReopenMutationArgs {
         validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
         validate_selector_field(&self.target, "target")?;
         validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_optional_state(self.state.as_deref())
+        validate_optional_state(self.state.as_deref())?;
+        validate_completed_at(&self.completed_at)
     }
 
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
@@ -993,6 +1007,7 @@ impl MutationArgs for ReopenMutationArgs {
         if let Some(state) = &self.state {
             args.push(state.clone().into());
         }
+        args.push(self.completed_at.clone().into());
         let report = mutate::run(mutate::MutationKind::Reopen, &args, &server.files.excludes)?;
         encode_report(&report)
     }

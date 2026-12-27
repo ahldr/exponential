@@ -1024,7 +1024,9 @@
         isTerminal:
           typeof entry.is_terminal === "boolean"
             ? entry.is_terminal
-            : Boolean(entry.isTerminal),
+            : typeof entry.isTerminal === "boolean"
+              ? entry.isTerminal
+              : null,
         level: Number(entry.level) || 0,
         line: Number(entry.line) || 0,
         byte_start: Number(entry.byte_start) || 0,
@@ -1061,6 +1063,28 @@
       model.state && typeof model.state.isTerminal === "boolean"
         ? model.state.isTerminal
         : Boolean(node.is_terminal);
+    const kind = String(node.kind || "").toLowerCase();
+    if (model.archived || node.archived) {
+      return {
+        ok: false,
+        code: "archived",
+        reason: `Cannot ${verb} archived task “${title}”; archived tasks are read-only.`,
+      };
+    }
+    if (!keyword) {
+      return {
+        ok: false,
+        code: "missing_state",
+        reason: `Cannot ${verb} “${title}”: only tasks with a workflow state can change status.`,
+      };
+    }
+    if (kind && kind !== "task") {
+      return {
+        ok: false,
+        code: "not_task",
+        reason: `Cannot ${verb} “${title}”: only tasks have workflow states.`,
+      };
+    }
     const lifecycle = model.lifecycle || lifecycleInfo(model.raw, node);
     if (lifecycle.habit) {
       return {
@@ -1178,7 +1202,9 @@
     const workflow = normalizeWorkflowInfo(source.workflow);
     const lifecycle = lifecycleInfo(source, node);
     const children = normalizeChildren(source.children);
-    const openFromChildren = children.filter((child) => !child.isTerminal).length;
+    const openFromChildren = children.filter(
+      (child) => child.keyword && child.isTerminal === false
+    ).length;
     const openSubtasks =
       source.open_subtasks !== undefined && source.open_subtasks !== null
         ? Math.max(0, Number(source.open_subtasks) || 0)

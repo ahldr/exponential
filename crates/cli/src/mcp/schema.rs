@@ -339,7 +339,7 @@ pub(super) fn tools() -> Vec<Value> {
         ),
         mutation_tool(
             "complete",
-            "Move a workflow-bearing headline into a declared terminal state after checking the complete file revision and shared command validation.",
+            "Complete a workflow-bearing headline with explicit local time, writing the terminal keyword, CLOSED and one LOGBOOK entry after checking the complete file revision and shared command validation. Repeaters and habits are refused by the current lifecycle policy.",
             fields(vec![
                 ("target", node_selector()),
                 ("expected_revision", revision()),
@@ -350,12 +350,19 @@ pub(super) fn tools() -> Vec<Value> {
                         128,
                     ),
                 ),
+                (
+                    "completed_at",
+                    bounded_string(
+                        "Explicit local wall-clock completion time in YYYY-MM-DD HH:MM format",
+                        16,
+                    ),
+                ),
             ]),
-            &["target", "expected_revision"],
+            &["target", "expected_revision", "completed_at"],
         ),
         mutation_tool(
             "reopen",
-            "Move a terminal workflow-bearing headline into a declared active state after checking the complete file revision and shared command validation.",
+            "Reopen a terminal workflow-bearing headline with explicit local time, removing CLOSED and appending a LOGBOOK entry after checking the complete file revision and shared command validation. Repeaters and habits are refused by the current lifecycle policy.",
             fields(vec![
                 ("target", node_selector()),
                 ("expected_revision", revision()),
@@ -366,8 +373,15 @@ pub(super) fn tools() -> Vec<Value> {
                         128,
                     ),
                 ),
+                (
+                    "completed_at",
+                    bounded_string(
+                        "Explicit local wall-clock reopen time in YYYY-MM-DD HH:MM format",
+                        16,
+                    ),
+                ),
             ]),
-            &["target", "expected_revision"],
+            &["target", "expected_revision", "completed_at"],
         ),
         mutation_tool(
             "refile",
