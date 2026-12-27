@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::fs;
 use std::io::{Read, Write};
@@ -224,8 +224,16 @@ fn ping(base: &str, token: &str) {
     assert!(response.contains("\"ok\""), "{response}");
 }
 
+fn opener_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    }
+}
+
 fn write_open_script(bin_dir: &Path, exit_code: i32) {
-    let script = bin_dir.join("open");
+    let script = bin_dir.join(opener_name());
     fs::write(
         &script,
         format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$EXP_TEST_OPEN_LOG\"\nexit {exit_code}\n"),

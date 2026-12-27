@@ -1150,14 +1150,12 @@ function makeWindow(options = {}) {
   if (!options.missingLocationReplace) {
     location.replace = function (url) {
       location.replaceCalls.push(url);
-      if (options.failLocationReplace) throw new Error("location.replace failed");
       applyUrl(url);
     };
   }
   const history = {
     pushState(stateValue, title, url) {
       historyCalls.push({ type: "pushState", url });
-      if (options.failPushState) throw new Error("pushState failed");
       applyUrl(url);
     },
   };

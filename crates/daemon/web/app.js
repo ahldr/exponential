@@ -453,7 +453,7 @@ function createApp(options) {
   }
 
   function consumeLaunchToken(windowRef) {
-    const result = { token: "", stripped: true, nextUrl: null, reloaded: false };
+    const result = { token: "", stripped: true, nextUrl: null };
     const parts = readLocationParts(windowRef);
     const loc = windowRef && windowRef.location ? windowRef.location : null;
     if (!parts || !loc) return result;
@@ -483,9 +483,8 @@ function createApp(options) {
     if (!result.stripped && typeof loc.replace === "function") {
       try {
         loc.replace(nextUrl);
-        result.reloaded = true;
       } catch (error) {
-        result.reloaded = false;
+        // Keep the sanitized manual-entry fallback when reload also fails.
       }
     }
     return result;

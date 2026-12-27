@@ -438,8 +438,9 @@ be the daily driver:
 
 Transport stays loopback HTTPS-less localhost with origin checks (secure
 context for Clipboard API and service workers is satisfied by loopback). Do
-not enable LAN listening, reverse proxies, wildcard CORS, cookie auth or token
-query parameters.
+not enable LAN listening, reverse proxies, wildcard CORS, cookie auth or
+persistent/API token query parameters; the one-shot local loopback launch
+navigation `?token=` permitted by ADR 0017 is stripped before any RPC.
 
 ### 4.4 Security and privacy boundaries
 
@@ -449,9 +450,10 @@ query parameters.
   request checks exact `Host`, exact `Origin`, bearer token and content type.
 - **Token lifecycle:** per-instance random token transferred over a trusted
   local channel, kept only for the session in memory or the password field;
-  never written to the vault, URL, history, referrer, logs, telemetry,
-  notifications, service worker cache or synced files. Reconnect re-prompts if
-  the token is not retained. A deep link must not embed it.
+  never written to the vault, persistent or API URLs, or history after the
+  one-shot launch strip (ADR 0017), referrer, logs, telemetry, notifications,
+  service worker cache or synced files. Reconnect re-prompts if the token is
+  not retained. A deep link must not embed it.
 - **Content is untrusted data:** build DOM with text nodes and explicit
   elements; never assign vault text to `innerHTML`, `outerHTML` or script
   attributes. Allowlist link schemes (`https:`, `http:`, `mailto:`, local
