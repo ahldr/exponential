@@ -124,7 +124,7 @@ dependency or failure mode, not a schedule estimate.
 | B16 | View subscriptions | Subscribe personally or post to a chat channel when items enter, complete or cancel in a view. | Get notified of relevant changes. | ADAPT | Optionally treat a saved view as a notification source inside the local notification centre, with dedupe and quiet hours; no chat delivery. | `PLAN-10` TODO, depends on saved views and notification store. | Re-evaluating every saved view on every change is noisy and expensive; require explicit opt-in per view. |
 | B17 | Peek preview | Hold or toggle Space over a row or card to preview details without opening; close restores position. | Inspect without losing context. | P1 | Keyboard-owned overlay anchored to selection; edits inside it use the same detail commands and revision checks; closing restores focus, scroll and selection. | `VIEW-11` TODO (currently depends on egui `VIM-1`). | Focus restoration across virtualized lists; avoid stale preview after external edits. |
 | B18 | Favorites and folders | Favorite issues, projects, views, documents, cycles, labels, customers, dashboards, PRs, releases; folders; `O F` open; `Alt+F` toggle. | Pin frequently used work. | P1 | Favorites, folders and ordering reference stable Org IDs and live device-locally; delete or hide entries whose target vanished; never write into the vault. | `VIEW-9` TODO (depends `ROAM-2`, `VIM-5`). | Deleted or moved nodes must be resolved by ID, not path; device state is not synced. |
-| B19 | Recents, history, tabs and deep links | Recent issues, recent searches, back/forward navigation, desktop tab history and pinned tabs, URL reflects filters and comma-separated issue lists, open in desktop app. | Move back and forth without losing place. | P1 | Client-side history per tab; route state in URL path and query; recent nodes/searches device-local; OS deep links open the local web app. Never put the access token in a URL. | GUI tabs partial; web single page; `ROAM-3` TODO for deep links; history not ticketed. | Token provisioning on deep link; don't probe localhost ports from a web page. |
+| B19 | Recents, history, tabs and deep links | Recent issues, recent searches, back/forward navigation, desktop tab history and pinned tabs, URL reflects filters and comma-separated issue lists, open in desktop app. | Move back and forth without losing place. | P1 | Client-side history per tab; route state in URL path and query; recent nodes/searches device-local; OS deep links open the local web app. Never put the access token in persistent or shareable URLs; the one-shot local launch URL allowed by ADR 0017 is stripped before RPC. | GUI tabs partial; web single page; `ROAM-3` TODO for deep links; history not ticketed. | Token provisioning on deep link; don't probe localhost ports from a web page. |
 | B20 | Global search | `/` searches issues, projects, documents and comments; relevance orders active work first; 500-result cap; stop words; quoted exact terms; `@` property filters; sort by relevance/updated/created; recent searches. | Find anything in the vault quickly. | P0 | SQLite FTS5 over title, body, tags and `EXP_KEY`; same query language for filters; rank unstarted/active before done/archived, deterministic tie-break by node reference; result cap with paging; archived toggle. No semantic model in MVP. | FTS index, rebuild, incremental checks and benchmarks DONE (`IDX-1`–`IDX-6`); CLI search exists; web search UI absent. | Large result payloads hit the 1 MiB response cap; use a paged search method, not snapshot filtering. |
 | B21 | In-view search and quick open | `Cmd/Ctrl+F` filters visible issue titles/IDs as you type; `O I` quick-opens recent issues by ID or title. | Find in the current list without leaving the keyboard. | P0 | Client-side title/key narrowing over the loaded view, clearly temporary and cleared by Escape; global quick open uses index search for IDs/keys/titles; both preserve selection rules. | GUI incremental search DONE; web absent. | Must not confuse temporary narrowing with saved filters; IME composition must not trigger navigation. |
 | B22 | Query language and filtering API | GraphQL filter objects; UI filters mirror API filters; label group and relation filters. | Consistent counts everywhere. | P0 | One canonical query string in core and index, shared by CLI, views, web and MCP; canonical formatting round-trips; bounded, non-executable. | Query language DONE (`IDX-4`); grouped OR/NOT and closed dates `IDX-8` TODO. | Divergent client/server evaluation would break counts and saves; keep evaluator in core/index. |
@@ -139,7 +139,7 @@ dependency or failure mode, not a schedule estimate.
 | B31 | Update feed | Feed of project/initiative updates; For me / Popular / Recent; personal custom feeds; daily or weekly Inbox digest; audio playback. | Keep up with progress narratives. | P2 | Replace with local Review feed: updates from goal/project notes since last review, weekly digest in Inbox. No popularity, audio or multi-user feed. | `PLAN-6` weekly summaries TODO; not otherwise ticketed. | Low value for one user beyond the weekly review. |
 | B32 | Curated priority order | My Issues groups assigned work by urgent, SLA, blockers, cycle, other active, triage, backlog, completed; sorting inside groups. | Know what to do next. | P1 | Single-user Focus view ranks ready work using priority, deadline/schedule, blockers, energy, capacity, waiting state, with brief reasons; excludes waiting and dependency-blocked work. | `PLAN-9` TODO (depends `PLAN-1`, `PLAN-2`, `PLAN-4`). | Ranking must be deterministic, explainable and never mutate Org. |
 | B33 | Today, Upcoming, Waiting, Someday, weekly review | Not a single benchmark view set; assembled from filters, My Issues, cycles and Inbox. | Personal planning rhythm, the core of Exponential's roadmap. | P1 | First-class saved queries: Today (scheduled today or overdue/deadline due), Upcoming, Waiting (WAITING plus external blockers), Someday, Inbox; weekly review checklist view of stale goals, overdue, no-next-action projects. | `PLAN-1` TODO; `PLAN-5` TODO; query building blocks mostly DONE. | Needs reliable local "today" from caller and agenda timezone. |
-| B34 | URL state and shareable filtered links | Filters, layout, and comma-separated issue lists encoded in URLs for copying to colleagues. | Return to a filtered view or bookmark it. | P1 | Local URLs encode view, query and selected node; no external sharing. Fragments may hold filter state. Never put bearer token in URL, referrer or browser history. | Not built in web preview (single page, tabs in memory). | History/referrer handling with token auth; validate all params. |
+| B34 | URL state and shareable filtered links | Filters, layout, and comma-separated issue lists encoded in URLs for copying to colleagues. | Return to a filtered view or bookmark it. | P1 | Local URLs encode view, query and selected node; no external sharing. Fragments may hold filter state. Never put bearer token in shareable or persistent URLs, referrer or browser history after the one-shot launch strip (ADR 0017). | Not built in web preview (single page, tabs in memory). | History/referrer handling with token auth; validate all params. |
 | B35 | Team project statuses/labels and inheritance | Newer team-owned project statuses/labels and sub-team inheritance; lead-team concept for multi-team projects. | Team autonomy at scale. | EXCLUDE | No teams. A project's workflow is defined by its Org file; labels are Org tags. | None. | Team scoping is meaningless for one user. |
 
 ### 1.3 Capture, documents, templates, automation and notifications
@@ -328,7 +328,7 @@ means outside the vault and outside any synced folder or Git repository.
 | Disposable SQLite index, FTS, embeddings if later | Device | Rebuildable from Org | Deleting index loses no current project state. Never require it for IDs, order, relationships. |
 | Writer coordination locks, move journals, retry ledger | Device coordination directory | No (recovery state) | Persistent, must not be deleted or synced; protects data integrity across writers. |
 | Undo/redo history, drafts | Device | No | Explicitly session/device-local; stale revisions refuse replay. |
-| Auth/session tokens | Memory plus local provisioning channel | No | Never in vault, URL, logs, synced files, notification payloads. |
+| Auth/session tokens | Memory plus local provisioning channel | No | Never in vault, persistent/API URLs, logs, synced files, notification payloads; one-shot loopback launch URL per ADR 0017 is stripped before RPC. |
 | Favorites, folders, recents, recent searches, tab history | Device | No | Reference nodes by stable ID; prune on missing targets. |
 | Theme, density, keymap, display overrides, timezone, week start, default home | Device | No | Per browser profile or per device; not replicated unless user copies config. |
 | Capacity hours, energy availability, reminder lead times, quiet hours, notification read/snooze/state, rule definitions (MVP), run history | Device | No (explicitly local) | If the user needs cross-device behavior, the underlying commitment belongs in Org planning dates; notifications remain local. |
@@ -428,7 +428,7 @@ be the daily driver:
 | Search | Query method over FTS with scope, filters, sort, archived toggle and cursor; returns snippets and highlights with node refs; input bounded. | Search must not be implemented by scanning the full snapshot in the browser. |
 | Command RPC surface | One method per core command or a namespaced registry with validated parameters: explicit target node ID or key, expected file revisions, optional retry key, actor, and preview flag. Covers capture, create, edit properties, state, rank, move/refile/extract/inline, delete, archive, checklists, notes. | Web must use the same validated commands as CLI and agents, not client-side Org patching. |
 | Preview, batch and undo | Preview returns the exact per-file byte diff and revision without writing. Execute applies only if revisions still match. Batch returns per-item results and partial failure explicitly. Undo records before/after bytes and revisions and refuses if any differ. | Safe drag/drop, bulk edits, rules, templates and conflict handling. |
-| Change feed | Pull (`changes.poll` with opaque cursor) or authenticated streaming fetch from the service reporting external file changes, watcher overflow requiring full rescan, and reconnect invalidation. No token in query strings. | Multiple tabs, external editor edits, Git pulls and file sync updates must refresh promptly or mark stale; idle polling should be slow. |
+| Change feed | Pull (`changes.poll` with opaque cursor) or authenticated streaming fetch from the service reporting external file changes, watcher overflow requiring full rescan, and reconnect invalidation. No token in API or change-feed query strings. | Multiple tabs, external editor edits, Git pulls and file sync updates must refresh promptly or mark stale; idle polling should be slow. |
 | Stale and uncertain outcome semantics | Distinct errors for stale revision/conflict, ambiguous ID/key, unsupported syntax, read-only, invalid input, unauthorised and oversized. After a disconnect mid-mutation the client reports "outcome uncertain" and reconciles by reading revisions, never automatically retrying. | Prevents silent overwrite and duplicate writes; aligns with ADR 0012 and existing `node.edit_title` behavior. |
 | Notification store API | List, read/unread, snooze, dismiss, preferences, quiet hours and source toggles backed by a versioned device-local store owned by the service host; browser notifications delivered only while page/PWA is open unless native helper exists. | Consistent state across tabs and reliable local generation. |
 | Diagnostics read model | Read-only method exposing unresolved conflicts (Git markers, file-sync copies, duplicate IDs, pending move journals) and local diagnostics summary without file contents unnecessarily. | A conflict centre and stale-state handling without shelling out from the browser. |
@@ -438,8 +438,9 @@ be the daily driver:
 
 Transport stays loopback HTTPS-less localhost with origin checks (secure
 context for Clipboard API and service workers is satisfied by loopback). Do
-not enable LAN listening, reverse proxies, wildcard CORS, cookie auth or token
-query parameters.
+not enable LAN listening, reverse proxies, wildcard CORS, cookie auth or
+persistent/API token query parameters; the one-shot local loopback launch
+navigation `?token=` permitted by ADR 0017 is stripped before any RPC.
 
 ### 4.4 Security and privacy boundaries
 
@@ -449,9 +450,10 @@ query parameters.
   request checks exact `Host`, exact `Origin`, bearer token and content type.
 - **Token lifecycle:** per-instance random token transferred over a trusted
   local channel, kept only for the session in memory or the password field;
-  never written to the vault, URL, history, referrer, logs, telemetry,
-  notifications, service worker cache or synced files. Reconnect re-prompts if
-  the token is not retained. A deep link must not embed it.
+  never written to the vault, persistent or API URLs, or history after the
+  one-shot launch strip (ADR 0017), referrer, logs, telemetry, notifications,
+  service worker cache or synced files. Reconnect re-prompts if the token is
+  not retained. A deep link must not embed it.
 - **Content is untrusted data:** build DOM with text nodes and explicit
   elements; never assign vault text to `innerHTML`, `outerHTML` or script
   attributes. Allowlist link schemes (`https:`, `http:`, `mailto:`, local
@@ -2287,8 +2289,9 @@ notice on new asset version; tests and performance harness. No mutations.
 - Disconnect, reload and external-change flows match the existing preview
   rules: last data and draft stay visible, data marked stale, Reload explicit,
   stale views never written; service restart requires the token again.
-- Token is absent from local/session storage, URLs, referrer, DOM attributes
-  and logs; CSP blocks inline script and foreign origins; vault text rendered
+- Token is absent from local/session storage, API URLs and the page URL after
+  the one-shot launch strip (ADR 0017), referrer, DOM attributes and logs; CSP
+  blocks inline script and foreign origins; vault text rendered
   as text (XSS fixtures with `<img onerror>`, `javascript:` links, source
   blocks, HTML in Org all stay inert).
 - Automated DOM tests cover selection/focus/live regions; manual macOS screen reader
