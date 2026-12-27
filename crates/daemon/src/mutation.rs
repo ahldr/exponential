@@ -1083,6 +1083,7 @@ pub(crate) fn write_error(error: WriteError) -> ApplyError {
         | WriteError::SymlinkRefused { .. }
         | WriteError::NotRegularFile { .. }
         | WriteError::InvalidPath { .. }
+        | WriteError::InvalidJournal { .. }
         | WriteError::UnsafeLockFile { .. }
         | WriteError::UnsupportedMetadata { .. } => {
             ApplyError::Rejected(conflict(error.to_string()))

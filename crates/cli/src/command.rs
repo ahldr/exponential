@@ -1165,6 +1165,17 @@ mod tests {
     }
 
     #[test]
+    fn invalid_journal_maps_to_deterministic_io_error_not_uncertain() {
+        let error = map_write_error(WriteError::InvalidJournal {
+            path: PathBuf::from("vault.org"),
+            reason: "entry count must be between 1 and 1024",
+        });
+        assert_eq!(error.status(), ExitStatus::Io);
+        assert!(!error.outcome_uncertain());
+        assert!(error.message().contains("invalid write journal"));
+    }
+
+    #[test]
     fn batch_snapshot_refresh_failure_records_committed_prefix_and_is_uncertain() {
         let root = temp_root("batch-refresh");
         let vault = root.join("vault");
