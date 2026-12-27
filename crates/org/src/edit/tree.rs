@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use crate::links::id_links;
-use crate::regions::{local_variables, non_literal_lines};
+use crate::regions::{Region, local_variables, non_literal_lines, regions};
 use crate::{Document, Headline, Section, Text, parse};
 
 use super::preserve::{
@@ -239,6 +239,15 @@ fn local_id_entry<'a>(
     let Some(drawer) = section.properties.as_ref() else {
         return Ok(None);
     };
+    if drawer
+        .entries
+        .iter()
+        .any(|entry| entry.name.as_str().eq_ignore_ascii_case("ID+"))
+    {
+        return Err(EditError::Invalid(
+            "additive ID property is unsupported for subtree edits",
+        ));
+    }
     let mut matching = drawer
         .entries
         .iter()
@@ -252,15 +261,6 @@ fn local_id_entry<'a>(
             return Err(EditError::Invalid("empty ID property"));
         }
         return Ok(Some(entry));
-    }
-    if drawer
-        .entries
-        .iter()
-        .any(|entry| entry.name.as_str().eq_ignore_ascii_case("ID+"))
-    {
-        return Err(EditError::Invalid(
-            "additive ID property is unsupported for subtree edits",
-        ));
     }
     Ok(None)
 }
@@ -378,10 +378,11 @@ fn line_ending_after(source: &str, offset: usize) -> &str {
 
 fn collect_id_links(source: &str) -> Vec<(String, Range<usize>)> {
     let mut links = Vec::new();
-    for content in non_literal_lines(Text {
+    let text = Text {
         start: 0,
         value: source,
-    }) {
+    };
+    for content in non_literal_lines(text) {
         let trimmed = content.value.trim_start();
         if trimmed == "#"
             || trimmed.starts_with("# ")
@@ -395,11 +396,41 @@ fn collect_id_links(source: &str) -> Vec<(String, Range<usize>)> {
         {
             continue;
         }
-        for link in id_links(content) {
-            links.push((link.target.as_str().to_owned(), link.target.span()));
+        collect_line_links(content, false, &mut links);
+    }
+    for region in regions(text) {
+        if let Region::Drawer { body, .. } = region {
+            for content in non_literal_lines(body) {
+                let trimmed = content.value.trim_start();
+                if trimmed == "#"
+                    || trimmed.starts_with("# ")
+                    || trimmed.starts_with("#\t")
+                    || trimmed.starts_with("#+")
+                {
+                    continue;
+                }
+                collect_line_links(content, true, &mut links);
+            }
         }
     }
     links
+}
+
+fn collect_line_links(
+    content: Text<'_>,
+    allow_property_prefix: bool,
+    links: &mut Vec<(String, Range<usize>)>,
+) {
+    let trimmed = content.value.trim_start();
+    if !allow_property_prefix
+        && let Some(rest) = trimmed.strip_prefix(':')
+        && (rest.is_empty() || rest.starts_with([' ', '\t']))
+    {
+        return;
+    }
+    for link in id_links(content) {
+        links.push((link.target.as_str().to_owned(), link.target.span()));
+    }
 }
 
 fn apply_patches_checked(source: &str, patches: Vec<Patch>) -> Result<String, EditError> {

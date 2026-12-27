@@ -25,11 +25,16 @@ Two shared RPC-6 command methods live in `crates/commands` and work through
   at the requested same-file placement, preserves every unrelated byte, CRLF/LF
   style, indentation, drawers, planning lines, blocks, comments and metadata,
   and allocates a fresh canonical UUIDv7 `ID` for every copied headline
-  (inserting a property drawer when a copied node had no ID). Internal
-  `[[id:...]]` links inside the copied subtree are rewritten to the copied
-  node IDs; links to nodes outside the subtree, unresolved id links and
-  cross-file anchors are refused with zero writes. Preview/apply report
-  `new_id`, `new_ids`, `copied_count`, `placement` and `anchor_id`.
+  (inserting a property drawer when a copied node had no ID). It validates
+  every subtree headline's local ID against the vault index, refusing
+  duplicate or cross-file descendant IDs, additive `ID+`/mixed `ID`/`ID+`
+  properties and empty ID values before planning. Internal `[[id:...]]` links
+  inside the copied subtree are rewritten to the copied node IDs across active
+  non-literal lines including property/logbook/other drawer entries; links in
+  literal blocks and comments stay literal, while links to nodes outside the
+  subtree, unresolved id links in active lines and cross-file anchors are
+  refused with zero writes. Preview/apply report `new_id`, `new_ids`,
+  `copied_count`, `placement` and `anchor_id`.
 
 Both commands reject stale revisions (`-32003` in RPC, conflict exit in CLI),
 duplicate/additive IDs, malformed/unsupported layouts such as unclosed Org
@@ -66,19 +71,29 @@ when revisions match.
   location and vault link) through the clipboard helper only; it never sends
   preview/mutation RPCs, never writes vault bytes and never acts as structural
   duplicate. Copy ID/link controls remain separate.
-- Row overflow **Actions** and row/card context-menu events open a keyboard
-  modal menu with Duplicate, Copy task text and Delete items; Delete routes
-  through the same preview confirmation. None of these bindings clash with
-  existing `p` priority, `m p`/`Shift+P` project move or `Mod+P` browser print
-  shortcuts.
+- The VIEW-4 shared context menu carries the active task's Duplicate, Copy
+  task text and Delete items alongside bulk selection actions. Row overflow
+  **Actions**, right-click on list rows/cards (`contextmenu`), `Shift+F10` and
+  the `ContextMenu` key open the same row-anchored menu with pointer
+  positioning, ArrowUp/Down/Home/End navigation, Enter/Space activation and
+  Esc dismissal; Escape, Copy and Duplicate restore focus to the row (and
+  Duplicate then selects/focuses the created copy). Delete routes through the
+  same preview confirmation. None of these bindings clash with existing `p`
+  priority, `m p`/`Shift+P` project move or `Mod+P` browser print shortcuts.
 
 ## Safety, drafts and feedback
 
 Subtree commands require a paged writable service with `editing: true`,
-`mutations.retry_scope` and the advertised method; read-only services, missing
-methods, conflicts routes, stale views, active title/field/composer edits,
-pending saves/history/lifecycle/tree edits and unmanaged nodes without an Org
-ID refuse with a readable reason and zero preview/apply/write RPCs. Text inputs,
+`mutations.retry_scope` and the advertised method; a service advertising only
+legacy `node.delete` still confirms and applies leaf deletes, while partial
+capabilities keep unsupported duplicate/delete items disabled with reasons.
+Read-only services, missing methods, conflicts routes, stale views, active
+title/field/composer edits, pending saves/history/lifecycle/tree edits and
+unmanaged nodes without an Org ID refuse with a readable reason and zero
+preview/apply/write RPCs: explicit context-menu/shortcut targets resolve by
+real ID or node key and missing targets never fall back to a selected node, and
+unmanaged rows never pass synthetic `path\0offset` keys as IDs. Copy text for
+an unmanaged row omits the ID and task URL and still sends no RPC. Text inputs,
 IME composition, dead keys, AltGraph and pointer focus keep native behavior
 and never trigger delete/duplicate/copy. Stale preview or apply states keep
 the selection and any draft text, show the stale banner and require Reload;
@@ -90,18 +105,23 @@ clearing pending state or showing the success/undo toast.
 ## Tests
 
 `crates/org/tests/structure.rs` covers exact delete/duplicate bytes, CRLF,
-internal link rewriting, fresh ID insertion for unmanaged children, stale and
-duplicate-ID refusals, external id links and inheritance changes.
-`crates/daemon/tests/commands.rs` covers RPC preview/apply/undo/redo exact bytes,
-UUIDv7 versions, duplicate/legacy/delete guards, external-link/duplicate-ID/
+internal property/other-drawer link rewriting, literal/comment preservation,
+fresh ID insertion for unmanaged children, mixed `ID`/`ID+`/additive ID
+refusals, stale and duplicate-ID refusals, external drawer id links and
+inheritance changes. `crates/daemon/tests/commands.rs` covers RPC
+preview/apply/undo/redo exact bytes, UUIDv7 versions, cross-file descendant-ID
+refusals, duplicate/legacy/delete guards, external-link/duplicate-ID/
 cross-file-anchor refusals, large preview flags and history flags.
 `crates/cli/tests/commands.rs` covers CLI preview/apply/batch/undo parity and
 refusals with zero writes. `crates/daemon/web/web-tree.test.js` covers
 registry/key/palette/Help parity and non-clashing bindings, confirmation and
 cancel focus/preview diff, delete refresh/selection/history/undo, duplicate
-preview/apply/id selection/undo, separate text copy, context menu actions,
-IME/editable suppression, large/stale/lost/dirty-draft behavior, explicit
-reload reconciliation and read-only/missing-capability zero-RPC refusals.
+preview/apply/id selection/undo, separate text copy, shared context menu
+keyboard/navigation/focus/pointer actions, unmanaged zero-RPC copy/delete/
+duplicate guards, missing explicit target non-retargeting, legacy
+`node.delete`-only and partial capability fallback, IME/editable suppression,
+large/stale/lost/dirty-draft behavior, explicit reload reconciliation and
+read-only/missing-capability zero-RPC refusals.
 
 ## Limits
 
@@ -110,6 +130,7 @@ fallback remains read-only for these commands. Cross-file refile, extraction
 and inlining remain VIM-13. External `id:` links inside a copied subtree are
 refused rather than preserved or mapped to new files; non-`id:` links and
 metadata are copied unchanged, and placement that changes inherited
-tags/energy/attachment context is refused. The row context menu is a focused
-modal menu rather than a pointer-positioned floating menu, and real-browser
-IME/screen-reader/native context-menu verification remains platform work.
+tags/energy/attachment context is refused. Right-click and keyboard context
+menus share VIEW-4's row-anchored menu and CSS anchor positioning; real-browser
+IME, screen-reader, native pointer anchoring and context-menu verification
+remain platform work.

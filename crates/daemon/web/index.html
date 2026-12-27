@@ -13,6 +13,7 @@
   <script src="/safe-dom.js" defer></script>
   <script src="/dates.js" defer></script>
   <script src="/fields.js" defer></script>
+  <script src="/bulk.js" defer></script>
   <script src="/signals.js" defer></script>
   <script src="/controls.js" defer></script>
   <script src="/views.js" defer></script>
@@ -365,6 +366,8 @@
             </header>
 
             <div id="filter-bar" class="exp-filter-bar" role="region" aria-label="Active filters" hidden></div>
+
+            <section id="selection-toolbar" class="exp-selection-toolbar" role="toolbar" aria-label="Selection actions" hidden></section>
 
             <p id="view-query" class="exp-view-query"></p>
             <p id="export-warning" class="exp-visually-hidden">Exports leave the protected vault. Downloaded files are no longer protected by the vault, and exporting does not change vault files.</p>

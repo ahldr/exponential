@@ -4539,6 +4539,67 @@ fn tree_commands_refuse_external_links_duplicate_ids_cross_file_anchors_and_larg
     );
     assert_eq!(vault.read("tasks.org"), DUPLICATE_IDS);
 
+    // A duplicate descendant ID in another file is refused before planning.
+    const CROSS_PARENT: &str = concat!(
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: cross-parent\r\n",
+        ":END:\r\n",
+        "** OPEN Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: cross-child\r\n",
+        ":END:\r\n",
+    );
+    const CROSS_OTHER: &str = "* OPEN Other\n:PROPERTIES:\n:ID: cross-child\n:END:\n";
+    vault.write("tasks.org", CROSS_PARENT);
+    vault.write("other.org", CROSS_OTHER);
+    let cross_rev = vault.revision("tasks.org");
+    let cross_preview = client.call(
+        "command.preview",
+        json!({
+            "command": "node.duplicate_subtree",
+            "params": {"id": "cross-parent", "expected_revisions": {"tasks.org": cross_rev}},
+        }),
+    );
+    assert_eq!(
+        cross_preview["error"]["code"], REVISION_CONFLICT,
+        "{cross_preview}"
+    );
+    assert!(
+        cross_preview["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("other.org"),
+        "{cross_preview}"
+    );
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-cross-file-descendant-id",
+                "node.duplicate_subtree",
+                json!({"id": "cross-parent", "expected_revisions": {"tasks.org": cross_rev}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), CROSS_PARENT);
+    assert_eq!(vault.read("other.org"), CROSS_OTHER);
+    assert_eq!(
+        client.error_code(
+            "node.delete_subtree",
+            request(
+                &scope,
+                "del-cross-file-descendant-id",
+                "node.delete_subtree",
+                json!({"id": "cross-parent", "expected_revisions": {"tasks.org": cross_rev}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), CROSS_PARENT);
+
     let mut large =
         String::from("#+TODO: OPEN | DONE\n* OPEN Root\n:PROPERTIES:\n:ID: root\n:END:\n");
     for index in 0..21 {

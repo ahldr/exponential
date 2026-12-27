@@ -695,6 +695,20 @@ function makeTreeNodes(options = {}) {
       });
     }
   }
+  if (options.unmanaged) {
+    nodes.push({
+      ...base,
+      id: null,
+      parent_id: null,
+      parent_is_external: false,
+      title: "Unmanaged note",
+      exp_key: null,
+      level: 1,
+      line: 20,
+      byte_start: 300,
+      byte_end: 330,
+    });
+  }
   return nodes.map((node) => clone(node));
 }
 
@@ -806,7 +820,10 @@ function createTreeServer(options = {}) {
     const members = subtree(body.id);
     const revision = fileRevision();
     const before = subtreeText(body.id);
-    if (command === "node.delete_subtree") {
+    if (command === "node.delete" && members.length > 1) {
+      return { error: rpcError(-32602, "target has child nodes; archive or delete children first") };
+    }
+    if (command === "node.delete_subtree" || command === "node.delete") {
       const count = members.length;
       return {
         result: {
@@ -878,7 +895,7 @@ function createTreeServer(options = {}) {
     const beforeNodes = clone(state.nodes);
     const beforeRevision = fileRevision();
     let result;
-    if (command === "node.delete_subtree") {
+    if (command === "node.delete_subtree" || command === "node.delete") {
       const members = subtree(body.id);
       const ids = new Set(members.map((node) => node.id));
       state.nodes = state.nodes.filter((node) => !ids.has(node.id));
@@ -1056,7 +1073,8 @@ function createTreeServer(options = {}) {
         return rpcResponse(preview.result);
       }
       case "node.delete_subtree":
-      case "node.duplicate_subtree": {
+      case "node.duplicate_subtree":
+      case "node.delete": {
         if (!state.editing) return rpcError(-32601, "method not found");
         if (typeof params.retry_scope !== "string" || typeof params.retry_key !== "string") {
           return rpcError(-32602, "missing retry envelope");
@@ -1066,12 +1084,6 @@ function createTreeServer(options = {}) {
         const applied = applyTree(request.method, params);
         if (applied.error) return applied.error;
         return rpcResponse(applied.result);
-      }
-      case "node.delete": {
-        state.mutations.push({ method: request.method, params: clone(params) });
-        const members = subtree(params.id);
-        if (members.length > 1) return rpcError(-32602, "target has child nodes; archive or delete children first");
-        return rpcResponse({});
       }
       case "history.undo":
         return historyStep(true, params);
@@ -1308,18 +1320,29 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   assert.equal(sentOf(client, "node.delete_subtree").length, 0);
   assert.equal(server.state.writes, 1);
 
-  // Row context menu exposes duplicate, copy text and delete; delete opens the same confirmation.
+  // The shared row context menu exposes duplicate, copy text and delete items.
   const parentRow = byClass(view, "exp-row").find((row) => allText(row).includes("Parent task"));
   assert.ok(parentRow);
   const overflow = byClass(parentRow, "exp-row-overflow")[0];
   assert.ok(overflow);
   await overflow.click();
   await settle();
-  const menu = byClass(doc.byId("modal-root"), "exp-node-menu")[0];
+  const menu = doc.byId("context-menu");
   assert.ok(menu);
+  assert.equal(menu.hidden, false);
   assert.equal(menu.getAttribute("role"), "menu");
-  assert.equal(byClass(menu, "exp-menu-item").length, 3);
-  const deleteItem = byClass(menu, "exp-menu-item").find((button) => /Delete/.test(button.textContent));
+  const commandIds = (host) =>
+    allElements(host, (item) => item.getAttribute && item.getAttribute("role") === "menuitem").map(
+      (item) => item.getAttribute("data-command-id")
+    );
+  const ids = commandIds(menu);
+  assert.ok(ids.includes("node.duplicate_subtree"));
+  assert.ok(ids.includes("clipboard.copyText"));
+  assert.ok(ids.includes("node.delete"));
+  const deleteItem = allElements(
+    menu,
+    (item) => item.getAttribute && item.getAttribute("data-command-id") === "node.delete"
+  )[0];
   assert.ok(deleteItem);
   await deleteItem.click();
   await settle();
@@ -1328,16 +1351,25 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   assert.ok(byClass(doc.byId("modal-root"), "exp-delete-confirm")[0]);
   await doc.byId("delete-confirm-cancel").click();
   await settle();
-  parentRow.emit("contextmenu", { preventDefault() {} });
+  const parentOpen = byClass(parentRow, "node")[0];
+  view.emit("contextmenu", {
+    target: parentOpen,
+    preventDefault() {},
+    stopPropagation() {},
+  });
   await settle();
-  const secondMenu = byClass(doc.byId("modal-root"), "exp-node-menu")[0];
-  assert.ok(secondMenu);
-  const copyItem = byClass(secondMenu, "exp-menu-item").find((button) => /Copy task text/.test(button.textContent));
+  const secondMenu = doc.byId("context-menu");
+  assert.equal(secondMenu.hidden, false);
+  const copyItem = allElements(
+    secondMenu,
+    (item) => item.getAttribute && item.getAttribute("data-command-id") === "clipboard.copyText"
+  )[0];
   assert.ok(copyItem);
   await copyItem.click();
   await settle();
   assert.equal(win.navigator.clipboard.writes.length, 2);
   assert.match(win.navigator.clipboard.writes[1], /Parent task/);
+  assert.equal(secondMenu.hidden, true);
   assert.equal(sentOf(client, "node.duplicate_subtree").length, 1);
 });
 
@@ -1474,4 +1506,236 @@ test("read-only and missing capability services refuse subtree commands with zer
   assert.equal(sentOf(noMethodHarness.client, "node.delete_subtree").length, 0);
   assert.equal(sentOf(noMethodHarness.client, "node.duplicate_subtree").length, 0);
   assert.equal(noMethodServer.state.writes, 0);
+});
+
+test("unmanaged nodes and missing explicit targets refuse locally without retargeting", async () => {
+  const server = createTreeServer({ unmanaged: true });
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app, client, win } = harness;
+  await connect(harness);
+  const view = doc.byId("view");
+  await selectRowByTitle(doc, "Sibling task").click();
+  await settle();
+  assert.equal(selectedNodeId(app), "sibling");
+
+  // Right-click the unmanaged row while a managed sibling was selected.
+  const unmanagedRow = byClass(view, "exp-row").find((row) =>
+    allText(row).includes("Unmanaged note")
+  );
+  assert.ok(unmanagedRow);
+  const unmanagedOpen = byClass(unmanagedRow, "node")[0];
+  view.emit("contextmenu", {
+    target: unmanagedOpen,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  await settle();
+  const host = doc.byId("context-menu");
+  assert.equal(host.hidden, false);
+  const items = allElements(
+    host,
+    (node) => node.getAttribute && node.getAttribute("role") === "menuitem"
+  );
+  const duplicateItem = items.find(
+    (node) => node.getAttribute("data-command-id") === "node.duplicate_subtree"
+  );
+  const copyItem = items.find(
+    (node) => node.getAttribute("data-command-id") === "clipboard.copyText"
+  );
+  const deleteItem = items.find(
+    (node) => node.getAttribute("data-command-id") === "node.delete"
+  );
+  assert.ok(duplicateItem && copyItem && deleteItem);
+  assert.equal(duplicateItem.getAttribute("aria-disabled"), "true");
+  assert.equal(deleteItem.getAttribute("aria-disabled"), "true");
+  assert.match(duplicateItem.getAttribute("title"), /no Org ID/);
+  assert.match(deleteItem.getAttribute("title"), /no Org ID/);
+  await deleteItem.click();
+  await settle();
+  assert.equal(sentOf(client, "command.preview").length, 0);
+  assert.equal(sentOf(client, "node.delete_subtree").length, 0);
+  assert.equal(sentOf(client, "node.delete").length, 0);
+  assert.equal(server.state.writes, 0);
+  assert.match(doc.byId("announcer").textContent, /no Org ID/);
+
+  // Copy text works for the unmanaged row but omits an ID and task URL.
+  await copyItem.click();
+  await settle();
+  assert.equal(win.navigator.clipboard.writes.length, 1);
+  assert.match(win.navigator.clipboard.writes[0], /Unmanaged note/);
+  assert.equal(win.navigator.clipboard.writes[0].includes("http://"), false);
+  assert.equal(win.navigator.clipboard.writes[0].includes("tasks.org\u0000300"), false);
+  assert.equal(win.navigator.clipboard.writes[0].includes("ID"), false);
+
+  // Keyboard shortcuts on the selected unmanaged row also refuse with zero RPCs.
+  await unmanagedOpen.click();
+  await settle();
+  keydown(doc, view, "KeyD", { key: "d" });
+  keydown(doc, view, "KeyD", { key: "d" });
+  keydown(doc, view, "KeyP", { key: "π", altKey: true });
+  await settle();
+  assert.equal(sentOf(client, "command.preview").length, 0);
+  assert.equal(sentOf(client, "node.delete").length, 0);
+  assert.equal(sentOf(client, "node.duplicate_subtree").length, 0);
+  assert.equal(server.state.writes, 0);
+  assert.match(doc.byId("announcer").textContent, /no Org ID/);
+  assert.ok(selectedNodeId(app) === null);
+
+  // Explicit missing targets never fall back to the currently selected managed node.
+  await selectRowByTitle(doc, "Sibling task").click();
+  await settle();
+  assert.equal(selectedNodeId(app), "sibling");
+  await app.executeCommand(
+    "node.delete",
+    { kind: "nodes", ids: ["missing"], activeId: "missing", count: 1 },
+    { source: "pointer", args: { nodeId: "missing" } }
+  );
+  await app.executeCommand(
+    "node.delete",
+    { kind: "nodes", ids: ["tasks.org\u0000300"], activeId: "tasks.org\u0000300", count: 1 },
+    { source: "pointer", args: { nodeKey: "tasks.org\u0000missing" } }
+  );
+  await settle();
+  assert.equal(sentOf(client, "command.preview").length, 0);
+  assert.equal(sentOf(client, "node.delete").length, 0);
+  assert.equal(server.state.writes, 0);
+  assert.equal(selectedNodeId(app), "sibling");
+  assert.match(doc.byId("announcer").textContent, /Select a task/);
+});
+
+test("shared context menu keyboard navigation restores row focus for Escape, copy and duplicate", async () => {
+  const server = createTreeServer();
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app, client, win } = harness;
+  await connect(harness);
+  const view = doc.byId("view");
+  const parentOpen = selectRowByTitle(doc, "Parent task");
+  await parentOpen.click();
+  await settle();
+
+  const openWithKeyboard = async () => {
+    const row = selectRowByTitle(doc, "Parent task");
+    row.focus();
+    keydown(doc, row, "F10", { key: "F10", shiftKey: true });
+    await settle();
+    const host = doc.byId("context-menu");
+    assert.ok(host);
+    assert.equal(host.hidden, false);
+    return host;
+  };
+  let host = await openWithKeyboard();
+  assert.ok(app.state.contextMenu);
+  const menuItems = () =>
+    allElements(host, (node) => node.getAttribute && node.getAttribute("role") === "menuitem");
+  let items = menuItems();
+  assert.ok(items.length >= 3);
+  const firstEnabled = items.find((item) => item.getAttribute("aria-disabled") !== "true");
+  assert.ok(firstEnabled);
+  assert.equal(doc.activeElement, firstEnabled);
+  const startIndex = items.indexOf(firstEnabled);
+  keydown(doc, doc.activeElement, "ArrowDown", { key: "ArrowDown" });
+  assert.equal(doc.activeElement, items[(startIndex + 1) % items.length]);
+  keydown(doc, doc.activeElement, "End", { key: "End" });
+  assert.equal(doc.activeElement, items[items.length - 1]);
+  keydown(doc, doc.activeElement, "Home", { key: "Home" });
+  assert.equal(doc.activeElement, items[0]);
+  keydown(doc, doc.activeElement, "ArrowUp", { key: "ArrowUp" });
+  assert.equal(doc.activeElement, items[items.length - 1]);
+  keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(app.state.contextMenu, null);
+  assert.equal(host.hidden, true);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+  assert.match(allText(doc.activeElement), /Parent task/);
+
+  // Copy from the context menu restores focus to the row after copying text.
+  host = await openWithKeyboard();
+  const copyItem = allElements(
+    host,
+    (node) => node.getAttribute && node.getAttribute("data-command-id") === "clipboard.copyText"
+  )[0];
+  assert.ok(copyItem);
+  await copyItem.click();
+  await settle();
+  assert.equal(win.navigator.clipboard.writes.length, 1);
+  assert.match(win.navigator.clipboard.writes[0], /Parent task/);
+  assert.equal(host.hidden, true);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+  assert.match(allText(doc.activeElement), /Parent task/);
+  assert.equal(sentOf(client, "node.duplicate_subtree").length, 0);
+
+  // Duplicate from the context menu selects and focuses the created copy.
+  host = await openWithKeyboard();
+  const duplicateItem = allElements(
+    host,
+    (node) => node.getAttribute && node.getAttribute("data-command-id") === "node.duplicate_subtree"
+  )[0];
+  assert.ok(duplicateItem);
+  await duplicateItem.click();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(client, "node.duplicate_subtree").length, 1);
+  const copyRoot = server.state.nodes.find(
+    (node) => node.id && !["parent", "child", "sibling"].includes(node.id)
+  );
+  assert.ok(copyRoot);
+  assert.equal(selectedNodeId(app), copyRoot.id);
+  assert.equal(host.hidden, true);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+  assert.match(allText(doc.activeElement), /Parent task/);
+});
+
+test("legacy node.delete-only and partial duplicate-only capabilities stay explicit", async () => {
+  const legacyServer = createTreeServer({ methods: ["node.delete"] });
+  const legacy = setup(legacyServer, { pathname: "/tasks" });
+  await connect(legacy);
+  const legacyView = legacy.doc.byId("view");
+  await selectRowByTitle(legacy.doc, "Sibling task").click();
+  await settle();
+  assert.equal(legacy.app.state.capabilities.methods.includes("node.delete"), true);
+  assert.equal(legacy.app.state.capabilities.methods.includes("node.delete_subtree"), false);
+  keydown(legacy.doc, legacyView, "Backspace", { key: "Backspace" });
+  await settle();
+  await settle();
+  const legacyPreview = sentOf(legacy.client, "command.preview");
+  assert.equal(legacyPreview.length, 1);
+  assert.equal(legacyPreview[0].params.command, "node.delete");
+  assert.equal(legacyPreview[0].params.params.id, "sibling");
+  assert.ok(legacy.doc.byId("delete-confirm-accept"));
+  await legacy.doc.byId("delete-confirm-accept").click();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(legacy.client, "node.delete").length, 1);
+  assert.equal(legacyServer.state.nodes.some((node) => node.id === "sibling"), false);
+  assert.equal(legacy.app.state.history.peekUndo().command, "node.delete");
+
+  await selectRowByTitle(legacy.doc, "Parent task").click();
+  await settle();
+  const beforeDupPreview = sentOf(legacy.client, "command.preview").length;
+  keydown(legacy.doc, legacyView, "KeyP", { key: "π", altKey: true });
+  await settle();
+  assert.equal(sentOf(legacy.client, "command.preview").length, beforeDupPreview);
+  assert.equal(sentOf(legacy.client, "node.duplicate_subtree").length, 0);
+
+  const dupServer = createTreeServer({ methods: ["node.duplicate_subtree"] });
+  const dup = setup(dupServer, { pathname: "/tasks" });
+  await connect(dup);
+  const dupView = dup.doc.byId("view");
+  await selectRowByTitle(dup.doc, "Parent task").click();
+  await settle();
+  keydown(dup.doc, dupView, "KeyD", { key: "d" });
+  keydown(dup.doc, dupView, "KeyD", { key: "d" });
+  await settle();
+  assert.equal(sentOf(dup.client, "command.preview").length, 0);
+  assert.equal(sentOf(dup.client, "node.delete_subtree").length, 0);
+  assert.equal(sentOf(dup.client, "node.delete").length, 0);
+  assert.equal(dupServer.state.writes, 0);
+  keydown(dup.doc, dupView, "KeyP", { key: "π", altKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(dup.client, "node.duplicate_subtree").length, 1);
+  assert.equal(dupServer.state.writes, 1);
 });

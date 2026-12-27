@@ -321,9 +321,11 @@ vault.
   complete/reopen additionally require `node.complete` and `node.reopen` (see
   [web complete and reopen](web-completion.md)), board moves require
   `node.set_workflow_state`/`node.set_rank` (see [web board moves](web-board.md)),
-  and in-file structure edits use their advertised shared commands. Other
-  paged mutations, conflict dialogs, multi-card board moves and bulk actions
-  remain disabled/read-only until later tickets. A paged
+  in-file structure edits use their advertised shared commands, and paged
+  selection bulk field/state/archive/delete previews and `batch.apply` use this
+  dispatcher as documented in [web bulk selection](web-bulk.md). Other paged
+  mutations, conflict dialogs, multi-card board moves and move/complete bulk
+  actions remain disabled/read-only until later tickets. A paged
   service without editing capabilities and an unmanaged/no-ID target refuse
   without writes. Durable 7-day drafts live in `drafts.js` for paged and
   fallback title editors, paged detail/Peek field editors and the capture

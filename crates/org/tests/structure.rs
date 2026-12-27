@@ -736,12 +736,17 @@ fn duplicate_subtree_rewrites_internal_links_and_allocates_fresh_ids() {
         "* TODO Parent :tag:\r\n",
         ":PROPERTIES:\r\n",
         ":ID: parent\r\n",
-        ":EXTRA: keep\r\n",
+        ":EXTRA: keep [[id:child][drawer child]]\r\n",
         ":END:\r\n",
         "Parent body [[id:child][child link]] and [[https://example.invalid][site]].\r\n",
+        "# comment [[id:outside]] stays literal \r\n",
+        "#+begin_src org\r\n",
+        "[[id:outside]]\r\n",
+        "#+end_src\r\n",
         "** TODO Child\r\n",
         ":PROPERTIES:\r\n",
         ":ID: child\r\n",
+        ":NOTE: [[id:parent][drawer root]]\r\n",
         ":END:\r\n",
         "See [[id:parent][root]].\r\n",
         "** TODO Unmanaged child\r\n",
@@ -779,12 +784,17 @@ fn duplicate_subtree_rewrites_internal_links_and_allocates_fresh_ids() {
         "* TODO Parent :tag:\r\n",
         ":PROPERTIES:\r\n",
         ":ID: 00000000-0000-7000-8000-000000000001\r\n",
-        ":EXTRA: keep\r\n",
+        ":EXTRA: keep [[id:00000000-0000-7000-8000-000000000002][drawer child]]\r\n",
         ":END:\r\n",
         "Parent body [[id:00000000-0000-7000-8000-000000000002][child link]] and [[https://example.invalid][site]].\r\n",
+        "# comment [[id:outside]] stays literal \r\n",
+        "#+begin_src org\r\n",
+        "[[id:outside]]\r\n",
+        "#+end_src\r\n",
         "** TODO Child\r\n",
         ":PROPERTIES:\r\n",
         ":ID: 00000000-0000-7000-8000-000000000002\r\n",
+        ":NOTE: [[id:00000000-0000-7000-8000-000000000001][drawer root]]\r\n",
         ":END:\r\n",
         "See [[id:00000000-0000-7000-8000-000000000001][root]].\r\n",
         "** TODO Unmanaged child\r\n",
@@ -828,6 +838,24 @@ fn duplicate_subtree_refuses_external_links_duplicate_ids_and_inheritance_change
         duplicate_subtree(
             external,
             external,
+            EditTarget::Id("parent"),
+            EditTarget::Id("parent"),
+            DuplicatePlacement::After,
+            &mut allocate,
+        ),
+        Err(EditError::Invalid(_))
+    ));
+    let drawer_external = concat!(
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":NOTE: [[id:outside]]\r\n",
+        ":END:\r\n",
+    );
+    assert!(matches!(
+        duplicate_subtree(
+            drawer_external,
+            drawer_external,
             EditTarget::Id("parent"),
             EditTarget::Id("parent"),
             DuplicatePlacement::After,
@@ -880,5 +908,44 @@ fn duplicate_subtree_refuses_external_links_duplicate_ids_and_inheritance_change
             &mut || "00000000-0000-7000-8000-000000000001".to_owned(),
         ),
         Err(EditError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn tree_api_refuses_mixed_id_and_additive_id_properties() {
+    let mixed = concat!(
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "** TODO Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":ID+: extra\r\n",
+        ":END:\r\n",
+    );
+    assert!(matches!(
+        delete_subtree(mixed, mixed, EditTarget::Id("parent")),
+        Err(EditError::Invalid(_))
+    ));
+    assert!(matches!(
+        duplicate_subtree(
+            mixed,
+            mixed,
+            EditTarget::Id("parent"),
+            EditTarget::Id("parent"),
+            DuplicatePlacement::After,
+            &mut || "00000000-0000-7000-8000-000000000001".to_owned(),
+        ),
+        Err(EditError::Invalid(_))
+    ));
+    let mixed_without_id = mixed.replace(":ID: child\r\n", "");
+    assert!(matches!(
+        delete_subtree(
+            &mixed_without_id,
+            &mixed_without_id,
+            EditTarget::Id("parent")
+        ),
+        Err(EditError::Invalid(_))
     ));
 }

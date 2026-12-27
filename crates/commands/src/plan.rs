@@ -799,22 +799,16 @@ fn subtitle_ids(section: &Section<'_>) -> Result<Vec<String>, CommandError> {
     Ok(ids)
 }
 
-fn plan_delete_subtree(
+fn validate_subtree_vault_ids(
     snapshot: &Snapshot,
-    base: &BTreeMap<String, FileRevision>,
-    method: &'static str,
-    id: &str,
-    expected_revisions: &BTreeMap<String, String>,
-) -> Result<Plan, CommandError> {
-    let target = locate_headline(snapshot, id)?;
-    check_expected(snapshot, base, expected_revisions, &[&target.path])?;
-    let source = snapshot.file(&target.path)?;
-    let doc = parse(source);
-    let (root, end) = subtree_headline_range(&doc, target.byte_start)?;
-    let mut deleted_ids = Vec::new();
-    let mut titles = Vec::new();
+    target_path: &str,
+    doc: &exponential_org::Document<'_>,
+    root: usize,
+    end: usize,
+    action: &str,
+) -> Result<Vec<String>, CommandError> {
+    let mut ids = Vec::new();
     for headline in &doc.headlines[root..end] {
-        titles.push(headline.title.as_str().to_owned());
         for value in subtitle_ids(&headline.section)? {
             let matches = snapshot
                 .index
@@ -823,7 +817,7 @@ fn plan_delete_subtree(
             let matches_in_subtree = matches
                 .iter()
                 .filter(|node| {
-                    node.path == target.path && node.byte_start == headline.source.span().start
+                    node.path == target_path && node.byte_start == headline.source.span().start
                 })
                 .count();
             if matches.len() != 1 || matches_in_subtree != 1 {
@@ -838,11 +832,32 @@ fn plan_delete_subtree(
                     })
                     .unwrap_or_default();
                 return Err(CommandError::conflict(format!(
-                    "duplicate node ID {value:?} in deleted subtree{location}"
+                    "duplicate node ID {value:?} in {action} subtree{location}"
                 )));
             }
-            deleted_ids.push(value);
+            ids.push(value);
         }
+    }
+    Ok(ids)
+}
+
+fn plan_delete_subtree(
+    snapshot: &Snapshot,
+    base: &BTreeMap<String, FileRevision>,
+    method: &'static str,
+    id: &str,
+    expected_revisions: &BTreeMap<String, String>,
+) -> Result<Plan, CommandError> {
+    let target = locate_headline(snapshot, id)?;
+    check_expected(snapshot, base, expected_revisions, &[&target.path])?;
+    let source = snapshot.file(&target.path)?;
+    let doc = parse(source);
+    let (root, end) = subtree_headline_range(&doc, target.byte_start)?;
+    let deleted_ids =
+        validate_subtree_vault_ids(snapshot, &target.path, &doc, root, end, "deleted")?;
+    let mut titles = Vec::new();
+    for headline in &doc.headlines[root..end] {
+        titles.push(headline.title.as_str().to_owned());
     }
     let after = delete_subtree(source, source, EditTarget::Id(id)).map_err(edit_error)?;
     let subtree_text = &source[doc.headlines[root].subtree.span()];
@@ -892,6 +907,7 @@ fn plan_duplicate_subtree(
     let source = snapshot.file(&target.path)?;
     let doc = parse(source);
     let (root, end) = subtree_headline_range(&doc, target.byte_start)?;
+    validate_subtree_vault_ids(snapshot, &target.path, &doc, root, end, "copied")?;
     let count = end - root;
     let mut generated = Vec::with_capacity(count);
     for _ in 0..count {

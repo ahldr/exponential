@@ -38,7 +38,12 @@ the harness reports `shell_transfer_compressed` as `FAIL` and exits non-zero
 for that measured failure. The overshoot comes from added or expanded bundled
 browser modules (including `/remap.js`, `/dispatcher.js`, `/drafts.js` and
 `/history.js`). The budget is not raised or disabled here; reducing the shell
-payload remains a known optimization follow-up.
+payload remains a known optimization follow-up. **VIEW-4 note:** those
+2026-12-26 baseline counts and byte sizes predate the added `/bulk.js` module
+and its shell script entry (the current `SHELL_ASSET_PATHS` list has 44
+entries: `/`, `/sw.js`, `/asset-version.json` and 41 served static assets);
+the measured payload figures above are pre-VIEW-4 baseline values and have not
+been silently rewritten as current measurements.
 
 ## Fixtures
 

@@ -32,7 +32,7 @@ const IDLE_SECONDS: u64 = 3;
 const KB: f64 = 1024.0;
 const MB: f64 = 1024.0 * 1024.0;
 const SHELL_BUDGET_KB: f64 = 500.0;
-const SHELL_ASSET_PATHS: [&str; 43] = [
+const SHELL_ASSET_PATHS: [&str; 44] = [
     "/",
     "/sw.js",
     "/asset-version.json",
@@ -48,6 +48,7 @@ const SHELL_ASSET_PATHS: [&str; 43] = [
     "/safe-dom.js",
     "/dates.js",
     "/fields.js",
+    "/bulk.js",
     "/signals.js",
     "/controls.js",
     "/views.js",

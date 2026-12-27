@@ -455,7 +455,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/bulk.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -777,9 +777,11 @@ and browser preview without `--lock-dir` do not install mutations. On macOS,
 `command.preview`, `node.edit_title`, `node.promote_subtree`,
 `node.demote_subtree`, `node.reorder_subtree`, `node.set_parent` and
 `history.undo`/`history.redo` when capabilities advertise editing and the
-corresponding methods (and undo), while the remaining field/delete command
-methods and `batch.apply` are available to API clients but not yet wired to UI
-surfaces (WEB-14). The service also registers previews, batch apply and
+corresponding methods (and undo), including paged selection preview and
+`batch.apply` for bulk field/state/archive/delete actions (VIEW-4; see
+`docs/web-bulk.md`), while the remaining single-item field/delete command
+methods and other mutations stay API-only until later web tickets (WEB-14).
+The service also registers previews, batch apply and
 process-local undo described below; the retry ledger is not an undo store or a
 second vault replica.
 
@@ -898,8 +900,10 @@ object with:
   (`id`, optional `placement` `after` | `before` | `last_child` defaulting to
   `after`, optional same-file `anchor_id` and `expected_revisions`) copies the
   subtree with a fresh canonical UUIDv7 `ID` for every copied headline,
-  rewrites internal `id:` links, refuses external/unresolved id links,
-  duplicate IDs and cross-file anchors, and reports `new_id`, `new_ids`,
+  rewrites internal `id:` links on active lines including property/logbook
+  drawers while preserving literal blocks/comments, refuses external/
+  unresolved id links, duplicate or cross-file descendant IDs, additive/mixed
+  `ID+` properties and cross-file anchors, and reports `new_id`, `new_ids`,
   `copied_count`, `placement` and `anchor_id`.
 
 `node.create` and `inbox.capture` use the shared Org append rules: fresh managed

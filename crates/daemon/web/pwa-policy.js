@@ -19,6 +19,7 @@
     "/safe-dom.js",
     "/dates.js",
     "/fields.js",
+    "/bulk.js",
     "/signals.js",
     "/controls.js",
     "/views.js",

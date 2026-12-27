@@ -22,10 +22,12 @@ const Modules =
         drafts: require("./drafts.js"),
         history: require("./history.js"),
         fields: require("./fields.js"),
+        bulk: require("./bulk.js"),
         composer: require("./composer.js"),
       }
     : {
         fields: globalThis.ExpFields,
+        bulk: globalThis.ExponentialBulk,
         commands: globalThis.ExponentialCommands,
         keys: globalThis.ExponentialKeys,
         palette: globalThis.ExponentialPalette,
@@ -87,6 +89,9 @@ function createApp(options) {
   const mainContent = doc.querySelector("#main-content");
   const editPanel = doc.querySelector("#edit-panel");
   const selectionLabel = doc.querySelector("#selection-label");
+  let selectionToolbar = doc.querySelector("#selection-toolbar");
+  let contextMenuHost = doc.querySelector("#context-menu");
+  let contextMenuAnchor = null;
   const editTitle = doc.querySelector("#edit-title");
   const saveButton = doc.querySelector("#save-title");
   const editStatus = doc.querySelector("#edit-status");
@@ -197,7 +202,6 @@ function createApp(options) {
     lifecycleSeq: 0,
     completeConfirm: null,
     deleteConfirm: null,
-    nodeMenu: null,
     treePending: null,
     inlineEditor: null,
     fieldEditor: null,
@@ -215,6 +219,15 @@ function createApp(options) {
     sidebarVaultKey: null,
     selectedKeys: [],
     anchorKey: null,
+    selectionOrder: [],
+    selectionMeta: new Map(),
+    selectionScope: null,
+    selectionDialog: null,
+    selectionBusy: false,
+    bulkDialog: null,
+    bulkPending: null,
+    bulkSeq: 0,
+    contextMenu: null,
     nodeButtons: new Map(),
     commandLog: [],
     domainParity: null,
@@ -434,6 +447,1901 @@ function createApp(options) {
     return node.id || nodeKey(node);
   }
 
+  function selectionMetaForNode(node, options) {
+    if (!node) return null;
+    const config = options || {};
+    const id = itemId(node);
+    const path = node.path ? String(node.path) : "";
+    const revision = config.revision || null;
+    return {
+      id,
+      title: node.title || "(untitled)",
+      path,
+      line: Number(node.line) || 0,
+      revision: revision || null,
+      node: { ...node },
+    };
+  }
+
+  function rememberSelectionNode(node, options) {
+    if (!node) return;
+    const id = itemId(node);
+    const existing = state.selectionMeta.get(id);
+    const meta = selectionMetaForNode(node, { revision: options && options.revision });
+    if (existing && existing.revision && !meta.revision) meta.revision = existing.revision;
+    state.selectionMeta.set(id, meta);
+  }
+
+  function refreshSelectionMetaFromNodes(nodes) {
+    const list = Array.isArray(nodes) ? nodes : currentNodes();
+    const files =
+      state.workspace && Array.isArray(state.workspace.files) ? state.workspace.files : [];
+    const revisions = new Map();
+    for (const file of files) {
+      if (file && file.path) revisions.set(file.path, file.revision || null);
+    }
+    for (const node of list) {
+      if (!node) continue;
+      const id = itemId(node);
+      if (!state.selectedKeys.includes(id)) continue;
+      const path = node.path ? String(node.path) : "";
+      rememberSelectionNode(node, {
+        revision: revisions.get(path) || null,
+      });
+    }
+  }
+
+  function selectedTargetRevision(path) {
+    const key = String(path || "");
+    if (!key) return null;
+    const workspace = state.workspace;
+    if (workspace && Array.isArray(workspace.files)) {
+      const file = workspace.files.find((entry) => entry && entry.path === key);
+      if (file && file.revision) return String(file.revision);
+    }
+    const scope = state.selectionScope;
+    if (scope && scope.fileRevisions && Object.prototype.hasOwnProperty.call(scope.fileRevisions, key)) {
+      const sameSnapshot =
+        !scope.snapshotRevision ||
+        !workspace ||
+        !workspace.snapshotRevision ||
+        scope.snapshotRevision === workspace.snapshotRevision;
+      if (sameSnapshot) return String(scope.fileRevisions[key]);
+    }
+    const metaRevision = Array.from(state.selectionMeta.values()).find(
+      (entry) => entry && entry.path === key && entry.revision
+    );
+    if (metaRevision) return String(metaRevision.revision);
+    return currentRevisionForPath(key);
+  }
+
+  function orderedSelectionIds() {
+    const selected = state.selectedKeys.slice();
+    if (selected.length === 0) return [];
+    const result = [];
+    const seen = new Set();
+    const add = (id) => {
+      if (!id || seen.has(id) || !selected.includes(id)) return;
+      seen.add(id);
+      result.push(id);
+    };
+    const workspace = state.workspace;
+    if (workspace && Array.isArray(workspace.nodes)) {
+      for (const node of workspace.nodes) add(itemId(node));
+    }
+    for (const id of state.selectionOrder || []) add(id);
+    for (const id of selected) add(id);
+    return result;
+  }
+
+  function selectionTargetFor(id) {
+    const meta = state.selectionMeta.get(id) || null;
+    const nodes = currentNodes();
+    const node =
+      nodes.find((candidate) => candidate && itemId(candidate) === id) ||
+      (meta && meta.node ? meta.node : null);
+    const path = node && node.path ? String(node.path) : meta ? String(meta.path || "") : "";
+    const revision = selectedTargetRevision(path) || (meta && meta.revision) || null;
+    return {
+      id,
+      title: node && node.title ? node.title : meta && meta.title ? meta.title : id,
+      path,
+      revision,
+      node: node || null,
+      meta,
+      unloaded: !nodes.some((candidate) => candidate && itemId(candidate) === id),
+    };
+  }
+
+  function orderedSelectedTargets() {
+    return orderedSelectionIds().map(selectionTargetFor);
+  }
+
+  function setSelectionIds(ids, options) {
+    const config = options || {};
+    const source = Array.isArray(ids) ? ids : [];
+    const unique = [];
+    const seen = new Set();
+    for (const raw of source) {
+      const id = raw !== undefined && raw !== null ? String(raw) : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    const nextMeta = new Map();
+    for (const id of unique) {
+      const existing = state.selectionMeta.get(id);
+      const node = currentNodes().find((candidate) => candidate && itemId(candidate) === id);
+      if (node) {
+        const meta = selectionMetaForNode(node);
+        if (existing && existing.revision && !meta.revision) meta.revision = existing.revision;
+        nextMeta.set(id, meta);
+      } else if (existing) {
+        nextMeta.set(id, existing);
+      } else {
+        const scope = state.selectionScope;
+        const fromScope =
+          scope && Array.isArray(scope.nodes)
+            ? scope.nodes.find((candidate) => candidate && itemId(candidate) === id)
+            : null;
+        if (fromScope) nextMeta.set(id, selectionMetaForNode(fromScope));
+      }
+    }
+    state.selectedKeys = unique;
+    state.selectionOrder = config.keepOrder && Array.isArray(config.order) ? config.order.slice() : unique.slice();
+    state.selectionMeta = nextMeta;
+    if (config.anchorId && unique.includes(config.anchorId)) {
+      state.anchorKey = config.anchorId;
+    } else if (!state.anchorKey || !unique.includes(state.anchorKey)) {
+      state.anchorKey = unique.length > 0 ? unique[0] : null;
+    }
+    if (config.scope !== undefined) state.selectionScope = config.scope;
+    if (unique.length === 0) {
+      state.selectionScope = null;
+      state.anchorKey = null;
+    }
+  }
+
+  function clearSelectionState() {
+    state.selectedKeys = [];
+    state.selectionOrder = [];
+    state.selectionMeta = new Map();
+    state.selectionScope = null;
+    state.anchorKey = null;
+  }
+
+  function invalidateQueryScopedState(reason, options) {
+    const config = options || {};
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing the view.");
+      return false;
+    }
+    const hadPreview = Boolean(state.bulkDialog || state.selectionDialog);
+    const hadSelection = state.selectedKeys.length > 0;
+    if (hadPreview) {
+      if (state.selectionDialog) closeSelectionDialog({ restoreFocus: false, closeLayer: true });
+      if (state.bulkDialog) closeBulkDialog({ restoreFocus: false, closeLayer: true });
+    }
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
+    if (hadSelection) clearSelectionState();
+    if (config.announce !== false && (hadPreview || hadSelection)) {
+      const reasonText = String(reason || "the view changed");
+      const what =
+        hadPreview && hadSelection
+          ? "Preview invalidated and selection cleared"
+          : hadPreview
+            ? "Preview invalidated"
+            : "Selection cleared";
+      announce(`${what} because ${reasonText}.`);
+    }
+    if (isPaged()) {
+      refreshPagedSelectionDom();
+      renderSelectionToolbar();
+      updatePagedControls();
+      syncEngineState();
+    }
+    return true;
+  }
+
+  function bulkActionDisabledReason(actionOrId) {
+    const bulk = Modules.bulk;
+    if (!bulk) return "Bulk actions are not available.";
+    const action = typeof actionOrId === "string" ? bulk.action(actionOrId) : actionOrId;
+    if (!action) return "Bulk action is not registered.";
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: bulk actions are not available.";
+    }
+    if (!isPaged()) return "Bulk actions are available on paged views only.";
+    const caps = state.capabilities || {};
+    const methods = capabilityMethods();
+    if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+      return "Vault is read-only.";
+    }
+    if (!methods.includes("command.preview") || !methods.includes("batch.apply")) {
+      return "Bulk preview/apply requires registered command.preview and batch.apply.";
+    }
+    if (!methods.includes(action.command)) {
+      return `${action.label} is unavailable: this service does not provide ${action.command}.`;
+    }
+    if (!state.connected) return "Not connected to the local service.";
+    if (state.stale) return "The view is stale; reload before changing the vault.";
+    if (!state.retryScope) {
+      return "Bulk actions require a retry scope; reload before trying again.";
+    }
+    if (titleEditorActive()) {
+      return state.fieldEditor
+        ? "Finish or cancel field editing before changing selected items."
+        : "Finish or cancel title editing before changing selected items.";
+    }
+    if (state.boardPending) {
+      return "Wait for the active board move to finish before changing selected items.";
+    }
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing selected items.";
+    }
+    if (titleSavePending()) {
+      return "Wait for the current save to finish before changing selected items.";
+    }
+    if (composerPending() || composerMutationPending()) {
+      return "Wait for the active capture to finish before changing selected items.";
+    }
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before changing the vault.";
+    }
+    if (state.bulkPending) {
+      return "A bulk action is already in progress; wait for its receipt.";
+    }
+    const selected = state.selectedKeys.slice();
+    if (selected.length === 0) return "Select at least one task first.";
+    if (selected.length > bulk.MAX_BATCH_ITEMS) {
+      return `batch.apply supports at most ${bulk.MAX_BATCH_ITEMS} items per request; ${selected.length} items are selected.`;
+    }
+    const targets = orderedSelectedTargets();
+    for (const target of targets) {
+      if (!target.id || String(target.id).includes("\u0000") || !target.node || !target.node.id) {
+        return "This selection includes items without Org IDs or unmanaged items; bulk actions are unsupported.";
+      }
+      if (target.node.level !== undefined && Number(target.node.level) === 0) {
+        return "This selection includes a file-level item; bulk actions require headline tasks.";
+      }
+      if (!target.path) return "Cannot find the source file for a selected item.";
+      if (!target.revision) {
+        return `Cannot find the file revision for ${target.path}; reload the view before bulk editing.`;
+      }
+    }
+    return null;
+  }
+
+  function buildBulkReasons() {
+    const reasons = {};
+    if (!Modules.bulk) return reasons;
+    for (const action of Modules.bulk.ACTIONS) {
+      const reason = bulkActionDisabledReason(action);
+      if (reason) reasons[action.id] = reason;
+    }
+    return reasons;
+  }
+
+  function ensureSelectionToolbar() {
+    if (selectionToolbar) return selectionToolbar;
+    if (typeof doc.createElement !== "function") return null;
+    const toolbar = doc.createElement("section");
+    toolbar.setAttribute("id", "selection-toolbar");
+    toolbar.setAttribute("class", "exp-selection-toolbar");
+    toolbar.setAttribute("role", "toolbar");
+    toolbar.setAttribute("aria-label", "Selection actions");
+    toolbar.setAttribute("hidden", "");
+    const container = (view && view.parentNode) || doc.body || mainContent;
+    if (container && typeof container.append === "function") container.append(toolbar);
+    selectionToolbar = toolbar;
+    return selectionToolbar;
+  }
+
+  function renderSelectionToolbar() {
+    const toolbar = ensureSelectionToolbar();
+    if (!toolbar) return;
+    const visible =
+      isPaged() &&
+      !isConflictsRoute() &&
+      !["detail", "search", "settings", "views", "placeholder", "inbox", "not-found", "help", "conflicts"].includes(
+        state.route && state.route.kind
+      );
+    const count = state.selectedKeys.length;
+    if (!visible || count === 0) {
+      toolbar.hidden = true;
+      if (typeof toolbar.setAttribute === "function") toolbar.setAttribute("hidden", "");
+      if (typeof toolbar.replaceChildren === "function") toolbar.replaceChildren();
+      return;
+    }
+    toolbar.hidden = false;
+    if (typeof toolbar.removeAttribute === "function") {
+      if (toolbar.hasAttribute && toolbar.hasAttribute("hidden")) toolbar.removeAttribute("hidden");
+    } else {
+      toolbar.hidden = false;
+    }
+    if (typeof toolbar.replaceChildren === "function") toolbar.replaceChildren();
+    else toolbar.children = [];
+    const workspace = state.workspace || {};
+    const loadedCount = Array.isArray(workspace.nodes)
+      ? workspace.nodes.length
+      : Number(workspace.returned) || 0;
+    const resultCount = Math.max(Number(workspace.total) || loadedCount, loadedCount);
+    const counts = element("div", "exp-selection-counts");
+    counts.setAttribute("role", "status");
+    counts.setAttribute("aria-live", "polite");
+    const checked = element("span", "exp-selection-checked", `${count} checked`);
+    checked.id = "selection-checked-count";
+    checked.setAttribute("data-count", String(count));
+    const results = element("span", "exp-selection-results", `${resultCount} ${resultCount === 1 ? "result" : "results"}`);
+    results.id = "selection-result-count";
+    results.setAttribute("data-count", String(resultCount));
+    counts.append(checked, element("span", "exp-selection-sep", " · "), results);
+    if (loadedCount < resultCount) {
+      counts.append(
+        element("span", "exp-selection-loaded", ` · ${loadedCount} loaded`)
+      );
+    }
+    toolbar.append(counts);
+    const actions = element("div", "exp-selection-actions");
+    actions.setAttribute("role", "group");
+    actions.setAttribute("aria-label", "Bulk actions");
+    const reasons = [];
+    for (const actionDef of Modules.bulk ? Modules.bulk.ACTIONS : []) {
+      const command = registry ? registry.get(actionDef.id) : null;
+      const reason = bulkActionDisabledReason(actionDef);
+      if (reason && !reasons.includes(reason)) reasons.push(reason);
+      const label = actionDef.label;
+      const button = element(
+        "button",
+        "exp-btn exp-btn-ghost exp-btn-sm exp-selection-action" + (actionDef.destructive ? " exp-selection-destructive" : ""),
+        label
+      );
+      button.type = "button";
+      button.id = `selection-action-${actionDef.id.replace(/\./g, "-")}`;
+      button.setAttribute("data-bulk-action", actionDef.id);
+      button.setAttribute("data-bulk-command", actionDef.command);
+      button.setAttribute("data-reason", reason || "");
+      if (reason) {
+        button.disabled = true;
+        button.setAttribute("disabled", "");
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("title", reason);
+        button.setAttribute("aria-label", `${label} (${reason})`);
+      } else {
+        button.disabled = false;
+        button.setAttribute("aria-disabled", "false");
+        button.setAttribute(
+          "title",
+          command ? command.title : actionDef.label
+        );
+        button.setAttribute("aria-label", `${label} for ${count} ${count === 1 ? "task" : "tasks"}`);
+        button.addEventListener("click", () => {
+          pointerInvoke(actionDef.id);
+        });
+      }
+      actions.append(button);
+    }
+    const clearReason = state.bulkPending
+      ? "A bulk action is in progress; wait for its receipt."
+      : null;
+    const clear = element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-selection-clear", "Clear");
+    clear.type = "button";
+    clear.id = "selection-clear-button";
+    clear.setAttribute("aria-label", "Clear selection");
+    if (clearReason) {
+      clear.disabled = true;
+      clear.setAttribute("disabled", "");
+      clear.setAttribute("aria-disabled", "true");
+      clear.setAttribute("title", clearReason);
+    } else {
+      clear.addEventListener("click", () => pointerInvoke("selection.clear"));
+    }
+    actions.append(clear);
+    toolbar.append(actions);
+    if (state.bulkPending) {
+      const pendingLabel = element(
+        "span",
+        "exp-selection-pending",
+        state.bulkPending.saving ? "Applying…" : "Applying selection…"
+      );
+      pendingLabel.setAttribute("role", "status");
+      pendingLabel.setAttribute("aria-live", "polite");
+      toolbar.append(pendingLabel);
+    }
+    if (reasons.length > 0) {
+      const reasonLine = element("p", "exp-selection-reason exp-field-hint", reasons[0]);
+      reasonLine.id = "selection-reason";
+      reasonLine.setAttribute("role", "status");
+      toolbar.append(reasonLine);
+    }
+  }
+
+  function ensureContextMenuHost() {
+    if (contextMenuHost) return contextMenuHost;
+    if (typeof doc.createElement !== "function") return null;
+    const host = doc.createElement("div");
+    host.setAttribute("id", "context-menu");
+    host.setAttribute("class", "exp-context-menu");
+    host.setAttribute("role", "menu");
+    host.setAttribute("tabindex", "-1");
+    host.setAttribute("hidden", "");
+    const container = doc.body || doc.documentElement;
+    if (container && typeof container.append === "function") container.append(host);
+    contextMenuHost = host;
+    return host;
+  }
+
+  function clearContextMenuAnchor() {
+    if (contextMenuAnchor && typeof contextMenuAnchor.removeAttribute === "function") {
+      contextMenuAnchor.removeAttribute("data-context-anchor");
+    }
+    contextMenuAnchor = null;
+  }
+
+  function contextMenuAnchorFromTarget(target) {
+    let node = target;
+    let guard = 0;
+    while (node && guard < 12) {
+      if (
+        node.classList &&
+        typeof node.classList.contains === "function" &&
+        (node.classList.contains("exp-row") || node.classList.contains("exp-card-wrap"))
+      ) {
+        return node;
+      }
+      node = node.parentNode || null;
+      guard += 1;
+    }
+    return null;
+  }
+
+  function contextMenuAnchorForNode(node) {
+    if (!node) return null;
+    const button = state.nodeButtons.get(nodeKey(node));
+    if (!button) return null;
+    const parent = button.parentNode || null;
+    if (
+      parent &&
+      parent.classList &&
+      typeof parent.classList.contains === "function" &&
+      (parent.classList.contains("exp-row") || parent.classList.contains("exp-card-wrap"))
+    ) {
+      return parent;
+    }
+    return button;
+  }
+
+  function positionContextMenu(anchorElement) {
+    if (!contextMenuHost) return;
+    contextMenuHost.setAttribute("data-placement", "below");
+    contextMenuHost.setAttribute("data-align", "start");
+    const anchorRect =
+      anchorElement && typeof anchorElement.getBoundingClientRect === "function"
+        ? anchorElement.getBoundingClientRect()
+        : null;
+    const menuRect =
+      typeof contextMenuHost.getBoundingClientRect === "function"
+        ? contextMenuHost.getBoundingClientRect()
+        : null;
+    if (!anchorRect || !menuRect || !anchorRect.width || !menuRect.width) return;
+    const viewportWidth = Number(win && win.innerWidth) || 0;
+    const viewportHeight = Number(win && win.innerHeight) || 0;
+    if (
+      viewportHeight &&
+      anchorRect.bottom + 4 + menuRect.height > viewportHeight - 8 &&
+      anchorRect.top - 4 - menuRect.height >= 8
+    ) {
+      contextMenuHost.setAttribute("data-placement", "above");
+    }
+    if (
+      viewportWidth &&
+      anchorRect.left + menuRect.width > viewportWidth - 8 &&
+      anchorRect.right - menuRect.width >= 8
+    ) {
+      contextMenuHost.setAttribute("data-align", "end");
+    }
+  }
+
+  function closeContextMenu(options) {
+    const config = options || {};
+    const menu = state.contextMenu;
+    if (!menu) return false;
+    state.contextMenu = null;
+    clearContextMenuAnchor();
+    if (contextMenuHost) {
+      contextMenuHost.hidden = true;
+      if (typeof contextMenuHost.setAttribute === "function") {
+        contextMenuHost.setAttribute("hidden", "");
+        contextMenuHost.removeAttribute("data-placement");
+        contextMenuHost.removeAttribute("data-align");
+      }
+      if (typeof contextMenuHost.replaceChildren === "function") contextMenuHost.replaceChildren();
+    }
+    if (config.closeLayer !== false && engine) {
+      let top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      let guard = 0;
+      while (top && guard < 4 && top.kind === "picker" && top.data && top.data.menu === "context") {
+        engine.closeLayer({ restoreFocus: false });
+        top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+        guard += 1;
+      }
+    }
+    if (config.restoreFocus !== false) {
+      const target =
+        (menu.returnKey && visibleEntries().find((entry) => entry.key === menu.returnKey)) ||
+        (selectedNode() ? visibleEntries().find((entry) => entry.key === nodeKey(selectedNode())) : null) ||
+        null;
+      if (target) focusNodeByKey(target.key);
+      else focusActiveOrView();
+    }
+    return true;
+  }
+
+  function treeMenuArgs(info) {
+    if (!info) return {};
+    const args = { nodeKey: info.nodeKey };
+    if (info.nodeId) args.nodeId = info.nodeId;
+    return args;
+  }
+
+  function contextMenuItems(targetNode) {
+    const items = [];
+    const node =
+      targetNode ||
+      (state.selectedKey !== null
+        ? currentNodes().find((candidate) => nodeKey(candidate) === state.selectedKey) || null
+        : null);
+    const info = treeInfoForNode(node, isPaged() ? currentLayout() : "list", null);
+    const args = treeMenuArgs(info);
+    const duplicateReason = treeUnavailableReason("node.duplicate_subtree", info);
+    const deleteMethod = treeMethodEnabled("node.delete_subtree")
+      ? "node.delete_subtree"
+      : treeMethodEnabled("node.delete")
+        ? "node.delete"
+        : "node.delete_subtree";
+    const deleteReason = treeUnavailableReason(deleteMethod, info);
+    const count = state.selectedKeys.length;
+    for (const actionDef of Modules.bulk ? Modules.bulk.ACTIONS : []) {
+      items.push({
+        kind: "action",
+        commandId: actionDef.id,
+        label:
+          count === 1
+            ? actionDef.label
+            : `${actionDef.label} (${count} selected)`,
+        destructive: Boolean(actionDef.destructive),
+        reason: bulkActionDisabledReason(actionDef),
+      });
+    }
+    if (count > 0) {
+      items.push({
+        kind: "separator",
+        commandId: null,
+        label: "",
+        reason: null,
+      });
+      items.push({
+        kind: "action",
+        commandId: "selection.clear",
+        label: "Clear selection",
+        destructive: false,
+        reason: state.bulkPending
+          ? "A bulk action is in progress; wait for its receipt."
+          : null,
+      });
+    }
+    items.push(
+      { kind: "separator", commandId: null, label: "", reason: null },
+      {
+        kind: "action",
+        commandId: "node.duplicate_subtree",
+        label: "Duplicate task below",
+        destructive: false,
+        reason: duplicateReason,
+        args,
+      },
+      {
+        kind: "action",
+        commandId: "clipboard.copyText",
+        label: "Copy task text",
+        destructive: false,
+        reason: null,
+        args,
+      },
+      {
+        kind: "action",
+        commandId: "node.delete",
+        label: "Delete task or subtree…",
+        destructive: true,
+        reason: deleteReason,
+        args,
+      }
+    );
+    return items;
+  }
+
+  function openContextMenuForNode(node, options) {
+    if (!isPaged() || isConflictsRoute() || !engine) return null;
+    if (blockSelectionWhileEditing("Finish or cancel the active edit before opening selection actions.")) {
+      return null;
+    }
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt.");
+      return null;
+    }
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
+    closeViewMenu({ restoreFocus: false });
+    let targetNode = node || selectedNode();
+    if (!targetNode) {
+      const entries = visibleEntries();
+      targetNode = entries.length > 0 ? entries[0].node : null;
+    }
+    if (!targetNode) {
+      announce("Select a task before opening the context menu.");
+      return null;
+    }
+    const targetId = itemId(targetNode);
+    const targetKey = nodeKey(targetNode);
+    if (!state.selectedKeys.includes(targetId)) {
+      setSelectionIds([targetId], { anchorId: targetId });
+      state.selectedKey = targetKey;
+      state.editNotice = "";
+      setTitleFeedback("");
+      if (editTitle && !titleEditorActive()) editTitle.value = targetNode.title || "";
+      announce("Selection: 1 item.");
+    } else {
+      state.selectedKey = targetKey;
+      if (editTitle && !titleEditorActive()) editTitle.value = targetNode.title || "";
+    }
+    rememberSelectionNode(targetNode, { revision: selectedTargetRevision(targetNode.path) });
+    refreshSelectionSurface();
+    const host = ensureContextMenuHost();
+    if (!host) return null;
+    const items = contextMenuItems(targetNode);
+    const count = state.selectedKeys.length;
+    const noun = count === 1 ? "task" : "tasks";
+    host.replaceChildren();
+    host.setAttribute("aria-label", `Actions for ${count} selected ${noun}`);
+    host.removeAttribute("hidden");
+    host.hidden = false;
+    const heading = element(
+      "div",
+      "exp-context-menu-heading",
+      `${count} selected ${noun}`
+    );
+    heading.setAttribute("role", "presentation");
+    host.append(heading);
+    const activeId =
+      doc.activeElement && doc.activeElement !== doc.body
+        ? typeof doc.activeElement.getAttribute === "function"
+          ? doc.activeElement.getAttribute("id")
+          : null
+        : null;
+    const buttons = [];
+    items.forEach((item, index) => {
+      if (item.kind === "separator") {
+        const sep = element("div", "exp-context-menu-separator");
+        sep.setAttribute("role", "separator");
+        host.append(sep);
+        return;
+      }
+      const button = element(
+        "button",
+        "exp-context-menu-item" +
+          (item.destructive ? " exp-context-menu-destructive" : "") +
+          (item.reason ? " is-disabled" : ""),
+        item.label
+      );
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.setAttribute("data-focus-key", `context:item-${index}`);
+      button.setAttribute("data-command-id", item.commandId);
+      if (item.reason) {
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("title", item.reason);
+        button.setAttribute("aria-label", `${item.label} (${item.reason})`);
+      } else {
+        button.setAttribute("aria-disabled", "false");
+      }
+      const activate = () => {
+        if (item.reason) {
+          announce(item.reason);
+          return;
+        }
+        const args = item.args || {};
+        closeContextMenu({ restoreFocus: true, closeLayer: true });
+        pointerInvoke(item.commandId, args);
+      };
+      button.addEventListener("click", activate);
+      buttons.push(button);
+      host.append(button);
+    });
+    const anchorElement =
+      (options && options.anchorTarget && contextMenuAnchorFromTarget(options.anchorTarget)) ||
+      contextMenuAnchorForNode(targetNode);
+    clearContextMenuAnchor();
+    contextMenuAnchor = anchorElement || null;
+    if (contextMenuAnchor && typeof contextMenuAnchor.setAttribute === "function") {
+      contextMenuAnchor.setAttribute("data-context-anchor", "true");
+    }
+    positionContextMenu(contextMenuAnchor);
+    state.contextMenu = {
+      items,
+      returnKey: targetKey,
+      openerId: activeId,
+      anchorElement: contextMenuAnchor,
+      trigger: options && options.trigger ? options.trigger : "pointer",
+    };
+    if (engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (!top || top.kind !== "picker" || !top.data || top.data.menu !== "context") {
+        engine.openLayer({
+          kind: "picker",
+          scope: "modal",
+          returnTarget: currentReturnTarget(),
+          data: { menu: "context" },
+        });
+      }
+    }
+    const enabled = buttons.find((button) => button.getAttribute("aria-disabled") !== "true");
+    const focusTarget = enabled || buttons[0] || host;
+    if (typeof focusTarget.focus === "function") focusTarget.focus();
+    announce(`Actions for ${count} selected ${noun}.`);
+    return state.contextMenu;
+  }
+
+  function handleContextMenuKeydown(event) {
+    if (!state.contextMenu || !event) return;
+    const host = contextMenuHost;
+    const buttons = host
+      ? Array.from(host.children || []).filter(
+          (child) => child.getAttribute && child.getAttribute("role") === "menuitem"
+        )
+      : [];
+    const key = event.key;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (buttons.length === 0) return;
+      const current = buttons.indexOf(doc.activeElement);
+      let next;
+      if (current < 0) next = key === "ArrowDown" ? 0 : buttons.length - 1;
+      else next = (current + (key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+      if (typeof buttons[next].focus === "function") buttons[next].focus();
+      return;
+    }
+    if (key === "Home" || key === "End") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (buttons.length > 0) {
+        const target = key === "Home" ? buttons[0] : buttons[buttons.length - 1];
+        if (typeof target.focus === "function") target.focus();
+      }
+      return;
+    }
+    if (key === "Enter" || key === " " || key === "Spacebar") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (buttons.includes(doc.activeElement)) {
+        if (typeof doc.activeElement.click === "function") doc.activeElement.click();
+      }
+      return;
+    }
+    if (key === "Escape") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      closeContextMenu({ restoreFocus: true });
+      return;
+    }
+    if (key === "Tab") {
+      closeContextMenu({ restoreFocus: false });
+    }
+  }
+
+  function ensureSelectionModalLayer() {
+    if (!engine) return;
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "selection") return;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") return;
+    engine.openLayer({
+      kind: "modal",
+      scope: "modal",
+      returnTarget: currentReturnTarget(),
+      data: { modalKind: "selection" },
+    });
+  }
+
+  function openSelectionDialog(dialog) {
+    state.selectionDialog = dialog;
+    state.modalFocusKey = "selection:cancel";
+    ensureSelectionModalLayer();
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+  }
+
+  function closeSelectionDialog(options) {
+    const config = options || {};
+    state.selectionDialog = null;
+    state.selectionBusy = false;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine && config.closeLayer !== false) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "selection") {
+        engine.closeLayer({ restoreFocus: config.restoreFocus !== false });
+      }
+    }
+    updatePagedControls();
+    if (config.restoreFocus !== false) focusActiveOrView();
+  }
+
+  function applySelectionFromNodes(nodes, scope) {
+    const list = [];
+    const seen = new Set();
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node) continue;
+      const id = itemId(node);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      list.push(node);
+      const path = node.path ? String(node.path) : "";
+      const revision =
+        scope && scope.fileRevisions && path ? scope.fileRevisions[path] : null;
+      rememberSelectionNode(node, { revision });
+    }
+    const ids = list.map((node) => itemId(node));
+    state.selectionScope = scope || null;
+    setSelectionIds(ids, {
+      anchorId: state.anchorKey && ids.includes(state.anchorKey) ? state.anchorKey : ids[0] || null,
+      scope: scope || null,
+    });
+    state.selectedKey =
+      state.selectedKey && visibleEntries().some((entry) => entry.key === state.selectedKey)
+        ? state.selectedKey
+        : list.length > 0
+          ? nodeKey(list[0])
+          : state.selectedKey;
+    refreshSelectionSurface();
+    focusActiveOrView();
+  }
+
+  function selectionScopeDescription(workspace) {
+    const label = (workspace && workspace.label) || "this view";
+    const filter = state.filterText.trim();
+    return filter
+      ? `${label} with filter “${filter}” (${workspace ? workspace.query : ""})`
+      : `${label} (${workspace ? workspace.query : ""})`;
+  }
+
+  async function resolveAllSelectionNodes(expectedTotal) {
+    if (state.stale) return { ok: false, reason: "The view is stale; reload before resolving all results." };
+    const workspace = state.workspace;
+    if (!workspace) return { ok: false, reason: "No view is loaded." };
+    const nodes = Array.isArray(workspace.nodes) ? workspace.nodes.slice() : [];
+    const fileRevisions = {};
+    for (const file of Array.isArray(workspace.files) ? workspace.files : []) {
+      if (file && file.path && file.revision) fileRevisions[file.path] = String(file.revision);
+    }
+    let revision = workspace.snapshotRevision || workspace.knownRevision || null;
+    let cursor = workspace.hasMore ? workspace.nextCursor : null;
+    const spec = workspace.spec;
+    if (!workspace.hasMore || !cursor) {
+      return {
+        ok: true,
+        nodes,
+        fileRevisions,
+        snapshotRevision: revision,
+      };
+    }
+    if (!spec) return { ok: false, reason: "The current view cannot be resolved for select all." };
+    const today = workspace.today || localIsoDate();
+    const limit =
+      Number(workspace.raw && workspace.raw.limit) ||
+      Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50);
+    let pages = 0;
+    while (cursor) {
+      if (pages > 1000) {
+        return { ok: false, reason: "Too many result pages to resolve at one revision." };
+      }
+      pages += 1;
+      const params = Modules.workspace.buildViewQueryParams(spec, {
+        today,
+        filter: state.filterText,
+        display: state.display,
+        limit,
+        cursor,
+      });
+      let response;
+      try {
+        response = await rpc("view.query", params);
+      } catch (error) {
+        return {
+          ok: false,
+          reason:
+            error instanceof RpcFailure
+              ? error.message
+              : `Could not resolve remaining results: ${error && error.message ? error.message : "request failed"}.`,
+        };
+      }
+      if (!response || response.unchanged) {
+        return { ok: false, reason: "The view changed while resolving all results." };
+      }
+      const nextRevision = response.snapshot_revision || response.known_revision || null;
+      if (revision && nextRevision && nextRevision !== revision) {
+        return { ok: false, reason: "The vault changed while resolving all results." };
+      }
+      if (!revision && nextRevision) revision = nextRevision;
+      if (
+        expectedTotal !== null &&
+        expectedTotal !== undefined &&
+        response.total !== undefined &&
+        Number(response.total) !== Number(expectedTotal)
+      ) {
+        return { ok: false, reason: "The result set changed while resolving all results." };
+      }
+      for (const file of Array.isArray(response.files) ? response.files : []) {
+        if (!file || !file.path || !file.revision) continue;
+        const known = fileRevisions[file.path];
+        if (known && String(known) !== String(file.revision)) {
+          return { ok: false, reason: `File revision changed for ${file.path}.` };
+        }
+        fileRevisions[file.path] = String(file.revision);
+      }
+      const pageNodes = Modules.workspace.responseNodes(response);
+      const seen = new Set(nodes.map((node) => itemId(node)));
+      for (const node of pageNodes) {
+        const id = itemId(node);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        nodes.push(node);
+      }
+      if (response.has_more && response.next_cursor) {
+        cursor = response.next_cursor;
+      } else {
+        cursor = null;
+      }
+    }
+    return { ok: true, nodes, fileRevisions, snapshotRevision: revision };
+  }
+
+  async function performSelectAllResolved(options) {
+    const config = options || {};
+    const workspace = state.workspace;
+    const scopeLabel = selectionScopeDescription(workspace);
+    if (!workspace) return { kind: "unavailable", reason: "No view is loaded." };
+    const total = Math.max(Number(workspace.total) || 0, (workspace.nodes || []).length);
+    const resolved = await resolveAllSelectionNodes(total);
+    if (!resolved.ok) {
+      const loadedCount = Array.isArray(workspace.nodes) ? workspace.nodes.length : 0;
+      const next = {
+        kind: "loaded-subset",
+        total,
+        loadedCount,
+        label: workspace.label,
+        query: workspace.query,
+        filter: state.filterText || "",
+        scopeLabel,
+        reason: resolved.reason || "All results could not be resolved at one revision.",
+      };
+      if (state.selectionDialog && state.selectionDialog.kind === "confirm-scope") {
+        state.selectionDialog = next;
+        state.modalFocusKey = "selection:loaded-cancel";
+        renderModal();
+      } else {
+        openSelectionDialog(next);
+      }
+      announce(
+        `Could not resolve all ${total} results. ${resolved.reason || "Only the loaded subset is available."}`
+      );
+      return { kind: "unavailable", reason: resolved.reason, loadedCount, total };
+    }
+    if (config.closeDialog) closeSelectionDialog({ restoreFocus: false });
+    const scope = {
+      kind: "query",
+      query: workspace.query,
+      filter: state.filterText || "",
+      label: workspace.label,
+      snapshotRevision: resolved.snapshotRevision,
+      fileRevisions: resolved.fileRevisions,
+      total,
+    };
+    applySelectionFromNodes(resolved.nodes, scope);
+    const count = state.selectedKeys.length;
+    const suffix = state.filterText.trim() ? ` matching filter “${state.filterText.trim()}”` : "";
+    announce(`Selected all ${count} results in ${workspace.label}${suffix}.`);
+    return { kind: "selected", count, scope };
+  }
+
+  function handleSelectAllCommand(config) {
+    if (blockSelectionWhileEditing()) return;
+    const bulkReason = state.bulkPending
+      ? "A bulk action is in progress; wait for its receipt."
+      : null;
+    if (bulkReason) {
+      announce(bulkReason);
+      return { kind: "disabled", reason: bulkReason };
+    }
+    if (!isPaged()) {
+      const entries = visibleEntries();
+      if (entries.length > 200) {
+        announce("Select all requires confirmation for more than 200 items.");
+        return { kind: "confirm-required" };
+      }
+      state.selectedKeys = entries.map((entry) => entry.id);
+      state.selectionOrder = state.selectedKeys.slice();
+      state.anchorKey = entries.length > 0 ? entries[0].id : null;
+      refreshSelectionSurface();
+      focusActiveOrView();
+      announce(`Selected all ${state.selectedKeys.length} visible items.`);
+      return;
+    }
+    const workspace = state.workspace;
+    if (!workspace) {
+      announce("No view is loaded.");
+      return { kind: "unavailable" };
+    }
+    const nodes = Array.isArray(workspace.nodes) ? workspace.nodes : [];
+    if (nodes.length === 0 && !workspace.hasMore) {
+      announce("No items in this view.");
+      return { kind: "empty" };
+    }
+    const total = Math.max(Number(workspace.total) || 0, nodes.length);
+    const scopeLabel = selectionScopeDescription(workspace);
+    if (total > 200) {
+      openSelectionDialog({
+        kind: "confirm-scope",
+        total,
+        loadedCount: nodes.length,
+        label: workspace.label,
+        query: workspace.query,
+        filter: state.filterText || "",
+        scopeLabel,
+      });
+      return { kind: "confirm-scope", total };
+    }
+    if (!workspace.hasMore || !workspace.nextCursor || nodes.length >= total) {
+      const scope = {
+        kind: "query",
+        query: workspace.query,
+        filter: state.filterText || "",
+        label: workspace.label,
+        snapshotRevision: workspace.snapshotRevision || workspace.knownRevision || null,
+        fileRevisions: (() => {
+          const map = {};
+          for (const file of Array.isArray(workspace.files) ? workspace.files : []) {
+            if (file && file.path && file.revision) map[file.path] = String(file.revision);
+          }
+          return map;
+        })(),
+        total,
+      };
+      applySelectionFromNodes(nodes, scope);
+      const suffix = state.filterText.trim() ? ` matching filter “${state.filterText.trim()}”` : "";
+      announce(`Selected all ${nodes.length} results in ${workspace.label}${suffix}.`);
+      return { kind: "selected", count: nodes.length };
+    }
+    announce(`Resolving all ${total} results in ${workspace.label} at one revision…`);
+    return performSelectAllResolved({ closeDialog: false });
+  }
+
+  async function confirmSelectionDialog(confirmed) {
+    const dialog = state.selectionDialog;
+    if (!dialog) return;
+    if (!confirmed) {
+      closeSelectionDialog({ restoreFocus: true });
+      announce("Select all cancelled.");
+      return;
+    }
+    if (state.selectionBusy) return;
+    state.selectionBusy = true;
+    if (dialog.kind === "confirm-scope") {
+      dialog.busy = true;
+      state.modalFocusKey = "selection:cancel";
+      renderModal();
+      const outcome = await performSelectAllResolved({ closeDialog: true });
+      state.selectionBusy = false;
+      if (outcome.kind === "selected") {
+        if (state.selectionDialog) closeSelectionDialog({ restoreFocus: false });
+        focusActiveOrView();
+      }
+      return;
+    }
+    if (dialog.kind === "loaded-subset") {
+      const workspace = state.workspace;
+      const nodes = workspace && Array.isArray(workspace.nodes) ? workspace.nodes.slice() : [];
+      const scope = {
+        kind: "loaded",
+        query: workspace ? workspace.query : "",
+        filter: state.filterText || "",
+        label: workspace ? workspace.label : "",
+        snapshotRevision: workspace ? workspace.snapshotRevision || workspace.knownRevision || null : null,
+        fileRevisions: (() => {
+          const map = {};
+          for (const file of workspace && Array.isArray(workspace.files) ? workspace.files : []) {
+            if (file && file.path && file.revision) map[file.path] = String(file.revision);
+          }
+          return map;
+        })(),
+        total: nodes.length,
+      };
+      closeSelectionDialog({ restoreFocus: false });
+      applySelectionFromNodes(nodes, scope);
+      state.selectionBusy = false;
+      focusActiveOrView();
+      announce(`Selected the ${nodes.length} loaded results only.`);
+    }
+  }
+
+  function ensureBulkModalLayer() {
+    if (!engine) return;
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+      engine.updateTopLayerData({ pending: Boolean(state.bulkPending) });
+      return;
+    }
+    if (top && top.kind === "modal") engine.closeLayer({ restoreFocus: false });
+    engine.openLayer({
+      kind: "modal",
+      scope: "modal",
+      returnTarget: currentReturnTarget(),
+      data: { modalKind: "bulk", pending: false },
+    });
+  }
+
+  function syncBulkModalPending(pending) {
+    if (!engine || typeof engine.updateTopLayerData !== "function") return;
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+      engine.updateTopLayerData({ pending: Boolean(pending) });
+    }
+  }
+
+  function captureBulkContext() {
+    const workspace = state.workspace;
+    const targets = orderedSelectedTargets().map((target) => ({
+      ...target,
+      node: target.node ? { ...target.node } : null,
+      meta: target.meta ? { ...target.meta } : null,
+    }));
+    const fileRevisions = {};
+    for (const target of targets) {
+      if (target.path && target.revision) fileRevisions[target.path] = String(target.revision);
+    }
+    return {
+      targets,
+      selectionIds: state.selectedKeys.slice(),
+      order: orderedSelectionIds(),
+      scopeLabel: selectionScopeDescription(workspace),
+      fileRevisions,
+      snapshotRevision: workspace
+        ? workspace.snapshotRevision || workspace.knownRevision || null
+        : null,
+    };
+  }
+
+  function openBulkActionDialog(actionId) {
+    const bulk = Modules.bulk;
+    if (!bulk) return { kind: "disabled", reason: "Bulk actions are not available." };
+    const action = bulk.action(actionId);
+    const reason = bulkActionDisabledReason(action);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.bulkPending) return { kind: "blocked" };
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false });
+    const context = captureBulkContext();
+    if (context.targets.length === 0) {
+      const message = "Select at least one task first.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const today = (state.workspace && state.workspace.today) || localIsoDate();
+    const dialog = {
+      token: ++state.bulkSeq,
+      actionId: action.id,
+      phase: action.requiresInput ? "pick" : "previewing",
+      value: bulk.initialValue(action, context.targets),
+      error: null,
+      errorMessage: "",
+      staleMessage: "",
+      today,
+      targets: context.targets,
+      selectionIds: context.selectionIds,
+      scopeLabel: context.scopeLabel,
+      fileRevisions: context.fileRevisions,
+      snapshotRevision: context.snapshotRevision,
+      preview: null,
+      receipts: null,
+      batchResult: null,
+      stopped: false,
+      confirmIdentity: false,
+      savingVisible: false,
+      composing: false,
+      uncertain: false,
+      refreshFailed: false,
+      historyEntryId: null,
+      historyOutcome: null,
+    };
+    state.bulkDialog = dialog;
+    state.modalFocusKey = action.requiresInput ? "bulk:input" : "bulk:cancel";
+    ensureBulkModalLayer();
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+    if (action.requiresInput) {
+      modeFocusInput("bulk-input");
+      return { kind: "dialog", phase: "pick", dialog };
+    }
+    return runBulkPreview(dialog);
+  }
+
+  function modeFocusInput(id) {
+    if (!modalRoot || typeof modalRoot.querySelector !== "function") return;
+    const input = modalRoot.querySelector(`#${id}`);
+    if (input && typeof input.focus === "function") input.focus();
+  }
+
+  async function runBulkPreview(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    const bulk = Modules.bulk;
+    const action = bulk ? bulk.action(dialog.actionId) : null;
+    if (!action) return { kind: "disabled", reason: "Bulk action is not registered." };
+    if (action.requiresInput) {
+      const validation = bulk.validateInput(action, dialog.value, {
+        today: dialog.today || (state.workspace && state.workspace.today) || localIsoDate(),
+      });
+      if (!validation.ok) {
+        dialog.error = validation.error;
+        dialog.errorMessage = "";
+        state.modalFocusKey = "bulk:input";
+        renderModal();
+        announce(validation.error);
+        return { kind: "validation", error: validation.error };
+      }
+      dialog.value = validation.value;
+    }
+    const token = ++state.bulkSeq;
+    dialog.token = token;
+    dialog.phase = "previewing";
+    dialog.error = null;
+    dialog.errorMessage = "";
+    dialog.staleMessage = "";
+    dialog.confirmIdentity = false;
+    state.modalFocusKey = "bulk:cancel";
+    renderModal();
+    const targets = dialog.targets.slice();
+    const previews = await Promise.all(
+      targets.map(async (target) => {
+        try {
+          const item = bulk.buildItem(action, target, dialog.value);
+          const preview = await rpc("command.preview", {
+            command: action.command,
+            params: item.params,
+          });
+          return { target, item, preview };
+        } catch (error) {
+          const info =
+            error instanceof RpcFailure
+              ? { code: error.code, message: error.message, data: error.data || null }
+              : {
+                  code: null,
+                  message: error && error.message ? error.message : "Preview request failed.",
+                  transport: true,
+                };
+          return { target, item: null, error: info };
+        }
+      })
+    );
+    if (state.bulkDialog !== dialog || dialog.token !== token) return { kind: "ignored" };
+    const stale = previews.find((entry) => entry.error && entry.error.code === -32003);
+    if (stale) {
+      const message =
+        "This file changed since the preview. Nothing was written. Reload latest to preview fresh bytes, or cancel.";
+      dialog.phase = "stale";
+      dialog.staleMessage = message;
+      dialog.errorMessage = "";
+      if (state.bulkDialog === dialog) {
+        setStale(message);
+        announceAssertive(message);
+        renderModal();
+        updatePagedControls();
+        syncEngineState();
+      }
+      return { kind: "stale", error: stale.error };
+    }
+    const summary = bulk.combinePreview(
+      action,
+      targets,
+      previews.map((entry) => ({
+        target: entry.target,
+        preview: entry.preview || null,
+        error: entry.error || null,
+      }))
+    );
+    dialog.preview = summary;
+    dialog.phase = "preview";
+    dialog.error = null;
+    dialog.errorMessage = "";
+    dialog.staleMessage = "";
+    state.modalFocusKey = "bulk:cancel";
+    const counts = summary.counts;
+    renderModal();
+    announce(
+      `Preview ready: ${counts.changed} changed, ${counts.unchanged} unchanged, ${counts.refused} refused.`
+    );
+    return { kind: "preview", preview: summary };
+  }
+
+  function bulkPreviewApplyDisabledReason(dialog) {
+    if (!dialog) return "Preview the selection before applying.";
+    const bulk = Modules.bulk;
+    const action = bulk ? bulk.action(dialog.actionId) : null;
+    if (!action) return "Bulk action is not registered.";
+    if (state.bulkPending) return "A bulk action is already in progress; wait for its receipt.";
+    if (dialog.phase === "stale") return "Reload latest before applying; nothing was written.";
+    if (dialog.phase !== "preview" || !dialog.preview) {
+      return "Preview the entire selection before applying.";
+    }
+    const preview = dialog.preview;
+    if (preview.counts.refused > 0) {
+      const noun = preview.counts.refused === 1 ? "item" : "items";
+      return `Preview refused for ${preview.counts.refused} ${noun}; resolve or remove refused items before applying. Nothing has been written.`;
+    }
+    if (!preview.changed || preview.counts.changed === 0) {
+      return "No changes to apply; every selected item already matches this preview.";
+    }
+    if (preview.requiresIdentityConfirm && !dialog.confirmIdentity) {
+      return `Confirm the ${action.label.toLowerCase()} identity summary (${preview.targetCount} ${preview.targetCount === 1 ? "task" : "tasks"}) before applying.`;
+    }
+    return bulkActionDisabledReason(action);
+  }
+
+  function handleBulkApplied(dialog, action, result) {
+    if (!dialog || state.bulkDialog !== dialog) return;
+    const bulk = Modules.bulk;
+    const receipts = bulk.receiptsFromBatch(dialog.targets, result || {});
+    dialog.receipts = receipts;
+    dialog.batchResult = result || {};
+    dialog.stopped = Boolean(result && result.stopped);
+    const unresolved = receipts
+      .filter((receipt) => receipt.status !== "applied")
+      .map((receipt) => receipt.id);
+    const previousOrder = orderedSelectionIds();
+    const keepOrder = previousOrder.filter((id) => unresolved.includes(id));
+    setSelectionIds(unresolved, { keepOrder: true, order: keepOrder });
+    if (unresolved.length === 0) {
+      state.selectionOrder = [];
+      state.selectionMeta = new Map();
+      state.selectionScope = null;
+      state.anchorKey = null;
+    }
+    const files = bulk.combineBatchFiles(result && result.results ? result.results : []);
+    if (result && result.changed !== false && files.length > 0) {
+      const label = bulk.historyLabel(action, receipts);
+      const outcome = recordAppliedMutation(
+        "batch.apply",
+        {
+          changed: true,
+          files,
+          undo_token: result.undo_token,
+        },
+        {
+          label,
+          targetId: dialog.targets[0] ? dialog.targets[0].id : null,
+          delete: action.command === "node.delete",
+          destructive: Boolean(action.destructive || action.command === "node.delete"),
+        }
+      );
+      dialog.historyEntryId = outcome && outcome.entry ? outcome.entry.id : null;
+      dialog.historyOutcome = outcome || null;
+    } else {
+      dialog.historyEntryId = null;
+      dialog.historyOutcome = null;
+    }
+    refreshPagedSelectionDom();
+    renderSelectionToolbar();
+    updatePagedControls();
+    syncEngineState();
+  }
+
+  function handleBulkDispatchState(dialog, action, feedback) {
+    const phase = feedback.phase;
+    const current = state.bulkDialog === dialog;
+    if (!current) return;
+    if (phase === "pending" || phase === "saving") {
+      if (state.bulkPending) state.bulkPending.saving = phase === "saving";
+      dialog.phase = "applying";
+      dialog.savingVisible = phase === "saving";
+      state.modalFocusKey = "bulk:heading";
+      renderModal();
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "acknowledged") {
+      dialog.phase = "refreshing";
+      dialog.savingVisible = false;
+      if (state.bulkPending) state.bulkPending.saving = false;
+      state.modalFocusKey = "bulk:heading";
+      renderModal();
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "confirmed") {
+      const result = feedback.result || dialog.batchResult || {};
+      const receipts = dialog.receipts || Modules.bulk.receiptsFromBatch(dialog.targets, result);
+      dialog.receipts = receipts;
+      const counts = Modules.bulk.countReceipts(receipts);
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const stopped = Boolean(dialog.stopped || (result && result.stopped));
+      const staleRejected =
+        counts.staleRejected > 0 || receipts.some((receipt) => receipt.code === -32003);
+      const conflictStopped = stopped && staleRejected;
+      if (conflictStopped && counts.applied === 0) {
+        dialog.phase = "stale";
+        dialog.staleMessage =
+          "Batch refused; files changed or a target is stale. Nothing was written. Selection and preview were preserved. Reload latest to preview fresh bytes.";
+        state.modalFocusKey = "bulk:reload";
+        setStale(dialog.staleMessage);
+        announceAssertive(dialog.staleMessage);
+        renderModal();
+      } else {
+        dialog.phase = "result";
+        if (conflictStopped) {
+          const message = `Batch stopped: ${counts.applied} applied, ${counts.rejected} rejected, ${counts.unattempted} not attempted. Applied items were not replayed; unresolved items stay selected. Reload before retrying.`;
+          dialog.staleMessage = message;
+          setStale(message);
+          announceAssertive(message);
+        } else if (counts.rejected > 0 || counts.unattempted > 0 || counts.unknown > 0) {
+          const message = `Batch result: ${counts.applied} applied, ${counts.rejected} rejected, ${counts.unattempted} not attempted, ${counts.unknown} unknown. Unresolved items stay selected.`;
+          dialog.staleMessage = counts.unknown > 0 ? message : "";
+          if (counts.unknown > 0) {
+            setStale(message);
+            announceAssertive(message);
+          } else {
+            announce(message);
+          }
+        } else {
+          const message = `Applied ${counts.changed} ${counts.changed === 1 ? "change" : "changes"} to ${counts.applied} ${counts.applied === 1 ? "task" : "tasks"}${counts.unchanged ? ` (${counts.unchanged} unchanged)` : ""}.`;
+          dialog.staleMessage = "";
+          announce(message);
+        }
+        if (dialog.historyEntryId) {
+          showLifecycleToast({
+            title: Modules.bulk.historyLabel(action, receipts),
+            body: `${counts.applied} ${counts.applied === 1 ? "task" : "tasks"} applied`,
+            actionLabel: "Undo",
+            historyEntryId: dialog.historyEntryId,
+          });
+        }
+        state.modalFocusKey =
+          dialog.staleMessage || dialog.uncertain || dialog.refreshFailed
+            ? dialog.historyEntryId
+              ? "bulk:undo"
+              : "bulk:reload"
+            : dialog.historyEntryId
+              ? "bulk:undo"
+              : "bulk:close";
+        renderModal();
+      }
+      syncBulkModalPending(false);
+      if (engine && typeof engine.updateTopLayerData === "function") {
+        const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+        if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+          engine.updateTopLayerData({ pending: false });
+        }
+      }
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "stale" || phase === "retry-conflict") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      dialog.phase = "stale";
+      dialog.receipts = null;
+      dialog.staleMessage =
+        phase === "stale"
+          ? "This file changed; the batch was refused with nothing written. Selection and preview were preserved. Reload latest to preview fresh bytes."
+          : "Batch refused by a retry conflict; reload before trying again. Nothing was written.";
+      state.modalFocusKey = "bulk:reload";
+      setStale(dialog.staleMessage);
+      announceAssertive(dialog.staleMessage);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "uncertain") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const message =
+        "We couldn’t confirm the batch. Check the file before trying again. Reload to check; selection stays preserved and nothing is replayed automatically.";
+      dialog.phase = "result";
+      dialog.uncertain = true;
+      dialog.staleMessage = message;
+      dialog.receipts = Modules.bulk.unknownReceipts(dialog.targets, message);
+      dialog.historyEntryId = null;
+      state.modalFocusKey = "bulk:reload";
+      if (feedback.error && feedback.error.transport) {
+        state.connected = false;
+        setStatus("Disconnected: network error");
+        setStale(
+          `Disconnected during the batch; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+        );
+      } else {
+        setStatus("Connected — uncertain batch");
+        setStale(message);
+      }
+      announceAssertive(message);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "refresh-failed") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const result = feedback.result || dialog.batchResult || {};
+      if (!dialog.receipts) {
+        dialog.receipts = Modules.bulk.receiptsFromBatch(dialog.targets, result);
+      }
+      dialog.phase = "result";
+      dialog.refreshFailed = true;
+      const message =
+        "Batch accepted, but reloading the vault failed. Reload before editing again; receipts show only the service response.";
+      dialog.staleMessage = message;
+      state.modalFocusKey = "bulk:reload";
+      setStatus(state.connected ? "Connected — reload failed" : "Disconnected: reload failed");
+      setStale(message);
+      announceAssertive(message);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "failed") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const error = feedback.error || {};
+      const detail = error.message || "unknown error";
+      const message = `Batch refused: ${detail}`;
+      dialog.errorMessage = message;
+      if (error.transport) {
+        state.connected = false;
+        setStatus(`Disconnected: ${detail}`);
+        setStale(
+          "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+        );
+      } else if (error.code === -32003) {
+        dialog.phase = "stale";
+        dialog.staleMessage = `${message}. Nothing was written. Selection and preview were preserved.`;
+        setStatus("Connected — stale batch");
+        setStale(dialog.staleMessage);
+      } else {
+        dialog.phase = dialog.preview ? "preview" : "pick";
+        state.modalFocusKey = dialog.preview ? "bulk:cancel" : "bulk:input";
+        setStatus("Connected — batch failed");
+      }
+      announceAssertive(message);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+    }
+  }
+
+  async function refreshPagedAfterBulk(dialog) {
+    const route = state.route || {};
+    let ok = true;
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+    } else if (route.kind === "detail" || route.kind === "key") {
+      ok = (await loadDetailTarget({ id: route.orgId, key: route.key }, { reload: true })) && ok;
+    }
+    if (state.peekOpen && currentPeekFrame()) {
+      ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+    }
+    if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+    state.connected = true;
+    setStatus("Connected");
+    if (!state.stale) setStale(null);
+    refreshSelectionMetaFromNodes(currentNodes());
+    return state.workspace || state.detail || true;
+  }
+
+  function restoreBulkFocus(dialog) {
+    if (!isPaged()) return;
+    if (state.peekOpen && currentPeekFrame()) return;
+    const route = state.route || {};
+    if (route.kind === "detail" || route.kind === "key") {
+      focusActiveOrView();
+      return;
+    }
+    const node = selectedNode();
+    if (node && focusNodeByKey(nodeKey(node))) return;
+    const entries = visibleEntries();
+    if (entries.length > 0) {
+      state.selectedKey = entries[0].key;
+      if (editTitle && !titleEditorActive()) editTitle.value = entries[0].node.title || "";
+      refreshSelectionSurface();
+      if (focusNodeByKey(entries[0].key)) return;
+    }
+    focusActiveOrView();
+  }
+
+  function closeBulkDialog(options) {
+    const config = options || {};
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return false;
+    }
+    const dialog = state.bulkDialog;
+    if (!dialog) return false;
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine && config.closeLayer !== false) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    updatePagedControls();
+    syncEngineState();
+    if (config.restoreFocus !== false) restoreBulkFocus(dialog);
+    return true;
+  }
+
+  function startBulkDialogFromSaved(saved) {
+    if (!saved || !Modules.bulk) return null;
+    const action = Modules.bulk.action(saved.actionId);
+    if (!action) return null;
+    const reason = bulkActionDisabledReason(action);
+    if (reason) {
+      announce(reason);
+      return null;
+    }
+    const context = captureBulkContext();
+    if (context.targets.length === 0) {
+      announce("The previous selection no longer matches this view.");
+      return null;
+    }
+    const dialog = {
+      token: ++state.bulkSeq,
+      actionId: action.id,
+      phase: "previewing",
+      value: saved.value,
+      error: null,
+      errorMessage: "",
+      staleMessage: "",
+      today: (state.workspace && state.workspace.today) || localIsoDate(),
+      targets: context.targets,
+      selectionIds: context.selectionIds,
+      scopeLabel: context.scopeLabel,
+      fileRevisions: context.fileRevisions,
+      snapshotRevision: context.snapshotRevision,
+      preview: null,
+      receipts: null,
+      batchResult: null,
+      stopped: false,
+      confirmIdentity: false,
+      savingVisible: false,
+      composing: false,
+      uncertain: false,
+      refreshFailed: false,
+      historyEntryId: null,
+      historyOutcome: null,
+    };
+    state.bulkDialog = dialog;
+    state.modalFocusKey = "bulk:cancel";
+    ensureBulkModalLayer();
+    renderModal();
+    syncBackgroundInert();
+    return runBulkPreview(dialog);
+  }
+
+  async function reloadBulkAfterStale(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return { kind: "blocked" };
+    }
+    const saved = { actionId: dialog.actionId, value: dialog.value };
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    const ok = await reloadCurrentRoute();
+    if (!ok) {
+      announce("Reload failed; selection was kept and no bytes were written.");
+      return { kind: "reload-failed" };
+    }
+    const outcome = startBulkDialogFromSaved(saved);
+    if (outcome && typeof outcome.then === "function") return outcome;
+    return { kind: "reloaded" };
+  }
+
+  async function reloadBulkAfterResult(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return { kind: "blocked" };
+    }
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    const ok = await reloadCurrentRoute();
+    if (ok) {
+      announce("Reloaded current vault. Review selection before starting a new preview.");
+      restoreBulkFocus(null);
+    }
+    return { kind: ok ? "reloaded" : "reload-failed" };
+  }
+
+  async function applyBulkDialog(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    const reason = bulkPreviewApplyDisabledReason(dialog);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const action = Modules.bulk.action(dialog.actionId);
+    if (!action) return { kind: "disabled", reason: "Bulk action is not registered." };
+    if (!state.retryScope) {
+      const message = "Bulk actions require a retry scope; reload before trying again.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const items = dialog.targets.map((target) =>
+      Modules.bulk.buildItem(action, target, dialog.value)
+    );
+    const pendingRef = {
+      actionId: action.id,
+      ids: dialog.targets.map((target) => target.id),
+      saving: false,
+      token: dialog.token,
+    };
+    state.bulkPending = pendingRef;
+    dialog.phase = "applying";
+    dialog.receipts = null;
+    dialog.batchResult = null;
+    dialog.staleMessage = "";
+    dialog.errorMessage = "";
+    dialog.savingVisible = false;
+    state.modalFocusKey = "bulk:heading";
+    ensureBulkModalLayer();
+    renderModal();
+    syncBulkModalPending(true);
+    refreshPagedSelectionDom();
+    updatePagedControls();
+    syncEngineState();
+    const dispatchKey = "bulk:batch";
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch({
+        command: "batch.apply",
+        key: dispatchKey,
+        targetId: "bulk",
+        preview: false,
+        retryScope: state.retryScope,
+        params: { items },
+        actorLabel: "browser-preview",
+        onApplied: ({ result }) => {
+          handleBulkApplied(dialog, action, result);
+        },
+        refresh: async () => refreshPagedAfterBulk(dialog),
+        onState: (feedback) => handleBulkDispatchState(dialog, action, feedback),
+      });
+    } catch (error) {
+      const errorInfo = {
+        transport: true,
+        message: error && error.message ? error.message : "network error",
+      };
+      outcome = { kind: "failed", stage: "apply", error: errorInfo };
+      handleBulkDispatchState(dialog, action, { phase: "failed", stage: "apply", error: errorInfo });
+    }
+    if (state.bulkPending === pendingRef) state.bulkPending = null;
+    syncBulkModalPending(false);
+    refreshPagedSelectionDom();
+    renderSelectionToolbar();
+    updatePagedControls();
+    syncEngineState();
+    if (outcome && outcome.kind === "suppressed") {
+      state.bulkPending = null;
+      announce("A bulk action is already in progress.");
+      return outcome;
+    }
+    if (outcome && outcome.kind === "blocked") {
+      const message =
+        "We couldn’t confirm the previous batch. Check the file before trying again; reload before resubmitting.";
+      dialog.phase = "result";
+      dialog.uncertain = true;
+      dialog.staleMessage = message;
+      dialog.receipts = dialog.receipts || Modules.bulk.unknownReceipts(dialog.targets, message);
+      setStale(message);
+      announceAssertive(message);
+      renderModal();
+      updatePagedControls();
+      syncEngineState();
+      return outcome;
+    }
+    return outcome;
+  }
+
+  async function submitBulkPicker(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    if (dialog.composing) return { kind: "composing" };
+    if (dialog.phase !== "pick") return { kind: "noop" };
+    return runBulkPreview(dialog);
+  }
+
+  function confirmBulkIdentity(dialog, checked) {
+    if (!dialog || state.bulkDialog !== dialog) return;
+    dialog.confirmIdentity = Boolean(checked);
+    renderModal();
+  }
+
+  function undoBulkResult(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return;
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return;
+    }
+    const entryId = dialog.historyEntryId;
+    const top = historyStore ? historyStore.peekUndo() : null;
+    if (!entryId || !top || String(top.id) !== String(entryId)) {
+      announce("That batch is no longer the latest undo step.");
+      return;
+    }
+    closeBulkDialog({ restoreFocus: false });
+    executeHistoryStep("undo");
+  }
+
   function isPaged() {
     return state.mode === "paged";
   }
@@ -557,6 +2465,16 @@ function createApp(options) {
     return caps.editing === true && methods.includes("mutations.retry_scope");
   }
 
+  function pagedBulkBaseEnabled() {
+    if (!pagedEditingScopeAvailable()) return false;
+    const methods = capabilityMethods();
+    return methods.includes("command.preview") && methods.includes("batch.apply");
+  }
+
+  function pagedBulkMethodEnabled(method) {
+    return pagedBulkBaseEnabled() && typeof method === "string" && capabilityMethods().includes(method);
+  }
+
   function pagedTitleEditingEnabled() {
     if (!pagedEditingScopeAvailable()) return false;
     const caps = state.capabilities || {};
@@ -601,6 +2519,7 @@ function createApp(options) {
         pagedEditingCapabilityEnabled() ||
         pagedStructureEditingEnabled() ||
         pagedTreeEditingEnabled() ||
+        pagedBulkBaseEnabled() ||
         pagedBoardEditingEnabled()
       );
     }
@@ -726,6 +2645,7 @@ function createApp(options) {
     if (pagedCompleteEnabled()) parts.push("task completion");
     if (pagedStructureEditingEnabled()) parts.push("structure edits");
     if (pagedTreeEditingEnabled()) parts.push("subtree edits");
+    if (pagedBulkBaseEnabled()) parts.push("bulk actions");
     if (pagedCaptureServiceEnabled()) parts.push("capture/New task");
     if (pagedBoardEditingEnabled()) parts.push("board moves");
     if (parts.length === 0) return "read-only S1";
@@ -744,7 +2664,8 @@ function createApp(options) {
         state.structurePicker ||
         state.completeConfirm ||
         state.deleteConfirm ||
-        state.nodeMenu ||
+        state.bulkDialog ||
+        state.selectionDialog ||
         state.keymapDialogs.length > 0 ||
         composerOpen()
     );
@@ -4264,12 +6185,6 @@ function createApp(options) {
         openButton.setAttribute("aria-selected", "true");
       }
     }
-    if (typeof row.addEventListener === "function") {
-      row.addEventListener("contextmenu", (event) => {
-        if (event && typeof event.preventDefault === "function") event.preventDefault();
-        openNodeMenu(node);
-      });
-    }
     attachNodeDrag(row, node, { handle: findByClass(row, "exp-row-grip"), visual: row });
     return row;
   }
@@ -5668,6 +7583,7 @@ function createApp(options) {
       detail: false,
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
       exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
+      bulk: false,
     };
   }
 
@@ -5753,6 +7669,8 @@ function createApp(options) {
         editorPending: false,
         dragging: false,
         lifecyclePending: false,
+        bulkPending: false,
+        bulkReasons: {},
       });
       engine.setView({
         viewId: "conflicts",
@@ -5771,9 +7689,22 @@ function createApp(options) {
     const active = activeViewEntry();
     const entries = visibleEntries();
     const visibleIds = entries.map((entry) => entry.id);
-    const selected = state.selectedKeys.filter((id) => visibleIds.includes(id));
-    state.selectedKeys = selected;
-    if (state.anchorKey && !visibleIds.includes(state.anchorKey)) {
+    const pagedSelection = isPaged();
+    const selected = pagedSelection
+      ? state.selectedKeys.slice()
+      : state.selectedKeys.filter((id) => visibleIds.includes(id));
+    if (!pagedSelection) state.selectedKeys = selected;
+    if (pagedSelection) {
+      refreshSelectionMetaFromNodes(currentNodes());
+      if (state.selectedKeys.length === 0) {
+        state.selectionOrder = [];
+        state.selectionMeta = new Map();
+        state.selectionScope = null;
+        state.anchorKey = null;
+      } else if (state.anchorKey && !state.selectedKeys.includes(state.anchorKey)) {
+        state.anchorKey = state.selectedKeys[0];
+      }
+    } else if (state.anchorKey && !visibleIds.includes(state.anchorKey)) {
       state.anchorKey = selected.length > 0 ? selected[0] : null;
     }
     const node = contextNode();
@@ -5837,13 +7768,25 @@ function createApp(options) {
       historyPending: state.historyPending,
       viewDirty: dirty,
       filterOpen: Boolean(paged && state.filterText.trim()),
-      frozenTargets: Boolean(state.structurePending || state.boardPending || state.treePending),
+      frozenTargets: Boolean(
+        state.structurePending ||
+          state.boardPending ||
+          state.treePending ||
+          state.bulkPending
+      ),
       editorPending:
         titleSavePending() ||
         composerPending() ||
-        Boolean(state.structurePending || state.boardPending || state.treePending),
+        Boolean(
+          state.structurePending ||
+            state.boardPending ||
+            state.treePending ||
+            state.bulkPending
+        ),
       dragging: Boolean(state.drag),
       lifecyclePending: Boolean(state.lifecyclePending),
+      bulkPending: Boolean(state.bulkPending),
+      bulkReasons: paged ? buildBulkReasons() : {},
     });
     engine.setView({
       viewId: active && (paged ? Boolean(state.workspace) : state.snapshot) ? active.id : null,
@@ -5861,6 +7804,7 @@ function createApp(options) {
     syncInlineTitleEditorDom();
     syncFieldEditorDom();
     updateAllFieldFeedbackDom();
+    renderSelectionToolbar();
   }
 
   function syncBoardDraggableDom() {
@@ -6427,8 +8371,20 @@ function createApp(options) {
       const node = byKey.get(key);
       if (!node) continue;
       const active = key === state.selectedKey;
-      const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
+      const nodeId = Modules.workspace.nodeId(node);
+      const checked = state.selectedKeys.includes(nodeId);
       const container = button.parentNode;
+      const pending = Boolean(
+        state.bulkPending &&
+          Array.isArray(state.bulkPending.ids) &&
+          state.bulkPending.ids.includes(nodeId)
+      );
+      button.setAttribute("data-pending", String(pending));
+      button.setAttribute("aria-busy", String(pending));
+      if (container && typeof container.setAttribute === "function") {
+        container.setAttribute("data-pending", String(pending));
+        container.setAttribute("aria-busy", String(pending));
+      }
       if (button.classList.contains("exp-board-card")) {
         button.setAttribute("data-draggable", String(boardDragReady(node)));
         if (container) {
@@ -6516,7 +8472,11 @@ function createApp(options) {
     if (anchorIndex < 0 || activeIndex < 0) return false;
     const start = Math.min(anchorIndex, activeIndex);
     const end = Math.max(anchorIndex, activeIndex);
-    state.selectedKeys = entries.slice(start, end + 1).map((entry) => entry.id);
+    const chosen = entries.slice(start, end + 1);
+    for (const entry of chosen) rememberSelectionNode(entry.node);
+    const ids = chosen.map((entry) => entry.id);
+    state.selectionScope = null;
+    setSelectionIds(ids, { anchorId, scope: null });
     return true;
   }
 
@@ -6666,8 +8626,7 @@ function createApp(options) {
       return;
     }
     state.activeView = candidate.id;
-    state.selectedKeys = [];
-    state.anchorKey = null;
+    clearSelectionState();
     renderTabs();
     renderView();
     updateEditPanel();
@@ -7532,54 +9491,127 @@ function createApp(options) {
     modalRoot.append(layer);
   }
 
+  function buildTreeInfo(node, surface, model, keyOverride) {
+    if (!node) return null;
+    const nodeId = node.id ? String(node.id) : "";
+    return {
+      node,
+      nodeId,
+      nodeKey: keyOverride || nodeKey(node),
+      path: node.path || "",
+      revision: revisionForNode(node, "auto"),
+      surface: surface || (isPaged() ? currentLayout() : "list"),
+      title: node.title || "(untitled)",
+      model: model || null,
+    };
+  }
+
+  function treeInfoForNode(node, surface, model) {
+    return buildTreeInfo(node, surface || (isPaged() ? currentLayout() : "list"), model, nodeKey(node));
+  }
+
+  function treeNodeByKey(key) {
+    if (!key) return null;
+    const fromView = currentNodes().find((node) => node && nodeKey(node) === key);
+    if (fromView) return fromView;
+    const detailNode =
+      state.detail && state.detail.model && state.detail.model.node
+        ? state.detail.model.node
+        : null;
+    if (detailNode && nodeKey(detailNode) === key) return detailNode;
+    for (let index = pagedFrames().length - 1; index >= 0; index -= 1) {
+      const frame = pagedFrames()[index];
+      if (frame && frame.model && frame.model.node && nodeKey(frame.model.node) === key) {
+        return frame.model.node;
+      }
+      if (frame && frame.node && nodeKey(frame.node) === key) return frame.node;
+    }
+    const fallback = nodesForDraftLookup().find((node) => node && nodeKey(node) === key);
+    return fallback || null;
+  }
+
   function treeTargetInfo(target, config) {
     const args = (config && config.args) || {};
-    const explicitId =
-      typeof args.nodeId === "string" && args.nodeId
-        ? args.nodeId
-        : typeof args.id === "string" && args.id
-          ? args.id
-          : null;
-    const build = (node, surface, model, nodeKeyOverride) => {
-      if (!node) return null;
-      const nodeId = node.id ? String(node.id) : itemId(node);
-      return {
-        node,
-        nodeId: nodeId || "",
-        nodeKey: nodeKeyOverride || nodeKey(node),
-        path: node.path || "",
-        revision: revisionForNode(node, "auto"),
-        surface: surface || (isPaged() ? currentLayout() : "list"),
-        title: node.title || "(untitled)",
-        model: model || null,
-      };
-    };
-    if (explicitId) {
+    const hasExplicitNodeId =
+      Object.prototype.hasOwnProperty.call(args, "nodeId") &&
+      args.nodeId !== null &&
+      args.nodeId !== undefined;
+    const hasExplicitLegacyId =
+      Object.prototype.hasOwnProperty.call(args, "id") &&
+      args.id !== null &&
+      args.id !== undefined;
+    const hasExplicitKey =
+      Object.prototype.hasOwnProperty.call(args, "nodeKey") &&
+      typeof args.nodeKey === "string" &&
+      args.nodeKey.length > 0;
+    if (hasExplicitNodeId || hasExplicitLegacyId) {
+      const explicitId = String(hasExplicitNodeId ? args.nodeId : args.id);
+      if (!explicitId) return null;
       const node = findNodeById(explicitId);
-      if (node) {
-        const detailModel =
-          state.detail && state.detail.model && state.detail.model.node &&
-          String(state.detail.model.node.id || "") === explicitId
-            ? state.detail.model
-            : null;
-        const frame = pagedFrames().find(
-          (candidate) =>
-            candidate &&
-            candidate.model &&
+      if (!node) return null;
+      const detailModel =
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node &&
+        String(state.detail.model.node.id || "") === explicitId
+          ? state.detail.model
+          : null;
+      const frame = pagedFrames().find(
+        (candidate) =>
+          candidate &&
+          candidate.model &&
+          candidate.model.node &&
+          String(candidate.model.node.id || "") === explicitId
+      );
+      if (frame) return buildTreeInfo(node, "peek", frame.model, frame.nodeKey);
+      if (detailModel) return buildTreeInfo(node, "detail", detailModel);
+      return buildTreeInfo(
+        node,
+        isPaged() ? currentLayout() : "list",
+        null,
+        nodeKey(node)
+      );
+    }
+    if (hasExplicitKey) {
+      const explicitKey = String(args.nodeKey);
+      const node = treeNodeByKey(explicitKey);
+      if (!node) return null;
+      const detailModel =
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node &&
+        nodeKey(state.detail.model.node) === explicitKey
+          ? state.detail.model
+          : null;
+      const frame = pagedFrames().find(
+        (candidate) =>
+          candidate &&
+          ((candidate.model &&
             candidate.model.node &&
-            String(candidate.model.node.id || "") === explicitId
-        );
-        if (frame) return build(node, "peek", frame.model, frame.nodeKey);
-        if (detailModel) return build(node, "detail", detailModel);
-        return build(node, isPaged() ? currentLayout() : "list", null, nodeKey(node));
+            nodeKey(candidate.model.node) === explicitKey) ||
+            (candidate.node && nodeKey(candidate.node) === explicitKey))
+      );
+      if (frame) {
+        const model =
+          frame.model && frame.model.node && nodeKey(frame.model.node) === explicitKey
+            ? frame.model
+            : null;
+        return buildTreeInfo(node, "peek", model, explicitKey);
       }
+      if (detailModel) return buildTreeInfo(node, "detail", detailModel, explicitKey);
+      return buildTreeInfo(
+        node,
+        isPaged() ? currentLayout() : "list",
+        null,
+        explicitKey
+      );
     }
     if (isPaged() && state.peekOpen && currentPeekFrame()) {
       const frame = currentPeekFrame();
       if (frame.model && frame.model.node) {
-        return build(frame.model.node, "peek", frame.model, frame.nodeKey);
+        return buildTreeInfo(frame.model.node, "peek", frame.model, frame.nodeKey);
       }
-      if (frame.node) return build(frame.node, "peek", null, frame.nodeKey);
+      if (frame.node) return buildTreeInfo(frame.node, "peek", null, frame.nodeKey);
     }
     const route = state.route || {};
     if (
@@ -7589,11 +9621,11 @@ function createApp(options) {
       state.detail.model &&
       state.detail.model.node
     ) {
-      return build(state.detail.model.node, "detail", state.detail.model);
+      return buildTreeInfo(state.detail.model.node, "detail", state.detail.model);
     }
     const node = selectedNode() || contextNode();
     if (!node) return null;
-    return build(node, isPaged() ? currentLayout() : "list", null, nodeKey(node));
+    return buildTreeInfo(node, isPaged() ? currentLayout() : "list", null, nodeKey(node));
   }
 
   function treeUnavailableReason(method, info) {
@@ -7650,17 +9682,11 @@ function createApp(options) {
       return { kind: "disabled", reason };
     }
     const info = treeTargetInfo(target, config);
-    let method = "node.delete_subtree";
-    let methodAvailable = treeMethodEnabled(method);
-    if (!methodAvailable && treeMethodEnabled("node.delete")) {
-      method = "node.delete";
-      methodAvailable = true;
-    }
-    if (!methodAvailable) {
-      const reason = treeUnavailableReason("node.delete_subtree", info);
-      announce(reason);
-      return { kind: "disabled", reason };
-    }
+    const method = treeMethodEnabled("node.delete_subtree")
+      ? "node.delete_subtree"
+      : treeMethodEnabled("node.delete")
+        ? "node.delete"
+        : "node.delete_subtree";
     const reason = treeUnavailableReason(method, info);
     if (reason) {
       announce(reason);
@@ -8221,126 +10247,6 @@ function createApp(options) {
     const text = lines.join("\n");
     copyText(text, "Task text");
     return { kind: "copied", text };
-  }
-
-  function nodeMenuTarget(node) {
-    const id = itemId(node);
-    const active = activeViewEntry();
-    return {
-      kind: "nodes",
-      ids: id ? [id] : [],
-      activeId: id || null,
-      nodeKey: nodeKey(node),
-      viewId: active ? active.id : null,
-      surface: active ? active.layout : currentLayout(),
-      layout: active ? active.layout : currentLayout(),
-      selectedIds: state.selectedKeys.slice(),
-      count: 1,
-    };
-  }
-
-  function openNodeMenu(node) {
-    if (!node || !modalRoot) return null;
-    const id = itemId(node);
-    state.nodeMenu = {
-      nodeId: id || null,
-      nodeKey: nodeKey(node),
-      title: node.title || "(untitled)",
-      path: node.path || "",
-      target: nodeMenuTarget(node),
-    };
-    state.modalFocusKey = "node-menu:duplicate";
-    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
-      engine.openLayer({
-        kind: "modal",
-        scope: "modal",
-        returnTarget: currentReturnTarget(),
-        data: { modalKind: "node-menu", targetId: id || null },
-      });
-    }
-    renderModal();
-    syncBackgroundInert();
-    updatePagedControls();
-    syncEngineState();
-    return state.nodeMenu;
-  }
-
-  function closeNodeMenu(restoreFocus) {
-    const menu = state.nodeMenu;
-    state.nodeMenu = null;
-    state.modalFocusKey = null;
-    if (modalRoot) modalRoot.replaceChildren();
-    if (
-      engine &&
-      engine.topLayer() &&
-      engine.topLayer().kind === "modal" &&
-      engine.topLayer().data &&
-      engine.topLayer().data.modalKind === "node-menu"
-    ) {
-      engine.closeLayer({ restoreFocus: restoreFocus !== false });
-    }
-    syncBackgroundInert();
-    updatePagedControls();
-    syncEngineState();
-    if (menu && restoreFocus !== false) focusNodeByKey(menu.nodeKey);
-  }
-
-  function chooseNodeMenuCommand(commandId, args) {
-    const menu = state.nodeMenu;
-    if (!menu) return undefined;
-    const target = menu.target;
-    closeNodeMenu(false);
-    return dispatchPointerCommand(commandId, target, {
-      ...(args || {}),
-      nodeId: menu.nodeId,
-    });
-  }
-
-  function buildNodeMenuDialog(registerFocus) {
-    const menu = state.nodeMenu;
-    const dialog = element("div", "exp-picker exp-confirm-dialog exp-node-menu");
-    dialog.setAttribute("role", "menu");
-    dialog.setAttribute("aria-label", `Task actions for ${menu.title}`);
-    dialog.setAttribute("data-width", "320");
-    const heading = element("h2", "exp-detail-heading", `“${menu.title}”`);
-    dialog.append(heading);
-    const items = [
-      {
-        id: "duplicate",
-        label: "Duplicate task below",
-        run: () => chooseNodeMenuCommand("node.duplicate_subtree", {}),
-      },
-      {
-        id: "copy",
-        label: "Copy task text",
-        run: () => chooseNodeMenuCommand("clipboard.copyText", {}),
-      },
-      {
-        id: "delete",
-        label: "Delete task or subtree…",
-        run: () => chooseNodeMenuCommand("node.delete", {}),
-      },
-    ];
-    for (const item of items) {
-      const button = registerFocus(
-        element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-menu-item", item.label),
-        `node-menu:${item.id}`
-      );
-      button.type = "button";
-      button.setAttribute("role", "menuitem");
-      button.setAttribute("data-node-menu-command", item.id);
-      if (item.id === "delete") button.classList.add("exp-menu-danger");
-      button.addEventListener("click", () => item.run());
-      dialog.append(button);
-    }
-    const cancel = registerFocus(
-      element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
-      "node-menu:cancel"
-    );
-    cancel.type = "button";
-    cancel.addEventListener("click", () => closeNodeMenu(true));
-    dialog.append(cancel);
-    return dialog;
   }
 
   function buildDeleteConfirmDialog(registerFocus) {
@@ -11775,6 +13681,7 @@ function createApp(options) {
           announce(":query requires a query string.");
           return;
         }
+        if (!invalidateQueryScopedState("the view query changed")) return;
         state.filterText = rawQuery;
         const current = state.route;
         if (current && ["view", "query", "tag", "my-work", "saved-view"].includes(current.kind)) {
@@ -11797,10 +13704,6 @@ function createApp(options) {
           resolveDeleteConfirm(false);
           return;
         }
-        if (state.nodeMenu) {
-          closeNodeMenu(config.source !== "key");
-          return;
-        }
         if (state.structurePicker) {
           closeModal({
             restoreFocus: config.source !== "key",
@@ -11820,10 +13723,27 @@ function createApp(options) {
           });
           return;
         }
+        if (state.bulkDialog) {
+          if (state.bulkDialog.phase === "applying" || state.bulkDialog.phase === "refreshing") {
+            announce("A bulk action is in progress; wait for the receipt.");
+            return;
+          }
+          closeBulkDialog({
+            restoreFocus: true,
+            closeLayer: config.source !== "key",
+          });
+          return;
+        }
+        if (state.selectionDialog) {
+          closeSelectionDialog({ restoreFocus: true, closeLayer: config.source !== "key" });
+          return;
+        }
         const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
         if (top && top.kind === "picker" && top.data && top.data.menu) {
           if (top.data.menu === "view-export") {
             closeViewExportSubmenu({ closeLayer: false, restoreFocus: false, closeLayers: false });
+          } else if (top.data.menu === "context") {
+            closeContextMenu({ closeLayer: config.source !== "key", restoreFocus: true });
           } else {
             closeViewMenu({ closeLayer: false, closeLayers: false, restoreFocus: false });
           }
@@ -11991,8 +13911,7 @@ function createApp(options) {
           return;
         }
         state.activeView = viewId;
-        state.selectedKeys = [];
-        state.anchorKey = null;
+        clearSelectionState();
         renderTabs();
         renderView();
         updateEditPanel();
@@ -12071,6 +13990,11 @@ function createApp(options) {
         return;
       case "selection.toggle": {
         if (blockSelectionWhileEditing()) return;
+        if (state.bulkPending) {
+          const reason = "A bulk action is in progress; wait for its receipt.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
         const entries = visibleEntries();
         if (entries.length === 0) {
           announce("No items in this view.");
@@ -12083,20 +14007,35 @@ function createApp(options) {
           (config.args && config.args.count) || (target && target.count) || 1
         );
         const selected = state.selectedKeys.slice();
+        const previousCount = selected.length;
+        const order = (state.selectionOrder || []).slice();
         let touched = 0;
         for (let offset = 0; offset < count; offset += 1) {
           const entry = entries[start + offset];
           if (!entry) break;
           const index = selected.indexOf(entry.id);
-          if (index >= 0) selected.splice(index, 1);
-          else selected.push(entry.id);
+          if (index >= 0) {
+            selected.splice(index, 1);
+            const orderIndex = order.indexOf(entry.id);
+            if (orderIndex >= 0) order.splice(orderIndex, 1);
+            state.selectionMeta.delete(entry.id);
+          } else {
+            selected.push(entry.id);
+            if (!order.includes(entry.id)) order.push(entry.id);
+            rememberSelectionNode(entry.node);
+          }
           touched += 1;
         }
         if (touched === 0) return;
-        if (!state.anchorKey || state.selectedKeys.length === 0) {
-          state.anchorKey = entries[start].id;
-        }
-        state.selectedKeys = selected;
+        const nextAnchor =
+          !state.anchorKey || previousCount === 0 ? entries[start].id : state.anchorKey;
+        setSelectionIds(selected, {
+          keepOrder: true,
+          order: order.filter((id) => selected.includes(id)).concat(
+            selected.filter((id) => !order.includes(id))
+          ),
+          anchorId: nextAnchor,
+        });
         if (state.selectedKey === null) {
           state.selectedKey = entries[start].key;
           if (!titleEditorActive()) editTitle.value = entries[start].node.title;
@@ -12109,6 +14048,11 @@ function createApp(options) {
       }
       case "selection.range": {
         if (blockSelectionWhileEditing()) return;
+        if (state.bulkPending) {
+          const reason = "A bulk action is in progress; wait for its receipt.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
         const node = selectedNode();
         const anchor =
           state.anchorKey || (node ? itemId(node) : null);
@@ -12123,22 +14067,11 @@ function createApp(options) {
         return;
       }
       case "selection.selectAll": {
-        if (blockSelectionWhileEditing()) return;
-        const entries = visibleEntries();
-        if (entries.length > 200) {
-          announce("Select all requires confirmation for more than 200 items.");
-          return;
-        }
-        state.selectedKeys = entries.map((entry) => entry.id);
-        state.anchorKey = entries.length > 0 ? entries[0].id : null;
-        refreshSelectionSurface();
-        focusActiveOrView();
-        announce(`Selection: ${state.selectedKeys.length} items.`);
-        return;
+        return handleSelectAllCommand(config);
       }
       case "selection.clear": {
-        state.selectedKeys = [];
-        state.anchorKey = null;
+        clearSelectionState();
+        if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
         refreshSelectionSurface();
         focusActiveOrView();
         const fromEscape =
@@ -12156,7 +14089,10 @@ function createApp(options) {
           const node = selectedNode();
           const activeId = node ? itemId(node) : visibleEntries()[0] && visibleEntries()[0].id;
           if (activeId && !state.anchorKey) state.anchorKey = activeId;
-          if (activeId && state.selectedKeys.length === 0) state.selectedKeys = [activeId];
+          if (activeId && state.selectedKeys.length === 0) {
+            if (node) rememberSelectionNode(node);
+            setSelectionIds([activeId], { anchorId: activeId });
+          }
           announce("Visual mode.");
         } else {
           announce("Normal mode.");
@@ -12165,9 +14101,24 @@ function createApp(options) {
         focusActiveOrView();
         return;
       }
+      case "bulk.setStatus":
+      case "bulk.setPriority":
+      case "bulk.setTags":
+      case "bulk.setScheduled":
+      case "bulk.setDeadline":
+      case "bulk.setEffort":
+      case "bulk.setEnergy":
+      case "bulk.archive":
+      case "bulk.delete":
+        return openBulkActionDialog(commandId);
       case "selection.extendNext":
       case "selection.extendPrevious": {
         if (blockSelectionWhileEditing()) return;
+        if (state.bulkPending) {
+          const reason = "A bulk action is in progress; wait for its receipt.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
         const entries = visibleEntries();
         const index = currentIndex();
         if (index < 0 || entries.length === 0) return;
@@ -12381,6 +14332,7 @@ function createApp(options) {
       inbox: !limitedWriting,
       fold: !conflictsRoute,
       bodyEdit: !conflictsRoute && pagedFieldCommandAvailable("node.edit_body"),
+      bulk: !conflictsRoute && pagedBulkBaseEnabled(),
       peek: true,
       detail: true,
     };
@@ -13087,6 +15039,11 @@ function createApp(options) {
 
   function applyViewFilter(value) {
     if (!isPaged()) return undefined;
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing the view filter.");
+      return undefined;
+    }
+    if (!invalidateQueryScopedState("the view filter changed")) return undefined;
     cancelFilterDebounce();
     const raw = String(value === undefined || value === null ? "" : value);
     state.filterText = raw;
@@ -13108,7 +15065,18 @@ function createApp(options) {
   function applyDisplayChange(nextDisplay, options) {
     if (!isPaged()) return undefined;
     const config = options || {};
-    state.display = Modules.workspace.normalizeDisplay(nextDisplay);
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing display options.");
+      return undefined;
+    }
+    const previous = Modules.workspace.normalizeDisplay(state.display);
+    const next = Modules.workspace.normalizeDisplay(nextDisplay);
+    const sortingChanged =
+      previous.group !== next.group ||
+      previous.sort !== next.sort ||
+      previous.direction !== next.direction;
+    if (sortingChanged && !invalidateQueryScopedState("grouping or sort changed")) return undefined;
+    state.display = next;
     persistDisplayOverride();
     if (config.closeModal !== false) closeModal({ restoreFocus: false });
     const shouldFocus = () =>
@@ -13205,6 +15173,92 @@ function createApp(options) {
     };
   }
 
+  function mergeSelectionAfterReload(candidateIds, entries, workspace) {
+    const files = new Map();
+    for (const file of Array.isArray(workspace && workspace.files) ? workspace.files : []) {
+      if (file && file.path && file.revision) files.set(String(file.path), String(file.revision));
+    }
+    const scope = state.selectionScope;
+    const scopeFiles =
+      scope && scope.fileRevisions && typeof scope.fileRevisions === "object"
+        ? { ...scope.fileRevisions }
+        : {};
+    for (const [path, revision] of files) scopeFiles[path] = revision;
+    const complete = !(workspace && (workspace.hasMore || workspace.nextCursor));
+    const byId = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (entry && entry.id) byId.set(String(entry.id), entry);
+    }
+    const merged = [];
+    const nextMeta = new Map();
+    const seen = new Set();
+    for (const raw of Array.isArray(candidateIds) ? candidateIds : []) {
+      const id = raw === undefined || raw === null ? "" : String(raw);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const existing = state.selectionMeta.get(id) || null;
+      const entry = byId.get(id);
+      if (entry && entry.node) {
+        const path = entry.node.path ? String(entry.node.path) : "";
+        const revision =
+          files.get(path) ||
+          scopeFiles[path] ||
+          (existing && existing.revision) ||
+          null;
+        merged.push(id);
+        nextMeta.set(id, selectionMetaForNode(entry.node, { revision }));
+        continue;
+      }
+      const existingNode = existing && existing.node ? existing.node : null;
+      const managed =
+        Boolean(existingNode && existingNode.id) &&
+        typeof existingNode.id === "string" &&
+        !String(existingNode.id).includes("\u0000");
+      if (!complete && existing && managed) {
+        const path =
+          existing.path || (existingNode.path ? String(existingNode.path) : "");
+        const revision =
+          files.get(path) ||
+          scopeFiles[path] ||
+          existing.revision ||
+          null;
+        nextMeta.set(id, {
+          ...existing,
+          path,
+          revision,
+          node: { ...existingNode },
+        });
+        merged.push(id);
+      }
+    }
+    const order = [];
+    for (const id of state.selectionOrder || []) {
+      if (merged.includes(id) && !order.includes(id)) order.push(id);
+    }
+    for (const id of merged) if (!order.includes(id)) order.push(id);
+    state.selectedKeys = merged;
+    state.selectionOrder = order;
+    state.selectionMeta = nextMeta;
+    if (merged.length === 0) {
+      state.selectionScope = null;
+    } else if (scope) {
+      scope.fileRevisions = scopeFiles;
+      if (scope.kind === "query") {
+        if (workspace && (workspace.snapshotRevision || workspace.knownRevision)) {
+          scope.snapshotRevision = workspace.snapshotRevision || workspace.knownRevision;
+        }
+        if (workspace && workspace.total !== undefined && workspace.total !== null) {
+          scope.total = Number(workspace.total) || scope.total;
+        }
+      }
+      state.selectionScope = scope;
+    }
+    if (state.anchorKey && !merged.includes(state.anchorKey)) {
+      state.anchorKey = merged.length > 0 ? merged[0] : null;
+    }
+    return merged;
+  }
+
   function reconcileReloadState(before, workspace) {
     const entries = entriesFromWorkspace(workspace);
     const files = Array.isArray(workspace.files) ? workspace.files : [];
@@ -13242,22 +15296,20 @@ function createApp(options) {
         }
       }
     }
-    const visibleIds = entries.map((entry) => itemId(entry.node));
-    const mergedChecked = [];
-    const seen = new Set();
-    for (const id of [...before.checkedIds, ...state.selectedKeys]) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (visibleIds.includes(id)) mergedChecked.push(id);
-    }
-    state.selectedKeys = mergedChecked;
-    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
-      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
-    }
+    const previouslyChecked = before.checkedIds.slice();
+    const mergedChecked = mergeSelectionAfterReload(
+      [...before.checkedIds, ...state.selectedKeys],
+      entries,
+      workspace
+    );
+    const prunedSelected = previouslyChecked.filter(
+      (id) => !mergedChecked.includes(id)
+    ).length;
     const outcome = {
       present: false,
       movedOut: false,
       reselect: false,
+      prunedSelected,
       peekReason,
       peekPopped,
       targetEntry: null,
@@ -13443,6 +15495,9 @@ function createApp(options) {
     state.viewError = null;
     state.filterError = null;
     state.viewLoading = false;
+    if (!reconcile && state.selectedKeys.length > 0) {
+      refreshSelectionMetaFromNodes(workspace.nodes);
+    }
     updateVaultFileRevisions(workspace.files);
     mergeCaptureFiles(workspace.files, workspace.nodes);
     refreshPagedDrafts();
@@ -13506,6 +15561,12 @@ function createApp(options) {
             focusGroupHeaderOrEmptyHeading(reloadOutcome.focusGroup);
           }
         }
+      }
+      if (reloadOutcome.prunedSelected > 0) {
+        const count = reloadOutcome.prunedSelected;
+        announce(
+          `${count} selected ${count === 1 ? "item was" : "items were"} no longer in this view and pruned.`
+        );
       }
       if (reloadOutcome.movedOut && !state.boardMoveRefreshSilent) {
         announce("Moved out of this view.");
@@ -13722,25 +15783,107 @@ function createApp(options) {
     }
   }
 
-  function togglePagedNodeSelection(node) {
+  function togglePagedNodeSelection(node, event) {
     if (!isPaged() || !node) return;
     if (blockSelectionWhileEditing()) return;
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt.");
+      return;
+    }
     const key = nodeKey(node);
     const id = Modules.workspace.nodeId(node);
     state.selectedKey = key;
     state.editNotice = "";
     setTitleFeedback("");
     if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+    const modifier = Boolean(event && (event.metaKey || event.ctrlKey));
+    const range = Boolean(event && event.shiftKey);
+    if (range) {
+      const entries = visibleEntries();
+      const anchorId = state.anchorKey && entries.some((entry) => entry.id === state.anchorKey)
+        ? state.anchorKey
+        : null;
+      if (anchorId) {
+        selectRange(anchorId, id);
+      } else {
+        rememberSelectionNode(node);
+        state.anchorKey = id;
+        setSelectionIds([id], { anchorId: id });
+      }
+      refreshSelectionSurface();
+      focusNodeByKey(key);
+      const noun = state.selectedKeys.length === 1 ? "item" : "items";
+      announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
+      return;
+    }
+    if (modifier) {
+      const selected = state.selectedKeys.slice();
+      const order = (state.selectionOrder || []).slice();
+      const index = selected.indexOf(id);
+      if (index >= 0) {
+        selected.splice(index, 1);
+        const orderIndex = order.indexOf(id);
+        if (orderIndex >= 0) order.splice(orderIndex, 1);
+        state.selectionMeta.delete(id);
+      } else {
+        selected.push(id);
+        if (!order.includes(id)) order.push(id);
+        rememberSelectionNode(node);
+      }
+      const anchorId =
+        !state.anchorKey || selected.length === 0 || state.selectedKeys.length === 0
+          ? id
+          : state.anchorKey;
+      setSelectionIds(selected, {
+        keepOrder: true,
+        order: order.filter((entryId) => selected.includes(entryId)).concat(
+          selected.filter((entryId) => !order.includes(entryId))
+        ),
+        anchorId,
+      });
+      refreshSelectionSurface();
+      focusNodeByKey(key);
+      const noun = state.selectedKeys.length === 1 ? "item" : "items";
+      announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
+      return;
+    }
     const selected = state.selectedKeys.slice();
+    const order = (state.selectionOrder || []).slice();
+    const previousCount = selected.length;
     const index = selected.indexOf(id);
-    if (index >= 0) selected.splice(index, 1);
-    else selected.push(id);
-    state.selectedKeys = selected;
-    if (!state.anchorKey) state.anchorKey = id;
+    if (index >= 0) {
+      selected.splice(index, 1);
+      const orderIndex = order.indexOf(id);
+      if (orderIndex >= 0) order.splice(orderIndex, 1);
+      state.selectionMeta.delete(id);
+    } else {
+      selected.push(id);
+      if (!order.includes(id)) order.push(id);
+      rememberSelectionNode(node);
+    }
+    const anchorId = !state.anchorKey || previousCount === 0 ? id : state.anchorKey;
+    setSelectionIds(selected, {
+      keepOrder: true,
+      order: order.filter((entryId) => selected.includes(entryId)).concat(
+        selected.filter((entryId) => !order.includes(entryId))
+      ),
+      anchorId,
+    });
     refreshSelectionSurface();
     focusNodeByKey(key);
     const noun = state.selectedKeys.length === 1 ? "item" : "items";
     announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
+  }
+
+  function handlePagedRowOpen(node, event) {
+    if (!node) return;
+    if (event && (event.metaKey || event.ctrlKey || event.shiftKey)) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      togglePagedNodeSelection(node, event);
+      return;
+    }
+    selectNode(node);
   }
 
   function renderPagedSection(section, layout, activeLabel) {
@@ -13767,18 +15910,12 @@ function createApp(options) {
           const node = nodes[itemIndex] || nodes[0];
           const card = ExpDom.boardCard(doc, model, {
             titleEditor: node ? inlineTitleEditorFor(node, "board-card") : null,
-            onOpen: node ? () => selectNode(node) : undefined,
-            onToggleSelect: node ? () => togglePagedNodeSelection(node) : undefined,
+            onOpen: node ? (item, event) => handlePagedRowOpen(node, event) : undefined,
+            onToggleSelect: node ? (item, event) => togglePagedNodeSelection(node, event) : undefined,
             onPeek: node ? () => togglePeekForNode(node) : undefined,
           });
           if (node) {
             card.setAttribute("data-selected", String(state.selectedKeys.includes(Modules.workspace.nodeId(node))));
-            if (typeof card.addEventListener === "function") {
-              card.addEventListener("contextmenu", (event) => {
-                if (event && typeof event.preventDefault === "function") event.preventDefault();
-                openNodeMenu(node);
-              });
-            }
             const cardButton = findByClass(card, "exp-board-card");
             if (cardButton) {
               state.nodeButtons.set(nodeKey(node), cardButton);
@@ -13848,17 +15985,11 @@ function createApp(options) {
       rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
       titleEditor,
       fold: foldOptionFor(node, foldInfo),
-      onOpen: () => selectNode(node),
-      onToggleSelect: () => togglePagedNodeSelection(node),
+      onOpen: (item, event) => handlePagedRowOpen(node, event),
+      onToggleSelect: (item, event) => togglePagedNodeSelection(node, event),
       onPeek: () => togglePeekForNode(node),
-      onOverflow: () => openNodeMenu(node),
+      onOverflow: () => openContextMenuForNode(node, { trigger: "menu" }),
     });
-    if (typeof row.addEventListener === "function") {
-      row.addEventListener("contextmenu", (event) => {
-        if (event && typeof event.preventDefault === "function") event.preventDefault();
-        openNodeMenu(node);
-      });
-    }
     if (layout === "outline") {
       const level = Math.min(Math.max(Number(node.level) || 1, 1), 6);
       row.classList.add(`level-${level}`);
@@ -17214,22 +19345,15 @@ function createApp(options) {
       if (targetEntry) status = "present";
       else status = selector.id ? "missing" : "reselect";
     }
-    const visibleIds = entries.map((entry) => itemId(entry.node));
-    const mergedChecked = [];
-    const seen = new Set();
     const candidateChecks = [
       ...(context && Array.isArray(context.checkedIds) ? context.checkedIds : []),
       ...state.selectedKeys,
     ];
-    for (const id of candidateChecks) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (visibleIds.includes(id)) mergedChecked.push(id);
-    }
-    state.selectedKeys = mergedChecked;
-    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
-      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
-    }
+    mergeSelectionAfterReload(
+      candidateChecks,
+      state.workspace ? entriesFromWorkspace(state.workspace) : entries,
+      state.workspace
+    );
     let focusEntry = null;
     let movedOut = false;
     let reselect = false;
@@ -17854,11 +19978,14 @@ function createApp(options) {
     state.displayModal = null;
     state.saveViewModal = null;
     state.structurePicker = null;
+    state.selectionDialog = null;
+    state.selectionBusy = false;
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
     const hadConfirm = Boolean(state.completeConfirm);
     state.completeConfirm = null;
     const hadDeleteConfirm = Boolean(state.deleteConfirm);
     state.deleteConfirm = null;
-    state.nodeMenu = null;
     if (hadConfirm) announce("Completion cancelled.");
     if (hadDeleteConfirm) announce("Delete cancelled.");
     if (modalRoot) modalRoot.replaceChildren();
@@ -21589,6 +23716,669 @@ function createApp(options) {
     return fallback || findElementByFocusKey(modalRoot, "composer:title") || null;
   }
 
+  function bulkPreviewDetailsNode(dialog) {
+    const preview = dialog.preview;
+    if (!preview) return null;
+    const wrapper = element("div", "exp-bulk-preview");
+    const counts = preview.counts || { changed: 0, unchanged: 0, refused: 0 };
+    const summary = element(
+      "p",
+      "exp-bulk-summary",
+      `${preview.targetCount} selected · ${counts.changed} changed · ${counts.unchanged} unchanged · ${counts.refused} refused · ${preview.changedFiles ? preview.changedFiles.length : 0} ${preview.changedFiles && preview.changedFiles.length === 1 ? "file" : "files"} affected`
+    );
+    summary.setAttribute("role", "status");
+    wrapper.append(summary);
+    if (dialog.scopeLabel) {
+      wrapper.append(element("p", "exp-field-hint exp-bulk-scope", `Scope: ${dialog.scopeLabel}`));
+    }
+    if (dialog.snapshotRevision) {
+      wrapper.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-revision",
+          `Targets frozen at view revision ${dialog.snapshotRevision}. Preview is read-only and writes no Org bytes.`
+        )
+      );
+    }
+    if (preview.destructive) {
+      wrapper.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-fallback-note",
+          "After applying, focus falls back to the next surviving task, group header or empty-view heading."
+        )
+      );
+    }
+    if (Array.isArray(preview.warnings) && preview.warnings.length > 0) {
+      const list = element("ul", "exp-bulk-warnings");
+      list.setAttribute("role", "list");
+      for (const warning of preview.warnings) list.append(element("li", "exp-field-error", String(warning)));
+      wrapper.append(list);
+    }
+    const targetsDetails = element("details", "exp-bulk-targets");
+    const targetsSummary = element(
+      "summary",
+      "",
+      `${preview.targetCount} selected ${preview.targetCount === 1 ? "target" : "targets"} and preview status`
+    );
+    targetsDetails.append(targetsSummary);
+    const targetList = element("ul", "exp-bulk-target-list");
+    for (const item of preview.items || []) {
+      const statusLabel =
+        item.status === "changed"
+          ? "changed"
+          : item.status === "unchanged"
+            ? "unchanged"
+            : "refused";
+      const line = `${item.title} (${item.id}) · ${item.path || "(unknown file)"} — ${statusLabel}${
+        item.reason ? `: ${item.reason}` : ""
+      }`;
+      const li = element("li", `exp-bulk-target exp-bulk-target-${item.status}`, line);
+      li.setAttribute("data-preview-status", item.status);
+      targetList.append(li);
+    }
+    targetsDetails.append(targetList);
+    wrapper.append(targetsDetails);
+    const filesWrap = element("div", "exp-bulk-files");
+    for (const file of preview.files || []) {
+      const section = element("section", "exp-bulk-file");
+      const heading = element("h3", "exp-bulk-file-heading", String(file.path || "(unknown file)"));
+      section.append(heading);
+      const predicted = file.after_revision
+        ? ` → predicted ${file.after_revision}`
+        : file.combinedMultiItem
+          ? " → predicted after revision shown per item (multi-item file preview)"
+          : "";
+      const meta = `${file.changed ? "changed" : "unchanged"} · revision ${file.revision || "unknown"}${predicted}`;
+      section.append(element("p", "exp-field-hint exp-bulk-file-meta", meta));
+      if (file.combinedMultiItem && Array.isArray(file.items) && file.items.length > 0) {
+        const itemRevisions = file.items
+          .map((entry) => `${entry.title || entry.id}: ${entry.after_revision || "unknown"}`)
+          .join("; ");
+        section.append(
+          element(
+            "p",
+            "exp-field-hint exp-bulk-file-item-revisions",
+            `${file.itemCount} items touch this file; per-item predicted revisions: ${itemRevisions}`
+          )
+        );
+      }
+      if (Array.isArray(file.hunks) && file.hunks.length > 0) {
+        for (const hunk of file.hunks) {
+          const hunkNode = element("div", "exp-bulk-hunk");
+          hunkNode.setAttribute("data-before-start", String(hunk.before_start === undefined ? "" : hunk.before_start));
+          hunkNode.setAttribute("data-before-end", String(hunk.before_end === undefined ? "" : hunk.before_end));
+          hunkNode.setAttribute("data-item-id", String(hunk.itemId || ""));
+          hunkNode.append(
+            element(
+              "p",
+              "exp-field-hint exp-bulk-hunk-location",
+              `${hunk.itemTitle || hunk.itemId || "item"} · replace bytes ${hunk.before_start}–${hunk.before_end} with ${hunk.after_start}–${hunk.after_end}`
+            )
+          );
+          const beforeText = String(hunk.before === undefined || hunk.before === null ? "" : hunk.before);
+          const afterText = String(hunk.after === undefined || hunk.after === null ? "" : hunk.after);
+          const hunkSideLines = (text) => {
+            if (!text) return [];
+            const parts = text.split("\n");
+            if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+            return parts;
+          };
+          const lines = [];
+          for (const line of hunkSideLines(beforeText)) lines.push(`-${line}`);
+          for (const line of hunkSideLines(afterText)) lines.push(`+${line}`);
+          const pre = element("pre", "exp-bulk-hunk-diff", lines.join("\n"));
+          pre.setAttribute("aria-label", "Exact preview replacement");
+          hunkNode.append(pre);
+          section.append(hunkNode);
+        }
+      } else if (file.changed) {
+        section.append(element("p", "exp-field-hint", "File revision changes without line hunks."));
+      }
+      filesWrap.append(section);
+    }
+    if ((preview.files || []).length === 0) {
+      filesWrap.append(element("p", "exp-field-hint", "No files are affected by this preview."));
+    }
+    wrapper.append(filesWrap);
+    return wrapper;
+  }
+
+  function buildSelectionDialogContent(registerFocus) {
+    const dialog = state.selectionDialog;
+    if (!dialog) return null;
+    const node = element("div", "exp-picker exp-bulk-dialog exp-selection-dialog");
+    node.id = "selection-scope-dialog";
+    node.setAttribute("role", "alertdialog");
+    node.setAttribute("aria-modal", "true");
+    node.setAttribute("data-kind", dialog.kind);
+    const isConfirm = dialog.kind === "confirm-scope";
+    node.setAttribute("aria-labelledby", isConfirm ? "selection-scope-title" : "selection-loaded-title");
+    node.setAttribute("aria-describedby", isConfirm ? "selection-scope-message" : "selection-loaded-message");
+    node.setAttribute("data-width", "460");
+    const heading = element(
+      "h2",
+      "exp-detail-heading",
+      isConfirm
+        ? `Select all ${dialog.total} results?`
+        : `Select only the ${dialog.loadedCount} loaded results?`
+    );
+    heading.id = isConfirm ? "selection-scope-title" : "selection-loaded-title";
+    node.append(heading);
+    const message = element(
+      "p",
+      "exp-field-hint",
+      isConfirm
+        ? `This selects all ${dialog.total} results in ${dialog.scopeLabel}, including unloaded pages, at one vault revision. Hidden archived or out-of-filter tasks are not selected. ${
+            dialog.loadedCount < dialog.total
+              ? `${dialog.loadedCount} results are currently loaded; remaining pages will be resolved read-only before selection.`
+              : ""
+          }`
+        : `Could not resolve all ${dialog.total} matching results at one revision: ${dialog.reason} Select only the ${dialog.loadedCount} loaded results instead? Unloaded and out-of-scope tasks will not be selected.`
+    );
+    message.id = isConfirm ? "selection-scope-message" : "selection-loaded-message";
+    node.append(message);
+    const actions = element("div", "exp-form-actions exp-modal-actions");
+    const cancel = registerFocus(
+      element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+      isConfirm ? "selection:cancel" : "selection:loaded-cancel"
+    );
+    cancel.type = "button";
+    cancel.id = isConfirm ? "selection-scope-cancel" : "selection-loaded-cancel";
+    cancel.addEventListener("click", () => confirmSelectionDialog(false));
+    const accept = registerFocus(
+      element(
+        "button",
+        "exp-btn exp-btn-primary exp-btn-sm",
+        dialog.busy
+          ? "Resolving…"
+          : isConfirm
+            ? `Select all ${dialog.total} results`
+            : `Select ${dialog.loadedCount} loaded`
+      ),
+      isConfirm ? "selection:confirm" : "selection:loaded-confirm"
+    );
+    accept.type = "button";
+    accept.id = isConfirm ? "selection-scope-confirm" : "selection-loaded-confirm";
+    if (dialog.busy) {
+      accept.disabled = true;
+      accept.setAttribute("disabled", "");
+      accept.setAttribute("aria-disabled", "true");
+      accept.setAttribute("data-pending", "true");
+      accept.setAttribute("aria-busy", "true");
+    } else {
+      accept.addEventListener("click", () => confirmSelectionDialog(true));
+    }
+    actions.append(cancel, accept);
+    node.append(actions);
+    return node;
+  }
+
+  function buildBulkDialogContent(registerFocus) {
+    const dialog = state.bulkDialog;
+    if (!dialog || !Modules.bulk) return null;
+    const bulk = Modules.bulk;
+    const action = bulk.action(dialog.actionId);
+    if (!action) return null;
+    const targets = dialog.targets || [];
+    const count = targets.length;
+    const noun = count === 1 ? "task" : "tasks";
+    const phase = dialog.phase;
+    const dialogNode = element("div", "exp-picker exp-bulk-dialog");
+    dialogNode.id = "bulk-dialog";
+    dialogNode.setAttribute("role", "dialog");
+    dialogNode.setAttribute("aria-modal", "true");
+    dialogNode.setAttribute("aria-labelledby", "bulk-dialog-title");
+    dialogNode.setAttribute("data-phase", phase);
+    dialogNode.setAttribute("data-action-id", action.id);
+    if (action.destructive || action.command === "node.delete") {
+      dialogNode.classList.add("exp-bulk-destructive");
+    }
+    let title = bulk.actionHeading(action, targets);
+    if (phase === "previewing") title = `Previewing ${action.label.toLowerCase()} for ${count} ${noun}`;
+    if (phase === "applying" || phase === "refreshing") {
+      title = `Applying ${action.label.toLowerCase()} to ${count} ${noun}`;
+    }
+    if (phase === "result") {
+      const receiptCounts = bulk.countReceipts(dialog.receipts || []);
+      title =
+        receiptCounts.unknown > 0
+          ? "Batch outcome uncertain"
+          : receiptCounts.rejected > 0 || receiptCounts.unattempted > 0
+            ? "Batch stopped with receipts"
+            : `${action.label} applied`;
+    }
+    const heading = element("h2", "exp-detail-heading", title);
+    heading.id = "bulk-dialog-title";
+    heading.setAttribute("tabindex", "-1");
+    registerFocus(heading, "bulk:heading");
+    dialogNode.append(heading);
+    const statusMessage = dialog.errorMessage || dialog.staleMessage || "";
+    if (statusMessage && phase !== "result") {
+      const alert = element(
+        "p",
+        "exp-field-error exp-bulk-status-message",
+        statusMessage
+      );
+      alert.id = "bulk-status-message";
+      alert.setAttribute("role", "alert");
+      alert.setAttribute("aria-live", "assertive");
+      dialogNode.append(alert);
+    }
+    if (phase === "pick") {
+      const current = bulk.currentValues(action, targets);
+      const currentLine = element(
+        "p",
+        "exp-field-hint exp-bulk-current",
+        `Current: ${current.text}`
+      );
+      if (current.mixed) {
+        currentLine.setAttribute("data-mixed", "true");
+        currentLine.append(element("span", "exp-bulk-mixed", " · Mixed"));
+      }
+      dialogNode.append(currentLine);
+      const fieldLabel = element("label", "exp-field-label", action.label);
+      fieldLabel.setAttribute("for", "bulk-input");
+      dialogNode.append(fieldLabel);
+      let input;
+      if (action.kind === "choice" || action.kind === "status") {
+        input = element("select", "exp-input exp-bulk-input");
+        input.id = "bulk-input";
+        input.setAttribute("data-bulk-input", action.field);
+        input.setAttribute("aria-label", action.label);
+        const placeholder = element(
+          "option",
+          "",
+          current.mixed ? "Mixed — choose a value" : "Choose a value"
+        );
+        placeholder.value = "";
+        placeholder.disabled = true;
+        if (!dialog.value) placeholder.selected = true;
+        input.append(placeholder);
+        const choices =
+          action.kind === "status"
+            ? bulk.statusChoices(
+                targets.map((target) => target.node),
+                state.workspace && Array.isArray(state.workspace.files) ? state.workspace.files : []
+              )
+            : action.choices || [];
+        for (const choice of choices) {
+          const option = element("option", "", choice.label);
+          option.value = choice.value;
+          input.append(option);
+        }
+        input.value = dialog.value || "";
+        input.addEventListener("change", () => {
+          dialog.value = input.value;
+          dialog.error = null;
+          dialog.errorMessage = "";
+        });
+      } else {
+        const placeholders = {
+          tags: "local-tag, another",
+          scheduled: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+          deadline: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+          effort: "H:MM",
+        };
+        input = element("input", "exp-input exp-bulk-input");
+        input.id = "bulk-input";
+        input.type = "text";
+        input.value = dialog.value || "";
+        input.setAttribute("autocomplete", "off");
+        input.setAttribute("spellcheck", "false");
+        input.setAttribute("data-bulk-input", action.field);
+        input.setAttribute(
+          "aria-label",
+          action.field === "tags" ? "Edit local labels" : action.label
+        );
+        input.setAttribute("placeholder", placeholders[action.field] || "");
+        input.addEventListener("input", () => {
+          dialog.value = input.value;
+          dialog.error = null;
+          dialog.errorMessage = "";
+        });
+      }
+      input.setAttribute("aria-describedby", "bulk-input-error");
+      input.setAttribute("data-focus-key", "bulk:input");
+      input.addEventListener("compositionstart", () => {
+        dialog.composing = true;
+      });
+      input.addEventListener("compositionupdate", () => {
+        dialog.composing = true;
+      });
+      input.addEventListener("compositionend", () => {
+        dialog.composing = false;
+        dialog.value = input.value;
+      });
+      input.addEventListener("keydown", (event) => {
+        if (!event || event.key !== "Enter") return;
+        if (
+          dialog.composing ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          event.which === 229 ||
+          (engine && typeof engine.isComposing === "function" && engine.isComposing())
+        ) {
+          return;
+        }
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        submitBulkPicker(dialog);
+      });
+      dialogNode.append(input);
+      registerFocus(input, "bulk:input");
+      const hints = {
+        status: "Choose the workflow status applied to every selected task; invalid states are refused by preview.",
+        priority: "Choosing a value sets the same priority on every selected task. Mixed values are shown above.",
+        energy: "Choosing a value sets the same energy on every selected task. Inheritance stays unchanged until applied.",
+        tags: "Replaces local labels on every selected task; inherited labels stay locked.",
+        scheduled: "Enter YYYY-MM-DD, today, tomorrow, +Nd, a weekday or an Org timestamp.",
+        deadline: "Enter YYYY-MM-DD, today, tomorrow, +Nd, a weekday or an Org timestamp.",
+        effort: "Use H:MM, such as 0:45 or 1:30.",
+      };
+      if (hints[action.field]) {
+        dialogNode.append(element("p", "exp-field-hint", hints[action.field]));
+      }
+      if (dialog.error) {
+        const errorNode = element("p", "exp-field-error", dialog.error);
+        errorNode.id = "bulk-input-error";
+        errorNode.setAttribute("role", "alert");
+        dialogNode.append(errorNode);
+      } else {
+        const errorHidden = element("p", "exp-field-error", "");
+        errorHidden.id = "bulk-input-error";
+        errorHidden.hidden = true;
+        errorHidden.setAttribute("hidden", "");
+        dialogNode.append(errorHidden);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "bulk:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "bulk-cancel";
+      cancel.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      const previewButton = registerFocus(
+        element(
+          "button",
+          "exp-btn exp-btn-primary exp-btn-sm",
+          `Preview ${count} ${noun}`
+        ),
+        "bulk:preview"
+      );
+      previewButton.type = "button";
+      previewButton.id = "bulk-preview-submit";
+      previewButton.addEventListener("click", () => {
+        runBulkPreview(dialog);
+      });
+      actions.append(cancel, previewButton);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "previewing") {
+      dialogNode.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-reading",
+          `Running read-only command.preview for all ${count} selected ${noun}; no Org bytes are written.`
+        )
+      );
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "bulk:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "bulk-cancel";
+      cancel.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      actions.append(cancel);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "applying" || phase === "refreshing") {
+      dialogNode.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-reading",
+          phase === "refreshing"
+            ? "Batch accepted; refreshing the current vault before showing receipts. Selection stays frozen."
+            : "Applying through batch.apply; no optimistic vault values are shown."
+        )
+      );
+      const pending = element(
+        "p",
+        "exp-bulk-pending",
+        dialog.savingVisible ? "Saving…" : "Applying…"
+      );
+      pending.setAttribute("role", "status");
+      pending.setAttribute("aria-live", "polite");
+      dialogNode.append(pending);
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const apply = registerFocus(
+        element(
+          "button",
+          "exp-btn exp-btn-primary exp-btn-sm",
+          dialog.savingVisible ? "Saving…" : "Applying…"
+        ),
+        "bulk:apply"
+      );
+      apply.type = "button";
+      apply.id = "bulk-apply";
+      apply.disabled = true;
+      apply.setAttribute("disabled", "");
+      apply.setAttribute("data-pending", "true");
+      apply.setAttribute("aria-busy", "true");
+      apply.setAttribute("aria-disabled", "true");
+      actions.append(apply);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "preview" || phase === "stale") {
+      if (phase === "stale" && !dialog.preview) {
+        dialogNode.append(
+          element(
+            "p",
+            "exp-field-hint",
+            "The selection is preserved. Reload the latest vault bytes to compute a fresh exact preview; nothing was written."
+          )
+        );
+      }
+      const details = bulkPreviewDetailsNode(dialog);
+      if (details) dialogNode.append(details);
+      if (phase === "preview" && dialog.preview && dialog.preview.requiresIdentityConfirm) {
+        const confirmWrap = element("div", "exp-bulk-identity");
+        const preview = dialog.preview;
+        const files = preview.changedFiles || [];
+        const samples = preview.items.slice(0, 5).map((item) => `${item.title} (${item.id})`);
+        const summary = `${action.label} ${preview.targetCount} ${bulkNoun(preview.targetCount)} across ${files.length} ${
+          files.length === 1 ? "file" : "files"
+        }: ${samples.join("; ")}${preview.targetCount > 5 ? `; +${preview.targetCount - 5} more` : ""} · Files: ${files.join(", ") || "none"}`;
+        confirmWrap.append(element("p", "exp-field-hint exp-bulk-identity-summary", summary));
+        const label = element("label", "exp-field-label", `Confirm ${action.label.toLowerCase()} ${preview.targetCount} ${bulkNoun(preview.targetCount)}`);
+        label.setAttribute("for", "bulk-confirm-identity");
+        const checkbox = registerFocus(
+          element("input", "exp-bulk-identity-checkbox"),
+          "bulk:confirm-identity"
+        );
+        checkbox.id = "bulk-confirm-identity";
+        checkbox.type = "checkbox";
+        checkbox.checked = Boolean(dialog.confirmIdentity);
+        checkbox.addEventListener("change", () => {
+          confirmBulkIdentity(dialog, checkbox.checked);
+        });
+        confirmWrap.append(label, checkbox);
+        dialogNode.append(confirmWrap);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "bulk:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "bulk-cancel";
+      cancel.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      actions.append(cancel);
+      if (phase === "stale") {
+        const reload = registerFocus(
+          element("button", "exp-btn exp-btn-primary exp-btn-sm", "Reload latest"),
+          "bulk:reload"
+        );
+        reload.type = "button";
+        reload.id = "bulk-reload";
+        reload.addEventListener("click", () => {
+          reloadBulkAfterStale(dialog);
+        });
+        actions.append(reload);
+      } else {
+        if (action.requiresInput) {
+          const back = registerFocus(
+            element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Back"),
+            "bulk:back"
+          );
+          back.type = "button";
+          back.id = "bulk-back";
+          back.addEventListener("click", () => {
+            dialog.phase = "pick";
+            dialog.error = null;
+            dialog.errorMessage = "";
+            dialog.staleMessage = "";
+            state.modalFocusKey = "bulk:input";
+            renderModal();
+          });
+          actions.append(back);
+        }
+        const reason = bulkPreviewApplyDisabledReason(dialog);
+        const applyLabel = action.destructive
+          ? `${action.label} ${count} ${noun}`
+          : `Apply to ${count} ${noun}`;
+        const apply = registerFocus(
+          element("button", "exp-btn exp-btn-primary exp-btn-sm exp-bulk-apply", applyLabel),
+          "bulk:apply"
+        );
+        apply.type = "button";
+        apply.id = "bulk-apply";
+        apply.setAttribute("data-reason", reason || "");
+        if (reason) {
+          apply.disabled = true;
+          apply.setAttribute("disabled", "");
+          apply.setAttribute("aria-disabled", "true");
+          apply.setAttribute("title", reason);
+          apply.setAttribute("aria-label", `${applyLabel} (${reason})`);
+          actions.append(apply);
+          const reasonLine = element("p", "exp-field-hint exp-bulk-apply-reason", reason);
+          reasonLine.id = "bulk-apply-reason";
+          reasonLine.setAttribute("role", "status");
+          dialogNode.append(actions, reasonLine);
+        } else {
+          apply.addEventListener("click", () => {
+            applyBulkDialog(dialog);
+          });
+          actions.append(apply);
+          dialogNode.append(actions);
+        }
+        return dialogNode;
+      }
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "result") {
+      const receipts = Array.isArray(dialog.receipts) ? dialog.receipts : [];
+      const receiptCounts = bulk.countReceipts(receipts);
+      const summary = `${receiptCounts.applied} applied (${receiptCounts.changed} changed, ${receiptCounts.unchanged} unchanged) · ${receiptCounts.rejected} rejected · ${receiptCounts.unattempted} not attempted · ${receiptCounts.unknown} unknown`;
+      const summaryNode = element("p", "exp-bulk-receipt-summary", summary);
+      summaryNode.setAttribute("role", "status");
+      summaryNode.setAttribute("aria-live", "polite");
+      dialogNode.append(summaryNode);
+      if (dialog.staleMessage) {
+        const alert = element("p", "exp-field-error exp-bulk-status-message", dialog.staleMessage);
+        alert.id = "bulk-status-message";
+        alert.setAttribute("role", "alert");
+        alert.setAttribute("aria-live", "assertive");
+        dialogNode.append(alert);
+      }
+      const list = element("ul", "exp-bulk-receipts");
+      list.setAttribute("role", "list");
+      list.setAttribute("aria-label", "Per-item batch receipts");
+      for (const receipt of receipts) {
+        let statusText = "Unknown outcome";
+        if (receipt.status === "applied") {
+          statusText = receipt.changed ? "Applied" : "Applied (no change)";
+        } else if (receipt.status === "rejected") {
+          statusText = `Rejected: ${receipt.reason || "refused"}`;
+        } else if (receipt.status === "unattempted") {
+          statusText = `Not attempted: ${receipt.reason || "stopped before this item"}`;
+        } else if (receipt.status === "unknown") {
+          statusText = `Unknown outcome: ${receipt.reason || "check the file"}`;
+        }
+        const li = element(
+          "li",
+          `exp-bulk-receipt exp-bulk-receipt-${receipt.status}`,
+          `${receipt.title} (${receipt.id}) · ${receipt.path || "(unknown file)"} — ${statusText}`
+        );
+        li.setAttribute("data-receipt-status", receipt.status);
+        li.setAttribute("data-receipt-id", String(receipt.id || ""));
+        list.append(li);
+      }
+      dialogNode.append(list);
+      if (dialog.preview) {
+        const details = bulkPreviewDetailsNode(dialog);
+        if (details) dialogNode.append(details);
+      }
+      if (dialog.historyOutcome && dialog.historyOutcome.warning) {
+        const warningNode = element(
+          "p",
+          "exp-field-error exp-bulk-history-warning",
+          dialog.historyOutcome.warning
+        );
+        warningNode.id = "bulk-history-warning";
+        warningNode.setAttribute("role", "status");
+        dialogNode.append(warningNode);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const close = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Close"),
+        "bulk:close"
+      );
+      close.type = "button";
+      close.id = "bulk-close";
+      close.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      if (dialog.staleMessage || dialog.uncertain || dialog.refreshFailed) {
+        const reload = registerFocus(
+          element("button", "exp-btn exp-btn-primary exp-btn-sm", "Reload latest"),
+          "bulk:reload"
+        );
+        reload.type = "button";
+        reload.id = "bulk-reload";
+        reload.addEventListener("click", () => {
+          reloadBulkAfterResult(dialog);
+        });
+        actions.append(reload);
+      }
+      if (dialog.historyEntryId) {
+        const top = historyStore ? historyStore.peekUndo() : null;
+        if (top && String(top.id) === String(dialog.historyEntryId)) {
+          const undo = registerFocus(
+            element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Undo"),
+            "bulk:undo"
+          );
+          undo.type = "button";
+          undo.id = "bulk-undo";
+          undo.addEventListener("click", () => undoBulkResult(dialog));
+          actions.append(undo);
+        }
+      }
+      actions.append(close);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    return dialogNode;
+  }
+
+  function bulkNoun(count) {
+    return count === 1 ? "task" : "tasks";
+  }
+
   function renderModal() {
     if (!modalRoot) return;
     if (composerOpen()) {
@@ -21605,7 +24395,8 @@ function createApp(options) {
       !state.saveViewModal &&
       !state.completeConfirm &&
       !state.deleteConfirm &&
-      !state.nodeMenu
+      !state.bulkDialog &&
+      !state.selectionDialog
     ) {
       renderKeymapModal();
       return;
@@ -21621,7 +24412,16 @@ function createApp(options) {
       focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
     }
     modalRoot.replaceChildren();
-    if (!state.displayModal && !state.saveViewModal && !state.completeConfirm && !state.deleteConfirm && !state.nodeMenu) return;
+    if (
+      !state.displayModal &&
+      !state.saveViewModal &&
+      !state.completeConfirm &&
+      !state.deleteConfirm &&
+      !state.bulkDialog &&
+      !state.selectionDialog
+    ) {
+      return;
+    }
     const focusTargets = [];
     const registerFocus = (node, key) => {
       node.setAttribute("data-focus-key", key);
@@ -21642,8 +24442,6 @@ function createApp(options) {
     layer.append(scrim);
     if (state.deleteConfirm) {
       layer.append(buildDeleteConfirmDialog(registerFocus));
-    } else if (state.nodeMenu) {
-      layer.append(buildNodeMenuDialog(registerFocus));
     } else if (state.completeConfirm) {
       const pending = state.completeConfirm;
       const dialog = element("div", "exp-picker exp-confirm-dialog exp-complete-confirm");
@@ -21691,6 +24489,12 @@ function createApp(options) {
       actions.append(cancel, accept);
       dialog.append(actions);
       layer.append(dialog);
+    } else if (state.bulkDialog) {
+      const dialog = buildBulkDialogContent(registerFocus);
+      if (dialog) layer.append(dialog);
+    } else if (state.selectionDialog) {
+      const dialog = buildSelectionDialogContent(registerFocus);
+      if (dialog) layer.append(dialog);
     } else if (state.displayModal) {
       const display = Modules.workspace.normalizeDisplay(state.display);
       const dialog = element("div", "exp-picker exp-display-dialog");
@@ -21748,25 +24552,25 @@ function createApp(options) {
         { value: "board", label: "Board" },
       ], currentLayout() === "board" ? "board" : "list", null, "Layout changes use Mod-B or the List/Board layout buttons.");
       addOptionRow("Grouping", "display:group", Modules.workspace.DISPLAY_GROUP_OPTIONS, display.group || (state.workspace.spec ? state.workspace.spec.group || "none" : "none"), (value) => {
-        state.display = { ...display, group: value };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange({ ...display, group: value }, { closeModal: false });
         renderModal();
       });
       addOptionRow("Ordering", "display:sort", Modules.workspace.DISPLAY_SORT_OPTIONS, display.sort || (state.workspace.spec ? state.workspace.spec.sort || "priority" : "priority"), (value) => {
-        state.display = { ...display, sort: value };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange({ ...display, sort: value }, { closeModal: false });
         renderModal();
       });
       addOptionRow("Direction", "display:direction", [
         { value: "asc", label: "Ascending" },
         { value: "desc", label: "Descending" },
       ], display.direction || (state.workspace.spec ? state.workspace.spec.direction || "asc" : "asc"), (value) => {
-        state.display = {
-          ...display,
-          sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
-          direction: value,
-        };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange(
+          {
+            ...display,
+            sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
+            direction: value,
+          },
+          { closeModal: false }
+        );
         renderModal();
       });
       const propsSection = element("div", "exp-display-row");
@@ -21782,11 +24586,13 @@ function createApp(options) {
         button.setAttribute("aria-pressed", String(Boolean(display.props[prop.key])));
         button.addEventListener("click", () => {
           state.modalFocusKey = key;
-          state.display = {
-            ...display,
-            props: { ...display.props, [prop.key]: !display.props[prop.key] },
-          };
-          applyDisplayChange(state.display, { closeModal: false });
+          applyDisplayChange(
+            {
+              ...display,
+              props: { ...display.props, [prop.key]: !display.props[prop.key] },
+            },
+            { closeModal: false }
+          );
           renderModal();
         });
         propList.append(button);
@@ -21912,9 +24718,14 @@ function createApp(options) {
     }
     modalRoot.append(layer);
     if (focusKey) {
-      const target = focusTargets.find(
+      let target = focusTargets.find(
         (node) => typeof node.getAttribute === "function" && node.getAttribute("data-focus-key") === focusKey
       );
+      if (target && target.disabled) {
+        target =
+          focusTargets.find((node) => node && !node.disabled && node.getAttribute) ||
+          null;
+      }
       if (target && typeof target.focus === "function") {
         target.focus();
         if (
@@ -21975,8 +24786,26 @@ function createApp(options) {
       writeLocation(target, true);
       route = currentLocationRoute();
     }
-    const previousPath = state.route ? state.route.path : null;
+    const previousRoute = state.route;
+    const previousPath = previousRoute ? previousRoute.path : null;
     const pathChanged = previousPath !== route.path;
+    const routeScopeChanged =
+      Boolean(previousRoute) &&
+      (pathChanged ||
+        previousRoute.kind !== route.kind ||
+        previousRoute.viewId !== route.viewId ||
+        previousRoute.name !== route.name ||
+        previousRoute.tab !== route.tab ||
+        (previousRoute.filter || "") !== (route.filter || ""));
+    if (routeScopeChanged) {
+      const reason = pathChanged ? "the view changed" : "the view query or filter changed";
+      if (!invalidateQueryScopedState(reason)) {
+        if (config.reason === "popstate" && previousRoute && previousRoute.url) {
+          restoreRouteLocation(previousRoute.url);
+        }
+        return false;
+      }
+    }
     state.route = route;
     state.filterText = route.filter || "";
     if (pathChanged) {
@@ -21993,8 +24822,7 @@ function createApp(options) {
       state.detail = null;
       state.detailLoading = false;
       state.selectedKey = null;
-      state.selectedKeys = [];
-      state.anchorKey = null;
+      clearSelectionState();
       closePeekForRoute();
       closeModal({ restoreFocus: false });
       cancelSearchDebounce();
@@ -22486,8 +25314,93 @@ function createApp(options) {
     return null;
   }
 
+  function contextMenuNodeForTarget(target) {
+    if (!target) return null;
+    for (const [key, button] of state.nodeButtons) {
+      if (button === target || nodeWithin(button, target)) {
+        const found = currentNodes().find((node) => nodeKey(node) === key);
+        if (found) return found;
+      }
+    }
+    let current = target;
+    let depth = 0;
+    while (current && depth < 12) {
+      if (current.id && state.nodeButtons.has(current.id)) {
+        const found = currentNodes().find((node) => nodeKey(node) === current.id);
+        if (found) return found;
+      }
+      if (typeof current.getAttribute === "function") {
+        const dataId = current.getAttribute("data-id");
+        if (dataId) {
+          const found = currentNodes().find((node) => itemId(node) === String(dataId));
+          if (found) return found;
+        }
+      }
+      current = current.parentNode || null;
+      depth += 1;
+    }
+    return null;
+  }
+
+  function isEditableEventTarget(target) {
+    if (!target || typeof target !== "object") return false;
+    if (target.isContentEditable) return true;
+    if (typeof target.getAttribute === "function" && target.getAttribute("contenteditable") === "true") {
+      return true;
+    }
+    const tag = String(target.tagName || target.nodeName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "OPTION";
+  }
+
+  function handleGlobalContextMenuShortcut(event) {
+    if (!event) return;
+    if (state.contextMenu) {
+      handleContextMenuKeydown(event);
+      return;
+    }
+    if (event.defaultPrevented) return;
+    if (!isPaged() || isConflictsRoute()) return;
+    const isMenuKey =
+      event.key === "ContextMenu" ||
+      ((event.key === "F10" || event.code === "F10") && event.shiftKey);
+    if (!isMenuKey) return;
+    if (isEditableEventTarget(event.target)) return;
+    if (modalOverlayOpen()) return;
+    if (paletteLayer && !paletteLayer.hidden) return;
+    if (helpLayer && !helpLayer.hidden) return;
+    if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind !== "picker") return;
+    let node = contextMenuNodeForTarget(doc.activeElement);
+    if (!node) node = selectedNode();
+    if (!node && state.selectedKeys.length > 0) {
+      const first = orderedSelectedTargets()[0];
+      node = first ? first.node : null;
+    }
+    if (!node) {
+      node = visibleEntries()[0] ? visibleEntries()[0].node : null;
+    }
+    if (!node) return;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    openContextMenuForNode(node, {
+      trigger: "keyboard",
+      anchorTarget: doc.activeElement || event.target || null,
+    });
+  }
+
+  if (view && typeof view.addEventListener === "function") {
+    view.addEventListener("contextmenu", (event) => {
+      if (!event || !isPaged() || isConflictsRoute()) return;
+      if (modalOverlayOpen()) return;
+      const node = contextMenuNodeForTarget(event.target);
+      if (!node) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      openContextMenuForNode(node, { trigger: "pointer", anchorTarget: event.target });
+    });
+  }
+
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("keydown", trapModalFocus);
+    doc.addEventListener("keydown", handleGlobalContextMenuShortcut);
     doc.addEventListener("keydown", trapPeekFocus, true);
     doc.addEventListener(
       "pointerdown",
@@ -22650,6 +25563,13 @@ function createApp(options) {
       }
       closeViewMenu({ restoreFocus: false });
     });
+    doc.addEventListener("click", (event) => {
+      if (!state.contextMenu || !event) return;
+      if (contextMenuHost && (event.target === contextMenuHost || nodeWithin(event.target, contextMenuHost))) {
+        return;
+      }
+      closeContextMenu({ restoreFocus: false });
+    });
   }
   if (win && typeof win.addEventListener === "function") {
     win.addEventListener("resize", () => {
@@ -22750,6 +25670,7 @@ function createApp(options) {
     navigate,
     handleRoute,
     applyViewFilter,
+    applyDisplayChange,
     runSearch,
     openDisplayDialog,
     reloadCurrentRoute,
