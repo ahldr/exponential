@@ -89,7 +89,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa8f36b5966][CLI-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8b6913302a][FIX-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 Verified with the standalone `exp` CLI on a temporary Git-initialized vault copy and external lock directory: `query 'kind:task state:TODO'` returned 69 open tasks in human and JSON output with exit 0; completing with explicit `DONE` and the current revision changed only the headline keyword (`git diff --numstat` 1/1) with exit 0; stale revisions for complete and reopen failed with exit 5 (`conflict`) without writing; reopening with explicit `TODO` restored the original SHA-256 and clean Git status.
-** TODO Verify that deleting the index and reopening the copy restores the same project
+** DONE Verify that deleting the index and reopening the copy restores the same project
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4f8d93f5eeea
 :EXP_KEY: FIX-3
@@ -98,6 +98,7 @@ Verified with the standalone `exp` CLI on a temporary Git-initialized vault copy
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4f8b6913302a][FIX-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
+Verified with the standalone `exp` CLI on a temporary vault copy (`TODO.org` plus a saved-view note) and an external SQLite index: `exp index rebuild` indexed both files, deleting the index file and sidecars left vault bytes unchanged and `files`, `list`, `show`, `search`, `query` (open, grouped and saved-view queries), `summary`, `context`, `views` and `validate` JSON outputs identical; rebuilding with `exp index rebuild` matched the first report and reopened the SQLite index with identical nodes, order, search, query, hierarchy and link results without vault changes. Added the durable system test `crates/cli/tests/reopen_index.rs` and documented index deletion and rebuild restoration in the CLI and synchronisation docs; verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo build --workspace --locked`, `nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings` and `nix develop -c cargo test --workspace --locked`.
 
 * Domain model and commands
 :PROPERTIES:

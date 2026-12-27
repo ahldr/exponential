@@ -71,8 +71,11 @@ surviving versions, restore the desired Org files from a known-good backup or
 replica, and resolve differences before resuming sync. The CLI's index-backed
 reads rebuild an in-memory index from discovered files. A separate persistent
 index is derived state and may be rebuilt from the files; it is not a history
-or a recovery source for lost Org data. Device-local settings and undo history
-may not be restored from Org files.
+or a recovery source for lost Org data. Deleting the SQLite index and its
+sidecars and rerunning `exp index rebuild --index PATH` restores the same
+nodes, ordering, search results, queries and relationships without changing any
+vault byte. Device-local settings and undo history may not be restored from Org
+files.
 
 ## Interrupted cross-file moves
 

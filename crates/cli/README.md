@@ -248,7 +248,11 @@ so a failed rebuild does not report success after replacing the target.
 Backup cleanup after a successful publication is best-effort: if removing the
 backup fails, the rebuild still succeeds and reports the leftover path in
 `backup_leftover` (JSON) and a warning line (human). Rebuilding recovers a
-missing or corrupt index without changing any vault byte.
+missing or corrupt index without changing any vault byte. Deleting the index
+file and its SQLite sidecars loses only derived state: read commands still
+rebuild from the Org files, and a fresh rebuild reproduces the same nodes,
+order, search, queries, saved-view definitions and links from the unchanged
+vault.
 JSON reports `vault`, `excludes`, resolved `index`, `files` and `nodes` (plus
 `backup_leftover` only when cleanup fails). Read commands still build their
 in-memory index per invocation; the rebuilt file is the same derived library
