@@ -624,6 +624,7 @@ function createStructureServer(options = {}) {
     revision: 1,
     snapshotRevision: "rev-paged-1",
     editing: options.editing !== false,
+    titleEditing: options.titleEditing !== false,
     calls: [],
     ledger: new Map(),
     history: [],
@@ -746,7 +747,7 @@ function createStructureServer(options = {}) {
             ...(state.editing
               ? [
                   "mutations.retry_scope",
-                  "node.edit_title",
+                  ...(state.titleEditing ? ["node.edit_title"] : []),
                   "command.preview",
                   "history.undo",
                   "history.redo",
@@ -1138,6 +1139,9 @@ test("stale preview and read-only capabilities refuse structure edits with zero 
   keydown(rdoc, rdoc.byId("view"), "Comma", { key: "<", shiftKey: true });
   await settle();
   assert.match(rdoc.byId("announcer").textContent, /read-only|not available/i);
+  assert.equal(roHarness.app.engine.getContext().capabilities.promote, false);
+  assert.equal(roHarness.app.engine.getContext().capabilities.reorder, false);
+  assert.equal(roHarness.app.engine.getContext().capabilities.move, false);
   assert.equal(roHarness.client.sent.filter((entry) => entry.method === "command.preview" || entry.method.endsWith("_subtree")).length, 0);
   const roBefore = clone(readOnly.state.nodes);
   const roPalette = setup(createStructureServer({ editing: false }), { pathname: "/outline" });
@@ -1345,6 +1349,256 @@ test("drag/drop moves a subtree in the same file through node.set_parent and ref
   doc.emit("pointerup", { clientX: 60, clientY: 20, target: descendantRow });
   await settle();
   assert.equal(harness.client.sent.length, beforeRefusal);
+});
+
+test("row fold button toggles the clicked unselected row while selection stays put", async () => {
+  const server = createStructureServer();
+  const harness = setup(server, { pathname: "/outline" });
+  await openView(harness);
+  const doc = harness.doc;
+  const oneRow = rowForNode(doc, "one");
+  await byClass(oneRow, "node")[0].click();
+  await settle();
+  const selectedBefore = harness.app.state.selectedKey;
+  assert.equal(selectedBefore, "work.org\u00000");
+  const twoFold = byClass(rowForNode(doc, "two"), "exp-row-fold")[0];
+  assert.ok(twoFold);
+  assert.equal(twoFold.getAttribute("aria-expanded"), "true");
+  await twoFold.click();
+  await settle();
+  assert.equal(rowForNode(doc, "child"), null);
+  assert.ok(rowForNode(doc, "two"));
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(byClass(rowForNode(doc, "two"), "exp-row-fold")[0].getAttribute("aria-expanded"), "false");
+  assert.equal(doc.byId("announcer").textContent, "Collapsed Two branch.");
+  await byClass(rowForNode(doc, "two"), "exp-row-fold")[0].click();
+  await settle();
+  assert.ok(rowForNode(doc, "child"));
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(doc.byId("announcer").textContent, "Expanded Two branch.");
+});
+
+test("board layout refuses fold toggle without persisting or hiding cards", async () => {
+  const storage = memoryStorage();
+  const server = createStructureServer();
+  const harness = setup(server, { pathname: "/board", storage });
+  await openView(harness);
+  const doc = harness.doc;
+  const cardFor = (id) =>
+    allElements(
+      doc.byId("view"),
+      (node) => node.classList && node.classList.contains("exp-card-wrap") && node.getAttribute("data-id") === id
+    )[0] || null;
+  const twoCard = cardFor("two");
+  assert.ok(twoCard);
+  await byClass(twoCard, "exp-board-card")[0].click();
+  await settle();
+  const cardsBefore = byClass(doc.byId("view"), "exp-board-card").length;
+  assert.ok(cardsBefore >= 3);
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z" });
+  keydown(doc, doc.byId("view"), "KeyA", { key: "a" });
+  await settle();
+  assert.equal(doc.byId("announcer").textContent, "Folding is not available on the board layout.");
+  assert.equal(byClass(doc.byId("view"), "exp-board-card").length, cardsBefore);
+  assert.equal(harness.app.state.display.collapsed.length, 0);
+  assert.equal(storage.getItem("exponential.web.display.vault-structure"), null);
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+});
+
+test("structure-only paged capabilities enable structure commands, disable other mutations and refresh retry scope on reload", async () => {
+  const server = createStructureServer({ titleEditing: false });
+  const harness = setup(server, { pathname: "/outline" });
+  await openView(harness);
+  const doc = harness.doc;
+  const ctx = harness.app.engine.getContext();
+  assert.equal(ctx.readOnly, false);
+  assert.equal(ctx.capabilities.promote, true);
+  assert.equal(ctx.capabilities.demote, true);
+  assert.equal(ctx.capabilities.reorder, true);
+  assert.equal(ctx.capabilities.move, true);
+  assert.equal(ctx.capabilities.create, false);
+  assert.equal(ctx.capabilities.workflow, false);
+  assert.equal(ctx.capabilities.priority, false);
+  assert.match(doc.byId("vault-label").textContent, /structure edits/);
+  assert.equal(doc.byId("vault-label").textContent.includes("title editing"), false);
+  assert.match(doc.byId("new-task").getAttribute("title"), /structure edits/);
+  assert.equal(countSent(harness.client, "mutations.retry_scope"), 1);
+
+  // Title editing remains unavailable when node.edit_title is missing.
+  const childRow = rowForNode(doc, "child");
+  await byClass(childRow, "node")[0].click();
+  await settle();
+  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  assert.match(doc.byId("announcer").textContent, /read-only|not available|unavailable/i);
+  assert.equal(doc.byId("edit-title").getAttribute("data-inline-title-editor"), null);
+
+  keydown(doc, doc.byId("view"), "Comma", { key: "<", shiftKey: true });
+  keydown(doc, doc.byId("view"), "Comma", { key: "<", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.promote_subtree"), 1);
+  assert.equal(server.state.nodes.find((node) => node.id === "child").level, 1);
+
+  await harness.app.reloadCurrentRoute();
+  await settle();
+  assert.equal(countSent(harness.client, "mutations.retry_scope"), 2);
+});
+
+test("structure picker is styled, traps keys, traverses options and restores row focus on stale refusal", async () => {
+  const server = createStructureServer();
+  const harness = setup(server, { pathname: "/outline" });
+  await openView(harness);
+  const doc = harness.doc;
+  await byClass(rowForNode(doc, "one"), "node")[0].click();
+  await settle();
+  keydown(doc, doc.byId("view"), "KeyK", { key: "k", metaKey: true });
+  await settle();
+  doc.byId("palette-input").value = "Reorder task in file";
+  doc.byId("palette-input").emit("input", { target: doc.byId("palette-input") });
+  await settle();
+  keydown(doc, doc.byId("palette-input"), "Enter", { key: "Enter" });
+  await settle();
+  const layer = doc.byId("modal-root").children[0];
+  assert.ok(layer);
+  assert.equal(layer.classList.contains("exp-picker-layer"), true);
+  assert.equal(layer.classList.contains("exp-structure-layer"), true);
+  const dialog = byClass(layer, "exp-structure-picker")[0];
+  assert.ok(dialog);
+  assert.equal(dialog.getAttribute("role"), "dialog");
+  assert.equal(dialog.getAttribute("aria-modal"), "true");
+  const listbox = byClass(dialog, "exp-structure-options")[0];
+  assert.equal(listbox.getAttribute("role"), "listbox");
+  const options = byClass(dialog, "exp-structure-option");
+  assert.ok(options.length >= 2);
+  assert.equal(doc.activeElement, options[0]);
+  const pressOnOption = (element, key) => {
+    const event = element.emit("keydown", { key });
+    return event;
+  };
+  pressOnOption(options[0], "ArrowDown");
+  assert.equal(doc.activeElement, options[1]);
+  pressOnOption(options[1], "End");
+  assert.equal(doc.activeElement, options[options.length - 1]);
+  pressOnOption(options[options.length - 1], "Home");
+  assert.equal(doc.activeElement, options[0]);
+  pressOnOption(options[0], "ArrowUp");
+  assert.equal(doc.activeElement, options[options.length - 1]);
+
+  // Stale preview refuses without apply and restores focus to the source row.
+  server.state.revision += 1;
+  server.state.snapshotRevision = `rev-paged-${server.state.revision}`;
+  const previewsBefore = countSent(harness.client, "command.preview");
+  await options[options.length - 1].click();
+  await settle();
+  await settle();
+  assert.equal(doc.byId("modal-root").children.length, 0);
+  assert.equal(countSent(harness.client, "command.preview"), previewsBefore + 1);
+  assert.equal(countSent(harness.client, "node.reorder_subtree"), 0);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.activeElement, byClass(rowForNode(doc, "one"), "node")[0]);
+});
+
+test("drag threshold, slot height, Esc cancel and immediate post-drag click suppression", async () => {
+  const server = createStructureServer();
+  const harness = setup(server, { pathname: "/outline" });
+  await openView(harness);
+  const doc = harness.doc;
+  const source = rowForNode(doc, "two");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 100, height: 42 });
+  const grip = byClass(source, "exp-row-grip")[0];
+  grip.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 21 });
+  doc.emit("pointermove", { clientX: 3, clientY: 0, target: source });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), null);
+  assert.equal(doc.byId("announcer").textContent, "");
+  doc.emit("pointerup", { clientX: 3, clientY: 0, target: source });
+  await settle();
+  const belowThresholdClick = {
+    target: doc.byId("view"),
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.stopped = true;
+    },
+  };
+  doc.emit("click", belowThresholdClick);
+  assert.equal(belowThresholdClick.defaultPrevented, false);
+
+  grip.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 22 });
+  doc.emit("pointermove", { clientX: 12, clientY: 0, target: source });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  assert.equal(source.getAttribute("data-slot-height"), "42");
+  assert.equal(harness.app.engine.getContext().dragging, true);
+  assert.match(doc.byId("announcer").textContent, /Dragging Two/);
+  doc.emit("pointerup", { clientX: 12, clientY: 0, target: source });
+  await settle();
+  assert.equal(doc.byId("announcer").textContent, "Drag cancelled.");
+  const sameGestureClick = {
+    target: doc.byId("view"),
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.stopped = true;
+    },
+  };
+  doc.emit("click", sameGestureClick);
+  assert.equal(sameGestureClick.defaultPrevented, true);
+  assert.equal(sameGestureClick.stopped, true);
+
+  // A new pointerdown clears any leftover suppression before the next click.
+  const grip2 = byClass(rowForNode(doc, "two"), "exp-row-grip")[0];
+  grip2.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 23 });
+  doc.emit("pointermove", { clientX: 12, clientY: 0, target: rowForNode(doc, "two") });
+  await settle();
+  keydown(doc, doc.byId("view"), "Escape", { key: "Escape" });
+  await settle();
+  assert.match(doc.byId("announcer").textContent, /Drag cancelled/);
+  doc.emit("pointerdown", { target: doc.byId("view") });
+  const afterPointerdownClick = {
+    target: doc.byId("view"),
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.stopped = true;
+    },
+  };
+  doc.emit("click", afterPointerdownClick);
+  assert.equal(afterPointerdownClick.defaultPrevented, false);
+
+  // The zero-delay timer also clears suppression without a pointerdown.
+  const grip3 = byClass(rowForNode(doc, "two"), "exp-row-grip")[0];
+  grip3.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 24 });
+  doc.emit("pointermove", { clientX: 12, clientY: 0, target: rowForNode(doc, "two") });
+  await settle();
+  keydown(doc, doc.byId("view"), "Escape", { key: "Escape" });
+  await settle();
+  harness.clock.advance(0);
+  const timerClick = {
+    target: doc.byId("view"),
+    defaultPrevented: false,
+    stopped: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {
+      this.stopped = true;
+    },
+  };
+  doc.emit("click", timerClick);
+  assert.equal(timerClick.defaultPrevented, false);
 });
 
 test("structure edits support the snapshot fallback and unmanaged nodes refuse without RPC", async () => {

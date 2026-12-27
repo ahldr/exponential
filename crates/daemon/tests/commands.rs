@@ -3143,3 +3143,164 @@ fn in_file_structure_commands_preview_apply_preserve_bytes_and_undo() {
         ) == INVALID_PARAMS
     );
 }
+#[test]
+fn structure_refusals_and_adjacent_noops_write_nothing_or_record_history() {
+    let vault = Vault::new("structure-refusals");
+    const BEFORE: &str = "#+TODO: TODO | DONE\n* TODO One\n:PROPERTIES:\n:ID: one\n:END:\n* TODO Two\n:PROPERTIES:\n:ID: two\n:END:\n** TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n* TODO Three\n:PROPERTIES:\n:ID: three\n:END:\n";
+    vault.write("tasks.org", BEFORE);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let revision = vault.revision("tasks.org");
+    let with_rev = |fields: Value| {
+        let mut params = fields;
+        params["expected_revisions"] = json!({"tasks.org": revision});
+        params
+    };
+    let expect_invalid = |client: &mut Client, key: &str, method: &str, fields: Value| {
+        let params = with_rev(fields);
+        assert_eq!(
+            client.error_code(method, request(&scope, key, method, params)),
+            INVALID_PARAMS,
+            "{method} {key}"
+        );
+        assert_eq!(
+            vault.read("tasks.org"),
+            BEFORE,
+            "{method} {key} wrote bytes"
+        );
+    };
+    expect_invalid(
+        &mut client,
+        "level-one-promote",
+        "node.promote_subtree",
+        json!({"id": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "unknown-promote",
+        "node.promote_subtree",
+        json!({"id": "missing"}),
+    );
+    expect_invalid(
+        &mut client,
+        "unknown-demote",
+        "node.demote_subtree",
+        json!({"id": "missing"}),
+    );
+    expect_invalid(
+        &mut client,
+        "both-anchors",
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "two", "after": "three"}),
+    );
+    expect_invalid(
+        &mut client,
+        "no-anchor",
+        "node.reorder_subtree",
+        json!({"id": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "self-anchor",
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "unknown-anchor",
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "missing"}),
+    );
+    expect_invalid(
+        &mut client,
+        "descendant-anchor",
+        "node.reorder_subtree",
+        json!({"id": "two", "after": "child"}),
+    );
+    expect_invalid(
+        &mut client,
+        "non-sibling-anchor",
+        "node.reorder_subtree",
+        json!({"id": "child", "before": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "self-parent",
+        "node.set_parent",
+        json!({"id": "one", "parent": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "descendant-parent",
+        "node.set_parent",
+        json!({"id": "two", "parent": "child"}),
+    );
+
+    // Adjacent no-op reorder returns changed:false, writes nothing and records no history.
+    let noop = client.result(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "adjacent-noop",
+            "node.reorder_subtree",
+            with_rev(json!({"id": "one", "before": "two"})),
+        ),
+    );
+    assert_eq!(noop["changed"], false, "{noop}");
+    assert!(noop["undo_token"].is_null(), "{noop}");
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+    assert_eq!(
+        client.error_code(
+            "history.undo",
+            request(&scope, "undo-after-noop", "history.undo", json!({})),
+        ),
+        INVALID_PARAMS
+    );
+
+    // A real edit then undo, a no-op must neither consume redo nor add undo history.
+    let demoted = client.result(
+        "node.demote_subtree",
+        request(
+            &scope,
+            "demote-child",
+            "node.demote_subtree",
+            with_rev(json!({"id": "child"})),
+        ),
+    );
+    assert_eq!(demoted["changed"], true, "{demoted}");
+    let demoted_text = vault.read("tasks.org");
+    assert!(demoted_text.contains("*** TODO Child\n"));
+    let undo = client.result(
+        "history.undo",
+        request(&scope, "undo-demote", "history.undo", json!({})),
+    );
+    assert_eq!(undo["changed"], true, "{undo}");
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+    let noop_after_undo = client.result(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "adjacent-noop-after-undo",
+            "node.reorder_subtree",
+            json!({
+                "id": "one",
+                "before": "two",
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            }),
+        ),
+    );
+    assert_eq!(noop_after_undo["changed"], false, "{noop_after_undo}");
+    let redo = client.result(
+        "history.redo",
+        request(&scope, "redo-demote", "history.redo", json!({})),
+    );
+    assert_eq!(redo["changed"], true, "{redo}");
+    assert_eq!(vault.read("tasks.org"), demoted_text);
+    let undo_again = client.result(
+        "history.undo",
+        request(&scope, "undo-demote-again", "history.undo", json!({})),
+    );
+    assert_eq!(undo_again["changed"], true, "{undo_again}");
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+}

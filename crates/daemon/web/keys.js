@@ -395,7 +395,7 @@
   function macOptionLetterChord(event, platform) {
     if (platform !== "mac") return null;
     if (!event || event.editable) return null;
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+    if (!event.altKey || event.ctrlKey || event.metaKey) return null;
     if (
       typeof event.getModifierState === "function" &&
       event.getModifierState("AltGraph")
@@ -404,7 +404,8 @@
     }
     const code = typeof event.code === "string" ? event.code : "";
     if (!/^Key[A-Z]$/.test(code)) return null;
-    return `Alt+${code.slice(3)}`;
+    const letter = code.slice(3);
+    return event.shiftKey ? `Alt+Shift+${letter}` : `Alt+${letter}`;
   }
 
   function formatSingleToken(token, platform) {

@@ -1541,11 +1541,31 @@ test("macOS Option letter shortcuts resolve bound Alt chords before composed or 
   assert.equal(editableOption.reason, "composed-key");
   assert.equal(editable.sent.length, 0);
 
+  const optionShiftJ = v.engine.handleKey(
+    keyEvent("KeyJ", { key: "Ó", altKey: true, shiftKey: true })
+  );
+  assert.equal(optionShiftJ.commandId, "node.reorder_subtree");
+  assert.equal(optionShiftJ.dispatched, true);
+  assert.equal(optionShiftJ.prevented, true);
+  assert.equal(optionShiftJ.payload.args.direction, "down");
+  assert.equal(v.sent.length, 2);
+  const optionShiftK = v.engine.handleKey(
+    keyEvent("KeyK", { key: "", altKey: true, shiftKey: true })
+  );
+  assert.equal(optionShiftK.commandId, "node.reorder_subtree");
+  assert.equal(optionShiftK.payload.args.direction, "up");
+  assert.equal(v.sent.length, 3);
+  const editableOptionShift = editable.engine.handleKey(
+    keyEvent("KeyJ", { key: "Ó", altKey: true, shiftKey: true, editable: true })
+  );
+  assert.equal(editableOptionShift.suppressed, true);
+  assert.equal(editableOptionShift.reason, "composed-key");
+  assert.equal(editable.sent.length, 0);
   const unboundDead = v.engine.handleKey(keyEvent("KeyE", { key: "Dead", altKey: true }));
   assert.equal(unboundDead.reason, "dead-key");
   const afterDead = v.engine.handleKey(keyEvent("KeyE", { key: "e" }));
   assert.equal(afterDead.reason, "dead-key");
-  assert.equal(v.sent.length, 1);
+  assert.equal(v.sent.length, 3);
 
   const nonMac = createHarness({ platform: "non-mac", env: { viewDirty: true } });
   const nonMacOption = nonMac.engine.handleKey(
@@ -1565,6 +1585,17 @@ test("macOS Option letter shortcuts resolve bound Alt chords before composed or 
   );
   assert.equal(altGraphOption.suppressed, true);
   assert.equal(altGraphOption.reason, "altgr");
+  assert.equal(altGraphHarness.sent.length, 0);
+  const altGraphShift = altGraphHarness.engine.handleKey(
+    keyEvent("KeyJ", {
+      key: "Ó",
+      altKey: true,
+      shiftKey: true,
+      getModifierState: (name) => name === "AltGraph",
+    })
+  );
+  assert.equal(altGraphShift.suppressed, true);
+  assert.equal(altGraphShift.reason, "altgr");
   assert.equal(altGraphHarness.sent.length, 0);
 });
 

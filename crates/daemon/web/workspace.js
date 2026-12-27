@@ -157,9 +157,13 @@
     const normalized = normalizeDisplay(display);
     const next = normalized.collapsed.slice();
     const index = next.indexOf(key);
-    if (index >= 0) next.splice(index, 1);
-    else next.push(key);
-    return { ...normalized, collapsed: next.slice(0, 200) };
+    if (index >= 0) {
+      next.splice(index, 1);
+    } else {
+      while (next.length >= 200) next.shift();
+      next.push(key);
+    }
+    return { ...normalized, collapsed: next };
   }
 
   function nodeHierarchy(nodes) {

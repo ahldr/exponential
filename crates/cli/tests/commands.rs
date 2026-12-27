@@ -1956,3 +1956,65 @@ fn in_file_structure_commands_have_preview_apply_batch_and_undo_parity() {
     assert_eq!(batch["data"]["results"][0]["status"], "applied");
     assert_eq!(fixture.read("tasks.org"), BEFORE);
 }
+#[test]
+fn structure_refusals_and_noops_match_daemon_parity_without_history() {
+    let fixture = Fixture::new("structure-refusals");
+    const BEFORE: &str = "#+TODO: TODO | DONE\n* TODO One\n:PROPERTIES:\n:ID: one\n:END:\n* TODO Two\n:PROPERTIES:\n:ID: two\n:END:\n** TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let rev = revision(BEFORE);
+    let apply = |method: &str, params: Value| {
+        fixture.json(&["apply", "vault", "locks", method, &params.to_string()])
+    };
+    for (method, params) in [
+        (
+            "node.promote_subtree",
+            json!({"id": "one", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.demote_subtree",
+            json!({"id": "missing", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "one", "before": "two", "after": "child", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "one", "before": "missing", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "two", "after": "child", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "child", "before": "one", "expected_revisions": {"tasks.org": rev}}),
+        ),
+    ] {
+        let (code, payload, output) = apply(method, params);
+        assert_eq!(code, Some(3), "{method}: {output:?}");
+        assert_eq!(
+            payload["error"]["code"], "validation_error",
+            "{method}: {payload}"
+        );
+        assert_eq!(fixture.read("tasks.org"), BEFORE, "{method} wrote bytes");
+    }
+    let (code, noop, output) = apply(
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "two", "expected_revisions": {"tasks.org": rev}}),
+    );
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(noop["data"]["changed"], false, "{noop}");
+    assert!(noop["data"]["undo_token"].is_null(), "{noop}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, undo, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(undo["error"]["code"], "validation_error");
+    assert!(
+        undo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+}

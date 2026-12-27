@@ -24,9 +24,18 @@ buttons all dispatch `fold.toggle`. Folding is presentation only and writes
 zero Org bytes:
 
 - A task branch with children collapses or expands its descendants; the row
-  fold button and `aria-expanded` expose the state.
+  fold button and `aria-expanded` expose the state. Clicking a row's fold
+  button resolves that clicked row through the command target/key even when a
+  different row is selected; selection stays on the previously selected row.
 - A task without children collapses or expands its group in list/outline/backlog
   layouts; clicking a group header does the same through `fold.toggle`.
+- Board layout does not render fold controls or hide cards. `fold.toggle` on a
+  board refuses with `Folding is not available on the board layout.` and writes
+  no display state or Org bytes.
+- Row fold targets are 24x24 CSS px (44x44 on coarse pointers) and the gutter
+  width is a fixed row variable shared by all rows, so fold buttons never shift
+  titles or expand individual row columns. The 200-key collapsed cap retains
+  the newest toggle and drops the oldest key.
 - Collapsed keys are stored in the existing device-local display override map
   (`exponential.web.display.<vault>`) per view route, so they persist across
   reloads and sessions on that device, never in Org. Keys are pruned when the
@@ -42,8 +51,13 @@ Every entry point dispatches the same named command:
 
 - Keyboard: `< <` promotes, `> >` demotes, `Alt+Shift+J` / `Alt+Shift+K`
   reorders down/up within a file, `m p` / `Shift+P` opens the same-file move
-  picker, and `z a` toggles folding. Text inputs, IME composition, dead keys
-  and modifier text-editing chords remain suppressed by the shared key engine.
+  picker, and `z a` toggles folding. On macOS Option+Shift+letter emits
+  non-ASCII glyphs (`Ó`, Apple glyph, and so on); the key engine resolves
+  Alt+letter and Alt+Shift+letter bindings from `event.code` before composed-key
+  suppression while still honoring editable fields, IME/composition, dead keys,
+  AltGraph, Ctrl and Meta guards. Other text inputs, IME composition, dead
+  keys and modifier text-editing chords remain suppressed by the shared key
+  engine.
 - Palette: **Promote task depth**, **Demote task depth**, **Reorder task in
   file**, **Move to project** and **Toggle fold** invoke the same commands.
   Reorder without a direction and `node.set_parent` without a parent open a
@@ -54,8 +68,12 @@ Every entry point dispatches the same named command:
   drop target attribute, and on drop dispatches `node.reorder_subtree` for
   same-parent siblings or `node.set_parent` for a new parent in the same file.
   Dragging a parent onto its own descendant or across files refuses with an
-  announcement and zero RPCs. `Esc` cancels the drag and `drag.cancel`, restores
-  focus and suppresses the post-drag click.
+  announcement and zero RPCs. A movement below the 4 px threshold is not a
+  drag and leaves click behavior untouched; active drags keep the source slot
+  height (`data-slot-height`). `Esc` cancels the drag and `drag.cancel`, restores
+  focus and suppresses only the immediate post-drag click: suppression is
+  armed with a zero-delay timer and cleared on the next `pointerdown`, so a
+  subsequent unrelated tab/button click is never swallowed.
 
 ## Revisions, feedback, stale, read-only and undo
 
@@ -71,8 +89,14 @@ A stale preview/apply (`-32003`) or retry conflict marks the view stale,
 announces refusal assertively and sends zero apply/stale-subset RPCs; explicit
 Reload is required. Read-only services (`editing: false` or missing command
 methods) and snapshots disable the commands with a reason and send zero
-preview/mutation RPCs. Unmanaged nodes without an Org ID refuse before any RPC.
-Uncertain/lost replies never auto-retry and require explicit Reload.
+preview/mutation RPCs. Structure-only paged services (`editing: true` with
+`mutations.retry_scope` and structure methods but without `node.edit_title`)
+enable structure commands while disabling title editing and the other limited
+workspace mutations; engine `readOnly` follows whether any editing is allowed,
+reloads refresh the retry scope for structure-only services, and capability
+flags return false whenever their gate is disabled. Unmanaged nodes without an
+Org ID refuse before any RPC. Uncertain/lost replies never auto-retry and
+require explicit Reload.
 
 Applied edits record one session history entry through the existing
 `recordAppliedMutation`/`history.undo`/`history.redo` path; `Mod+Z` and
@@ -90,16 +114,26 @@ nix develop -c cargo test -p exponential-cli --test commands --locked in_file_st
 nix develop -c cargo test -p exponential-cli --test web_coordination --locked web_structure_edits
 ```
 
-`web-structure.test.js` covers keyboard/palette/group-header/row fold parity,
-device storage persistence per view and pruning, announcements and
-`aria-expanded`, preview-before-apply parameters and captured revisions,
-refresh/focus/selection preservation, stale preview and read-only zero-RPC
-refusals, keyboard and palette reorder, keyboard picker and drag/drop move and
-reorder parity, drag cancel/cross-file/descendant refusals, history undo and
-fallback snapshot support. Rust tests cover exact byte reconstructing preview
-hunks, CRLF/Unicode/comments/drawers/unsupported blocks/tables preservation,
-promote/demote/reorder/set_parent apply, batch, CLI parity, stale refusal with
-zero writes, HTTP integration and exact undo/redo.
+`web-structure.test.js` covers keyboard/palette/group-header/row fold parity
+including clicking an unselected row's fold button, board fold refusal, device
+storage persistence per view and pruning, announcements and `aria-expanded`,
+structure-only capability gating and retry-scope refresh on reload,
+preview-before-apply parameters and captured revisions, refresh/focus/selection
+preservation, stale preview and read-only zero-RPC refusals, keyboard and
+palette reorder, centered picker styling plus ArrowUp/ArrowDown/Home/End
+traversal and stale-failure focus restoration, drag threshold/slot
+height/drag-drop move and reorder parity, cancel/cross-file/descendant
+refusals, immediate post-drag click suppression clearing on pointerdown and the
+zero-delay timer, history undo and fallback snapshot support. `vim.test.js`
+covers macOS Option+Shift glyph resolution and guards; `workspace.test.js`
+covers the 200-key cap retaining the newest key; `components.test.js` checks
+row fold target sizing, fixed gutter geometry and picker CSS. Rust tests cover
+exact byte reconstructing preview hunks, CRLF/Unicode/comments/drawers/
+unsupported blocks/tables preservation, promote/demote/reorder/set_parent
+apply, adjacent no-op `changed:false` without undo/redo side effects, level-1
+promotion refusal, both-anchor/missing/unknown/self/descendant/non-sibling
+refusals, batch, CLI parity, stale refusal with zero writes, HTTP integration
+and exact undo/redo.
 
 ## Limitations
 

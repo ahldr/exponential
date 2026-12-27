@@ -109,6 +109,7 @@
   --filterbar-h: 40px;
   --group-header-h: 38px;
   --row-h: 40px;
+  --row-gutter-w: 56px;
   --detail-header-h: 44px;
   --peek-w: 560px;
   --peek-min-w: 440px;
@@ -2001,7 +2002,7 @@ svg {
   position: relative;
   min-height: var(--row-h);
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-columns: var(--row-gutter-w) minmax(0, 1fr) auto;
   align-items: center;
   gap: var(--space-1);
   padding: 0 var(--space-2);
@@ -2015,11 +2016,11 @@ svg {
 }
 
 .exp-row.exp-row-has-actions {
-  grid-template-columns: 24px minmax(0, 1fr) 26px;
+  grid-template-columns: var(--row-gutter-w) minmax(0, 1fr) 26px;
 }
 
 .exp-row.exp-row-has-two-actions {
-  grid-template-columns: 24px minmax(0, 1fr) 52px;
+  grid-template-columns: var(--row-gutter-w) minmax(0, 1fr) 52px;
 }
 
 .exp-row:hover {
@@ -2108,9 +2109,10 @@ svg {
 .exp-row-gutter {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 2px;
-  min-width: 24px;
+  width: var(--row-gutter-w);
+  min-width: var(--row-gutter-w);
 }
 
 .exp-row-grip {
@@ -2125,8 +2127,11 @@ svg {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
   padding: 0;
   border-radius: var(--radius-xs);
   color: var(--text-tertiary);
@@ -3957,6 +3962,7 @@ svg {
   :root,
   :root[data-density] {
     --topbar-h: 48px;
+    --row-gutter-w: 80px;
     --sidebar-item-h: 32px;
     --view-header-h: 48px;
     --filterbar-h: 40px;
@@ -3981,7 +3987,9 @@ svg {
   .exp-tab,
   .exp-segment,
   .exp-row-checkbox,
+  .exp-row-fold,
   .exp-picker-option,
+  .exp-structure-option,
   .exp-calendar-day {
     min-height: var(--touch-min);
   }
@@ -3997,6 +4005,13 @@ svg {
   .exp-row-grip {
     display: inline-flex;
     visibility: visible;
+  }
+  .exp-row-fold {
+    flex-basis: 44px;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
   }
   .exp-kbd {
     display: none;
@@ -4559,6 +4574,41 @@ svg {
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-4);
+}
+
+.exp-structure-layer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+}
+
+.exp-structure-picker {
+  z-index: var(--z-modal);
+  width: min(440px, calc(100vw - 32px));
+  min-width: 280px;
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  box-shadow: var(--shadow-3);
+}
+
+.exp-structure-options {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(340px, calc(100dvh - 220px));
+  overflow-y: auto;
+}
+
+.exp-structure-option {
+  width: 100%;
+  min-height: 32px;
+  justify-content: flex-start;
+  text-align: left;
 }
 
 .exp-display-header {

@@ -247,6 +247,7 @@ function createApp(options) {
     drag: null,
     dragPending: null,
     suppressClickAfterDrag: false,
+    suppressClickTimer: null,
     search: {
       q: "",
       scope: "vault",
@@ -489,16 +490,7 @@ function createApp(options) {
   }
 
   function vaultEditingAllowed() {
-    if (isPaged()) {
-      if (pagedTitleEditingEnabled()) return true;
-      if (!pagedStructureEditingEnabled()) return false;
-      return [
-        "node.promote_subtree",
-        "node.demote_subtree",
-        "node.reorder_subtree",
-        "node.set_parent",
-      ].some((method) => capabilityMethods().includes(method));
-    }
+    if (isPaged()) return pagedTitleEditingEnabled() || pagedStructureEditingEnabled();
     return Boolean(state.snapshot && state.snapshot.editing);
   }
 
@@ -507,13 +499,23 @@ function createApp(options) {
     return Array.isArray(caps.methods) ? caps.methods : [];
   }
 
+  function pagedStructureMethodsAvailable() {
+    const methods = capabilityMethods();
+    return [
+      "node.promote_subtree",
+      "node.demote_subtree",
+      "node.reorder_subtree",
+      "node.set_parent",
+    ].some((method) => methods.includes(method));
+  }
+
   function pagedStructureEditingEnabled() {
     if (!isPaged() || isConflictsRoute()) return false;
     const caps = state.capabilities || {};
-    const methods = capabilityMethods();
     return (
       caps.editing === true &&
-      methods.includes("mutations.retry_scope")
+      capabilityMethods().includes("mutations.retry_scope") &&
+      pagedStructureMethodsAvailable()
     );
   }
 
@@ -534,14 +536,13 @@ function createApp(options) {
     return methods.includes(method);
   }
 
-  function structureReadOnlyCapability(method) {
-    if (isConflictsRoute()) return false;
-    if (isPaged()) {
-      return pagedStructureEditingEnabled() ? capabilityMethods().includes(method) : true;
-    }
-    if (!state.snapshot || !state.snapshot.editing) return true;
-    if (!state.retryScope) return false;
-    return capabilityMethods().includes(method);
+  function pagedEditingModeLabel() {
+    const title = pagedTitleEditingEnabled();
+    const structure = pagedStructureEditingEnabled();
+    if (title && structure) return "title editing and structure edits";
+    if (title) return "title editing";
+    if (structure) return "structure edits";
+    return "read-only S1";
   }
 
   function historyCapability(direction) {
@@ -4425,11 +4426,11 @@ function createApp(options) {
       effort: false,
       links: false,
       relate: false,
-      move: structureReadOnlyCapability("node.set_parent"),
+      move: structureMethodEnabled("node.set_parent"),
       rank: false,
-      promote: structureReadOnlyCapability("node.promote_subtree"),
-      demote: structureReadOnlyCapability("node.demote_subtree"),
-      reorder: structureReadOnlyCapability("node.reorder_subtree"),
+      promote: structureMethodEnabled("node.promote_subtree"),
+      demote: structureMethodEnabled("node.demote_subtree"),
+      reorder: structureMethodEnabled("node.reorder_subtree"),
       delete: false,
       archive: false,
       triage: false,
@@ -4598,7 +4599,7 @@ function createApp(options) {
     engine.setEnv({
       connected: state.connected,
       stale: state.stale,
-      readOnly: paged ? !pagedTitleEditingEnabled() : state.snapshot ? !state.snapshot.editing : true,
+      readOnly: paged ? !vaultEditingAllowed() : state.snapshot ? !state.snapshot.editing : true,
       conflict: state.stale,
       capabilities: paged ? pagedCapabilities() : commandCapabilities(),
       hasView,
@@ -6154,7 +6155,8 @@ function createApp(options) {
       selectedIds: state.selectedKeys.slice(),
       count: 1,
     };
-    closeModal({ restoreFocus: false, closeLayer: true });
+    closeModal({ restoreFocus: true, closeLayer: true });
+    focusNodeByKey(picker.nodeKey);
     return dispatchPointerCommand(picker.commandId, target, option.args);
   }
 
@@ -6163,7 +6165,7 @@ function createApp(options) {
     const picker = state.structurePicker;
     if (!picker) return;
     modalRoot.replaceChildren();
-    const layer = element("div", "exp-picker-layer");
+    const layer = element("div", "exp-picker-layer exp-structure-layer");
     const scrim = element("div", "exp-scrim");
     scrim.setAttribute("aria-hidden", "true");
     scrim.addEventListener("click", () => {
@@ -6500,8 +6502,30 @@ function createApp(options) {
     syncEngineState();
   }
 
-  function executeFoldToggle(config) {
+  function foldTargetNode(target, args) {
+    const keyArg = (args && typeof args.nodeKey === "string" && args.nodeKey) || (target && target.nodeKey) || "";
+    if (keyArg) {
+      const found = currentNodes().find((node) => nodeKey(node) === keyArg);
+      if (found) return found;
+    }
+    const activeId =
+      (target && target.activeId) ||
+      (target && Array.isArray(target.ids) && target.ids.length > 0 ? target.ids[0] : null) ||
+      "";
+    if (activeId) {
+      const found = currentNodes().find((node) => itemId(node) === String(activeId));
+      if (found) return found;
+    }
+    return selectedNode();
+  }
+
+  function executeFoldToggle(config, target) {
     const args = (config && config.args) || {};
+    if (currentLayout() === "board") {
+      const reason = "Folding is not available on the board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
     if (args.group !== undefined && args.group !== null) {
       const label = String(args.group);
       const key = Modules.workspace.groupCollapseKey(label);
@@ -6513,7 +6537,7 @@ function createApp(options) {
       announce(`${was ? "Expanded" : "Collapsed"} group ${label}.`);
       return { folded: was ? "expanded" : "group" };
     }
-    const node = selectedNode();
+    const node = foldTargetNode(target, args);
     if (!node) {
       announce("Select a task branch to fold.");
       return { kind: "disabled", reason: "Select a task branch to fold." };
@@ -6825,13 +6849,30 @@ function createApp(options) {
     applyDragTarget(session, target);
   }
 
+  function clearPostDragClickSuppression() {
+    state.suppressClickAfterDrag = false;
+    if (state.suppressClickTimer !== null) {
+      clearScheduledTimeout(state.suppressClickTimer);
+      state.suppressClickTimer = null;
+    }
+  }
+
+  function armPostDragClickSuppression() {
+    clearPostDragClickSuppression();
+    state.suppressClickAfterDrag = true;
+    state.suppressClickTimer = scheduleTimeout(() => {
+      state.suppressClickAfterDrag = false;
+      state.suppressClickTimer = null;
+    }, 0);
+  }
+
   function finishDrag(session, event) {
     const plan = session.plan;
     const source = session.node;
     const sourceKey = nodeKey(source);
     const targetVisual = session.targetVisual;
     teardownDrag(session);
-    state.suppressClickAfterDrag = true;
+    armPostDragClickSuppression();
     if (targetVisual && typeof targetVisual.removeAttribute === "function") {
       targetVisual.removeAttribute("data-drop-target");
     }
@@ -6857,7 +6898,8 @@ function createApp(options) {
     const session = state.drag || state.dragPending;
     const source = session ? session.node : selectedNode();
     teardownDrag(session);
-    state.suppressClickAfterDrag = Boolean(session && session.active);
+    if (session && session.active) armPostDragClickSuppression();
+    else clearPostDragClickSuppression();
     if (source) {
       if (isPaged()) refreshPagedSelectionDom();
       focusNodeByKey(nodeKey(source));
@@ -7700,7 +7742,7 @@ function createApp(options) {
       case "node.edit_title":
         return executeEditTitle(target, config);
       case "fold.toggle":
-        return executeFoldToggle(config);
+        return executeFoldToggle(config, target);
       case "node.promote_subtree":
       case "node.demote_subtree":
       case "node.reorder_subtree":
@@ -7779,7 +7821,7 @@ function createApp(options) {
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
     const conflictsRoute = isConflictsRoute();
-    const limitedWriting = pagedTitleEditingEnabled();
+    const limitedWriting = pagedTitleEditingEnabled() || pagedStructureEditingEnabled();
     return {
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
       exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
@@ -7812,11 +7854,11 @@ function createApp(options) {
       effort: !limitedWriting,
       links: !limitedWriting,
       relate: !limitedWriting,
-      move: structureReadOnlyCapability("node.set_parent"),
+      move: structureMethodEnabled("node.set_parent"),
       rank: !limitedWriting,
-      promote: structureReadOnlyCapability("node.promote_subtree"),
-      demote: structureReadOnlyCapability("node.demote_subtree"),
-      reorder: structureReadOnlyCapability("node.reorder_subtree"),
+      promote: structureMethodEnabled("node.promote_subtree"),
+      demote: structureMethodEnabled("node.demote_subtree"),
+      reorder: structureMethodEnabled("node.reorder_subtree"),
       delete: !limitedWriting,
       archive: !limitedWriting,
       triage: !limitedWriting,
@@ -8221,8 +8263,9 @@ function createApp(options) {
     );
     if (newTaskButton) {
       newTaskButton.disabled = true;
-      const reason = pagedTitleEditingEnabled()
-        ? "Creating tasks is not available in this workspace yet; only title editing and in-file structure edits are enabled."
+      const modeLabel = pagedEditingModeLabel();
+      const reason = vaultEditingAllowed()
+        ? `Creating tasks is not available in this workspace yet; only ${modeLabel} ${modeLabel === "title editing" ? "is" : "are"} enabled.`
         : "Read-only: creating tasks is not available in the S1 workspace.";
       newTaskButton.setAttribute("title", reason);
       if (newTaskReason) newTaskReason.textContent = reason;
@@ -8303,7 +8346,7 @@ function createApp(options) {
           ? state.diagnostics.report.count
           : 0;
       vaultLabel.textContent = `Vault: ${caps.vault || "Vault"} · today ${today} · ${
-        pagedTitleEditingEnabled() ? "title editing and structure edits" : "read-only S1"
+        pagedEditingModeLabel()
       }${
         diagnosticCount > 0 ? ` · ${diagnosticCount} diagnostic${diagnosticCount === 1 ? "" : "s"}` : ""
       }`;
@@ -9661,8 +9704,8 @@ function createApp(options) {
     addProp("Protocol", String(caps.protocol_version || "Unavailable"));
     addProp(
       "Mode",
-      pagedTitleEditingEnabled()
-        ? "Paged workspace with revision-checked title editing only"
+      vaultEditingAllowed()
+        ? `Paged workspace with revision-checked ${pagedEditingModeLabel()} only`
         : "Read-only S1 workspace (no vault mutations are sent)"
     );
     addProp("Asset version", String(caps.asset_version || "Unavailable").slice(0, 16));
@@ -9867,7 +9910,7 @@ function createApp(options) {
     setViewMeta(
       title,
       null,
-      `${pagedTitleEditingEnabled() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
+      `${vaultEditingAllowed() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
     );
     view.setAttribute("role", "region");
     if (model.archived) {
@@ -13547,7 +13590,7 @@ function createApp(options) {
     try {
       await rpc("system.ping");
       state.connected = true;
-      if (pagedTitleEditingEnabled()) {
+      if (vaultEditingAllowed()) {
         await fetchRetryScope();
       }
       if (route.kind !== "conflicts") {
@@ -13920,10 +13963,17 @@ function createApp(options) {
     doc.addEventListener("keydown", trapModalFocus);
     doc.addEventListener("keydown", trapPeekFocus, true);
     doc.addEventListener(
+      "pointerdown",
+      () => {
+        clearPostDragClickSuppression();
+      },
+      true
+    );
+    doc.addEventListener(
       "click",
       (event) => {
         if (!state.suppressClickAfterDrag) return;
-        state.suppressClickAfterDrag = false;
+        clearPostDragClickSuppression();
         if (event && typeof event.preventDefault === "function") event.preventDefault();
         if (event && typeof event.stopPropagation === "function") event.stopPropagation();
       },
