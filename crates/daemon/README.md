@@ -130,25 +130,35 @@ disabled reason rather than writing to the vault. The key-engine API validates
 JSON keymap export/import with file/context errors; its user-facing file-pick
 dialog remains follow-up work. Remaps are device-local and never written to
 Org. Native input, IME composition, dead keys, AltGraph and browser-reserved
-chords are never intercepted as shortcuts. Cancelled dirty title edits flush a
-recoverable draft to device-local vault-keyed draft storage (or session memory
-when storage is unavailable) and never write draft text to the vault. Drafts
-based on older revisions show Compare, Discard and Copy text and are never
-applied automatically; stale conflicts preserve editor content and require
-explicit Reload and reapply. Capture drafts are supported by the same store
-while capture composer resume remains WEB-17.
+chords are never intercepted as shortcuts. The inline DOM title editor on list
+rows and board cards is IME-safe: composition, dead keys, AltGraph and text
+editing keys never trigger commands or commit early; Enter or Mod-Enter commits
+through `node.edit_title` with the captured file revision and a fresh retry
+key, Esc restores the authoritative title and keeps a local draft, and stale
+conflicts keep the draft with an explicit Reload latest/Copy mine action.
+Confirmed file-revision feedback appears only after the authoritative snapshot
+refresh. Cancelled dirty title edits flush a recoverable draft to device-local
+vault-keyed draft storage (or session memory when storage is unavailable) and
+never write draft text to the vault. Drafts based on older revisions show
+Compare, Discard and Copy text and are never applied automatically; stale
+conflicts preserve editor content and require explicit Reload and reapply.
+Peek and detail share the title-editor surface primitive but stay read-only in
+S1. Capture drafts are supported by the same store while capture composer
+resume remains WEB-17.
 
 The S1 workspace is always read-only: no create, edit, archive, delete, drag,
 undo or saved-view vault write is sent, even when the service advertises
 mutation methods or a `--lock-dir` coordination directory. The capability gate
 only enables read views; every mutation command stays disabled with a readable
-read-only or unavailable reason. The legacy snapshot-only fallback used when a
-service lacks paged reads keeps the earlier revision-checked `node.edit_title`
-preview path (including `--lock-dir` title edits) for compatibility with
-snapshot-only embedders; it is not used by the bundled service. The ledger and
-pending move journals still apply as described below. Other mutations,
-previews, undo and unmanaged nodes without IDs are not available from
-the bundled S1 workspace yet (WEB-14).
+read-only or unavailable reason. Title-edit attempts from paged rows, cards,
+peek or detail, read-only snapshots and unmanaged nodes without IDs refuse with
+zero preview or mutation RPCs and zero vault bytes. The legacy snapshot-only
+fallback used when a service lacks paged reads keeps the revision-checked
+`node.edit_title` preview path (including `--lock-dir` title edits) for
+compatibility with snapshot-only embedders; it is not used by the bundled
+service. The ledger and pending move journals still apply as described below.
+Other mutations, previews, undo and unmanaged nodes without IDs are not
+available from the bundled S1 workspace yet (WEB-14).
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -206,8 +216,15 @@ Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/dispatcher.test.js`,
 `crates/daemon/web/web-feedback.test.js`,
 `crates/daemon/web/drafts.test.js`,
-`crates/daemon/web/web-drafts.test.js` and
-`crates/daemon/web/visual.test.js`. Durable draft-store tests cover per-vault
+`crates/daemon/web/web-drafts.test.js`,
+`crates/daemon/web/web-title-editor.test.js` and
+`crates/daemon/web/visual.test.js`. Inline title-editor tests cover IME/dead-key/
+AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
+fresh retry keys, delayed pending and duplicate suppression, refresh-gated
+confirmation and revision feedback, Esc draft restore, stale Reload latest/
+Copy mine and selection/focus preservation, read-only/no-ID and paged S1 zero
+RPC refusals, and peek/detail surface hosting; the Rust `web_coordination`
+integration test verifies exact temp-vault byte diffs. Durable draft-store tests cover per-vault
 records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
 reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
 reapply, vault switch reset, missing-base stale handling, clean-editor

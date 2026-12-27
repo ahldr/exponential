@@ -3,8 +3,8 @@
 `crates/daemon/web/drafts.js` owns the browser draft store for capture and edit
 drafts, keyed per vault on the device. Drafts never enter Org files or sync,
 and saving a draft sends no JSON-RPC write. The legacy snapshot fallback wires
-it to the existing title field, the shared command dispatcher stays the only
-path that submits a write, and the S1 paged workspace remains read-only.
+it to the inline row/card title editor, the shared command dispatcher stays the
+only path that submits a write, and the S1 paged workspace remains read-only.
 
 ## Records and storage
 
@@ -147,8 +147,9 @@ explicit save, multi-tab stale invalidation with dirty-draft reassertion
 before reload and storage-event list refresh.
 
 Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
-are wired to an editor in this change. Inline field editors and modal conflict
-dialogs remain VIM-3/VIM-4 work and undo history remains VIM-8. Real-browser
+are wired to an editor in this change (inline rows/board cards and the shared
+peek/detail title editor primitive). Other field editors and modal conflict
+dialogs remain VIM-4 work and undo history remains VIM-8. Real-browser
 clipboard permission fallback, native screen-reader announcements and
 cross-browser storage/BroadcastChannel behavior remain platform verification
 rather than claimed by the Node DOM harness.

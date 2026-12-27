@@ -1377,3 +1377,90 @@ fn service_keeps_original_gate_and_journal_after_cwd_change() {
     assert!(!second.join("state/move.journal").exists());
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn web_title_edit_preview_and_apply_preserve_surrounding_vault_bytes() {
+    const BEFORE: &str = "#+TITLE: Tasks\r\n#+TODO: TODO | DONE\r\n* TODO Café ☕\r\n:PROPERTIES:\r\n:ID: task-cafe\r\n:EFFORT: 0:30\r\n:END:\r\nBody line with emoji 🚀 and CRLF\r\n#+BEGIN_SRC text\r\nunsupported block bytes stay\r\n#+END_SRC\r\n# a comment line\r\n| col | value |\r\n|-----+-------|\r\n| one | two   |\r\n** TODO Child stays untouched\r\n:PROPERTIES:\r\n:ID: task-child\r\n:END:\r\n";
+    const AFTER: &str = "#+TITLE: Tasks\r\n#+TODO: TODO | DONE\r\n* TODO Nouveau — 2026\r\n:PROPERTIES:\r\n:ID: task-cafe\r\n:EFFORT: 0:30\r\n:END:\r\nBody line with emoji 🚀 and CRLF\r\n#+BEGIN_SRC text\r\nunsupported block bytes stay\r\n#+END_SRC\r\n# a comment line\r\n| col | value |\r\n|-----+-------|\r\n| one | two   |\r\n** TODO Child stays untouched\r\n:PROPERTIES:\r\n:ID: task-child\r\n:END:\r\n";
+    const OTHER: &str = "* TODO Other file\n:PROPERTIES:\n:ID: task-other\n:END:\n";
+    let fixture = Fixture::new("vim3-title-bytes");
+    fixture.write("tasks.org", BEFORE);
+    fixture.write("other.org", OTHER);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let revision = fixture.revision("tasks.org");
+    let other_revision = fixture.revision("other.org");
+
+    let preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.edit_title",
+            "params": {
+                "id": "task-cafe",
+                "expected_revision": revision,
+                "title": "Nouveau — 2026",
+            },
+        }),
+    );
+    assert_eq!(preview["result"]["command"], "node.edit_title", "{preview}");
+    assert_eq!(preview["result"]["changed"], true, "{preview}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(fixture.read("other.org"), OTHER);
+
+    let apply_params = json!({
+        "retry_scope": scope,
+        "retry_key": "vim3-title-exact-1",
+        "id": "task-cafe",
+        "expected_revision": revision,
+        "title": "Nouveau — 2026",
+        "actor_label": "browser-inline-title",
+    });
+    let applied = api(addr, &token, "node.edit_title", apply_params.clone());
+    assert_eq!(applied["result"]["changed"], true, "{applied}");
+    assert_eq!(applied["result"]["id"], "task-cafe", "{applied}");
+    assert_eq!(applied["result"]["path"], "tasks.org", "{applied}");
+    assert!(
+        applied["result"]["revision"]
+            .as_str()
+            .unwrap()
+            .starts_with(&FileRevision::from_bytes(AFTER.as_bytes()).to_string()),
+        "{applied}"
+    );
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    assert_eq!(fixture.revision("other.org"), other_revision);
+
+    let replay = api(addr, &token, "node.edit_title", apply_params);
+    assert_eq!(replay, applied);
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+
+    let stale = api(
+        addr,
+        &token,
+        "node.edit_title",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim3-stale-title",
+            "id": "task-cafe",
+            "expected_revision": revision,
+            "title": "Stale overwrite",
+        }),
+    );
+    assert_eq!(stale["error"]["code"], -32003, "{stale}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    server.shutdown();
+}

@@ -118,12 +118,20 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 snapshot fallback with a named message when a service lacks those reads.
 Static mode is always read-only: no mutation RPCs are sent and no vault bytes
 are written by navigation, search, filtering, saved views, theme/density
-changes or diagnostics. The legacy snapshot fallback keeps its title editor
-and now routes submission through the shared command dispatcher
-(`/dispatcher.js`): `command.preview` runs before `node.edit_title`, pending
-state suppresses duplicate sends with a delayed `Saving…` label, success is
-announced only after the snapshot refresh confirms it, and stale or lost-reply
-outcomes preserve the draft without automatic replay or a second vault state.
+changes or diagnostics. The legacy snapshot fallback provides the IME-safe
+inline DOM title editor on list rows and board cards (with shared peek/detail
+surface primitives that stay read-only in S1): `e` opens the editor, Enter or
+Mod-Enter submits through the shared command dispatcher (`/dispatcher.js`),
+Esc restores the authoritative title and keeps a local draft, and composition,
+dead keys, AltGraph and text-editing keys never trigger commands or commit
+early. `command.preview` runs before `node.edit_title` with the captured file
+revision and a fresh retry key, pending state suppresses duplicate sends with a
+delayed `Saving…` label, confirmed file-revision feedback is shown only after
+the snapshot refresh confirms it, stale edits keep text and offer Reload latest
+and Copy mine, and stale or lost-reply outcomes preserve the draft without
+automatic replay or a second vault state. Read-only snapshots, unmanaged nodes
+without an Org ID and the whole paged S1 workspace refuse title edits without
+preview/mutation RPCs or writes.
 Drafts are device-local per vault in versioned browser storage with required
 base revisions, a default seven-day expiry and a 300 ms debounce; the sidebar
 **Drafts** section appears only when non-empty, recovers current-revision edits
@@ -136,8 +144,8 @@ save succeeds. Other tabs reassert dirty drafts before refreshing the list.
 Only draft records are persisted; tokens and vault snapshots never enter
 browser storage. See
 [web command feedback](docs/web-feedback.md) and
-[web device-local drafts](docs/web-drafts.md). Field UI and undo history remain
-separate tickets. Keyboard shortcuts have a device-local editor with
+[web device-local drafts](docs/web-drafts.md). Other field UI and undo history
+remain separate tickets. Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

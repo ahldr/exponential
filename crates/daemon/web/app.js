@@ -152,6 +152,7 @@ function createApp(options) {
     retryScope: null,
     editNotice: "",
     commandFeedback: null,
+    inlineEditor: null,
     nextId: 1,
     compact: false,
     drawerOpen: false,
@@ -255,6 +256,12 @@ function createApp(options) {
       importState: null,
     },
   };
+
+  const editTitleHome =
+    editTitle && editTitle.parentNode && typeof editTitle.parentNode.append === "function"
+      ? editTitle.parentNode
+      : null;
+  const editTitleHomeClass = editTitle ? editTitle.className || "exp-input" : "exp-input";
 
   let engine = null;
   let keymap = null;
@@ -764,6 +771,10 @@ function createApp(options) {
     state.draftVaultKey = null;
     if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind === "editor") {
       engine.closeLayer({ restoreFocus: false });
+    }
+    if (state.inlineEditor) {
+      state.inlineEditor = null;
+      restoreEditTitleHome();
     }
     if (editTitle) editTitle.value = "";
     state.editNotice = "";
@@ -2205,12 +2216,14 @@ function createApp(options) {
     const key = nodeKey(node);
     const selected =
       key === state.selectedKey || state.selectedKeys.includes(itemId(node));
+    const titleEditor = inlineTitleEditorFor(node, "row");
     const row = ExpDom.taskRow(
       doc,
       taskModel(node, selected),
       {
         legacyPressed: true,
         rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+        titleEditor,
         onOpen: () => selectNode(node),
         onToggleSelect: () => selectNode(node),
       }
@@ -2245,7 +2258,9 @@ function createApp(options) {
           emptyText: "No tasks",
           renderItem: (model, itemIndex) => {
             const node = nodes[itemIndex] || nodes[0];
+            const titleEditor = node ? inlineTitleEditorFor(node, "board-card") : null;
             const card = ExpDom.boardCard(doc, model, {
+              titleEditor,
               onOpen: node ? () => selectNode(node) : undefined,
               onToggleSelect: node ? () => selectNode(node) : undefined,
             });
@@ -2283,6 +2298,7 @@ function createApp(options) {
   }
 
   function renderView() {
+    captureInlineEditorSelection();
     if (isPaged()) {
       renderPagedView();
       return;
@@ -2350,6 +2366,234 @@ function createApp(options) {
     syncEngineState();
   }
 
+  function inlineEditorNode() {
+    if (!state.inlineEditor) return null;
+    const editor = state.inlineEditor;
+    return (
+      currentNodes().find(
+        (node) => itemId(node) === editor.nodeId || nodeKey(node) === editor.nodeKey
+      ) || null
+    );
+  }
+
+  function titleEditorFeedback(node) {
+    const feedback = state.commandFeedback;
+    const pending = Boolean(
+      state.saving ||
+        (feedback &&
+          (feedback.phase === "pending" ||
+            feedback.phase === "saving" ||
+            feedback.phase === "acknowledged"))
+    );
+    const awaitingRefresh = Boolean(feedback && feedback.phase === "acknowledged");
+    const savingVisible = Boolean(
+      feedback && feedback.phase === "saving" && feedback.savingVisible
+    );
+    const disabled =
+      !state.connected || state.stale || pending || awaitingRefresh || state.saving;
+    let statusText;
+    if (!state.connected) {
+      statusText = "Disconnected; reconnect and reload before saving.";
+    } else if (state.stale) {
+      statusText = "Reload the current vault before saving; this view is stale.";
+    } else if (awaitingRefresh) {
+      statusText = "Save accepted; refreshing the current vault…";
+    } else if (savingVisible) {
+      statusText = "Saving…";
+    } else {
+      statusText =
+        "Saves through node.edit_title with the file revision from this snapshot; stale revisions are refused.";
+    }
+    if (state.editNotice) statusText = state.editNotice;
+    const phase = feedback ? feedback.phase : null;
+    const reloadOffer = Boolean(
+      state.stale ||
+        (phase === "uncertain" && feedback && !feedback.reconciled)
+    );
+    return {
+      pending,
+      awaitingRefresh,
+      savingVisible,
+      disabled,
+      statusText,
+      phase,
+      reloadOffer,
+      hasNode: Boolean(node),
+    };
+  }
+
+  function restoreEditTitleHome() {
+    if (!editTitle) return;
+    editTitle.className = editTitleHomeClass;
+    if (typeof editTitle.removeAttribute === "function") {
+      editTitle.removeAttribute("data-inline-title-editor");
+      editTitle.removeAttribute("data-node-id");
+      editTitle.removeAttribute("data-surface");
+      editTitle.removeAttribute("aria-label");
+    }
+    if (editTitleHome && typeof editTitleHome.append === "function") {
+      editTitleHome.append(editTitle);
+    }
+  }
+
+  function applyInlineTitleEditorState(node) {
+    const editor = state.inlineEditor;
+    if (!editor) return;
+    const info = titleEditorFeedback(node || inlineEditorNode());
+    const wrapper = editor.wrapper;
+    if (wrapper) {
+      const busy = info.pending || info.awaitingRefresh;
+      wrapper.setAttribute("data-pending", String(Boolean(busy)));
+      wrapper.setAttribute("aria-busy", String(Boolean(busy)));
+      wrapper.setAttribute("data-feedback-phase", info.phase || "");
+    }
+    if (editTitle) {
+      editTitle.disabled = info.disabled;
+      const busy = info.pending || info.awaitingRefresh;
+      editTitle.setAttribute("data-pending", String(Boolean(busy)));
+      editTitle.setAttribute("aria-busy", String(Boolean(busy)));
+    }
+    if (editor.statusNode) {
+      editor.statusNode.textContent = info.statusText;
+      editor.statusNode.setAttribute("data-feedback-phase", info.phase || "");
+      editor.statusNode.setAttribute("role", info.reloadOffer ? "alert" : "status");
+    }
+    if (editor.reloadButton) editor.reloadButton.hidden = !info.reloadOffer;
+    if (editor.copyButton) editor.copyButton.hidden = !info.reloadOffer;
+  }
+
+  function buildInlineTitleEditor(node, surface) {
+    const editor = state.inlineEditor;
+    if (!editor) return null;
+    editor.surface = surface;
+    const wrapper = element("div", "exp-inline-title-editor");
+    wrapper.setAttribute("data-inline-title-editor", "true");
+    wrapper.setAttribute("data-node-id", itemId(node));
+    wrapper.setAttribute("data-surface", surface);
+    wrapper.setAttribute("role", "group");
+    wrapper.setAttribute("aria-label", "Edit title");
+    wrapper.setAttribute("data-pending", "false");
+    wrapper.setAttribute("aria-busy", "false");
+    if (editTitle) {
+      editTitle.className = "exp-input exp-title-input";
+      editTitle.setAttribute("autocomplete", "off");
+      editTitle.setAttribute("data-inline-title-editor", "true");
+      editTitle.setAttribute("data-node-id", itemId(node));
+      editTitle.setAttribute("data-surface", surface);
+      editTitle.setAttribute("aria-label", "Edit title");
+      wrapper.append(editTitle);
+    }
+    const feedback = element("div", "exp-inline-title-feedback");
+    const status = element("span", "exp-inline-title-status");
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    const reload = element(
+      "button",
+      "exp-btn exp-btn-ghost exp-btn-sm exp-inline-title-reload",
+      "Reload latest"
+    );
+    reload.setAttribute("type", "button");
+    reload.setAttribute("data-title-action", "reload");
+    reload.setAttribute("title", "Reload the authoritative vault and keep this draft");
+    reload.addEventListener("click", () => reloadVault());
+    const copy = element(
+      "button",
+      "exp-btn exp-btn-ghost exp-btn-sm exp-inline-title-copy",
+      "Copy mine"
+    );
+    copy.setAttribute("type", "button");
+    copy.setAttribute("data-title-action", "copy-mine");
+    copy.setAttribute("title", "Copy my draft text");
+    copy.addEventListener("click", () => {
+      copyText((editTitle && editTitle.value) || editor.draft || "", "Draft text");
+    });
+    feedback.append(status, reload, copy);
+    wrapper.append(feedback);
+    editor.wrapper = wrapper;
+    editor.statusNode = status;
+    editor.reloadButton = reload;
+    editor.copyButton = copy;
+    applyInlineTitleEditorState(node);
+    return wrapper;
+  }
+
+  function inlineTitleEditorFor(node, surface) {
+    if (!state.inlineEditor || !node) return null;
+    const editor = state.inlineEditor;
+    if (itemId(node) !== editor.nodeId && nodeKey(node) !== editor.nodeKey) return null;
+    return buildInlineTitleEditor(node, surface);
+  }
+
+  function captureInlineEditorSelection() {
+    const editor = state.inlineEditor;
+    if (!editor || !editTitle) return;
+    editor.draft = editTitle.value;
+    if (
+      typeof editTitle.selectionStart === "number" &&
+      Number.isFinite(editTitle.selectionStart)
+    ) {
+      editor.selectionStart = editTitle.selectionStart;
+      editor.selectionEnd =
+        typeof editTitle.selectionEnd === "number" && Number.isFinite(editTitle.selectionEnd)
+          ? editTitle.selectionEnd
+          : editTitle.selectionStart;
+      if (typeof editTitle.selectionDirection === "string") {
+        editor.selectionDirection = editTitle.selectionDirection;
+      }
+    }
+    if (doc.activeElement === editTitle) editor.shouldFocus = true;
+  }
+
+  function findInlineTitleWrapper() {
+    const predicate = (node) =>
+      typeof node.getAttribute === "function" &&
+      node.getAttribute("data-inline-title-editor") === "true";
+    return findDescendant(view, predicate) || findDescendant(peekRegion, predicate) || null;
+  }
+
+  function syncInlineTitleEditorDom() {
+    if (!state.inlineEditor) return false;
+    const editor = state.inlineEditor;
+    const wrapper = findInlineTitleWrapper();
+    if (!wrapper) return false;
+    if (editTitle && editTitle.parentNode !== wrapper && typeof wrapper.append === "function") {
+      wrapper.append(editTitle);
+    }
+    const node = inlineEditorNode();
+    applyInlineTitleEditorState(node);
+    if (
+      editTitle &&
+      typeof editTitle.setSelectionRange === "function" &&
+      Number.isFinite(editor.selectionStart)
+    ) {
+      const start = Math.max(0, Math.min(editor.selectionStart, String(editTitle.value || "").length));
+      const end = Number.isFinite(editor.selectionEnd)
+        ? Math.max(start, Math.min(editor.selectionEnd, String(editTitle.value || "").length))
+        : start;
+      try {
+        editTitle.setSelectionRange(start, end, editor.selectionDirection || "none");
+      } catch (error) {
+        // Minimal DOM doubles may not implement a full selection range.
+      }
+    }
+    if (editor.shouldFocus) {
+      editor.shouldFocus = false;
+      const info = titleEditorFeedback(node);
+      if (!info.disabled && editTitle && typeof editTitle.focus === "function") {
+        editTitle.focus();
+      }
+    }
+    return true;
+  }
+
+  function closeInlineEditorState(options) {
+    if (!state.inlineEditor) return false;
+    state.inlineEditor = null;
+    restoreEditTitleHome();
+    if (!options || options.render !== false) renderView();
+    return true;
+  }
+
   function updateEditPanel() {
     if (isConflictsRoute()) {
       editPanel.hidden = true;
@@ -2371,39 +2615,19 @@ function createApp(options) {
       editTitle.disabled = true;
       saveButton.disabled = true;
       clearPendingAttributes();
+      applyInlineTitleEditorState(node);
       syncEngineState();
       return;
     }
-    const feedback = state.commandFeedback;
-    const pending = Boolean(
-      state.saving ||
-        (feedback &&
-          (feedback.phase === "pending" ||
-            feedback.phase === "saving" ||
-            feedback.phase === "acknowledged"))
-    );
-    const awaitingRefresh = Boolean(feedback && feedback.phase === "acknowledged");
-    const savingVisible = Boolean(feedback && feedback.phase === "saving" && feedback.savingVisible);
-    editPanel.hidden = false;
+    const info = titleEditorFeedback(node);
+    editPanel.hidden = Boolean(state.inlineEditor);
     selectionLabel.textContent = `${node.title || "(untitled)"} — ${node.path}:${node.line}`;
-    const disabled =
-      !state.connected || state.stale || pending || awaitingRefresh || state.saving;
-    editTitle.disabled = disabled;
-    saveButton.disabled = disabled;
-    setPendingAttributes(pending || awaitingRefresh, editPanel, editTitle, saveButton);
-    if (!state.connected) {
-      editStatus.textContent = "Disconnected; reconnect and reload before saving.";
-    } else if (state.stale) {
-      editStatus.textContent = "Reload the current vault before saving; this view is stale.";
-    } else if (awaitingRefresh) {
-      editStatus.textContent = "Save accepted; refreshing the current vault…";
-    } else if (savingVisible) {
-      editStatus.textContent = "Saving…";
-    } else {
-      editStatus.textContent =
-        "Saves through node.edit_title with the file revision from this snapshot; stale revisions are refused.";
-    }
-    if (state.editNotice) editStatus.textContent = state.editNotice;
+    editTitle.disabled = info.disabled;
+    saveButton.disabled = info.disabled;
+    setPendingAttributes(info.pending || info.awaitingRefresh, editPanel, editTitle, saveButton);
+    editStatus.textContent = info.statusText;
+    editStatus.setAttribute("data-feedback-phase", info.phase || "");
+    applyInlineTitleEditorState(node);
     syncEngineState();
   }
 
@@ -2433,6 +2657,7 @@ function createApp(options) {
   }
 
   function applySnapshot(snapshot) {
+    captureInlineEditorSelection();
     const nextVault = draftVaultIdentityFor(snapshot);
     if (state.draftVaultKey && nextVault && state.draftVaultKey !== nextVault) {
       resetDraftSessionState();
@@ -2471,6 +2696,20 @@ function createApp(options) {
       if (preservedDraft !== null && preservedDraft !== node.title) {
         state.localDrafts.set(id, preservedDraft);
         editTitle.value = preservedDraft;
+        const top = engine ? engine.topLayer() : null;
+        if (
+          top &&
+          top.kind === "editor" &&
+          top.data &&
+          top.data.fieldId === "edit-title" &&
+          (!previousNode || itemId(previousNode) === id)
+        ) {
+          engine.updateTopLayerData({
+            original: node.title,
+            draft: preservedDraft,
+            dirty: preservedDraft !== node.title,
+          });
+        }
         if (sameNode && previousDirty && storage() && currentDraftStore()) {
           if (!state.editBases.has(id)) {
             const oldRevision = previousFiles.get(node.path);
@@ -2493,6 +2732,15 @@ function createApp(options) {
           engine.updateTopLayerData({ original: node.title, draft: node.title, dirty: false });
         }
       }
+    }
+    if (
+      state.inlineEditor &&
+      (!node ||
+        (itemId(node) !== state.inlineEditor.nodeId &&
+          nodeKey(node) !== state.inlineEditor.nodeKey))
+    ) {
+      state.inlineEditor = null;
+      restoreEditTitleHome();
     }
     cleanupMatchingStoredDrafts();
     renderDrafts();
@@ -2613,6 +2861,10 @@ function createApp(options) {
       await rpc("system.ping");
       await refreshSnapshot();
       commandDispatcher.reconcile();
+      if (state.inlineEditor) {
+        state.inlineEditor.shouldFocus = true;
+        syncInlineTitleEditorDom();
+      }
     } catch (error) {
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
@@ -2635,9 +2887,19 @@ function createApp(options) {
         state.saving = false;
         clearEditDraft(nodeId, title);
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        let revision = null;
+        if (!unchanged && state.snapshot && Array.isArray(state.snapshot.nodes)) {
+          const current = state.snapshot.nodes.find((entry) => itemId(entry) === nodeId);
+          revision = current ? fileRevision(current.path) : null;
+        }
         state.editNotice = unchanged
           ? "No change; reloaded current vault."
-          : "Saved and reloaded current vault.";
+          : revision
+            ? `Saved and reloaded current vault. File revision ${revision}.`
+            : "Saved and reloaded current vault.";
+        if (state.inlineEditor) {
+          closeInlineEditorState({ render: true });
+        }
         announce(unchanged ? "No change." : "Saved.");
       } else if (feedback.phase === "stale") {
         state.saving = false;
@@ -2712,17 +2974,36 @@ function createApp(options) {
   }
 
   async function saveTitle() {
+    if (isPaged()) {
+      state.editNotice =
+        "Read-only S1 workspace: title editing is unavailable; no changes were written.";
+      updateEditPanel();
+      announce(state.editNotice);
+      return;
+    }
     if (!state.snapshot || !state.connected || state.stale || state.saving) return;
     const node = selectedNode();
-    if (!node || !node.id) return;
+    if (!node) return;
+    if (!node.id) {
+      state.editNotice = "This node has no Org ID; title editing is unsupported and no changes were written.";
+      updateEditPanel();
+      announce(state.editNotice);
+      return;
+    }
     if (!state.retryScope) {
       state.editNotice = "Title editing is unavailable: the service did not provide a retry scope.";
       updateEditPanel();
       return;
     }
+    captureInlineEditorSelection();
     const title = editTitle.value;
     if (!title.trim()) {
       state.editNotice = "Title must not be blank.";
+      updateEditPanel();
+      return;
+    }
+    if (/[\r\n]/.test(title)) {
+      state.editNotice = "Title must stay on one line.";
       updateEditPanel();
       return;
     }
@@ -3107,6 +3388,7 @@ function createApp(options) {
       targetKind,
       hasView,
     });
+    syncInlineTitleEditorDom();
   }
 
   function announce(message) {
@@ -4061,13 +4343,25 @@ function createApp(options) {
   function executeEditTitle(target, options) {
     const args = (options && options.args) || {};
     if (args.action === "commit") return saveTitle();
-    const node = selectedNode();
-    if (!node || !node.id) {
-      announce("No managed task is selected.");
+    if (isPaged()) {
+      state.editNotice =
+        "Read-only S1 workspace: title editing is unavailable; no changes were written.";
+      announce(state.editNotice);
       return;
     }
     if (!state.snapshot || !state.snapshot.editing) {
-      announce("Vault is read-only.");
+      state.editNotice = "Vault is read-only; title editing is unavailable and no changes were written.";
+      announce(state.editNotice);
+      return;
+    }
+    const node = selectedNode();
+    if (!node) {
+      announce("No managed task is selected.");
+      return;
+    }
+    if (!node.id) {
+      state.editNotice = "This node has no Org ID; title editing is unsupported and no changes were written.";
+      announce(state.editNotice);
       return;
     }
     if (!state.retryScope) {
@@ -4076,7 +4370,7 @@ function createApp(options) {
     }
     const id = itemId(node);
     const top = engine ? engine.topLayer() : null;
-    if (!top || top.kind !== "editor") {
+    if (!top || top.kind !== "editor" || !state.inlineEditor || state.inlineEditor.nodeId !== id) {
       const localDraft = state.localDrafts.get(id);
       if (localDraft !== undefined) {
         const existingBase = state.editBases.get(id);
@@ -4099,26 +4393,71 @@ function createApp(options) {
         editTitle.value = node.title;
         state.editNotice = "";
       }
-      engine.openLayer({
-        kind: "editor",
-        scope: "editor",
-        returnTarget: currentReturnTarget(),
-        data: {
+      state.inlineEditor = {
+        nodeId: id,
+        nodeKey: nodeKey(node),
+        surface: currentLayout() === "board" ? "board-card" : "row",
+        original: node.title,
+        draft: editTitle.value,
+        selectionStart: String(editTitle.value || "").length,
+        selectionEnd: String(editTitle.value || "").length,
+        selectionDirection: "none",
+        shouldFocus: true,
+        wrapper: null,
+        statusNode: null,
+        reloadButton: null,
+        copyButton: null,
+      };
+      renderView();
+      if (!top || top.kind !== "editor") {
+        engine.openLayer({
+          kind: "editor",
+          scope: "editor",
+          returnTarget: currentReturnTarget(),
+          data: {
+            fieldId: "edit-title",
+            surface: state.inlineEditor.surface,
+            nodeId: id,
+            multiline: false,
+            original: node.title,
+            draft: editTitle.value,
+            dirty: editTitle.value !== node.title,
+          },
+        });
+      } else if (top.data) {
+        engine.updateTopLayerData({
           fieldId: "edit-title",
+          surface: state.inlineEditor.surface,
+          nodeId: id,
           multiline: false,
           original: node.title,
           draft: editTitle.value,
           dirty: editTitle.value !== node.title,
-        },
-      });
-    } else if (top.data && top.data.draft !== editTitle.value) {
-      engine.updateTopLayerData({
-        draft: editTitle.value,
-        dirty: editTitle.value !== top.data.original,
-      });
+        });
+      }
+    } else {
+      if (top.data) {
+        engine.updateTopLayerData({
+          draft: editTitle.value,
+          dirty: editTitle.value !== top.data.original,
+        });
+      }
     }
-    editPanel.hidden = false;
+    if (editPanel) editPanel.hidden = true;
     if (typeof editTitle.focus === "function") editTitle.focus();
+    if (typeof editTitle.setSelectionRange === "function") {
+      const length = String(editTitle.value || "").length;
+      try {
+        editTitle.setSelectionRange(length, length);
+      } catch (error) {
+        // Minimal DOM doubles may not implement selection ranges.
+      }
+    }
+    if (state.inlineEditor) {
+      state.inlineEditor.selectionStart = String(editTitle.value || "").length;
+      state.inlineEditor.selectionEnd = String(editTitle.value || "").length;
+      state.inlineEditor.shouldFocus = false;
+    }
     updateEditPanel();
     announce(`Editing title: ${node.title || "(untitled)"}.`);
   }
@@ -4950,6 +5289,9 @@ function createApp(options) {
             ? "Draft saved locally; press e to recover it."
             : "Draft kept in this session; press e to recover it."
           : "";
+        if (state.inlineEditor) {
+          closeInlineEditorState({ render: true });
+        }
         updateEditPanel();
         announce(
           keptDraft
@@ -6190,7 +6532,8 @@ function createApp(options) {
         items: models,
         renderItem: (model, itemIndex) => {
           const node = nodes[itemIndex] || nodes[0];
-          const card = ExpDom.boardCard(doc, model, {
+            const card = ExpDom.boardCard(doc, model, {
+            titleEditor: node ? inlineTitleEditorFor(node, "board-card") : null,
             onOpen: node ? () => selectNode(node) : undefined,
             onToggleSelect: node ? () => togglePagedNodeSelection(node) : undefined,
             onPeek: node ? () => togglePeekForNode(node) : undefined,
@@ -6239,6 +6582,7 @@ function createApp(options) {
     const row = ExpDom.taskRow(doc, model, {
       legacyPressed: true,
       rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
+      titleEditor: inlineTitleEditorFor(node, "row"),
       onOpen: () => selectNode(node),
       onToggleSelect: () => togglePagedNodeSelection(node),
       onPeek: () => togglePeekForNode(node),
@@ -6871,6 +7215,7 @@ function createApp(options) {
     const detailModel = {
       key: model.key,
       title: model.title,
+      titleEditor: inlineTitleEditorFor(model.node, "detail"),
       state: model.state,
       priority: Modules.workspace.priorityLabel(model.priority),
       tags: model.tags,
@@ -7614,6 +7959,7 @@ function createApp(options) {
       panel = ExpDom.peekPanel(doc, {
         id: frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek",
         title: model.title,
+        titleEditor: inlineTitleEditorFor(model.node, "peek"),
         key: model.key,
         state: model.state,
         description: peek.description,
@@ -10637,6 +10983,22 @@ function createApp(options) {
             ? node.title
             : "";
       const draft = editTitle ? editTitle.value : "";
+      if (state.inlineEditor && editTitle) {
+        state.inlineEditor.draft = draft;
+        if (
+          typeof editTitle.selectionStart === "number" &&
+          Number.isFinite(editTitle.selectionStart)
+        ) {
+          state.inlineEditor.selectionStart = editTitle.selectionStart;
+          state.inlineEditor.selectionEnd =
+            typeof editTitle.selectionEnd === "number" && Number.isFinite(editTitle.selectionEnd)
+              ? editTitle.selectionEnd
+              : editTitle.selectionStart;
+          if (typeof editTitle.selectionDirection === "string") {
+            state.inlineEditor.selectionDirection = editTitle.selectionDirection;
+          }
+        }
+      }
       engine.updateTopLayerData({ draft, dirty: draft !== original });
       if (node) {
         const nodeId = itemId(node);
@@ -10657,6 +11019,9 @@ function createApp(options) {
     };
     if (editTitle && typeof editTitle.addEventListener === "function") {
       editTitle.addEventListener("input", syncEditorDraft);
+      editTitle.addEventListener("keyup", captureInlineEditorSelection);
+      editTitle.addEventListener("select", captureInlineEditorSelection);
+      editTitle.addEventListener("click", captureInlineEditorSelection);
     }
     if (typeof doc.addEventListener === "function") {
       doc.addEventListener("input", (event) => {

@@ -2,16 +2,26 @@
 
 `crates/daemon/web/dispatcher.js` is the shared browser command dispatcher
 for revision-checked writes. It implements the §2.9 Feedback lifecycle over
-the RPC-6 command surface and is wired to the existing title submit path in the
+the RPC-6 command surface and is wired to the inline DOM title editor in the
 legacy snapshot fallback. The S1 paged workspace remains read-only: it never
-calls the dispatcher or sends mutation/preview RPCs.
+calls the dispatcher or sends mutation/preview RPCs, including from rows, board
+cards, peek or detail.
 
-Field UI beyond the existing title panel (inline row editing, conflict
-dialogs, copy-mine controls) and undo history remain in their own tickets
-(VIM-3 and VIM-8). Durable device-local drafts for the title panel are now
-provided by `drafts.js` (see [web device-local drafts](web-drafts.md)); this
-module owns the request state machine and feedback semantics shared by later
-surfaces.
+The IME-safe inline title editor is shared across list rows, board cards, peek
+and detail surfaces through `views.js` and `surfaces.js`. In the editable
+snapshot fallback, `e`/`node.edit_title` opens the editor in the selected row
+or board card; `Enter` or `Mod+Enter` commits and `Esc` restores the
+authoritative title while preserving a local draft. Read-only snapshots,
+unmanaged nodes without an Org ID and every paged S1 surface refuse without
+opening an editor, sending preview/mutation RPCs, or writing bytes. Peek and
+detail surfaces host the same title editor primitive when a future editable
+surface supplies it, but remain read-only in S1.
+
+Conflict dialogs beyond the inline stale copy, other field editors and undo
+history remain in their own tickets (VIM-4, VIM-8). Durable device-local drafts
+are provided by `drafts.js` (see [web device-local drafts](web-drafts.md));
+this module owns the request state machine and feedback semantics shared by
+later surfaces.
 
 ## Request lifecycle
 
@@ -43,9 +53,11 @@ For a command such as `node.edit_title`:
    callback; a missing callback fails closed into `refresh-failed` instead of
    confirming. Only after a successful refresh does the dispatcher emit the
    confirmed phase: the browser clears the preserved draft, shows the changed
-   authoritative value, announces `Saved.` politely and lets the new view speak
-   for itself. A refresh failure is reported separately as acknowledged but
-   not reflected; the draft is preserved and no `Saved` state is shown.
+   authoritative value and its confirmed file revision in the field status,
+   announces `Saved.` politely, restores focus to the row/card and lets the new
+   view speak for itself. A refresh failure is reported separately as
+   acknowledged but not reflected; the draft is preserved and no `Saved` state
+   or revision feedback is shown.
 
 A preview that reports `changed: false` skips apply, still refreshes, and
 confirms as `No change` rather than claiming a write. It clears any reconciled
@@ -58,9 +70,11 @@ gets a fresh key.
   tab writing after a relaxed preview. The draft stays in the field and session
   draft map, the stale banner remains role `alert`, the existing status reports
   the conflict, and the field shows `This file changed. Your draft is here.`.
-  No automatic replay or reload occurs. Explicit Reload (`vault.reload`)
-  refreshes the snapshot, preserves the dirty draft, clears the stale gate and
-  allows an explicit resubmit against the new revision with a fresh key.
+  No automatic replay or reload occurs. The inline editor keeps its draft text
+  and offers **Reload latest** (and **Copy mine**); explicit Reload
+  (`vault.reload`) refreshes the snapshot, preserves the dirty draft, focus and
+  text selection, clears the stale gate and allows an explicit resubmit
+  against the new revision with a fresh key.
 - **Retry conflict (`-32004`)** is a permanent refusal until the user reloads
   and starts a new intent; the draft is preserved.
 - **Uncertain outcome** covers transport loss during apply and `-32006`,
@@ -98,6 +112,8 @@ or optimistic second vault state.
 node --check crates/daemon/web/dispatcher.js
 node --test crates/daemon/web/dispatcher.test.js
 node --test crates/daemon/web/web-feedback.test.js
+node --test crates/daemon/web/web-title-editor.test.js
+cargo test -p exponential-cli --test web_coordination --locked
 ```
 
 `dispatcher.test.js` covers the generic state machine: delayed preview, 300 ms
@@ -126,20 +142,37 @@ delayed transport:
   feedback, successful fallback Connect reconciliation and (for the pre-write
   failure) reusing the retry key only on explicit resubmit.
 
+`web-title-editor.test.js` drives the inline DOM editor on list rows and board
+cards with deterministic DOM, clock, gates, storage and clipboard fixtures,
+covering IME composition, dead keys, AltGraph and text-editing key suppression;
+Enter/Mod-Enter preview-before-apply with the captured revision and fresh retry
+keys; delayed `Saving…` and duplicate suppression; refresh-gated confirmation
+and revision feedback; Esc restore with local draft retention; stale draft
+retention plus Reload latest/Copy mine and refreshed-revision resubmit; focus
+and selection preservation; read-only and no-ID refusals; peek/detail surface
+primitives; and zero preview/mutation calls on read-only paged rows, cards,
+peek and detail.
+
 `web-workspace.test.js` additionally asserts that paged S1 edit attempts and
-Reload send zero `command.preview` and `node.edit_title` RPCs.
+Reload send zero `command.preview` and `node.edit_title` RPCs. The Rust
+`web_coordination` integration test
+`web_title_edit_preview_and_apply_preserve_surrounding_vault_bytes` verifies
+preview without writes, exact temp-vault byte diffs preserving CRLF, Unicode,
+drawers, unsupported blocks, comments, tables and child tasks, retry replay and
+stale revision refusal.
 
 All tests use temporary in-memory fixtures, never `TODO.org` or a personal
 vault.
 
 ## Limitations
 
-- Only the existing legacy fallback title panel is wired; field UI, inline
-  editors, conflict dialogs and Copy mine remain VIM-3 work. Durable 7-day
-  drafts live in `drafts.js` and are documented in
-  [web device-local drafts](web-drafts.md); undo affordance and history remain
-  VIM-8.
-- The S1 paged workspace stays read-only and does not expose this dispatcher.
-- Node DOM tests prove structure, copy, request ordering and state transitions.
-  Native browser transport loss, real IME, screen-reader announcements and
-  cross-browser platform behavior remain manual verification.
+- Inline title editing is wired only in the legacy snapshot fallback. The S1
+  paged workspace, including peek and detail, stays read-only and does not
+  expose this dispatcher; other field editors, conflict dialogs and bulk
+  actions remain VIM-4/VIM-8 or later tickets. Durable 7-day drafts live in
+  `drafts.js` and are documented in [web device-local drafts](web-drafts.md);
+  undo affordance and history remain VIM-8.
+- Node DOM tests prove structure, copy, request ordering, IME/dead-key/AltGraph
+  suppression and state transitions with synthetic events. Native browser
+  transport loss, real OS IME composition across locales, screen-reader
+  announcements and cross-browser platform behavior remain manual verification.
