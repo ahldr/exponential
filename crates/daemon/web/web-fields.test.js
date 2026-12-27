@@ -225,6 +225,12 @@ class FakeDocument {
       ["export-markdown", "button", { disabled: true }],
       ["peek-region", "div", {}],
       ["peek-toggle", "button", {}],
+      ["palette-layer", "div", { hidden: true }],
+      ["palette-input", "input", {}],
+      ["palette-listbox", "div", {}],
+      ["palette-footer", "div", {}],
+      ["palette-close", "button", {}],
+      ["palette-status", "p", {}],
       ["modal-root", "div", {}],
       ["toast-viewport", "div", {}],
       ["announcer", "p", {}],
@@ -1083,6 +1089,10 @@ test("detail fields render editable controls and commit priority through preview
   assert.equal(countSent(harness.client, "node.set_priority"), 0);
   assert.equal(input.readOnly, true);
   assert.equal(doc.activeElement, input);
+  input.value = "low";
+  input.emit("change", { target: input });
+  assert.equal(app.state.fieldEditor.draft, "high");
+  assert.equal(input.value, "high");
   assert.equal(allText(view).includes("Saving…"), false);
   harness.clock.advance(299);
   assert.equal(allText(view).includes("Saving…"), false);
@@ -1385,6 +1395,11 @@ test("read-only and missing-capability fields are disabled with explicit reasons
   const readOnly = await setupFields({ editing: false });
   const roView = readOnly.doc.byId("view");
   assert.ok(allText(roView).includes("Vault is read-only; field editing is unavailable and no changes were written."), allText(roView));
+  const roEdit = byClass(roView, "exp-field-edit")[0];
+  assert.equal(roEdit.getAttribute("aria-describedby"), "detail-description-reason");
+  const roDescriptionReason = allElements(roView, (node) => node && node.id === "detail-description-reason")[0];
+  assert.ok(roDescriptionReason);
+  assert.equal(roDescriptionReason.textContent, "Vault is read-only; field editing is unavailable and no changes were written.");
   for (const field of ["priority", "tags", "scheduled", "deadline", "effort", "energy"]) {
     const trigger = fieldControl(readOnly.doc, "detail", field);
     assert.ok(trigger, `missing ${field} control`);
@@ -1393,6 +1408,7 @@ test("read-only and missing-capability fields are disabled with explicit reasons
   const roCheck = checklistButton(readOnly.doc, "detail", 120);
   assert.ok(roCheck);
   assert.equal(roCheck.disabled, true);
+  assert.equal(roCheck.getAttribute("aria-describedby"), "detail-checklist-reason");
   assert.ok(allText(roView).includes("Vault is read-only; checklist toggling is unavailable and no changes were written."));
   await roCheck.click();
   await settle();
@@ -1677,9 +1693,12 @@ test("read-only Peek and file-level nodes disable fields with reasons and zero R
     assert.ok(trigger);
     assert.equal(trigger.disabled, true);
   }
+  const peekEdit = byClass(peek, "exp-field-edit")[0];
+  assert.equal(peekEdit.getAttribute("aria-describedby"), "peek-description-reason");
   const check = checklistButton(doc, "peek", 120);
   assert.ok(check);
   assert.equal(check.disabled, true);
+  assert.equal(check.getAttribute("aria-describedby"), "peek-checklist-reason");
   await check.click();
   keydown(doc, peek, "KeyP", { key: "p" });
   keydown(doc, peek, "KeyT", { key: "t" });
@@ -1696,3 +1715,243 @@ test("read-only Peek and file-level nodes disable fields with reasons and zero R
   await settle();
   assert.equal(countSent(fileLevel.client, "command.preview"), 0);
 });
+
+
+test("Peek renders an empty description section with Edit description and no Show more", async () => {
+  const Surfaces = require("./surfaces.js");
+  const doc = new FakeDocument();
+  const peek = Surfaces.peekPanel(doc, {
+    id: "empty-peek",
+    title: "Empty task",
+    state: "TODO",
+    description: "",
+    properties: [],
+    onEditDescription: () => {},
+    clamped: true,
+    onToggleClamp: () => {},
+  });
+  assert.ok(allText(peek).includes("Description"));
+  assert.ok(allText(peek).includes("No description yet."));
+  const edit = byClass(peek, "exp-field-edit")[0];
+  assert.ok(edit);
+  assert.equal(edit.disabled, false);
+  assert.equal(allText(peek).includes("Show more"), false);
+
+  const harness = await setupFields(
+    { field: { bodyText: "", bodyEditable: true } },
+    { pathname: "/tasks" }
+  );
+  await byClass(harness.doc.byId("view"), "exp-row-peek")[0].click();
+  await settle();
+  await settle();
+  const region = harness.doc.byId("peek-region");
+  const editButton = byClass(region, "exp-field-edit")[0];
+  assert.ok(editButton);
+  assert.equal(editButton.disabled, false);
+  await editButton.click();
+  await settle();
+  const textarea = fieldEditorInput(harness.doc, "peek", "body");
+  assert.ok(textarea);
+  assert.equal(textarea.value, "");
+  typeInto(harness.doc, textarea, "First note\n");
+  keydown(harness.doc, textarea, "Enter", { key: "Enter", metaKey: true });
+  await settle();
+  await settle();
+  assert.equal(harness.server.state.field.bodyText, "First note\n");
+  assert.ok(allText(region).includes("First note"));
+  assert.equal(harness.app.state.fieldEditor, null);
+});
+
+test("palette over a field editor returns focus to its input and Esc keeps the field edit open", async () => {
+  const harness = await setupFields();
+  const { doc, app } = harness;
+  await fieldControl(doc, "detail", "effort").click();
+  await settle();
+  const input = fieldEditorInput(doc, "detail", "effort");
+  assert.ok(doc.activeElement === input, "field input focused before palette");
+  keydown(doc, input, "KeyK", { key: "k", metaKey: true });
+  await settle();
+  assert.equal(app.paletteModel.getState().open, true);
+  const paletteLayer = app.engine.topLayer();
+  assert.equal(paletteLayer.kind, "palette");
+  assert.equal(paletteLayer.returnTarget.fieldTrigger, "effort");
+  assert.equal(paletteLayer.returnTarget.fieldSurface, "detail");
+  assert.equal(paletteLayer.returnTarget.nodeId, "task-paged");
+  assert.ok(doc.activeElement === doc.byId("palette-input"), "palette input focused");
+  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(app.paletteModel.getState().open, false);
+  assert.equal(app.state.fieldEditor.field, "effort");
+  assert.ok(doc.activeElement === input, "field input refocused after palette close");
+  assert.equal(app.engine.topLayer().kind, "editor");
+  keydown(doc, input, "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(app.state.fieldEditor, null);
+  assert.ok(doc.activeElement === fieldControl(doc, "detail", "effort"), "field trigger refocused after cancel");
+});
+
+test("field editor blocks popstate route changes on detail and Peek with draft preservation", async () => {
+  const harness = await setupFields();
+  const { doc, app, win } = harness;
+  await fieldControl(doc, "detail", "priority").click();
+  await settle();
+  const input = fieldEditorInput(doc, "detail", "priority");
+  input.value = "high";
+  input.emit("change", { target: input });
+  win.location.pathname = "/tasks";
+  win.location.search = "";
+  win.location.href = "http://127.0.0.1:4321/tasks";
+  win.emit("popstate", {});
+  await settle();
+  assert.equal(app.state.route.path, "/tasks/task-paged");
+  assert.equal(win.location.pathname, "/tasks/task-paged");
+  assert.equal(app.state.fieldEditor.draft, "high");
+  assert.equal(app.engine.topLayer().kind, "editor");
+  assert.match(doc.byId("announcer").textContent, /Finish or cancel field editing/);
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+
+  const peekRun = await setupFields({}, { pathname: "/tasks" });
+  await byClass(peekRun.doc.byId("view"), "exp-row-peek")[0].click();
+  await settle();
+  await settle();
+  await fieldControl(peekRun.doc, "peek", "effort").click();
+  await settle();
+  const peekInput = fieldEditorInput(peekRun.doc, "peek", "effort");
+  typeInto(peekRun.doc, peekInput, "2:00");
+  peekRun.win.location.pathname = "/board";
+  peekRun.win.location.href = "http://127.0.0.1:4321/board";
+  peekRun.win.emit("popstate", {});
+  await settle();
+  assert.equal(peekRun.app.state.route.path, "/tasks");
+  assert.equal(peekRun.win.location.pathname, "/tasks");
+  assert.equal(peekRun.app.state.peekOpen, true);
+  assert.equal(peekRun.app.state.fieldEditor.surface, "peek");
+  assert.equal(peekRun.app.state.fieldEditor.draft, "2:00");
+  assert.ok(peekRun.doc.activeElement === peekInput, "peek field input keeps focus");
+  assert.equal(countSent(peekRun.client, "command.preview"), 0);
+});
+
+test("field-capable service without node.edit_title fetches retry scope and edits fields", async () => {
+  const methods = [
+    "system.capabilities",
+    "view.query",
+    "node.detail",
+    "search.query",
+    "diagnostics.list",
+    "mutations.retry_scope",
+    "node.set_priority",
+    "node.set_tags",
+    "node.set_scheduled",
+    "node.set_deadline",
+    "node.set_effort",
+    "node.set_energy",
+    "node.edit_body",
+    "node.toggle_checklist",
+    "command.preview",
+  ];
+  const harness = await setupFields({ methods });
+  const { doc, app } = harness;
+  assert.equal(app.state.retryScope, "scope-1");
+  assert.ok(harness.client.sent.some((entry) => entry.method === "mutations.retry_scope"));
+  const priority = fieldControl(doc, "detail", "priority");
+  assert.equal(priority.disabled, false);
+  await priority.click();
+  await settle();
+  const input = fieldEditorInput(doc, "detail", "priority");
+  input.value = "high";
+  input.emit("change", { target: input });
+  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await settle();
+  await settle();
+  assert.equal(harness.server.state.field.priority, "A");
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  assert.match(doc.byId("announcer").textContent, /Title editing is unsupported|node.edit_title/);
+  assert.equal(app.state.inlineEditor, null);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+});
+
+test("scheduled and deadline commands are gated by their advertised methods", async () => {
+  const base = [
+    "system.capabilities",
+    "view.query",
+    "node.detail",
+    "search.query",
+    "diagnostics.list",
+    "mutations.retry_scope",
+    "node.edit_title",
+    "node.set_priority",
+    "command.preview",
+  ];
+  const deadlineOnly = await setupFields({ methods: [...base, "node.set_deadline"] });
+  const doc = deadlineOnly.doc;
+  const view = doc.byId("view");
+  assert.equal(fieldControl(doc, "detail", "deadline").disabled, false);
+  const scheduled = fieldControl(doc, "detail", "scheduled");
+  assert.equal(scheduled.disabled, true);
+  assert.ok(allText(view).includes("Unsupported: this service does not provide node.set_scheduled."));
+  keydown(doc, view, "KeyS", { key: "S", shiftKey: true });
+  await settle();
+  assert.equal(deadlineOnly.app.state.fieldEditor, null);
+  assert.match(doc.byId("announcer").textContent, /not available/i);
+  const direct = limitedCommand("node.schedule", deadlineOnly);
+  assert.equal(direct.kind, "unavailable");
+  assert.equal(deadlineOnly.app.state.fieldEditor, null);
+  assert.equal(countSent(deadlineOnly.client, "command.preview"), 0);
+  keydown(doc, view, "KeyD", { key: "D", shiftKey: true });
+  await settle();
+  assert.equal(deadlineOnly.app.state.fieldEditor.field, "deadline");
+  keydown(doc, fieldEditorInput(doc, "detail", "deadline"), "Escape", { key: "Escape" });
+  await settle();
+
+  const scheduledOnly = await setupFields({ methods: [...base, "node.set_scheduled"] });
+  assert.equal(fieldControl(scheduledOnly.doc, "detail", "scheduled").disabled, false);
+  assert.equal(fieldControl(scheduledOnly.doc, "detail", "deadline").disabled, true);
+  assert.ok(allText(scheduledOnly.doc.byId("view")).includes("Unsupported: this service does not provide node.set_deadline."));
+  keydown(scheduledOnly.doc, scheduledOnly.doc.byId("view"), "KeyS", { key: "S", shiftKey: true });
+  await settle();
+  assert.equal(scheduledOnly.app.state.fieldEditor.field, "scheduled");
+});
+
+test("failed apply resets select value and keeps the submitted draft without a mutation", async () => {
+  const failures = [{ method: "node.set_priority", code: -32602, message: "priority refused" }];
+  const harness = await setupFields({}, { failures });
+  const { doc, app } = harness;
+  await fieldControl(doc, "detail", "priority").click();
+  await settle();
+  const input = fieldEditorInput(doc, "detail", "priority");
+  input.value = "high";
+  input.emit("change", { target: input });
+  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  assert.equal(app.state.fieldEditor.draft, "high");
+  input.value = "low";
+  input.emit("change", { target: input });
+  assert.equal(app.state.fieldEditor.draft, "high");
+  assert.equal(input.value, "high");
+  await settle();
+  await settle();
+  assert.equal(harness.server.state.field.priority, "B");
+  assert.equal(app.state.fieldEditor.draft, "high");
+  assert.equal(input.value, "high");
+  assert.equal(app.state.stale, false);
+  assert.ok(allText(doc.byId("view")).includes("Save refused: priority refused"));
+  app.state.fieldEditor.shouldFocus = true;
+  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await settle();
+  await settle();
+  assert.equal(harness.server.state.field.priority, "A");
+  assert.equal(app.state.fieldEditor, null);
+  const applies = harness.client.sent.filter((entry) => entry.method === "node.set_priority");
+  assert.equal(applies.length, 2);
+  assert.equal(applies[0].params.priority, "high");
+  assert.equal(applies[1].params.priority, "high");
+});
+
+function limitedCommand(commandId, harness) {
+  return harness.app.executeCommand(
+    commandId,
+    { kind: "nodes", ids: ["task-paged"], activeId: "task-paged", count: 1 },
+    { source: "key", args: {} }
+  );
+}

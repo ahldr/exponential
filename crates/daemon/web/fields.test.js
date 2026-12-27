@@ -76,3 +76,33 @@ test("energy command is registered and capability-gated like other field command
     true
   );
 });
+
+
+test("scheduled and deadline commands use independent capabilities", () => {
+  const Commands = require("./commands.js");
+  const registry = Commands.createRegistry();
+  for (const [id, capability] of [
+    ["node.schedule", "scheduled"],
+    ["node.set_deadline", "deadline"],
+  ]) {
+    const command = registry.get(id);
+    assert.ok(command, id);
+    assert.equal(command.capability, capability);
+    assert.equal(
+      Commands.commandStatus(command, {
+        capabilities: { [capability]: false },
+        hasTarget: true,
+        connected: true,
+      }).enabled,
+      false
+    );
+    assert.equal(
+      Commands.commandStatus(command, {
+        capabilities: { [capability]: true },
+        hasTarget: true,
+        connected: true,
+      }).enabled,
+      true
+    );
+  }
+});

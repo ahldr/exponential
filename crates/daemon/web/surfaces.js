@@ -94,10 +94,13 @@
     });
     node.setAttribute("data-field-trigger", "body");
     node.setAttribute("data-field-surface", surface);
+    if (options.disabled && options.reasonId) {
+      node.setAttribute("aria-describedby", options.reasonId);
+    }
     return node;
   }
 
-  function renderChecklistItem(doc, item) {
+  function renderChecklistItem(doc, item, reasonId) {
     const state = item.state || (item.checked ? "checked" : "unchecked");
     const label = String(item.text || "");
     const row = h(doc, "li", {
@@ -114,6 +117,7 @@
         "aria-checked": state === "partial" ? "mixed" : String(checked),
         "aria-label": "Toggle checklist item: " + label,
         "data-field-control": item.feedbackKey || undefined,
+        "aria-describedby": item.disabled && item.disabledReason && reasonId ? reasonId : undefined,
         disabled: item.disabled ? true : undefined,
         title: item.disabledReason || undefined,
         on: { click: item.onToggle },
@@ -235,10 +239,14 @@
     if (properties.length > 0) {
       body.append(propertyList(doc, properties, { className: "exp-peek-properties" }));
     }
-    if (
-      options.descriptionEditor ||
-      (options.description !== undefined && options.description !== null && options.description !== "")
-    ) {
+    const peekDescriptionValue = options.description;
+    const peekHasDescription = Array.isArray(peekDescriptionValue)
+      ? peekDescriptionValue.length > 0
+      : typeof peekDescriptionValue === "string"
+        ? peekDescriptionValue.length > 0
+        : Boolean(peekDescriptionValue);
+    if (options.descriptionEditor || options.onEditDescription || peekHasDescription) {
+      const peekDescriptionReasonId = "peek-description-reason";
       const heading = h(doc, "h3", { class: "exp-detail-section-heading" });
       heading.append(h(doc, "span", { text: "Description" }));
       if (!options.descriptionEditor && options.onEditDescription) {
@@ -246,6 +254,7 @@
           descriptionEditButton(doc, "peek", {
             disabled: options.editDescriptionDisabled,
             disabledReason: options.editDescriptionDisabledReason,
+            reasonId: peekDescriptionReasonId,
             onClick: options.onEditDescription,
           })
         );
@@ -258,7 +267,7 @@
         description.className =
           "exp-prose exp-peek-description" + (options.clamped !== false ? " is-clamped" : "");
         children.push(description);
-        if (options.clamped !== false && options.onToggleClamp) {
+        if (peekHasDescription && options.clamped !== false && options.onToggleClamp) {
           children.push(
             button(doc, {
               label: "Show more",
@@ -271,6 +280,7 @@
           children.push(
             h(doc, "p", {
               class: "exp-field-reason",
+              id: peekDescriptionReasonId,
               text: options.editDescriptionDisabledReason || "Description editing is unavailable.",
             })
           );
@@ -311,17 +321,19 @@
     if (Array.isArray(options.checklists) && options.checklists.length > 0) {
       const checklistSection = h(doc, "div", { class: "exp-detail-section" });
       checklistSection.append(h(doc, "h3", { class: "exp-detail-section-heading", text: "Checklist" }));
+      const peekChecklistReasonId = "peek-checklist-reason";
       if (options.checklistsDisabledReason) {
         checklistSection.append(
           h(doc, "p", {
             class: "exp-field-reason",
+            id: peekChecklistReasonId,
             text: options.checklistsDisabledReason,
           })
         );
       }
       const list = h(doc, "ul", { class: "exp-checklist" });
       for (const item of options.checklists) {
-        list.append(renderChecklistItem(doc, item));
+        list.append(renderChecklistItem(doc, item, peekChecklistReasonId));
       }
       checklistSection.append(list);
       body.append(checklistSection);
@@ -485,6 +497,7 @@
         descriptionNodes.push(
           h(doc, "p", {
             class: "exp-field-reason",
+            id: "detail-description-reason",
             text: detail.editDescriptionDisabledReason || "Description editing is unavailable.",
           })
         );
@@ -498,6 +511,7 @@
             ? descriptionEditButton(doc, "detail", {
                 disabled: detail.editDescriptionDisabled,
                 disabledReason: detail.editDescriptionDisabledReason,
+                reasonId: "detail-description-reason",
                 onClick: detail.onEditDescription,
               })
             : null,
@@ -512,16 +526,20 @@
         "aria-label": "Checklist",
       });
       checklistSection.append(h(doc, "h2", { class: "exp-detail-section-heading", text: "Checklist" }));
+      const detailChecklistReasonId = "detail-checklist-reason";
       if (detail.checklistsDisabledReason) {
         checklistSection.append(
           h(doc, "p", {
             class: "exp-field-reason",
+            id: detailChecklistReasonId,
             text: detail.checklistsDisabledReason,
           })
         );
       }
       const checklist = h(doc, "ul", { class: "exp-checklist" });
-      for (const item of detail.checklists) checklist.append(renderChecklistItem(doc, item));
+      for (const item of detail.checklists) {
+        checklist.append(renderChecklistItem(doc, item, detailChecklistReasonId));
+      }
       checklistSection.append(checklist);
       left.append(checklistSection);
     }

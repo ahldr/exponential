@@ -2036,6 +2036,15 @@
       }
       const candidates = [];
       const inlineTitle = target.inlineTitle === true ? true : undefined;
+      if (target.fieldTrigger !== undefined && target.fieldTrigger !== null) {
+        candidates.push({
+          surface: target.surface || null,
+          viewId: target.viewId || null,
+          fieldTrigger: target.fieldTrigger,
+          fieldSurface: target.fieldSurface || null,
+          nodeId: target.nodeId || target.itemId || null,
+        });
+      }
       if (target.itemId !== undefined && target.itemId !== null) {
         candidates.push({ surface: target.surface || null, viewId: target.viewId || null, itemId: target.itemId, inlineTitle });
       }
@@ -2044,15 +2053,6 @@
       }
       if (target.fieldId !== undefined && target.fieldId !== null) {
         candidates.push({ surface: target.surface || null, viewId: target.viewId || null, fieldId: target.fieldId, inlineTitle });
-      }
-      if (target.fieldTrigger !== undefined && target.fieldTrigger !== null) {
-        candidates.push({
-          surface: target.surface || null,
-          viewId: target.viewId || null,
-          fieldTrigger: target.fieldTrigger,
-          fieldSurface: target.fieldSurface || null,
-          inlineTitle,
-        });
       }
       if (candidates.length === 0) {
         candidates.push({

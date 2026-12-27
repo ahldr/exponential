@@ -247,12 +247,6 @@
     }
   }
 
-  function draftRevisions(revision, path) {
-    const map = {};
-    if (path && revision) map[String(path)] = String(revision);
-    return map;
-  }
-
   const api = {
     FIELD_LABELS,
     FIELD_COMMANDS,
@@ -273,7 +267,6 @@
     normalizeTimestamp,
     validateBody,
     validateFieldDraft,
-    draftRevisions,
   };
   if (globalScope) globalScope.ExpFields = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;

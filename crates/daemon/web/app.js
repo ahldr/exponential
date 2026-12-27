@@ -454,7 +454,8 @@ function createApp(options) {
 
   function titleEditorActive() {
     return Boolean(
-      state.inlineEditor ||
+      state.fieldEditor ||
+        state.inlineEditor ||
         (engine &&
           typeof engine.topLayer === "function" &&
           engine.topLayer() &&
@@ -490,31 +491,51 @@ function createApp(options) {
     );
   }
 
-  function pagedTitleEditingEnabled() {
+  const PAGED_FIELD_METHODS = Object.freeze([
+    "node.set_priority",
+    "node.set_tags",
+    "node.set_scheduled",
+    "node.set_deadline",
+    "node.set_effort",
+    "node.set_energy",
+    "node.edit_body",
+    "node.toggle_checklist",
+  ]);
+
+  function pagedEditingScopeAvailable() {
     if (!isPaged() || isConflictsRoute()) return false;
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return (
-      caps.editing === true &&
-      methods.includes("node.edit_title") &&
-      methods.includes("mutations.retry_scope")
-    );
+    return caps.editing === true && methods.includes("mutations.retry_scope");
+  }
+
+  function pagedTitleEditingEnabled() {
+    if (!pagedEditingScopeAvailable()) return false;
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    return methods.includes("node.edit_title");
+  }
+
+  function pagedFieldEditingEnabled() {
+    if (!pagedEditingScopeAvailable()) return false;
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    return PAGED_FIELD_METHODS.some((method) => methods.includes(method));
+  }
+
+  function pagedEditingCapabilityEnabled() {
+    return pagedTitleEditingEnabled() || pagedFieldEditingEnabled();
   }
 
   function pagedFieldCommandAvailable(method) {
-    if (!isPaged() || isConflictsRoute()) return false;
+    if (!pagedEditingScopeAvailable()) return false;
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return (
-      caps.editing === true &&
-      typeof method === "string" &&
-      methods.includes(method) &&
-      methods.includes("mutations.retry_scope")
-    );
+    return typeof method === "string" && methods.includes(method);
   }
 
   function vaultEditingAllowed() {
-    if (isPaged()) return pagedTitleEditingEnabled();
+    if (isPaged()) return pagedEditingCapabilityEnabled();
     return Boolean(state.snapshot && state.snapshot.editing);
   }
 
@@ -3631,6 +3652,9 @@ function createApp(options) {
       return "Wait for the active undo/redo step to finish before editing.";
     }
     if (isPaged() && !pagedTitleEditingEnabled()) {
+      if (state.capabilities && state.capabilities.editing === true) {
+        return "Title editing is unsupported: this service does not provide node.edit_title.";
+      }
       return "Vault is read-only; title editing is unavailable and no changes were written.";
     }
     if (!isPaged() && !(state.snapshot && state.snapshot.editing)) {
@@ -4245,7 +4269,7 @@ function createApp(options) {
           route = currentLocationRoute();
         }
         await connectPaged(route);
-        if (pagedTitleEditingEnabled()) {
+        if (pagedEditingCapabilityEnabled()) {
           await fetchRetryScope();
           if (state.mode === "paged" && state.detail && state.detail.model) {
             renderDetailView();
@@ -4756,7 +4780,8 @@ function createApp(options) {
       workflow: false,
       complete: false,
       priority: false,
-      dates: false,
+      scheduled: false,
+      deadline: false,
       reminders: false,
       tags: false,
       effort: false,
@@ -4925,7 +4950,7 @@ function createApp(options) {
     engine.setEnv({
       connected: state.connected,
       stale: state.stale,
-      readOnly: paged ? !pagedTitleEditingEnabled() : state.snapshot ? !state.snapshot.editing : true,
+      readOnly: paged ? !pagedEditingCapabilityEnabled() : state.snapshot ? !state.snapshot.editing : true,
       conflict: state.stale,
       capabilities: paged ? pagedCapabilities() : commandCapabilities(),
       hasView,
@@ -5073,7 +5098,33 @@ function createApp(options) {
       return true;
     }
     if (locator.fieldTrigger) {
+      const activeFieldEditor = state.fieldEditor;
+      if (
+        activeFieldEditor &&
+        activeFieldEditor.field === locator.fieldTrigger &&
+        (!locator.fieldSurface || activeFieldEditor.surface === locator.fieldSurface) &&
+        activeFieldEditor.nodes &&
+        activeFieldEditor.nodes.input
+      ) {
+        if (focusLiveElement(activeFieldEditor.nodes.input, { preventScroll: true })) return true;
+        if (typeof activeFieldEditor.nodes.input.focus === "function") {
+          activeFieldEditor.nodes.input.focus();
+          return true;
+        }
+      }
       if (focusFieldTrigger(locator.fieldTrigger, locator.fieldSurface || locator.surface)) return true;
+    }
+    if (
+      state.fieldEditor &&
+      locator.fieldId === `edit-${state.fieldEditor.field}` &&
+      state.fieldEditor.nodes &&
+      state.fieldEditor.nodes.input
+    ) {
+      if (focusLiveElement(state.fieldEditor.nodes.input, { preventScroll: true })) return true;
+      if (typeof state.fieldEditor.nodes.input.focus === "function") {
+        state.fieldEditor.nodes.input.focus();
+        return true;
+      }
     }
     if (locator.inlineTitle && isPaged() && locator.surface === "peek") {
       const panel = peekRegion ? findDescendant(peekRegion, (node) => node.classList && node.classList.contains("exp-peek")) : null;
@@ -5733,7 +5784,18 @@ function createApp(options) {
     }
     const active = activeViewEntry();
     let returnTarget = currentReturnTarget();
-    if (engine.topLayer() && engine.topLayer().kind === "editor") {
+    if (state.fieldEditor) {
+      returnTarget = {
+        surface: state.fieldEditor.surface,
+        viewId: active ? active.id : null,
+        itemId: state.fieldEditor.nodeId,
+        nodeId: state.fieldEditor.nodeId,
+        fieldId: `edit-${state.fieldEditor.field}`,
+        fieldTrigger: state.fieldEditor.field,
+        fieldSurface: state.fieldEditor.surface,
+        fallbackOrder: ["next", "previous", "first", "heading", "primaryAction"],
+      };
+    } else if (engine.topLayer() && engine.topLayer().kind === "editor") {
       returnTarget = {
         surface: "editor",
         viewId: active ? active.id : null,
@@ -6540,6 +6602,14 @@ function createApp(options) {
       announce("Select a task before editing fields.");
       return { kind: "unavailable" };
     }
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    const method = Modules.fields ? Modules.fields.commandForField(field) : null;
+    if (caps.editing === true && (!method || !methods.includes(method))) {
+      const reason = `Unsupported: this service does not provide ${method || "this field command"}.`;
+      announce(reason);
+      return { kind: "unavailable", reason };
+    }
     if (surface !== "detail" && surface !== "peek") {
       announce(
         `Open task detail or Peek to edit ${Modules.fields ? Modules.fields.fieldLabel(field).toLowerCase() : field}.`
@@ -7267,7 +7337,7 @@ function createApp(options) {
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
     const conflictsRoute = isConflictsRoute();
-    const limitedWriting = pagedTitleEditingEnabled();
+    const limitedWriting = pagedEditingCapabilityEnabled();
     return {
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
       exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
@@ -7294,10 +7364,8 @@ function createApp(options) {
       workflow: !limitedWriting,
       complete: !limitedWriting,
       priority: !conflictsRoute && pagedFieldCommandAvailable("node.set_priority"),
-      dates:
-        !conflictsRoute &&
-        (pagedFieldCommandAvailable("node.set_scheduled") ||
-          pagedFieldCommandAvailable("node.set_deadline")),
+      scheduled: !conflictsRoute && pagedFieldCommandAvailable("node.set_scheduled"),
+      deadline: !conflictsRoute && pagedFieldCommandAvailable("node.set_deadline"),
       reminders: !limitedWriting,
       tags: !conflictsRoute && pagedFieldCommandAvailable("node.set_tags"),
       effort: !conflictsRoute && pagedFieldCommandAvailable("node.set_effort"),
@@ -7708,7 +7776,9 @@ function createApp(options) {
       newTaskButton.disabled = true;
       const reason = pagedTitleEditingEnabled()
         ? "Creating tasks is not available in this workspace yet; only title editing is enabled."
-        : "Read-only: creating tasks is not available in the S1 workspace.";
+        : pagedFieldEditingEnabled()
+          ? "Creating tasks is not available in this workspace yet; only detail and Peek field editing is enabled."
+          : "Read-only: creating tasks is not available in the S1 workspace.";
       newTaskButton.setAttribute("title", reason);
       if (newTaskReason) newTaskReason.textContent = reason;
     }
@@ -7788,7 +7858,11 @@ function createApp(options) {
           ? state.diagnostics.report.count
           : 0;
       vaultLabel.textContent = `Vault: ${caps.vault || "Vault"} · today ${today} · ${
-        pagedTitleEditingEnabled() ? "title editing" : "read-only S1"
+        pagedTitleEditingEnabled()
+          ? "title editing"
+          : pagedFieldEditingEnabled()
+            ? "field editing"
+            : "read-only S1"
       }${
         diagnosticCount > 0 ? ` · ${diagnosticCount} diagnostic${diagnosticCount === 1 ? "" : "s"}` : ""
       }`;
@@ -9122,9 +9196,13 @@ function createApp(options) {
     addProp("Protocol", String(caps.protocol_version || "Unavailable"));
     addProp(
       "Mode",
-      pagedTitleEditingEnabled()
-        ? "Paged workspace with revision-checked title editing only"
-        : "Read-only S1 workspace (no vault mutations are sent)"
+      pagedTitleEditingEnabled() && pagedFieldEditingEnabled()
+        ? "Paged workspace with revision-checked title and detail/Peek field editing"
+        : pagedTitleEditingEnabled()
+          ? "Paged workspace with revision-checked title editing only"
+          : pagedFieldEditingEnabled()
+            ? "Paged workspace with revision-checked detail and Peek field editing"
+            : "Read-only S1 workspace (no vault mutations are sent)"
     );
     addProp("Asset version", String(caps.asset_version || "Unavailable").slice(0, 16));
     addProp(
@@ -9600,24 +9678,30 @@ function createApp(options) {
     updateFieldEditorDom();
   }
 
+  function fieldEditorLocked(editor) {
+    return Boolean(
+      fieldSavePending() ||
+        state.stale ||
+        state.connected === false ||
+        !state.retryScope ||
+        (editor && editor.surface && !fieldSurfaceMatchesRoute(editor.surface))
+    );
+  }
+
   function updateFieldEditorDom() {
     const editor = state.fieldEditor;
     if (!editor || !editor.nodes) return;
     const nodes = editor.nodes;
     const feedback = state.fieldFeedback.get(editor.key);
     const pending = fieldSavePending();
-    const locked =
-      pending ||
-      state.stale ||
-      state.connected === false ||
-      !state.retryScope;
+    const locked = fieldEditorLocked(editor);
     if (nodes.input) {
       nodes.input.readOnly = locked;
       if (typeof nodes.input.setAttribute === "function") {
         if (locked) nodes.input.setAttribute("readonly", "");
         else nodes.input.removeAttribute("readonly");
       }
-      if (locked && nodes.input.tagName === "SELECT") {
+      if (nodes.input.tagName === "SELECT") {
         nodes.input.value = editor.draft || "";
       }
       if (typeof nodes.input.setAttribute === "function") {
@@ -9841,7 +9925,11 @@ function createApp(options) {
     };
     const handleInput = () => {
       if (!state.fieldEditor || state.fieldEditor !== editor) return;
-      if (fieldSavePending() || state.stale) return;
+      if (fieldEditorLocked(editor)) {
+        input.value = editor.draft || "";
+        updateFieldEditorDom();
+        return;
+      }
       editor.draft = String(input.value === undefined || input.value === null ? "" : input.value);
       editor.validationError = "";
       const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
@@ -10090,7 +10178,14 @@ function createApp(options) {
     const editor = state.fieldEditor;
     if (!editor || !editor.nodes || !editor.nodes.input) return;
     const input = editor.nodes.input;
-    editor.draft = String(input.value === undefined || input.value === null ? editor.draft : input.value);
+    const locked = fieldEditorLocked(editor);
+    if (locked) {
+      if (String(input.value === undefined || input.value === null ? "" : input.value) !== editor.draft) {
+        input.value = editor.draft || "";
+      }
+    } else {
+      editor.draft = String(input.value === undefined || input.value === null ? editor.draft : input.value);
+    }
     if (typeof input.selectionStart === "number" && Number.isFinite(input.selectionStart)) {
       editor.selectionStart = input.selectionStart;
       editor.selectionEnd =
@@ -10956,7 +11051,7 @@ function createApp(options) {
     setViewMeta(
       title,
       null,
-      `${pagedTitleEditingEnabled() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
+      `${pagedEditingCapabilityEnabled() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
     );
     view.setAttribute("role", "region");
     if (model.archived) {
@@ -14677,7 +14772,7 @@ function createApp(options) {
     try {
       await rpc("system.ping");
       state.connected = true;
-      if (pagedTitleEditingEnabled()) {
+      if (pagedEditingCapabilityEnabled()) {
         await fetchRetryScope();
       }
       if (route.kind !== "conflicts") {

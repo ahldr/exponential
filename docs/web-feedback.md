@@ -21,7 +21,10 @@ or sends preview/mutation RPCs from rows, board cards, peek or detail.
 
 `fields.js` owns the shared field validation and display helpers, and
 `app.js` renders the field controls in the fixed detail property order and
-Peek property grid. Priority and energy use accessible select controls; labels
+Peek property grid. Peek always renders its Description section when editing is
+available, including empty bodies with `Edit description` and `No description
+yet.` (no `Show more`); disabled body/checklist controls link their visible
+reason through `aria-describedby`. Priority and energy use accessible select controls; labels
 edit only local tags as comma/space-separated text while inherited tags stay
 locked with a visible origin (`file tags (#+FILETAGS)` or parent/ancestor task
 title) and are never sent in `node.set_tags`; scheduled and deadline accept
@@ -39,10 +42,16 @@ Each field opens in the shared `editor` key-engine layer so keyboard Enter or
 Mod+Enter commits, Esc cancels and restores focus to the detail/Peek trigger,
 IME composition/dead keys/AltGraph and text-editing keys never dispatch
 shortcuts, and selection/navigation/Peek close/popstate remain blocked while a
-field edit is active. Pointer triggers, Save/Cancel buttons, checklist toggles
+field edit is active (including palette-over-editor focus return to the active
+field input). A service that advertises `editing: true`, retry scope and field
+methods without `node.edit_title` still fetches the retry scope and enables
+those field controls while title editing reports the missing title command.
+Pending or failed selects reset to the captured draft, and capture ignores
+locked values. Pointer triggers, Save/Cancel buttons, checklist toggles
 and the shared task shortcuts (`p`, `t`, `Shift+D`, `Shift+S`, `Shift+E`, `i`;
 energy through its palette command) invoke the same preview/apply dispatcher
-path. Every mutation captures the task ID and current `node.detail` file
+path. Scheduled and deadline commands are gated independently by their
+advertised `node.set_scheduled` and `node.set_deadline` methods. Every mutation captures the task ID and current `node.detail` file
 revision, sends `command.preview` with no retry envelope, then applies with the
 shared retry envelope; duplicate submits suppress, pending controls stay
 usable/focused with `data-pending`/`aria-busy`, and `Saving…` appears after the
@@ -56,7 +65,8 @@ or `Toggle checklist`).
 Stale (`-32003`), retry-conflict, failed, uncertain/lost and acknowledged
 refresh-failure outcomes use the same §2.9 Feedback copy and draft retention:
 field drafts stay in the editor and vault-keyed device storage (300 ms
-debounce), Reload latest and Copy mine stay beside the field/checklist, an
+debounce); editors show Reload latest and Copy mine beside the field, while
+checklist toggles keep no draft and show only Reload latest. An
 uncertain intent never replays automatically and stays blocked until explicit
 Reload or a successful reconcile, and explicit resubmit after Reload uses the
 fresh revision (or reuses the original retry key for identical intent).
@@ -275,7 +285,13 @@ preservation, history labels, stale draft retention plus explicit Reload and
 revision-checked reapply, lost-reply uncertain reconciliation through a
 preview no-op with no second apply, inline validation, pointer/keyboard cancel
 and IME/composition suppression, debounced device-local field drafts and
-read-only/missing-capability/file-level disabled reasons with zero RPCs. The
+read-only/missing-capability/file-level disabled reasons with zero RPCs, empty
+Peek description editing without Show more, palette-over-field-editor focus/Esc,
+field-editor popstate blocking, field-capable service without
+`node.edit_title`, independent scheduled/deadline method gating, aria-describedby
+reason links and pending/failed select reset. Focused `crates/org/tests/edit.rs`
+tests cover `body_text` spans, CRLF, trailing blank-line trimming, metadata
+exclusion and structural/file-level refusals. The
 Rust `field_commands_preserve_crlf_drawers_and_undo_exact_bytes` temp-vault test
 drives the RPC command surface through preview/apply for every field, checking
 exact CRLF bytes, drawer lines, sibling tasks, stale refusal and undo;
