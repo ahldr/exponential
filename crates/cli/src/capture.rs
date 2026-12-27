@@ -94,14 +94,18 @@ pub fn run(args: &[OsString], excludes: &[PathBuf]) -> Result<CaptureReport, Cli
     } else {
         None
     };
-    let new_revision = coordinator
-        .write_durable_with_metadata_guard_locked(
-            &writer,
-            &target_path,
-            revision,
-            appended.source.as_bytes(),
-        )
-        .map_err(crate::coord::write_error)?;
+    let new_revision = if appended.created {
+        coordinator
+            .write_durable_with_metadata_guard_locked(
+                &writer,
+                &target_path,
+                revision,
+                appended.source.as_bytes(),
+            )
+            .map_err(crate::coord::write_error)?
+    } else {
+        revision
+    };
     if appended.created
         && let Some(history) = history.as_mut()
         && let Err(error) = history.record(

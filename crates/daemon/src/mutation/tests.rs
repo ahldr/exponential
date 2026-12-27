@@ -498,10 +498,16 @@ fn noop_edit_emits_no_event_and_validation_error_does_not_consume_key() {
         crate::INVALID_PARAMS
     );
 
+    use std::os::unix::fs::MetadataExt;
+    let before_metadata = fs::metadata(vault.source()).unwrap();
     let mut noop = request(scope);
     noop.title = "Before".into();
     let result = send(&mut client, rpc(EDIT_TITLE, json!(noop), 4))["result"].clone();
     assert_eq!(result["changed"], false);
+    let after_metadata = fs::metadata(vault.source()).unwrap();
+    assert_eq!(before_metadata.ino(), after_metadata.ino());
+    assert_eq!(before_metadata.mtime(), after_metadata.mtime());
+    assert_eq!(before_metadata.mtime_nsec(), after_metadata.mtime_nsec());
     assert_eq!(
         send(&mut client, rpc("changes.poll", cursor, 5))["result"]["events"],
         json!([])
@@ -563,6 +569,21 @@ fn invalid_parameters_do_not_consume_retry_key() {
         {
             let mut request = request(service.scope.clone());
             request.retry_key = "edit\n1".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.retry_scope = " ".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.retry_scope = "scope\ncontrol".into();
+            request
+        },
+        {
+            let mut request = request(service.scope.clone());
+            request.retry_scope = "x".repeat(257);
             request
         },
     ];

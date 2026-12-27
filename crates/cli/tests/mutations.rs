@@ -1000,3 +1000,31 @@ fn complete_preserves_metadata_protection_and_accepts_format_flag_positions() {
     assert_eq!(refused.status.code(), Some(4));
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn noop_edit_title_and_set_rank_skip_durable_replacement() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = Fixture::new();
+    let path = fixture.root.join("vault/tasks.org");
+    let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:EXP_RANK: a1\n:END:\n";
+    fs::write(&path, before).unwrap();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    for (command, value) in [("edit-title", "Old"), ("set-rank", "a1")] {
+        let metadata = fs::metadata(&path).unwrap();
+        let result = fixture.run(command, &revision, value);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["data"]["revision"], revision, "{report}");
+        let after = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.ino(), after.ino(), "{command} replaced the file");
+        assert_eq!(metadata.mtime(), after.mtime());
+        assert_eq!(metadata.mtime_nsec(), after.mtime_nsec());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+}

@@ -68,7 +68,8 @@ Org's default workflow or declares active `TODO`. It validates the title through
 the shared Core command, checks the complete file revision, and uses the same
 metadata-safe coordinated write as other mutations. `FILE` must be a discovered
 vault-relative Org path. Repeating an identical active capture in the same file
-is a no-op and returns `created: false`. Unsupported workflow declarations,
+is a no-op that returns `created: false`, preserves the existing revision and
+skips the durable replacement. Unsupported workflow declarations,
 stale revisions, pending move journals and unsafe file metadata fail without
 writing. Capture does not assign an ID; edit, move, complete and reopen are not
 implemented by this command.
@@ -118,7 +119,8 @@ committed `template-instantiate` reports also include `actor: "exp-cli"` and
 `edit-title` changes a headline title. The title must be a nonempty, trimmed
 single line without NUL and must not be interpreted as another headline field
 or a `COMMENT` subtree. `set-rank` sets its nonempty ASCII
-alphanumeric `EXP_RANK`. `complete` moves an active workflow-bearing headline
+alphanumeric `EXP_RANK`. A no-op edit-title or set-rank skips the durable
+replacement, preserves file identity and returns the current revision. `complete` moves an active workflow-bearing headline
 into a terminal state declared by its file's workflow, and `reopen` moves a
 terminal workflow-bearing headline back into an active state declared by its
 file's workflow.

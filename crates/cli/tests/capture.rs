@@ -59,6 +59,8 @@ impl Drop for Fixture {
 #[test]
 #[cfg(target_os = "macos")]
 fn appends_revision_checked_capture_preserves_bytes_and_deduplicates() {
+    use std::os::unix::fs::MetadataExt;
+
     let fixture = Fixture::new();
     let path = fixture.root.join("vault/inbox.org");
     let before = "#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n";
@@ -81,11 +83,17 @@ fn appends_revision_checked_capture_preserves_bytes_and_deduplicates() {
 
     let after = fs::read(&path).unwrap();
     let revision = FileRevision::from_bytes(&after).to_string();
+    let metadata = fs::metadata(&path).unwrap();
     let duplicate = fixture.run(&revision, "Buy milk");
     assert!(duplicate.status.success());
     let report: Value = serde_json::from_slice(&duplicate.stdout).unwrap();
     assert_eq!(report["data"]["created"], false);
+    assert_eq!(report["data"]["revision"], revision);
     assert_eq!(fs::read(&path).unwrap(), after);
+    let after_metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.ino(), after_metadata.ino());
+    assert_eq!(metadata.mtime(), after_metadata.mtime());
+    assert_eq!(metadata.mtime_nsec(), after_metadata.mtime_nsec());
 }
 
 #[test]

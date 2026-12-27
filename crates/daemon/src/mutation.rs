@@ -18,7 +18,7 @@ use exponential_org::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::changes::{unavailable, validate_label};
+use crate::changes::unavailable;
 use crate::{ChangeFeed, MethodRegistry, RegistryError, RpcError};
 use exponential_retry::{Claim, RetryLedger};
 
@@ -271,16 +271,19 @@ impl VaultMutations {
             Edit::Title(&request.title),
         )
         .map_err(edit_error)?;
-        let rev = self
-            .coordinator
-            .write_durable_with_metadata_guard_locked(
-                writer,
-                &self.vault.root().join(&relative),
-                revision,
-                updated.as_bytes(),
-            )
-            .map_err(write_error)?;
         let changed = updated != source;
+        let rev = if changed {
+            self.coordinator
+                .write_durable_with_metadata_guard_locked(
+                    writer,
+                    &self.vault.root().join(&relative),
+                    revision,
+                    updated.as_bytes(),
+                )
+                .map_err(write_error)?
+        } else {
+            revision
+        };
         let mut undo_token = None;
         if changed {
             if let Ok(mut history) = self.history.lock() {
@@ -974,10 +977,11 @@ fn take_required_string(map: &mut Map<String, Value>, name: &str) -> Result<Stri
 
 impl EditTitleRequest {
     fn validate(&self) -> Result<NodeId, RpcError> {
-        validate_rpc_label(&self.retry_key, "retry_key")?;
-        if let Some(label) = &self.actor_label {
-            validate_rpc_label(label, "actor_label")?;
-        }
+        command::validate_envelope(
+            &self.retry_scope,
+            &self.retry_key,
+            self.actor_label.as_deref(),
+        )?;
         if self.id.len() > 256 || self.expected_revision.len() > 96 || self.title.len() > 4096 {
             return Err(RpcError::invalid_params(
                 "id, revision or title exceeds byte limit",
@@ -1008,16 +1012,6 @@ impl EditTitleRequest {
         .map_err(|error| RpcError::invalid_params(format!("invalid title: {error:?}")))?;
         Ok(id)
     }
-}
-
-fn validate_rpc_label(value: &str, name: &str) -> Result<(), RpcError> {
-    validate_label(value, name)?;
-    if contains_control(value) {
-        return Err(RpcError::invalid_params(format!(
-            "{name} must not contain control characters"
-        )));
-    }
-    Ok(())
 }
 
 fn locate(vault: &VaultConfig, id: &NodeId) -> Result<(String, FileRevision, String), RpcError> {

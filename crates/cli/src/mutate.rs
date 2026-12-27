@@ -172,20 +172,25 @@ pub fn run(
         }
     };
     let before_revision = revision;
-    let mut history = if updated != source {
+    let changed = updated != source;
+    let mut history = if changed {
         Some(History::open(&canonical_locks, &canonical_vault)?)
     } else {
         None
     };
-    let new_revision = coordinator
-        .write_durable_with_metadata_guard_locked(
-            &writer,
-            &canonical_vault.join(&node.path),
-            before_revision,
-            updated.as_bytes(),
-        )
-        .map_err(crate::coord::write_error)?;
-    if updated != source
+    let new_revision = if changed {
+        coordinator
+            .write_durable_with_metadata_guard_locked(
+                &writer,
+                &canonical_vault.join(&node.path),
+                before_revision,
+                updated.as_bytes(),
+            )
+            .map_err(crate::coord::write_error)?
+    } else {
+        before_revision
+    };
+    if changed
         && let Some(history) = history.as_mut()
         && let Err(error) = history.record(
             vec![RecordedFile::new(

@@ -131,6 +131,7 @@ pub fn plan_in_snapshot(
                 edit(source, source, EditTarget::Id(id), Edit::Title(title)).map_err(edit_error)?;
             let mut extras = Map::new();
             extras.insert("id".into(), json!(id));
+            extras.insert("path".into(), json!(&target.path));
             Ok(make_plan(
                 snapshot,
                 method,

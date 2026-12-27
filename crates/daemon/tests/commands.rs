@@ -2793,3 +2793,72 @@ fn set_parent_refuses_cross_file_exp_parent_cycle_through_rpc_and_batch() {
     assert_eq!(vault.read("dest.org"), PARENT_CYCLE_DEST);
     assert!(!vault.root.join("state/move.journal").exists());
 }
+
+#[test]
+fn edit_title_response_shape_matches_direct_batch_and_preview() {
+    let vault = Vault::new("title-parity");
+    vault.write(
+        "tasks.org",
+        "* TODO Before\n:PROPERTIES:\n:ID: task\n:END:\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let revision = vault.revision("tasks.org");
+    let direct = client.result(
+        "node.edit_title",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "parity-direct",
+            "id": "task",
+            "expected_revision": revision,
+            "title": "After",
+            "actor_label": "Tester",
+        }),
+    );
+    for field in ["path", "id", "revision", "files", "undo_token"] {
+        assert!(!direct[field].is_null(), "missing {field}: {direct}");
+    }
+    assert_eq!(direct["path"], "tasks.org");
+    assert_eq!(direct["files"][0]["path"], "tasks.org");
+    assert_eq!(direct["revision"], direct["files"][0]["after_revision"]);
+
+    let after_revision = vault.revision("tasks.org");
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.edit_title",
+            "params": {
+                "id": "task",
+                "expected_revision": after_revision,
+                "title": "Batch",
+            },
+        }),
+    );
+    assert_eq!(preview["path"], "tasks.org", "{preview}");
+    let batch = client.result(
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "parity-batch",
+            "actor_label": "Tester",
+            "items": [{
+                "method": "node.edit_title",
+                "params": {
+                    "id": "task",
+                    "expected_revision": after_revision,
+                    "title": "Batch",
+                },
+            }],
+        }),
+    );
+    assert!(batch["undo_token"].is_string(), "{batch}");
+    let result = &batch["results"][0]["result"];
+    for field in ["path", "id", "revision", "files"] {
+        assert!(!result[field].is_null(), "missing {field}: {batch}");
+    }
+    assert_eq!(result["path"], "tasks.org");
+    assert_eq!(result["id"], "task");
+    assert_eq!(result["files"][0]["path"], "tasks.org");
+    assert_eq!(result["revision"], result["files"][0]["after_revision"]);
+}

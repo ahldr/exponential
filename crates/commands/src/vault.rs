@@ -129,9 +129,7 @@ pub(crate) fn locate(snapshot: &Snapshot, id: &str) -> Result<Located, CommandEr
 pub(crate) fn locate_headline(snapshot: &Snapshot, id: &str) -> Result<Located, CommandError> {
     let located = locate(snapshot, id)?;
     if located.level == 0 {
-        return Err(CommandError::invalid_params(
-            "target must be a headline with a workflow state",
-        ));
+        return Err(CommandError::invalid_params("target must be a headline"));
     }
     Ok(located)
 }
