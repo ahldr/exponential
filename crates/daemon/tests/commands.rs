@@ -3547,3 +3547,355 @@ fn create_command_accepts_optional_priority_and_records_undo() {
     assert_eq!(undone["changed"], true);
     assert_eq!(vault.read("tasks.org"), "#+TODO: TODO NEXT | DONE\n");
 }
+
+fn created_task_block(level: usize, state: &str, title: &str, id: &str) -> String {
+    format!(
+        "{} {state} {title}\r\n:PROPERTIES:\r\n:ID: {id}\r\n:EXP_TYPE: task\r\n:END:\r\n",
+        "*".repeat(level)
+    )
+}
+
+#[test]
+fn create_command_placement_preserves_crlf_bytes_custom_workflow_and_undo() {
+    const BEFORE: &str = "#+TITLE: Tasks\r\n#+TODO: OPEN REVIEW | DONE\r\n* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\nParent body\r\n  indented body\r\n#+BEGIN_SRC text\r\n* not a headline\r\n#+END_SRC\r\n** REVIEW Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\nChild body\r\n* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n";
+    let vault = Vault::new("create-placement");
+    vault.write("tasks.org", BEFORE);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+
+    let create = |client: &mut Client,
+                  vault: &Vault,
+                  scope: &str,
+                  key: &str,
+                  placement: &str,
+                  anchor: Option<&str>,
+                  state: &str,
+                  title: &str,
+                  id: &str|
+     -> String {
+        let mut params = json!({
+            "path": "tasks.org",
+            "state": state,
+            "title": title,
+            "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            "id": id,
+            "placement": placement,
+        });
+        if let Some(anchor) = anchor {
+            params["anchor_id"] = json!(anchor);
+        }
+        let before_bytes = vault.read("tasks.org");
+        let preview = client.result(
+            "command.preview",
+            json!({"command": "node.create", "params": params.clone()}),
+        );
+        assert_eq!(preview["changed"], true, "{preview}");
+        assert_eq!(preview["id"], id, "{preview}");
+        assert_eq!(vault.read("tasks.org"), before_bytes, "preview wrote bytes");
+        let created = client.result("node.create", request(scope, key, "node.create", params));
+        assert_eq!(created["changed"], true, "{created}");
+        assert_eq!(created["id"], id, "{created}");
+        assert_eq!(created["path"], "tasks.org", "{created}");
+        assert_eq!(created["state"], state, "{created}");
+        assert_eq!(created["title"], title, "{created}");
+        assert_eq!(created["placement"], placement, "{created}");
+        if let Some(anchor) = anchor {
+            assert_eq!(created["anchor_id"], anchor, "{created}");
+        }
+        assert_eq!(preview["files"][0]["after_revision"], created["revision"]);
+        assert!(created["undo_token"].is_string(), "{created}");
+        let after = vault.read("tasks.org");
+        assert!(
+            !after.replace("\r\n", "").contains('\n'),
+            "lone LF introduced: {after:?}"
+        );
+        assert!(after.contains("#+BEGIN_SRC text\r\n* not a headline\r\n#+END_SRC\r\n"));
+        assert!(after.contains("Parent body\r\n  indented body\r\n"));
+        after
+    };
+
+    let after_id = uuid::Uuid::now_v7().to_string();
+    let mut expected = BEFORE.replace(
+        "Child body\r\n* OPEN Sibling",
+        &format!(
+            "Child body\r\n{}* OPEN Sibling",
+            created_task_block(2, "REVIEW", "After Child", &after_id)
+        ),
+    );
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-after",
+        "after",
+        Some("child"),
+        "REVIEW",
+        "After Child",
+        &after_id,
+    );
+    assert_eq!(current, expected);
+
+    let before_id = uuid::Uuid::now_v7().to_string();
+    expected = expected.replace(
+        "** REVIEW Child",
+        &format!(
+            "{}** REVIEW Child",
+            created_task_block(2, "REVIEW", "Before Child", &before_id)
+        ),
+    );
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-before",
+        "before",
+        Some("child"),
+        "REVIEW",
+        "Before Child",
+        &before_id,
+    );
+    assert_eq!(current, expected);
+
+    let child_id = uuid::Uuid::now_v7().to_string();
+    expected = expected.replace(
+        "* OPEN Sibling",
+        &format!(
+            "{}* OPEN Sibling",
+            created_task_block(2, "OPEN", "Child Last", &child_id)
+        ),
+    );
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-last-child",
+        "last_child",
+        Some("parent"),
+        "OPEN",
+        "Child Last",
+        &child_id,
+    );
+    assert_eq!(current, expected);
+
+    let top_id = uuid::Uuid::now_v7().to_string();
+    expected.push_str(&created_task_block(1, "OPEN", "Top Level", &top_id));
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-eof",
+        "end_of_file",
+        None,
+        "OPEN",
+        "Top Level",
+        &top_id,
+    );
+    assert_eq!(current, expected);
+
+    let undo_keys = ["undo-top", "undo-child", "undo-before", "undo-after"];
+    let mut history = expected.clone();
+    for (index, key) in undo_keys.iter().enumerate() {
+        let undone = client.result(
+            "history.undo",
+            request(&scope, key, "history.undo", json!({})),
+        );
+        assert_eq!(undone["changed"], true, "{undone}");
+        if index == 0 {
+            history = history.replace(&created_task_block(1, "OPEN", "Top Level", &top_id), "");
+        } else if index == 1 {
+            history = history.replace(&created_task_block(2, "OPEN", "Child Last", &child_id), "");
+        } else if index == 2 {
+            history = history.replace(
+                &created_task_block(2, "REVIEW", "Before Child", &before_id),
+                "",
+            );
+        } else {
+            history = history.replace(
+                &created_task_block(2, "REVIEW", "After Child", &after_id),
+                "",
+            );
+        }
+        assert_eq!(vault.read("tasks.org"), history, "undo step {index}");
+    }
+    assert_eq!(history, BEFORE);
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+}
+
+#[test]
+fn create_command_refuses_invalid_placement_titles_workflows_ids_and_stale_without_writes() {
+    const CHILD_ID: &str = "01940000-0000-7000-8000-000000000002";
+    const TASKS: &str = "#+TODO: OPEN REVIEW | DONE\r\n* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\n** REVIEW Child\r\n:PROPERTIES:\r\n:ID: 01940000-0000-7000-8000-000000000002\r\n:END:\r\n";
+    let vault = Vault::new("create-refusals");
+    vault.write("tasks.org", TASKS);
+    vault.write(
+        "other.org",
+        "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let base = |vault: &Vault| {
+        json!({
+            "path": "tasks.org",
+            "state": "OPEN",
+            "title": "Valid",
+            "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+        })
+    };
+    let assert_unchanged = |vault: &Vault, tasks: &str, other: &str| {
+        assert_eq!(vault.read("tasks.org"), tasks);
+        assert_eq!(vault.read("other.org"), other);
+    };
+
+    let mut empty = base(&vault);
+    empty["title"] = json!("   ");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-empty", "node.create", empty)
+        ),
+        INVALID_PARAMS
+    );
+    assert_unchanged(
+        &vault,
+        TASKS,
+        "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n",
+    );
+
+    let mut undeclared = base(&vault);
+    undeclared["state"] = json!("TODO");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-state", "node.create", undeclared)
+        ),
+        INVALID_PARAMS
+    );
+    let mut terminal = base(&vault);
+    terminal["state"] = json!("DONE");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-terminal", "node.create", terminal)
+        ),
+        INVALID_PARAMS
+    );
+
+    let mut missing_anchor = base(&vault);
+    missing_anchor["placement"] = json!("after");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-missing-anchor", "node.create", missing_anchor)
+        ),
+        INVALID_PARAMS
+    );
+    let mut anchor_without_placement = base(&vault);
+    anchor_without_placement["anchor_id"] = json!("child");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(
+                &scope,
+                "bad-anchor-only",
+                "node.create",
+                anchor_without_placement
+            )
+        ),
+        INVALID_PARAMS
+    );
+    let mut wrong_file_anchor = base(&vault);
+    wrong_file_anchor["placement"] = json!("after");
+    wrong_file_anchor["anchor_id"] = json!("other");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-anchor-file", "node.create", wrong_file_anchor)
+        ),
+        INVALID_PARAMS
+    );
+    let mut missing_anchor_id = base(&vault);
+    missing_anchor_id["placement"] = json!("before");
+    missing_anchor_id["anchor_id"] = json!("missing");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(
+                &scope,
+                "bad-anchor-missing",
+                "node.create",
+                missing_anchor_id
+            )
+        ),
+        INVALID_PARAMS
+    );
+
+    let mut duplicate_id = base(&vault);
+    duplicate_id["placement"] = json!("after");
+    duplicate_id["anchor_id"] = json!("child");
+    duplicate_id["id"] = json!(CHILD_ID);
+    let duplicate = client.call(
+        "command.preview",
+        json!({"command": "node.create", "params": duplicate_id}),
+    );
+    assert_eq!(duplicate["error"]["code"], REVISION_CONFLICT, "{duplicate}");
+    assert!(
+        duplicate["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tasks.org:6"),
+        "{duplicate}"
+    );
+
+    let malformed = "#+TODO: TODO | DONE\n* TODO Existing\n# Local Variables:\n# End:\n";
+    vault.write("malformed.org", malformed);
+    let mut malformed_params = base(&vault);
+    malformed_params["path"] = json!("malformed.org");
+    malformed_params["state"] = json!("TODO");
+    malformed_params["expected_revisions"] =
+        json!({"malformed.org": vault.revision("malformed.org")});
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-malformed", "node.create", malformed_params)
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("malformed.org"), malformed);
+
+    let unsupported = "#+SEQ_TODO: TODO | DONE\n* TODO Existing\n";
+    vault.write("unsupported.org", unsupported);
+    let mut unsupported_params = base(&vault);
+    unsupported_params["path"] = json!("unsupported.org");
+    unsupported_params["state"] = json!("TODO");
+    unsupported_params["expected_revisions"] =
+        json!({"unsupported.org": vault.revision("unsupported.org")});
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-unsupported", "node.create", unsupported_params)
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(vault.read("unsupported.org"), unsupported);
+
+    // Stale revision refuses before writing and preserves the external bytes.
+    let mut stale = base(&vault);
+    stale["placement"] = json!("after");
+    stale["anchor_id"] = json!("child");
+    let external = format!("{TASKS}* OPEN External\r\n");
+    vault.write("tasks.org", &external);
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-stale", "node.create", stale)
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), external);
+    assert_eq!(
+        vault.read("other.org"),
+        "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n"
+    );
+}

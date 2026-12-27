@@ -94,8 +94,11 @@ state, priority and destination revision; explicit Resume draft with
 destination and age), shows the destination and resulting keyword before
 submit, keeps State/Priority folded, appends unmanaged captures via
 `inbox.capture` without ID/drawer, creates managed tasks via `node.create`
-with a fresh UUIDv7 ID and optional priority, shares the dispatcher, history,
-focus return and read-only gating, and is documented in
+with a fresh UUIDv7 ID and optional priority, relative sibling/sub-task
+commands (`m o`/`m O`/`Shift+O`/`Mod+Shift+O` and palette) prefill the same
+composer with `placement`/`anchor_id`, declared active state and relative draft
+fields, share the dispatcher, history, focus return and read-only gating, and
+are documented in
 [`docs/web-capture.md`](../../docs/web-capture.md). `history.js` keeps session-local metadata (labels, affected paths,
 before/after revisions and byte sizes, delete flags) for applied web mutations
 and executes `Mod+Z`/`Mod+Shift+Z` (Windows/Linux `Ctrl+Y`, never `Ctrl+R`)
@@ -855,7 +858,10 @@ object with:
   affected file set (one file, or both files for a cross-file move).
 - A target and command fields: `node.create` (`path`, `state`, `title`,
   optional canonical UUIDv7 `id`, optional `priority` `high` | `medium` |
-  `low`), `inbox.capture` (`path`, `title`),
+  `low`, optional `placement` `end_of_file` | `after` | `before` |
+  `last_child` defaulting to `end_of_file`, and required same-file
+  `anchor_id` for `after`/`before`/`last_child`), `inbox.capture` (`path`,
+  `title`),
   `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
   (`id`, optional `state`, required local `completed_at` in `YYYY-MM-DD HH:MM`
   form), `node.set_rank` (`id`, `rank`),
@@ -876,7 +882,16 @@ object with:
 IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
 `[#A]`/`[#B]`/`[#C]` priority, a duplicate managed ID conflicts with the
 existing `path:line`, and a repeated identical top-level capture returns
-`changed: false`. Snapshot/view file records expose
+`changed: false`. `node.create` placement inserts the same validated task block
+at end of file (`end_of_file`, the default and file-node fallback), after the
+anchored headline subtree at the same level (`after`), before the anchored
+headline at the same level (`before`), or as the anchored headline's last child
+one level deeper (`last_child`), preserving all surrounding bytes, body
+indentation and the file's CRLF/LF style; the anchor must be a unique headline
+in `path`, unsupported/malformed files and undeclared or terminal states refuse
+without writes, and results report `placement` (plus `anchor_id` when anchored).
+The shared `exp preview`/`exp apply`/`exp batch` commands accept the same
+placement fields; legacy `exp create-task` remains a top-level managed append. Snapshot/view file records expose
 `capture_state` and `active_states` for destination previews. `node.set_tags` edits local
 headline tags only and refuses adding `ARCHIVE` to a node with children like
 `node.archive`. Completing, reopening and `node.set_workflow_state` share the

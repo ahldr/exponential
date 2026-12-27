@@ -200,7 +200,13 @@ before submit, keeps State/Priority folded until requested, sends unmanaged
 with a fresh UUIDv7 ID (optional priority), reads bounded `vault.files`
 workflow metadata in paged mode (never a full snapshot), uses the shared
 dispatcher and device-local capture drafts with explicit Resume draft, and
-refuses read-only services with zero writes; see [web capture](docs/web-capture.md). See
+refuses read-only services with zero writes. Relative `m o`/`m O`/`Shift+O`/
+`Mod+Shift+O` commands open the same managed composer to create siblings
+above/below at the same depth/parent or a last-child sub-task using shared
+`node.create` placement/anchor metadata, custom active workflow states, exact
+surrounding bytes and CRLF/LF preservation, file-node top-level fallback,
+history/undo toast, selection/focus refresh and relative draft resume; see
+[web capture](docs/web-capture.md). See
 [web command feedback](docs/web-feedback.md) and
 [web device-local drafts](docs/web-drafts.md). Applied web mutations also have
 session-local undo/redo with `Mod+Z`, `Mod+Shift+Z` and Windows/Linux `Ctrl+Y`

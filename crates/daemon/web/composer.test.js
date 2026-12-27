@@ -210,3 +210,146 @@ test("capture command parameters match the inbox.capture contract and draft summ
   assert.equal(Composer.formatAge(1000, 1000 + 2 * 60 * 60 * 1000), "2 hours ago");
   assert.equal(Composer.formatAge(1000, 1000 + 24 * 60 * 60 * 1000), "1 day ago");
 });
+
+test("relative create placement helpers choose declared active states and round-trip draft fields", () => {
+  const custom = {
+    path: "tasks.org",
+    revision: "rev-1",
+    capture_state: null,
+    active_states: ["OPEN", "REVIEW"],
+    workflow_supported: true,
+  };
+  assert.equal(
+    Composer.relativeDefaultState({
+      file: custom,
+      placement: "after",
+      intent: "sibling-below",
+      anchorState: "REVIEW",
+    }),
+    "REVIEW"
+  );
+  assert.equal(
+    Composer.relativeDefaultState({
+      file: custom,
+      placement: "after",
+      intent: "sibling-below",
+      anchorState: "DONE",
+      anchorTerminal: true,
+    }),
+    "OPEN"
+  );
+  assert.equal(
+    Composer.relativeDefaultState({
+      file: { ...custom, active_states: ["INBOX", "REVIEW", "OPEN"] },
+      placement: "last_child",
+      intent: "subtask",
+    }),
+    "REVIEW"
+  );
+  assert.equal(
+    Composer.relativeDefaultState({
+      file: { ...custom, active_states: ["INBOX"] },
+      placement: "last_child",
+      intent: "subtask",
+    }),
+    "INBOX"
+  );
+  assert.equal(
+    Composer.relativeDefaultState({
+      file: { ...custom, active_states: [] },
+      placement: "last_child",
+      intent: "subtask",
+    }),
+    ""
+  );
+  const fields = {
+    destination: "tasks.org",
+    state: "REVIEW",
+    placement: "before",
+    intent: "sibling-above",
+    anchor_id: "child",
+    anchor_title: "Child",
+    anchor_path: "tasks.org",
+    anchor_level: "2",
+    anchor_state: "REVIEW",
+    anchor_terminal: "true",
+  };
+  assert.deepEqual(Composer.relativeFromFields(fields), {
+    intent: "sibling-above",
+    placement: "before",
+    anchorId: "child",
+    anchorTitle: "Child",
+    anchorPath: "tasks.org",
+    anchorLevel: 2,
+    anchorState: "REVIEW",
+    anchorTerminal: true,
+  });
+  assert.equal(Composer.relativeFromFields({ placement: "before" }), null);
+  assert.deepEqual(
+    Composer.createCommandParams({
+      path: "tasks.org",
+      title: "New sibling",
+      state: "REVIEW",
+      revision: "rev-1",
+      id: "01940000-0000-7000-8000-000000000001",
+      placement: "before",
+      anchorId: "child",
+    }),
+    {
+      path: "tasks.org",
+      title: "New sibling",
+      state: "REVIEW",
+      expected_revisions: { "tasks.org": "rev-1" },
+      id: "01940000-0000-7000-8000-000000000001",
+      placement: "before",
+      anchor_id: "child",
+    }
+  );
+  assert.match(
+    Composer.destinationSummary({
+      destination: "tasks.org",
+      file: custom,
+      stateValue: "REVIEW",
+      placement: "before",
+      anchorTitle: "Child",
+    }).text,
+    /Managed task · Destination: tasks\.org · Position: sibling above “Child” · Goes to REVIEW · fresh UUIDv7 ID/
+  );
+  assert.equal(
+    Composer.relativeFromFields({ placement: "end_of_file", anchor_path: "tasks.org" }).placement,
+    "end_of_file"
+  );
+  const clearedState = {
+    title: "Cleared state",
+    destination: "tasks.org",
+    file: custom,
+    stateValue: "",
+    placement: "after",
+    intent: "sibling-below",
+    anchorTitle: "Parent",
+    anchorState: "REVIEW",
+    anchorTerminal: false,
+  };
+  assert.equal(Composer.isManaged(clearedState), true);
+  assert.equal(Composer.modeFor(clearedState), "managed");
+  assert.equal(Composer.resolveState(clearedState), "REVIEW");
+  const clearedSummary = Composer.destinationSummary(clearedState);
+  assert.equal(clearedSummary.mode, "managed");
+  assert.equal(clearedSummary.keyword, "REVIEW");
+  assert.match(
+    clearedSummary.text,
+    /Managed task · Destination: tasks\.org · Position: sibling below “Parent” · Goes to REVIEW · fresh UUIDv7 ID/
+  );
+  const clearedValidation = Composer.validateComposer(clearedState);
+  assert.equal(clearedValidation.ok, true);
+  assert.equal(clearedValidation.mode, "managed");
+  assert.equal(clearedValidation.state, "REVIEW");
+  const captureSummary = Composer.destinationSummary({
+    destination: "tasks.org",
+    file: { ...custom, capture_state: "INBOX", active_states: ["INBOX", "REVIEW"] },
+    stateValue: "",
+    placement: null,
+  });
+  assert.equal(captureSummary.mode, "capture");
+  assert.doesNotMatch(captureSummary.text, /Position:/);
+});

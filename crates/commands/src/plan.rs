@@ -9,13 +9,13 @@ use exponential_core::{
 use exponential_index::VaultConfig;
 use exponential_org::{
     CheckboxState, Edit, EditTarget, FileRevision, LogEntry, PlanningKind,
-    RelationshipKind as OrgRelationship, ReorderPlacement, Section, append_capture,
-    append_task_with_priority, demote_subtree, edit, parse, promote_subtree, refile_subtree,
+    RelationshipKind as OrgRelationship, ReorderPlacement, Section, TaskPlacement, append_capture,
+    demote_subtree, edit, insert_task_with_placement, parse, promote_subtree, refile_subtree,
     refile_subtree_to_checked, reorder_subtree,
 };
 use serde_json::{Map, Value, json};
 
-use super::spec::Spec;
+use super::spec::{PlacementParam, Spec};
 use super::vault::{
     Snapshot, check_expected, ensure_single_expected_map, headline_at, locate, locate_headline,
     precheck_expected, reject_diagnostics, transition_subject, workflow_states,
@@ -69,6 +69,15 @@ impl Plan {
             } => Some((source.clone(), destination.clone())),
             _ => None,
         }
+    }
+}
+
+fn placement_name(placement: TaskPlacement<'_>) -> &'static str {
+    match placement {
+        TaskPlacement::EndOfFile => "end_of_file",
+        TaskPlacement::After(_) => "after",
+        TaskPlacement::Before(_) => "before",
+        TaskPlacement::LastChild(_) => "last_child",
     }
 }
 
@@ -148,6 +157,8 @@ pub fn plan_in_snapshot(
             expected_revisions,
             id,
             priority,
+            placement,
+            anchor_id,
         } => {
             let source = snapshot.file(path)?;
             check_expected(snapshot, base, expected_revisions, &[path])?;
@@ -209,9 +220,43 @@ pub fn plan_in_snapshot(
                 "medium" => "B",
                 _ => "C",
             });
-            let after =
-                append_task_with_priority(source, state, title, &generated_id, priority_flag)
-                    .map_err(edit_error)?;
+            let anchor = match placement {
+                PlacementParam::EndOfFile => None,
+                _ => {
+                    let anchor_id = anchor_id.as_deref().ok_or_else(|| {
+                        CommandError::invalid_params(
+                            "placement after, before or last_child requires anchor_id",
+                        )
+                    })?;
+                    let anchor = locate_headline(snapshot, anchor_id)?;
+                    if anchor.path != *path {
+                        return Err(CommandError::invalid_params(
+                            "create anchor must be in the same Org file as path",
+                        ));
+                    }
+                    Some(anchor_id)
+                }
+            };
+            let placement = match (placement, anchor) {
+                (PlacementParam::EndOfFile, _) => TaskPlacement::EndOfFile,
+                (PlacementParam::After, Some(anchor)) => TaskPlacement::After(anchor),
+                (PlacementParam::Before, Some(anchor)) => TaskPlacement::Before(anchor),
+                (PlacementParam::LastChild, Some(anchor)) => TaskPlacement::LastChild(anchor),
+                _ => {
+                    return Err(CommandError::invalid_params(
+                        "placement after, before or last_child requires anchor_id",
+                    ));
+                }
+            };
+            let after = insert_task_with_placement(
+                source,
+                placement,
+                state,
+                title,
+                &generated_id,
+                priority_flag,
+            )
+            .map_err(edit_error)?;
             let mut extras = Map::new();
             extras.insert("id".into(), json!(generated_id));
             extras.insert("path".into(), json!(path));
@@ -219,6 +264,12 @@ pub fn plan_in_snapshot(
             extras.insert("title".into(), json!(title));
             if let Some(priority) = priority {
                 extras.insert("priority".into(), json!(priority.as_str()));
+            }
+            extras.insert("placement".into(), json!(placement_name(placement)));
+            if let Some(anchor_id) = anchor_id
+                && !matches!(placement, TaskPlacement::EndOfFile)
+            {
+                extras.insert("anchor_id".into(), json!(anchor_id));
             }
             Ok(make_plan(
                 snapshot,

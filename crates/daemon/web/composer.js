@@ -17,6 +17,13 @@
     { value: "low", label: "Low" },
   ]);
   const PRIORITY_VALUES = Object.freeze(["high", "medium", "low"]);
+  const PLACEMENTS = Object.freeze(["end_of_file", "after", "before", "last_child"]);
+  const RELATIVE_INTENTS = Object.freeze([
+    "sibling-below",
+    "sibling-above",
+    "subtask",
+    "subtask-detail",
+  ]);
   const TITLE_TRIM_PATTERN =
     /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
 
@@ -172,10 +179,91 @@
     return active[0];
   }
 
+  function normalizePlacement(value) {
+    return PLACEMENTS.includes(value) ? value : null;
+  }
+
+  function relativeFromFields(input) {
+    const fields = input || {};
+    const placement = normalizePlacement(fields.placement);
+    if (!placement) return null;
+    const anchorState =
+      typeof fields.anchor_state === "string" ? fields.anchor_state : "";
+    const anchorTerminal = fields.anchor_terminal === "true" || fields.anchor_terminal === "1";
+    if (placement === "end_of_file") {
+      return {
+        intent: RELATIVE_INTENTS.includes(fields.intent) ? fields.intent : null,
+        placement,
+        anchorId: null,
+        anchorTitle: "",
+        anchorPath: typeof fields.anchor_path === "string" ? fields.anchor_path : "",
+        anchorLevel: 0,
+        anchorState,
+        anchorTerminal,
+      };
+    }
+    if (typeof fields.anchor_id !== "string" || !fields.anchor_id) return null;
+    return {
+      intent: RELATIVE_INTENTS.includes(fields.intent) ? fields.intent : null,
+      placement,
+      anchorId: fields.anchor_id,
+      anchorTitle: typeof fields.anchor_title === "string" ? fields.anchor_title : "",
+      anchorPath: typeof fields.anchor_path === "string" ? fields.anchor_path : "",
+      anchorLevel: Number.isFinite(Number(fields.anchor_level))
+        ? Math.max(1, Number(fields.anchor_level))
+        : 1,
+      anchorState,
+      anchorTerminal,
+    };
+  }
+
+  function relativeDefaultState(input) {
+    const fields = input || {};
+    const file = fields.file;
+    if (!file) return "";
+    const active = Array.isArray(file.active_states) ? file.active_states : [];
+    if (fields.placement === "last_child" || fields.intent === "subtask" || fields.intent === "subtask-detail") {
+      const subtask = active.find((state) => state !== "INBOX");
+      if (subtask) return subtask;
+      return managedDefaultState(file) || "";
+    }
+    const anchorState =
+      typeof fields.anchorState === "string" && fields.anchorState
+        ? fields.anchorState
+        : "";
+    if (anchorState && fields.anchorTerminal !== true && active.includes(anchorState)) {
+      return anchorState;
+    }
+    return managedDefaultState(file) || "";
+  }
+
+  function placementSummary(input) {
+    const fields = input || {};
+    const placement = normalizePlacement(fields.placement);
+    if (!placement) return "";
+    const title =
+      typeof fields.anchorTitle === "string" && fields.anchorTitle
+        ? `“${fields.anchorTitle}”`
+        : "the selected item";
+    switch (placement) {
+      case "after":
+        return `Position: sibling below ${title}`;
+      case "before":
+        return `Position: sibling above ${title}`;
+      case "last_child":
+        return `Position: sub-task under ${title}`;
+      case "end_of_file":
+        return "Position: end of file (top level)";
+      default:
+        return "";
+    }
+  }
+
   function isManaged(input) {
     const fields = input || {};
     return Boolean(
-      (typeof fields.stateValue === "string" && fields.stateValue.trim()) ||
+      normalizePlacement(fields.placement) ||
+        (typeof fields.stateValue === "string" && fields.stateValue.trim()) ||
         (typeof fields.priority === "string" && fields.priority.trim())
     );
   }
@@ -187,7 +275,12 @@
   function resolveState(input) {
     const fields = input || {};
     if (!isManaged(fields)) return null;
-    if (fields.stateValue) return fields.stateValue;
+    if (typeof fields.stateValue === "string" && fields.stateValue.trim()) {
+      return fields.stateValue;
+    }
+    if (normalizePlacement(fields.placement)) {
+      return relativeDefaultState(fields) || null;
+    }
     return managedDefaultState(fields.file);
   }
 
@@ -203,6 +296,8 @@
     const fields = input || {};
     const mode = modeFor(fields);
     const destination = fields.destination ? String(fields.destination) : "";
+    const placement = mode === "managed" ? placementSummary(fields) : "";
+    const position = placement ? ` · ${placement}` : "";
     if (!destination) {
       return {
         mode,
@@ -218,7 +313,7 @@
         keyword: null,
         valid: false,
         error: "Destination is not an existing Org file.",
-        text: `Destination: ${destination} · not an existing Org file.`,
+        text: `Destination: ${destination}${position} · not an existing Org file.`,
       };
     }
     const keyword = resultingKeyword(fields);
@@ -232,7 +327,7 @@
           error: unsupported
             ? "Destination workflow is unsupported; choose another file."
             : "Destination workflow has no active INBOX or TODO state; choose another file.",
-          text: `Destination: ${destination} · ${
+          text: `Destination: ${destination}${position} · ${
             unsupported
               ? "unsupported workflow; choose another file."
               : "workflow does not accept quick capture."
@@ -244,7 +339,7 @@
         keyword,
         valid: true,
         error: null,
-        text: `Destination: ${destination} · Goes to ${keyword}`,
+        text: `Destination: ${destination}${position} · Goes to ${keyword}`,
       };
     }
     if (!keyword) {
@@ -256,7 +351,7 @@
         error: unsupported
           ? "Destination workflow is unsupported; choose another file."
           : "Destination workflow has no active states; choose another file.",
-        text: `Destination: ${destination} · ${
+        text: `Destination: ${destination}${position} · ${
           unsupported ? "unsupported workflow." : "no active workflow state."
         }`,
       };
@@ -266,7 +361,7 @@
       keyword,
       valid: true,
       error: null,
-      text: `Managed task · Destination: ${destination} · Goes to ${keyword} · fresh UUIDv7 ID`,
+      text: `Managed task · Destination: ${destination}${position} · Goes to ${keyword} · fresh UUIDv7 ID`,
     };
   }
 
@@ -330,6 +425,9 @@
     };
     if (fields.id) params.id = String(fields.id);
     if (fields.priority) params.priority = String(fields.priority);
+    const placement = normalizePlacement(fields.placement);
+    if (placement) params.placement = placement;
+    if (fields.anchorId) params.anchor_id = String(fields.anchorId);
     return params;
   }
 
@@ -395,6 +493,8 @@
     DEFAULT_MANAGED_STATE,
     PRIORITIES,
     PRIORITY_VALUES,
+    PLACEMENTS,
+    RELATIVE_INTENTS,
     TITLE_TRIM_PATTERN,
     trimTitle,
     utf8ByteLength,
@@ -403,6 +503,10 @@
     fileEntriesFromSnapshot,
     captureKeyword,
     managedDefaultState,
+    normalizePlacement,
+    relativeFromFields,
+    relativeDefaultState,
+    placementSummary,
     isManaged,
     modeFor,
     resolveState,
