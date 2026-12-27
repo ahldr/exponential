@@ -8,6 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use exponential_commands::{contains_control, is_full_revision};
 use exponential_core::{Command, CommandName, NodeId};
 use exponential_index::{VaultConfig, discover_org_files};
 use exponential_org::{
@@ -1000,29 +1001,6 @@ fn validate_rpc_label(value: &str, name: &str) -> Result<(), RpcError> {
         )));
     }
     Ok(())
-}
-
-pub(crate) fn contains_control(value: &str) -> bool {
-    value.chars().any(char::is_control)
-}
-
-pub(crate) fn is_full_revision(value: &str) -> bool {
-    let Some((hex, rest)) = value.split_once(" (") else {
-        return false;
-    };
-    let Some(bytes) = rest.strip_suffix(" bytes)") else {
-        return false;
-    };
-    let valid_hex = hex.len() == 64
-        && hex
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    let valid_len = !bytes.is_empty()
-        && bytes.bytes().all(|byte| byte.is_ascii_digit())
-        && bytes
-            .parse::<u64>()
-            .is_ok_and(|parsed| parsed.to_string() == bytes);
-    valid_hex && valid_len
 }
 
 fn locate(vault: &VaultConfig, id: &NodeId) -> Result<(String, FileRevision, String), RpcError> {

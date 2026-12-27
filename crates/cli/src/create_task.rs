@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     exit::CliError,
     files::FilesRequest,
-    history::{self, RecordedFile},
+    history::{History, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -113,6 +113,7 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
 
     let updated = exponential_org::append_task(source, state_name, title, &id)
         .map_err(|error| CliError::validation(error.to_string()))?;
+    let mut history = History::open(&canonical_locks, &canonical_vault)?;
     let new_revision = coordinator
         .write_durable_with_metadata_guard_locked(
             &writer,
@@ -121,16 +122,14 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
             updated.as_bytes(),
         )
         .map_err(crate::coord::write_error)?;
-    if let Err(error) = history::record_single(
-        &canonical_locks,
-        &canonical_vault,
-        RecordedFile::new(
+    if let Err(error) = history.record(
+        vec![RecordedFile::new(
             path.clone(),
             source.to_owned(),
             updated,
             revision,
             new_revision,
-        ),
+        )],
         None,
     ) {
         return Err(CliError::uncertain(format!(

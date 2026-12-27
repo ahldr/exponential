@@ -892,7 +892,7 @@ pub fn translate_offsets(
     if let Some(patches) = transforms.get(&target.path) {
         let mut translated = *offset;
         for (before, after) in patches {
-            translated = crate::map_offset(before, after, translated).ok_or_else(|| {
+            translated = crate::diff::map_offset(before, after, translated).ok_or_else(|| {
                 CommandError::conflict(format!(
                     "{} changed before checklist edit; offset is stale or ambiguous",
                     target.path

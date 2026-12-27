@@ -900,8 +900,9 @@ Browser code is a thin projection; policy stays in Rust.
 
 | Layer | Owns | Must not own |
 | --- | --- | --- |
-| `crates/core` | commands, validation, query semantics, workflow/category rules | files, SQLite, HTTP, clock reads |
+| `crates/core` | domain commands, lifecycle validation, query semantics, workflow/category rules | files, SQLite, HTTP, clock reads |
 | `crates/org`, `crates/index` | span parsing/edits, journals, derived SQLite/FTS | workflow policy, web concerns |
+| `crates/commands` | adapter-shared validated command specs/bounds, snapshot revision planning, exact preview hunks, batch primitives and coordinated execution for CLI and RPC (ADR 0016) | domain workflow policy, transport/retry envelopes, UI layout |
 | `crates/daemon` service | method registry, capability handshake, view/search/detail read models, mutation adapters, change feed, device-local stores, HTTP security | ad-hoc Org patching, UI layout |
 | Browser shell (`app.js` split into modules) | connection/capability client, RPC envelope + error mapping, state store (snapshot + revision + stale flag), route/selection by node ID, command registry + web key engine, DOM view renderers, draft store adapter, theme/display tokens | authority over vault bytes, second database, business rules |
 | Browser storage | memory for token/snapshot; localStorage/IndexedDB only for preferences, favorites, folder/recents, drafts (opt-in, expiring), UI collapses keyed by vault ID | vault replicas, offline queue, tokens, parsed Org cache |

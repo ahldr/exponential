@@ -63,12 +63,12 @@ impl Snapshot {
         self.revisions.clone()
     }
 
-    pub fn update_file(&mut self, path: &str, source: String, revision: FileRevision) {
+    pub(crate) fn update_file(&mut self, path: &str, source: String, revision: FileRevision) {
         self.files.insert(path.to_owned(), source);
         self.revisions.insert(path.to_owned(), revision);
     }
 
-    pub fn rebuild_index(&mut self) -> Result<(), CommandError> {
+    pub(crate) fn rebuild_index(&mut self) -> Result<(), CommandError> {
         self.index = Index::from_files(
             self.files
                 .iter()

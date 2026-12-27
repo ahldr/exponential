@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::{
     exit::CliError,
     files::FilesRequest,
-    history::{self, RecordedFile},
+    history::{History, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -86,6 +86,11 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
     }
     let appended = exponential_org::append_capture(source, title)
         .map_err(|error| CliError::validation(error.to_string()))?;
+    let mut history = if appended.created {
+        Some(History::open(&canonical_locks, &canonical_vault)?)
+    } else {
+        None
+    };
     let new_revision = coordinator
         .write_durable_with_metadata_guard_locked(
             &writer,
@@ -95,16 +100,15 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
         )
         .map_err(crate::coord::write_error)?;
     if appended.created
-        && let Err(error) = history::record_single(
-            &canonical_locks,
-            &canonical_vault,
-            RecordedFile::new(
+        && let Some(history) = history.as_mut()
+        && let Err(error) = history.record(
+            vec![RecordedFile::new(
                 path.clone(),
                 source.to_owned(),
                 appended.source.clone(),
                 revision,
                 new_revision,
-            ),
+            )],
             None,
         )
     {

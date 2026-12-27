@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -126,6 +126,12 @@ fn rebuild_temp(
     target: &Path,
     loaded: &[(String, String)],
 ) -> Result<usize, CliError> {
+    let nodes = build_verified_temp(temp, loaded)?;
+    publish_index(temp, target, |parent| fs::File::open(parent)?.sync_all())?;
+    Ok(nodes)
+}
+
+fn build_verified_temp(temp: &Path, loaded: &[(String, String)]) -> Result<usize, CliError> {
     let mut index =
         Index::open(temp).map_err(|error| CliError::io(format!("cannot create index: {error}")))?;
     index
@@ -140,30 +146,86 @@ fn rebuild_temp(
         .map_err(|error| CliError::io(format!("cannot read rebuilt index: {error}")))?
         .len();
     drop(index);
+    let reopened = Index::open(temp)
+        .map_err(|error| CliError::io(format!("cannot verify temporary index: {error}")))?;
+    let verified = reopened
+        .all_nodes()
+        .map_err(|error| CliError::io(format!("cannot verify temporary index: {error}")))?
+        .len();
+    if verified != nodes {
+        return Err(CliError::io(
+            "rebuilt temporary index verification count mismatch",
+        ));
+    }
+    drop(reopened);
     let file = fs::File::open(temp)
         .map_err(|error| CliError::io(format!("cannot open rebuilt index: {error}")))?;
     file.sync_all()
         .map_err(|error| CliError::io(format!("cannot sync rebuilt index: {error}")))?;
-    drop(file);
-    fs::rename(temp, target).map_err(|error| {
+    Ok(nodes)
+}
+
+fn publish_index(
+    temp: &Path,
+    target: &Path,
+    sync_parent: impl Fn(&Path) -> io::Result<()>,
+) -> Result<(), CliError> {
+    let parent = target.parent().ok_or_else(|| {
         CliError::io(format!(
-            "cannot publish index {}: {error}",
+            "index target has no parent directory: {}",
             target.display()
         ))
     })?;
-    if let Some(parent) = target.parent() {
-        let _ = fs::File::open(parent).and_then(|directory| directory.sync_all());
+    let backup = fs::symlink_metadata(target).ok().map(|_| {
+        let mut path = temp.as_os_str().to_os_string();
+        path.push(".bak");
+        PathBuf::from(path)
+    });
+    if let Some(backup) = &backup {
+        fs::hard_link(target, backup).map_err(|error| {
+            CliError::io(format!(
+                "cannot preserve previous index {}: {error}",
+                target.display()
+            ))
+        })?;
     }
-    let reopened = Index::open(target)
-        .map_err(|error| CliError::io(format!("cannot verify index: {error}")))?;
-    let verified = reopened
-        .all_nodes()
-        .map_err(|error| CliError::io(format!("cannot verify index: {error}")))?
-        .len();
-    if verified != nodes {
-        return Err(CliError::io("rebuilt index verification count mismatch"));
+    if let Err(error) = fs::rename(temp, target) {
+        if let Some(backup) = &backup {
+            let _ = fs::remove_file(backup);
+        }
+        return Err(CliError::io(format!(
+            "cannot publish index {}: {error}",
+            target.display()
+        )));
     }
-    Ok(nodes)
+    if let Err(error) = sync_parent(parent) {
+        let restore = match &backup {
+            Some(backup) => {
+                fs::rename(backup, target).map_err(|restore_error| restore_error.to_string())
+            }
+            None => fs::remove_file(target).map_err(|restore_error| restore_error.to_string()),
+        };
+        let _ = sync_parent(parent);
+        return Err(CliError::io(match restore {
+            Ok(()) => format!(
+                "cannot sync index directory {}: {error}; previous index preserved",
+                parent.display()
+            ),
+            Err(restore_error) => format!(
+                "cannot sync index directory {}: {error}; restoring previous index failed: {restore_error}",
+                parent.display()
+            ),
+        }));
+    }
+    if let Some(backup) = backup {
+        fs::remove_file(&backup).map_err(|error| {
+            CliError::io(format!(
+                "index published but backup {} could not be removed: {error}",
+                backup.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 pub fn write_result(
@@ -179,5 +241,56 @@ pub fn write_result(
             report.vault, report.files, report.nodes, report.index
         )
         .map_err(|error| CliError::io(format!("cannot report index rebuild: {error}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static NEXT_TEMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "exp-index-{label}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn publish_restores_previous_index_when_parent_sync_fails() {
+        let root = temp_root("publish-rollback");
+        let target = root.join("index.sqlite");
+        let temp = root.join(".index.tmp");
+        fs::write(&target, b"previous index bytes").unwrap();
+        fs::write(&temp, b"new index bytes").unwrap();
+        let error = publish_index(&temp, &target, |_| Err(io::Error::other("sync failed")));
+        assert!(error.is_err());
+        assert!(
+            error
+                .unwrap_err()
+                .message()
+                .contains("previous index preserved")
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"previous index bytes");
+        assert!(!temp.exists());
+        let mut backup = temp.as_os_str().to_os_string();
+        backup.push(".bak");
+        assert!(!PathBuf::from(backup).exists());
+
+        fs::write(&temp, b"new index bytes").unwrap();
+        publish_index(&temp, &target, |_| Ok(())).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new index bytes");
+        assert!(!temp.exists());
+
+        let fresh = root.join("fresh.sqlite");
+        let temp = root.join(".fresh.tmp");
+        fs::write(&temp, b"fresh index bytes").unwrap();
+        assert!(publish_index(&temp, &fresh, |_| Err(io::Error::other("sync failed"))).is_err());
+        assert!(!fresh.exists());
+        let _ = fs::remove_dir_all(root);
     }
 }

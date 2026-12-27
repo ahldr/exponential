@@ -12,7 +12,6 @@ use std::fmt;
 
 use exponential_org::{EditError, WriteError};
 
-pub use diff::{Hunk, TooLarge, hunks, map_offset};
 pub use execute::{execute, move_error, response_files};
 pub use plan::{
     Plan, apply_plan_in_memory, is_cross_file_move, plan, plan_in_snapshot, precheck_spec,

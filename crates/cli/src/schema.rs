@@ -289,7 +289,7 @@ pub fn build() -> SchemaDocument {
                 name: "preview",
                 summary: "Preview one validated web command as exact byte hunks without writing",
                 read_only: true,
-                flags: vault_flags(),
+                flags: vault_only_flags(),
             },
             CommandSpec {
                 name: "query",
@@ -459,6 +459,15 @@ pub fn write_human(writer: &mut impl Write, schema: &SchemaDocument) -> Result<(
     }
 
     Ok(())
+}
+
+fn vault_only_flags() -> Vec<FlagSpec> {
+    vec![FlagSpec {
+        name: "--vault",
+        value: Some("PATH"),
+        repeatable: false,
+        description: "Vault root directory (default: .)",
+    }]
 }
 
 fn vault_flags() -> Vec<FlagSpec> {

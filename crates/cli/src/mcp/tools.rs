@@ -494,27 +494,8 @@ fn validate_retry(scope: &str, key: &str, actor_label: Option<&str>) -> Result<(
     Ok(())
 }
 
-fn is_full_revision(value: &str) -> bool {
-    let Some((hex, rest)) = value.split_once(" (") else {
-        return false;
-    };
-    let Some(bytes) = rest.strip_suffix(" bytes)") else {
-        return false;
-    };
-    let valid_hex = hex.len() == 64
-        && hex
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    let valid_len = !bytes.is_empty()
-        && bytes.bytes().all(|byte| byte.is_ascii_digit())
-        && bytes
-            .parse::<u64>()
-            .is_ok_and(|parsed| parsed.to_string() == bytes);
-    valid_hex && valid_len
-}
-
 fn validate_revision(value: &str, name: &str) -> Result<(), String> {
-    if value.len() > 96 || !is_full_revision(value) {
+    if value.len() > 96 || !exponential_commands::is_full_revision(value) {
         return Err(format!(
             "{name} must be a complete file revision token from file_revision"
         ));

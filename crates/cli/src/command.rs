@@ -147,11 +147,8 @@ pub fn batch(
         ));
     }
     let mut history = History::open(&lock_dir, &vault_root)?;
-    let mut offset_transforms: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut state = BatchState::default();
     let mut results = Vec::with_capacity(specs.len());
-    let mut history_files: Vec<RecordedFile> = Vec::new();
-    let mut move_operation: Option<RecordedMove> = None;
-    let mut changed = false;
     let mut stopped = false;
     let mut highest_rejection: Option<ExitStatus> = None;
     for (index, spec) in specs.iter().enumerate() {
@@ -181,7 +178,7 @@ pub fn batch(
             &snapshot,
             &base_revisions,
             &mut translated,
-            &offset_transforms,
+            &state.offset_transforms,
         ) {
             record_batch_error(
                 &mut results,
@@ -237,38 +234,24 @@ pub fn batch(
                     continue;
                 }
                 ApplyError::Uncertain => {
-                    if !history_files.is_empty()
-                        && let Err(history_error) = history.record(history_files, move_operation)
-                    {
-                        return Err(CliError::uncertain(format!(
-                            "batch outcome is uncertain and history could not be saved: {}; inspect the vault before retrying",
-                            history_error.message()
-                        )));
-                    }
-                    return Err(CliError::uncertain(format!(
-                        "batch outcome is uncertain after item {index}; inspect the vault before retrying"
-                    )));
+                    return Err(uncertain_batch_after_commit(
+                        &mut history,
+                        &state.history_files,
+                        state.move_operation.clone(),
+                        index,
+                        "item write outcome is uncertain",
+                    ));
                 }
             }
         }
-        for file in plan.files.iter().filter(|file| file.changed()) {
-            offset_transforms
-                .entry(file.path.clone())
-                .or_default()
-                .push((file.before.clone(), file.after.clone()));
-        }
-        if let Some((source, destination)) = plan.move_pair() {
-            move_operation = Some(RecordedMove {
-                source,
-                destination,
-            });
-        }
-        exponential_commands::apply_plan_in_memory(&mut snapshot, &plan)
-            .map_err(map_command_error)?;
-        if plan.changed() {
-            changed = true;
-        }
-        merge_plan_history(&mut history_files, &plan);
+        commit_batch_item(
+            &mut snapshot,
+            &plan,
+            &mut state,
+            &mut history,
+            index,
+            exponential_commands::apply_plan_in_memory,
+        )?;
         let item_result = apply_report(&plan, None);
         results.push(json!({
             "index": index,
@@ -278,9 +261,9 @@ pub fn batch(
             "result": item_result,
         }));
     }
-    let undo_token = if changed {
+    let undo_token = if state.changed {
         history
-            .record(history_files, move_operation)
+            .record(state.history_files, state.move_operation)
             .map_err(|error| {
                 CliError::uncertain(format!(
                     "batch committed but history could not be saved: {}; inspect the vault before retrying",
@@ -291,7 +274,7 @@ pub fn batch(
         None
     };
     let report = json!({
-        "changed": changed,
+        "changed": state.changed,
         "stopped": stopped,
         "results": results,
         "actor": "exp-cli",
@@ -299,8 +282,97 @@ pub fn batch(
         "undo_token": undo_token,
     });
     let status = highest_rejection.unwrap_or(ExitStatus::Ok);
-    write_batch_result(writer, format, &report, changed)?;
+    write_batch_result(writer, format, &report, state.changed)?;
     Ok(status)
+}
+
+#[derive(Default)]
+struct BatchState {
+    offset_transforms: BTreeMap<String, Vec<(String, String)>>,
+    history_files: Vec<RecordedFile>,
+    move_operation: Option<RecordedMove>,
+    changed: bool,
+}
+
+fn commit_batch_item<F>(
+    snapshot: &mut Snapshot,
+    plan: &Plan,
+    state: &mut BatchState,
+    history: &mut History,
+    index: usize,
+    refresh: F,
+) -> Result<(), CliError>
+where
+    F: FnOnce(&mut Snapshot, &Plan) -> Result<(), CommandError>,
+{
+    record_committed_plan(
+        &mut state.offset_transforms,
+        &mut state.move_operation,
+        &mut state.changed,
+        &mut state.history_files,
+        plan,
+    );
+    refresh(snapshot, plan).map_err(|error| {
+        uncertain_batch_after_commit(
+            history,
+            &state.history_files,
+            state.move_operation.clone(),
+            index,
+            &format!("snapshot refresh failed after committed bytes: {error}"),
+        )
+    })
+}
+
+fn record_committed_plan(
+    offset_transforms: &mut BTreeMap<String, Vec<(String, String)>>,
+    move_operation: &mut Option<RecordedMove>,
+    changed: &mut bool,
+    history_files: &mut Vec<RecordedFile>,
+    plan: &Plan,
+) {
+    for file in plan.files.iter().filter(|file| file.changed()) {
+        offset_transforms
+            .entry(file.path.clone())
+            .or_default()
+            .push((file.before.clone(), file.after.clone()));
+    }
+    if let Some((source, destination)) = plan.move_pair() {
+        *move_operation = Some(RecordedMove {
+            source,
+            destination,
+        });
+    }
+    if plan.changed() {
+        *changed = true;
+    }
+    merge_plan_history(history_files, plan);
+}
+
+fn uncertain_batch_after_commit(
+    history: &mut History,
+    history_files: &[RecordedFile],
+    move_operation: Option<RecordedMove>,
+    index: usize,
+    detail: &str,
+) -> CliError {
+    let paths: Vec<&str> = history_files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    let paths_text = if paths.is_empty() {
+        "(none)".to_owned()
+    } else {
+        paths.join(", ")
+    };
+    if let Err(error) = history.record(history_files.to_vec(), move_operation) {
+        return CliError::uncertain(format!(
+            "batch outcome is uncertain after item {index}: {detail}; committed paths: {paths_text}; history could not be saved: {}; inspect the vault before retrying",
+            error.message()
+        ));
+    }
+    CliError::uncertain(format!(
+        "batch outcome is uncertain after item {index}: {detail}; committed paths: {paths_text}; inspect the vault before retrying"
+    ))
 }
 
 pub fn history_step(
@@ -311,7 +383,14 @@ pub fn history_step(
 ) -> Result<(), CliError> {
     let (vault_root, lock_dir, _config, coordinator) =
         open_write_context(Path::new(&args[0]), Path::new(&args[1]))?;
+    let had_pending_write_journal = fs::symlink_metadata(lock_dir.join("write.journal")).is_ok();
+    coordinator
+        .recover_pending_batch_write()
+        .map_err(map_write_error)?;
     let mut history = History::open(&lock_dir, &vault_root)?;
+    if had_pending_write_journal {
+        history.reconcile_recovered_step(&vault_root)?;
+    }
     let entry = if undo {
         history.last_undo().cloned()
     } else {
@@ -324,9 +403,6 @@ pub fn history_step(
             "nothing to redo"
         })
     })?;
-    coordinator
-        .recover_pending_batch_write()
-        .map_err(map_write_error)?;
     let mut changed_paths = Vec::new();
     for file in &entry.files {
         let path = vault_root.join(&file.path);
@@ -1025,5 +1101,70 @@ fn compact_human(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         other => serde_json::to_string(other).unwrap_or_else(|_| "null".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exponential_commands::{parse_spec, plan_in_snapshot};
+    use exponential_index::VaultConfig;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_root(label: &str) -> PathBuf {
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "exp-command-{label}-{}-{sequence}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn batch_snapshot_refresh_failure_records_committed_prefix_and_is_uncertain() {
+        let root = temp_root("batch-refresh");
+        let vault = root.join("vault");
+        let locks = root.join("locks");
+        fs::create_dir(&vault).unwrap();
+        fs::create_dir(&locks).unwrap();
+        const BEFORE: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+        fs::write(vault.join("tasks.org"), BEFORE).unwrap();
+        let canonical_vault = fs::canonicalize(&vault).unwrap();
+        let config = VaultConfig::new(canonical_vault.clone());
+        let snapshot = Snapshot::load(&config).unwrap();
+        let base = snapshot.base_revisions();
+        let spec = parse_spec(
+            "node.set_priority",
+            Some(json!({
+                "id": "task",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": base["tasks.org"].to_string()},
+            })),
+        )
+        .unwrap();
+        let plan = plan_in_snapshot(&snapshot, &spec, &base).unwrap();
+        let mut snapshot = snapshot;
+        let mut history = History::open(&locks, &canonical_vault).unwrap();
+        let mut state = BatchState::default();
+        let error = commit_batch_item(&mut snapshot, &plan, &mut state, &mut history, 0, |_, _| {
+            Err(CommandError::unavailable("forced refresh failure"))
+        })
+        .unwrap_err();
+        assert_eq!(error.status(), ExitStatus::Io);
+        assert!(error.outcome_uncertain());
+        assert!(error.message().contains("snapshot refresh failed"));
+        assert!(error.message().contains("tasks.org"));
+        assert!(state.changed);
+        let entry = history.last_undo().unwrap();
+        assert_eq!(entry.files.len(), 1);
+        assert_eq!(entry.files[0].path, "tasks.org");
+        assert_eq!(entry.files[0].before_bytes, BEFORE);
+        assert!(entry.files[0].after_bytes.contains("[#A]"));
+        drop(history);
+        assert!(locks.join("cli-history.json").exists());
+        let _ = fs::remove_dir_all(root);
     }
 }

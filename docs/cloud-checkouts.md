@@ -53,18 +53,24 @@ reports Syncthing conflict-copy filenames without reading non-Org copies.
 replication tool as well.
 
 Mutation commands take the vault path positionally and do not accept
-`--exclude`; they scan the whole vault. A read-only checkout can be inspected
-with the read commands, while mutations require a writable vault and a
-coordination directory outside it.
+`--exclude`; they scan the whole vault. `preview` accepts only `--vault` (not
+`--exclude`) and is read-only. A read-only checkout can be inspected with the
+read commands, while mutations require a writable vault and a coordination
+directory outside it. `index rebuild` writes only its explicit disposable
+index file outside the vault.
 
 ### Read-only and offline inspection
 
-`files`, `diagnose`, `list`, `show`, `search`, `query`, `summary`, `context`,
-`views`, `template-validate`, `template-preview`, `schema` and `version` do
-not modify the vault. Index-backed reads build an ephemeral in-memory index
-from the discovered files for that invocation. No persistent index, database
-or cache is created in the vault or checkout, and read commands work on a
-read-only vault and with nonexistent `HOME` or XDG paths. Each invocation
+`files`, `diagnose`, `validate`, `preview`, `list`, `show`, `search`, `query`,
+`summary`, `context`, `views`, `template-validate`, `template-preview`, `schema`
+and `version` do not modify the vault. `validate` exits `3` when findings are
+present (with the diagnostics report), and `preview` returns exact byte hunks
+for one validated edit command without writing. Index-backed reads build an
+ephemeral in-memory index from the discovered files for that invocation. No
+persistent index, database or cache is created in the vault or checkout, and
+read commands work on a read-only vault and with nonexistent `HOME` or XDG
+paths. `index rebuild --index PATH` is the explicit exception that writes a
+disposable SQLite index at the supplied path outside the vault. Each invocation
 rescans the files, so another editor's changes are visible on the next
 command, but a command is not a snapshot across files and does not hold writer
 locks. Pass `--today YYYY-MM-DD` to `list` and `query` for deterministic date
@@ -82,16 +88,22 @@ with exit code `4`.
 ### Revision-checked mutations
 
 `capture`, `create-task`, `edit-title`, `set-rank`, `complete`, `reopen`,
-`refile`, `move` and `template-instantiate` validate input and check complete
-file revisions before replacing a file. `template-validate` and
-`template-preview` are read-only template commands. They preserve unrelated
-bytes and refuse stale revisions, pending move journals, ambiguous targets or
-unsupported edits without writing. Each requires an existing `LOCK_DIR` outside the vault. Use a private,
-persistent, device-local directory that no sync tool replicates, and use the
-same directory for every cooperating local writer, including the `move-*`
-journal commands. It holds advisory locks and retained move journals with
-whole-file images; protect it and do not delete a pending journal to unblock a
-write. Read commands do not need a lock directory.
+`refile`, `move`, `template-instantiate`, `apply` and `batch` validate input
+and check complete file revisions before replacing a file; `undo` and `redo`
+restore recorded prior/next bytes only when every current revision and byte
+image still matches. `apply` and `batch` apply the same validated command
+surface as the web RPC commands (`command.preview` equivalents are available
+read-only through `preview`). `template-validate` and `template-preview` are
+read-only template commands. Mutations preserve unrelated bytes and refuse
+stale revisions, pending move journals, ambiguous targets or unsupported edits
+without writing. Each requires an existing `LOCK_DIR` outside the vault. Use a
+private, persistent, device-local directory that no sync tool replicates, and
+use the same directory for every cooperating local writer, including the
+`move-*` journal commands. It holds advisory locks, retained move journals with
+whole-file images, the private `write.journal` for multi-file history writes,
+and the private vault-bound `cli-history.json`/`cli-history.lock` undo/redo
+history; protect it and do not delete a pending journal to unblock a write.
+Read commands do not need a lock directory.
 
 Inspect a target file's exact current revision with
 `exp conflict-sources FILE FILE` and pass the complete quoted token,
@@ -163,8 +175,9 @@ automatically resolve files. See
 Human output is the default. `--json` (or `--format json`) selects a
 single-line UTF-8 JSON envelope on `stdout` with `schema_version: 1`,
 `command`, `ok` and either `data` or `error` containing `code`, `exit_code`
-and `message`. JSON errors use the process exit status and leave `stderr`
-empty when `stdout` is writable; human-mode errors print `exp: <message>` to
+and `message` (invalid `validate` results include both the data report and the
+`validation_error` error). JSON errors use the process exit status and leave
+`stderr` empty when `stdout` is writable; human-mode errors print `exp: <message>` to
 `stderr`. `conflict-sources`, `conflict-resolve` and the `move-*` journal
 commands are human-only and reject format flags. `mcp` uses stdio JSON-RPC and
 also rejects format flags. Place `--json` before the

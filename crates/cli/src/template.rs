@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     exit::CliError,
     files::FilesRequest,
-    history::{self, RecordedFile},
+    history::{History, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -159,6 +159,10 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
     let plan = build_plan(&loaded, selector, file, title, state, Some(expected))?;
     let before_source = fs::read_to_string(canonical_vault.join(&plan.destination_path))
         .map_err(|error| CliError::io(format!("cannot read template destination: {error}")))?;
+    let after_source = std::str::from_utf8(&plan.updated)
+        .map_err(|_| CliError::io("template instantiation produced non-UTF-8 bytes"))?
+        .to_owned();
+    let mut history = History::open(&canonical_locks, &canonical_vault)?;
     let new_revision = coordinator
         .write_durable_with_metadata_guard_locked(
             &writer,
@@ -176,18 +180,14 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
         )));
     }
     report.after_revision = revision;
-    let after_source = String::from_utf8(plan.updated)
-        .map_err(|_| CliError::io("template instantiation produced non-UTF-8 bytes"))?;
-    if let Err(error) = history::record_single(
-        &canonical_locks,
-        &canonical_vault,
-        RecordedFile::new(
+    if let Err(error) = history.record(
+        vec![RecordedFile::new(
             report.destination.clone(),
             before_source,
             after_source,
             plan.before_revision,
             new_revision,
-        ),
+        )],
         None,
     ) {
         return Err(CliError::uncertain(format!(

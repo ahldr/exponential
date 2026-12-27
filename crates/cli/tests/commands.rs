@@ -106,6 +106,43 @@ fn revision(contents: &str) -> String {
     FileRevision::from_bytes(contents.as_bytes()).to_string()
 }
 
+fn history_vault_key(vault: &Path) -> String {
+    let canonical = vault.canonicalize().unwrap();
+    let bytes = canonical.as_os_str().as_encoded_bytes();
+    let mut key = String::from("os-bytes-v1:");
+    for byte in bytes {
+        key.push_str(&format!("{byte:02x}"));
+    }
+    key
+}
+
+fn forged_history_entry(before: &str, after: &str) -> Value {
+    json!({
+        "schema_version": 1,
+        "vault": "",
+        "next_token": 2,
+        "undo": [{
+            "token": "undo-1",
+            "files": [{
+                "path": "tasks.org",
+                "before_bytes": before,
+                "after_bytes": after,
+                "before_revision": revision(before),
+                "after_revision": revision(after),
+            }],
+        }],
+        "redo": [],
+    })
+}
+
+fn write_history_document(lock_dir: &Path, document: &Value) {
+    fs::write(
+        lock_dir.join("cli-history.json"),
+        serde_json::to_vec(document).unwrap(),
+    )
+    .unwrap();
+}
+
 fn reconstruct(before: &str, hunks: &[Value]) -> String {
     let mut out = String::new();
     let mut cursor = 0usize;
@@ -251,6 +288,67 @@ fn index_rebuild_creates_a_disposable_index_outside_the_vault() {
     assert_eq!(reopened.all_nodes().unwrap().len() as u64, nodes);
     assert_eq!(fixture.snapshot(), before);
 
+    fs::write(&index_path, b"corrupt previous index").unwrap();
+    let (code, replaced, _) = fixture.json(&[
+        "index",
+        "rebuild",
+        "--vault",
+        "vault",
+        "--exclude",
+        "excluded",
+        "--index",
+        &index_arg,
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(replaced["data"]["nodes"], payload["data"]["nodes"]);
+    let recovered = Index::open(&index_path).unwrap();
+    assert_eq!(recovered.all_nodes().unwrap().len() as u64, nodes);
+    assert_eq!(recovered.nodes_by_id("alpha").unwrap()[0].title, "Alpha");
+    assert_eq!(fixture.snapshot(), before);
+
+    let directory_target = fixture.root.join("index-dir");
+    fs::create_dir(&directory_target).unwrap();
+    let directory_arg = directory_target.to_string_lossy().into_owned();
+    let (code, refused, _) = fixture.json(&[
+        "index",
+        "rebuild",
+        "--vault",
+        "vault",
+        "--index",
+        &directory_arg,
+    ]);
+    assert_eq!(code, Some(3));
+    assert_eq!(refused["ok"], false);
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("regular file")
+    );
+    assert!(directory_target.is_dir());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let victim = fixture.root.join("victim.bin");
+        fs::write(&victim, b"victim bytes").unwrap();
+        let link = fixture.root.join("linked-index.sqlite");
+        symlink(&victim, &link).unwrap();
+        let link_arg = link.to_string_lossy().into_owned();
+        let (code, refused, _) =
+            fixture.json(&["index", "rebuild", "--vault", "vault", "--index", &link_arg]);
+        assert_eq!(code, Some(3));
+        assert_eq!(refused["ok"], false);
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("regular file")
+        );
+        assert_eq!(fs::read(&victim).unwrap(), b"victim bytes");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
     let inside = fixture.vault().join("inside.sqlite");
     let inside_arg = inside.to_string_lossy().into_owned();
     let (code, refused, output) = fixture.json(&[
@@ -394,6 +492,18 @@ fn preview_returns_exact_hunks_without_writing_or_creating_locks() {
     let rejected = fixture.json(&["preview", "--vault", "vault", "node.set_priority", &retry]);
     assert_eq!(rejected.0, Some(3));
     assert_eq!(fixture.snapshot(), before);
+    let excluded = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "--exclude",
+        "other.org",
+        "node.set_priority",
+        &priority_params,
+    ]);
+    assert_eq!(excluded.0, Some(2));
+    assert_eq!(excluded.1["error"]["code"], "usage_error");
+    assert_eq!(fixture.snapshot(), before);
 }
 
 #[cfg(target_os = "macos")]
@@ -419,6 +529,18 @@ fn apply_and_history_support_exact_bytes_undo_redo_and_conflicts() {
     assert_eq!(payload["data"]["actor"], "exp-cli");
     let token = payload["data"]["undo_token"].as_str().unwrap().to_owned();
     assert!(token.starts_with("undo-"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for name in ["cli-history.json", "cli-history.lock"] {
+            let mode = fs::metadata(fixture.locks().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "unexpected permissions for {name}");
+        }
+    }
     let after = BEFORE.replace("[#B]", "[#A]");
     assert_eq!(fixture.read("tasks.org"), after);
     let rev_after = revision(&after);
@@ -1040,27 +1162,10 @@ fn history_is_bound_to_its_vault_and_never_writes_across_boundaries() {
     second.write("tasks.org", before);
     let forged_lock = second.root.join("forged-locks");
     fs::create_dir(&forged_lock).unwrap();
-    let entry = json!({
-        "schema_version": 1,
-        "vault": second.vault().canonicalize().unwrap(),
-        "next_token": 1,
-        "undo": [{
-            "token": "undo-1",
-            "files": [{
-                "path": "../outside.org",
-                "before_bytes": before,
-                "after_bytes": "* TODO Changed\n",
-                "before_revision": revision(before),
-                "after_revision": revision("* TODO Changed\n"),
-            }],
-        }],
-        "redo": [],
-    });
-    fs::write(
-        forged_lock.join("cli-history.json"),
-        serde_json::to_vec(&entry).unwrap(),
-    )
-    .unwrap();
+    let mut entry = forged_history_entry(before, "* TODO Changed\n");
+    entry["vault"] = json!(history_vault_key(&second.vault()));
+    entry["undo"][0]["files"][0]["path"] = json!("../outside.org");
+    write_history_document(&forged_lock, &entry);
     let lock_arg = forged_lock.to_string_lossy().into_owned();
     let (code, payload, output) = second.json(&["undo", "vault", &lock_arg]);
     assert_eq!(code, Some(3), "{output:?}");
@@ -1068,13 +1173,9 @@ fn history_is_bound_to_its_vault_and_never_writes_across_boundaries() {
     assert_eq!(second.read("tasks.org"), before);
     assert!(!second.root.join("outside.org").exists());
 
-    let mut wrong_vault = entry;
-    wrong_vault["vault"] = json!(first.vault().canonicalize().unwrap());
-    fs::write(
-        forged_lock.join("cli-history.json"),
-        serde_json::to_vec(&wrong_vault).unwrap(),
-    )
-    .unwrap();
+    let mut wrong_vault = forged_history_entry(before, "* TODO Changed\n");
+    wrong_vault["vault"] = json!(history_vault_key(&first.vault()));
+    write_history_document(&forged_lock, &wrong_vault);
     let (code, payload, _) = second.json(&["undo", "vault", &lock_arg]);
     assert_eq!(code, Some(3));
     assert!(
@@ -1084,4 +1185,367 @@ fn history_is_bound_to_its_vault_and_never_writes_across_boundaries() {
             .contains("belongs to another vault")
     );
     assert_eq!(second.read("tasks.org"), before);
+}
+
+#[test]
+fn history_rejects_corrupt_inconsistent_and_oversized_documents() {
+    let fixture = Fixture::new("history-validation");
+    let before = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fixture.write("tasks.org", before);
+    let lock_dir = fixture.root.join("forged-locks");
+    fs::create_dir(&lock_dir).unwrap();
+    let lock_arg = lock_dir.to_string_lossy().into_owned();
+    let valid = forged_history_entry(before, "* TODO Changed\n");
+
+    fs::write(lock_dir.join("cli-history.json"), b"{not json").unwrap();
+    let (code, payload, _) = fixture.json(&["undo", "vault", &lock_arg]);
+    assert_eq!(code, Some(3));
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("invalid history file")
+    );
+
+    let cases: Vec<(&str, Value)> = vec![
+        ("files: []", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["undo"][0]["files"] = json!([]);
+            doc
+        }),
+        ("token undo-0", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["undo"][0]["token"] = json!("undo-0");
+            doc
+        }),
+        ("token undo-01", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["undo"][0]["token"] = json!("undo-01");
+            doc
+        }),
+        ("token bad", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["undo"][0]["token"] = json!("bad");
+            doc
+        }),
+        ("next_token not ahead", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["next_token"] = json!(1);
+            doc
+        }),
+        ("duplicate token", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["next_token"] = json!(2);
+            let entry = doc["undo"][0].clone();
+            doc["redo"] = json!([entry]);
+            doc
+        }),
+        ("duplicate path", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            let file = doc["undo"][0]["files"][0].clone();
+            doc["undo"][0]["files"] = json!([file.clone(), file]);
+            doc
+        }),
+        ("revision mismatch", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["undo"][0]["files"][0]["before_revision"] = json!(revision("other"));
+            doc
+        }),
+        ("more than 200 entries", {
+            let mut entries = Vec::new();
+            for index in 1..=201u64 {
+                entries.push(json!({
+                    "token": format!("undo-{index}"),
+                    "files": [{
+                        "path": "tasks.org",
+                        "before_bytes": before,
+                        "after_bytes": "* TODO Changed\n",
+                        "before_revision": revision(before),
+                        "after_revision": revision("* TODO Changed\n"),
+                    }],
+                }));
+            }
+            json!({
+                "schema_version": 1,
+                "vault": history_vault_key(&fixture.vault()),
+                "next_token": 202,
+                "undo": entries,
+                "redo": [],
+            })
+        }),
+        ("more than 20 MiB", {
+            let big_before = "a".repeat(10 * 1024 * 1024 + 512 * 1024);
+            let big_after = "b".repeat(10 * 1024 * 1024 + 512 * 1024);
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["undo"][0]["files"][0]["before_bytes"] = json!(big_before);
+            doc["undo"][0]["files"][0]["after_bytes"] = json!(big_after);
+            doc["undo"][0]["files"][0]["before_revision"] = json!(revision(&big_before));
+            doc["undo"][0]["files"][0]["after_revision"] = json!(revision(&big_after));
+            doc
+        }),
+    ];
+    for (label, document) in cases {
+        write_history_document(&lock_dir, &document);
+        let (code, payload, output) = fixture.json(&["undo", "vault", &lock_arg]);
+        assert_eq!(code, Some(3), "{label}: {output:?}");
+        assert_eq!(payload["error"]["code"], "validation_error", "{label}");
+        assert_eq!(fixture.read("tasks.org"), before, "{label}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn edit_title_and_same_file_set_parent_work_through_apply_and_batch() {
+    let fixture = Fixture::new("title-parent");
+    const BEFORE: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n\n* Destination\n:PROPERTIES:\n:ID: dest\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let base = revision(BEFORE);
+    let items = json!([
+        {
+            "method": "node.edit_title",
+            "params": {
+                "id": "task",
+                "expected_revision": base,
+                "title": "Renamed Task",
+            },
+        },
+        {
+            "method": "node.set_parent",
+            "params": {
+                "id": "task",
+                "parent": "dest",
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+    ])
+    .to_string();
+    let (code, payload, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(payload["data"]["changed"], true);
+    assert_eq!(payload["data"]["stopped"], false);
+    for result in payload["data"]["results"].as_array().unwrap() {
+        assert_eq!(result["status"], "applied", "{result}");
+    }
+    let expected = "* Destination\n:PROPERTIES:\n:ID: dest\n:END:\n** TODO [#B] Renamed Task\n:PROPERTIES:\n:ID: task\n:END:\n\n";
+    assert_eq!(fixture.read("tasks.org"), expected);
+
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let apply_params = json!({
+        "id": "task",
+        "expected_revision": base,
+        "title": "Applied Title",
+    })
+    .to_string();
+    let (code, applied, output) =
+        fixture.json(&["apply", "vault", "locks", "node.edit_title", &apply_params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    let after_apply = BEFORE.replace("Task", "Applied Title");
+    assert_eq!(fixture.read("tasks.org"), after_apply);
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interrupted_undo_and_redo_recover_journal_and_reconcile_history() {
+    fn encode_journal(entries: &[(&Path, &[u8], &[u8])]) -> Vec<u8> {
+        let mut out = b"EXPWRITE1\n".to_vec();
+        out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+        for (path, before, after) in entries {
+            let path = path.to_str().unwrap().as_bytes();
+            out.extend_from_slice(&(path.len() as u32).to_be_bytes());
+            out.extend_from_slice(path);
+            out.extend_from_slice(&(before.len() as u32).to_be_bytes());
+            out.extend_from_slice(before);
+            out.extend_from_slice(&(after.len() as u32).to_be_bytes());
+            out.extend_from_slice(after);
+        }
+        out
+    }
+
+    // Crash after undo wrote the vault but before finish_undo saved history:
+    // redo recovers the journal, reconciles the completed undo to redo, then redoes.
+    let fixture = Fixture::new("undo-recovery");
+    const BEFORE: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let params = json!({
+        "id": "task",
+        "priority": "high",
+        "expected_revisions": {"tasks.org": revision(BEFORE)},
+    })
+    .to_string();
+    let (code, applied, output) =
+        fixture.json(&["apply", "vault", "locks", "node.set_priority", &params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert!(applied["data"]["changed"].as_bool().unwrap());
+    let after = fixture.read("tasks.org");
+    let canonical_vault = fixture.vault().canonicalize().unwrap();
+    let target = canonical_vault.join("tasks.org");
+    fixture.write("tasks.org", BEFORE);
+    fs::write(
+        fixture.locks().join("write.journal"),
+        encode_journal(&[(&target, after.as_bytes(), BEFORE.as_bytes())]),
+    )
+    .unwrap();
+    let (code, redone, output) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(redone["command"], "redo");
+    assert_eq!(redone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), after);
+    assert!(!fixture.locks().join("write.journal").exists());
+    let (code, nothing_to_redo, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        nothing_to_redo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to redo")
+    );
+
+    // Crash after redo wrote the vault but before finish_redo saved history:
+    // undo recovers the journal, reconciles the completed redo to undo, then undoes.
+    let fixture = Fixture::new("redo-recovery");
+    fixture.write("tasks.org", BEFORE);
+    let (code, applied, _) =
+        fixture.json(&["apply", "vault", "locks", "node.set_priority", &params]);
+    assert_eq!(code, Some(0), "{applied}");
+    let after = fixture.read("tasks.org");
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{undone}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let canonical_vault = fixture.vault().canonicalize().unwrap();
+    let target = canonical_vault.join("tasks.org");
+    fixture.write("tasks.org", &after);
+    fs::write(
+        fixture.locks().join("write.journal"),
+        encode_journal(&[(&target, BEFORE.as_bytes(), after.as_bytes())]),
+    )
+    .unwrap();
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["command"], "undo");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert!(!fixture.locks().join("write.journal").exists());
+    let (code, nothing_to_undo, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        nothing_to_undo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    let (code, redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(redone["command"], "redo");
+    assert_eq!(fixture.read("tasks.org"), after);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn named_mutations_preflight_history_before_writing() {
+    let fixture = Fixture::new("history-preflight");
+    const BEFORE: &str = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    fs::write(fixture.locks().join("cli-history.json"), b"{corrupt").unwrap();
+    let rev = revision(BEFORE);
+    let output = fixture.exp(&[
+        "edit-title",
+        "vault",
+        "locks",
+        "task",
+        &rev,
+        "New",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(payload["error"]["code"], "validation_error");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let output = fixture.exp(&[
+        "capture",
+        "vault",
+        "locks",
+        "tasks.org",
+        &rev,
+        "Captured",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let output = fixture.exp(&[
+        "create-task",
+        "vault",
+        "locks",
+        "tasks.org",
+        &rev,
+        "TODO",
+        "Created",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn named_mutations_and_history_work_with_non_utf8_vault_paths() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let fixture = Fixture::new("non-utf8-vault");
+    let vault = fixture
+        .root
+        .join(OsString::from_vec(b"vault-\xff".to_vec()));
+    fs::create_dir(&vault).unwrap();
+    const BEFORE: &str = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fs::write(vault.join("tasks.org"), BEFORE).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+        .current_dir(&fixture.root)
+        .arg("edit-title")
+        .arg(&vault)
+        .arg(fixture.locks())
+        .args(["task", &revision(BEFORE), "Renamed", "--json"])
+        .output()
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let after = "* TODO Renamed\n:PROPERTIES:\n:ID: task\n:END:\n";
+        assert_eq!(fs::read_to_string(vault.join("tasks.org")).unwrap(), after);
+        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
+            .current_dir(&fixture.root)
+            .arg("undo")
+            .arg(&vault)
+            .arg(fixture.locks())
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let payload: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(payload["command"], "undo");
+        assert_eq!(payload["data"]["changed"], true);
+        assert_eq!(fs::read_to_string(vault.join("tasks.org")).unwrap(), BEFORE);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        assert_eq!(output.status.code(), Some(4), "{output:?}");
+        assert_eq!(fs::read_to_string(vault.join("tasks.org")).unwrap(), BEFORE);
+    }
 }

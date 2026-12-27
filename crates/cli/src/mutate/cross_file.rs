@@ -1,6 +1,6 @@
 use std::{ffi::OsString, fs, io::Write, path::Path};
 
-use exponential_org::{EditTarget, FileRevision, MoveEndpoint, WriteCoordinator};
+use exponential_org::{EditTarget, FileRevision, MoveEndpoint, MoveRevisions, WriteCoordinator};
 use serde::Serialize;
 
 use super::{
@@ -64,6 +64,7 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
     check_revision(&parent.path, destination_revision, text_arg(args, 5)?)?;
     let id = validate_graph(&vault, source, &moving, &parent)?;
 
+    let mut history = History::open(&canonical_locks, &root)?;
     let revisions = coordinator
         .move_subtree_checked_with_metadata_guard_locked(
             &writer,
@@ -89,34 +90,23 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
             "move committed but destination could not be read for history: {error}; inspect before retrying"
         ))
     })?;
-    let mut history = History::open(&canonical_locks, &root).map_err(|error| {
+    let (files, move_operation) = recorded_move_files(
+        moving.path.clone(),
+        parent.path.clone(),
+        source.to_owned(),
+        destination.to_owned(),
+        source_after,
+        destination_after,
+        source_revision,
+        destination_revision,
+        revisions,
+    )
+    .map_err(|message| {
         CliError::uncertain(format!(
-            "move committed but history could not be opened: {}; inspect before retrying",
-            error.message()
+            "move committed but history could not be recorded: {message}; inspect before retrying"
         ))
     })?;
-    if let Err(error) = history.record(
-        vec![
-            RecordedFile::new(
-                moving.path.clone(),
-                source.to_owned(),
-                source_after,
-                source_revision,
-                revisions.source,
-            ),
-            RecordedFile::new(
-                parent.path.clone(),
-                destination.to_owned(),
-                destination_after,
-                destination_revision,
-                revisions.destination,
-            ),
-        ],
-        Some(RecordedMove {
-            source: moving.path.clone(),
-            destination: parent.path.clone(),
-        }),
-    ) {
+    if let Err(error) = history.record(files, Some(move_operation)) {
         return Err(CliError::uncertain(format!(
             "move committed but history could not be saved: {}; inspect before retrying",
             error.message()
@@ -130,6 +120,57 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
         destination_revision: revisions.destination.to_string(),
         journal_retained: true,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn recorded_move_files(
+    moving_path: String,
+    parent_path: String,
+    source_before: String,
+    destination_before: String,
+    source_after: String,
+    destination_after: String,
+    source_revision: FileRevision,
+    destination_revision: FileRevision,
+    revisions: MoveRevisions,
+) -> Result<(Vec<RecordedFile>, RecordedMove), String> {
+    let read_source_revision = FileRevision::from_bytes(source_after.as_bytes());
+    let read_destination_revision = FileRevision::from_bytes(destination_after.as_bytes());
+    if read_source_revision != revisions.source {
+        return Err(format!(
+            "source read after move has revision {read_source_revision}, expected {}",
+            revisions.source
+        ));
+    }
+    if read_destination_revision != revisions.destination {
+        return Err(format!(
+            "destination read after move has revision {read_destination_revision}, expected {}",
+            revisions.destination
+        ));
+    }
+    let files = vec![
+        RecordedFile::new(
+            moving_path.clone(),
+            source_before,
+            source_after,
+            source_revision,
+            read_source_revision,
+        ),
+        RecordedFile::new(
+            parent_path.clone(),
+            destination_before,
+            destination_after,
+            destination_revision,
+            read_destination_revision,
+        ),
+    ];
+    Ok((
+        files,
+        RecordedMove {
+            source: moving_path,
+            destination: parent_path,
+        },
+    ))
 }
 
 pub fn write_move_result(
@@ -160,4 +201,58 @@ pub fn write_move_result(
                 report.source_path, report.destination_path, lock_dir, error.message()
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_move_files_verify_read_revisions() {
+        let source_before = "before-source";
+        let destination_before = "before-destination";
+        let source_after = "after-source";
+        let destination_after = "after-destination";
+        let source_revision = FileRevision::from_bytes(source_before.as_bytes());
+        let destination_revision = FileRevision::from_bytes(destination_before.as_bytes());
+        let moved_source = FileRevision::from_bytes(source_after.as_bytes());
+        let moved_destination = FileRevision::from_bytes(destination_after.as_bytes());
+        let (files, move_operation) = recorded_move_files(
+            "source.org".into(),
+            "destination.org".into(),
+            source_before.into(),
+            destination_before.into(),
+            source_after.into(),
+            destination_after.into(),
+            source_revision,
+            destination_revision,
+            MoveRevisions {
+                source: moved_source,
+                destination: moved_destination,
+            },
+        )
+        .unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].after_revision, moved_source.to_string());
+        assert_eq!(files[1].after_revision, moved_destination.to_string());
+        assert_eq!(move_operation.source, "source.org");
+        assert_eq!(move_operation.destination, "destination.org");
+
+        let error = recorded_move_files(
+            "source.org".into(),
+            "destination.org".into(),
+            source_before.into(),
+            destination_before.into(),
+            source_after.into(),
+            destination_after.into(),
+            source_revision,
+            destination_revision,
+            MoveRevisions {
+                source: FileRevision::from_bytes(b"external edit"),
+                destination: moved_destination,
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("source read after move"), "{error}");
+    }
 }

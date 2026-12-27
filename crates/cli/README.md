@@ -239,10 +239,14 @@ existing `diagnose` continues to exit `0` even with findings.
 `exp index rebuild` (alias `exp index-rebuild`) builds a fresh disposable
 SQLite/FTS index at `--index PATH` from discovered `.org` files, honoring
 `--exclude`. The index path and its parent must be outside the vault and must
-not be a symlink or directory; an existing regular index file is replaced
-atomically after the new database is rebuilt, synced and verified. Rebuilding
-recovers a missing or corrupt index without changing any vault byte. JSON
-reports `vault`, `excludes`, resolved `index`, `files` and `nodes`. Read
+not be a symlink or directory; an existing regular index file (including a
+corrupt one) is replaced only after the temporary database is rebuilt, reopened
+and verified and its bytes are synced. Publication keeps a hard-link backup of
+the previous target until the parent directory is synced; a sync failure
+restores the previous index (or removes a new target) and returns an I/O error
+so a failed rebuild does not report success after replacing the target.
+Rebuilding recovers a missing or corrupt index without changing any vault byte.
+JSON reports `vault`, `excludes`, resolved `index`, `files` and `nodes`. Read
 commands still build their in-memory index per invocation; the rebuilt file is
 the same derived library index without a persistent watcher or default cache.
 
@@ -264,8 +268,10 @@ and without retry-envelope fields. `node.create` without an explicit canonical
 UUIDv7 `id` allocates a fresh one per planning call; pass that `id` to apply
 for identical bytes.
 
-`exp preview` is read-only: it validates and plans one command against a fresh
-vault snapshot, creates no coordination files and writes no bytes. JSON returns
+`exp preview` is read-only and accepts only `--vault PATH` (not `--exclude`,
+which is rejected as a usage error and omitted from schema discovery): it
+validates and plans one command against a fresh full-vault snapshot, creates no
+coordination files and writes no bytes. JSON returns
 `command`, `changed`, command-specific fields and `files` with `path`,
 `revision`, `after_revision`, `changed` and exact `hunks` (`before_start`,
 `before_end`, `after_start`, `after_end`, `before`, `after`); replacing each
@@ -303,27 +309,49 @@ applied changes share one `undo_token`. The command exits `5` if a conflict
 stopped the batch, otherwise `4` if an I/O-class rejection occurred, otherwise
 `3` if any non-conflict rejection occurred, otherwise `0`; the structured batch
 report is still printed on these domain failures. An uncertain write exits `4`
-with an error envelope and records the applied prefix in history when possible.
-Single-item batches preserve the cross-file move journal behavior.
+with an error envelope and records the applied prefix in history when possible;
+a post-write in-memory snapshot refresh failure also records the committed item
+plus prior prefix and returns an uncertain `io_error` naming the committed
+paths instead of an ordinary error. Single-item batches preserve the
+cross-file move journal behavior.
 
-`exp undo` and `exp redo` use a private, vault-bound history file
-`cli-history.json` (with `cli-history.lock`) in `LOCK_DIR`, outside the vault.
-Applying `apply`, `batch`, named mutations (`capture`, `create-task`,
-`edit-title`, `set-rank`, `complete`, `reopen`, `refile`, `move` and
-`template-instantiate`) records one entry with exact before/after UTF-8 bytes
-and revisions per affected file plus an optional cross-file move pair. History
-keeps at most 200 entries and 20 MiB (oldest evicted), clears redo only when
-bytes change, rejects corrupt, duplicate-token, duplicate-path or path-traversal
-entries and refuses a history file belonging to another vault. Undo requires
-every current file revision and exact bytes to equal the recorded after image;
-redo requires the before image. Any external edit is refused with exit `5`
-naming every changed path and writes zero bytes. Regular undo/redo preflights
-all files and uses the coordinator's multi-file write journal and metadata
-guard; cross-file moves replay through the move journal and return
+`exp undo` and `exp redo` use a vault-bound history file `cli-history.json`
+(with `cli-history.lock`, both created with `0600` permissions on Unix) in
+`LOCK_DIR`, outside the vault. History is keyed by the lossless encoded bytes of the canonical vault
+path, so vault paths that are not UTF-8 still work. Named mutations
+(`capture`, `create-task`, `edit-title`, `set-rank`, `complete`, `reopen`,
+`refile`, `move` and `template-instantiate`) open and validate history before
+writing, so corrupt or foreign history refuses before any bytes change;
+`apply` and `batch` record one entry with exact before/after UTF-8 bytes and
+revisions per affected file plus an optional cross-file move pair. History
+keeps at most 200 entries and 20 MiB (oldest entries evicted), clears redo only
+when bytes change and no-ops retain redo. Loading validates the schema and vault
+binding, non-empty file lists, canonical unique `undo-N` tokens, a `next_token`
+ahead of every existing token, non-duplicated relative paths, byte/revision
+consistency, valid move pairs, and the 200-entry/20 MiB bounds; corrupt JSON,
+duplicate tokens/paths, empty entries, revision mismatches and over-limit files
+are refused without writing. Cross-file move recording re-reads both files and
+verifies their revisions equal the revisions returned by the move; a mismatch
+or any inconsistent record is refused instead of persisting corrupt history.
+
+Undo requires every current file revision and exact bytes to equal the recorded
+after image; redo requires the before image. Any external edit is refused with
+exit `5` naming every changed path and writes zero bytes. Undo/redo recover any
+pending `write.journal` before opening or selecting history. If a crash
+interrupted a multi-file undo or redo after the vault replacement but before
+`finish_undo`/`finish_redo`, recovery reconciles the completed step to the
+matching stack side, so the history is not stranded. Regular undo/redo
+preflights all files and uses the coordinator's multi-file write journal and
+metadata guard; cross-file moves replay through the move journal and return
 `journal_retained: true`, so the move journal must be acknowledged with
 `move-*` before the next write or history step. The history file is
 device-local convenience only, not authoritative state or a vault backup;
 deleting it or `LOCK_DIR` loses undo/redo without affecting Org files.
+
+Rule JSON schema, validation, previews and rule execution are not implemented
+here: no device-local rule JSON schema exists yet, so they are deferred to
+`RULE-2`/`RULE-3`. CLI-5 exposes the shared validated edit commands that later
+rule actions can use; it does not claim rule parity.
 
 ### Read commands
 

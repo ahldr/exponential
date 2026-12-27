@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::{
     exit::CliError,
     files::FilesRequest,
-    history::{self, RecordedFile},
+    history::{History, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -162,6 +162,11 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
         }
     };
     let before_revision = revision;
+    let mut history = if updated != source {
+        Some(History::open(&canonical_locks, &canonical_vault)?)
+    } else {
+        None
+    };
     let new_revision = coordinator
         .write_durable_with_metadata_guard_locked(
             &writer,
@@ -171,16 +176,15 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
         )
         .map_err(crate::coord::write_error)?;
     if updated != source
-        && let Err(error) = history::record_single(
-            &canonical_locks,
-            &canonical_vault,
-            RecordedFile::new(
+        && let Some(history) = history.as_mut()
+        && let Err(error) = history.record(
+            vec![RecordedFile::new(
                 node.path.clone(),
                 source.to_owned(),
                 updated,
                 before_revision,
                 new_revision,
-            ),
+            )],
             None,
         )
     {

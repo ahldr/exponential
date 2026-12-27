@@ -4,17 +4,17 @@ const MAX_TRACE_CELLS: usize = 512 * 1024;
 const MAX_DIFF_LINES: usize = 100_000;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct Hunk {
-    pub before_start: usize,
-    pub before_end: usize,
-    pub after_start: usize,
-    pub after_end: usize,
-    pub before: String,
-    pub after: String,
+pub(crate) struct Hunk {
+    pub(crate) before_start: usize,
+    pub(crate) before_end: usize,
+    pub(crate) after_start: usize,
+    pub(crate) after_end: usize,
+    pub(crate) before: String,
+    pub(crate) after: String,
 }
 
 #[derive(Debug)]
-pub struct TooLarge;
+pub(crate) struct TooLarge;
 
 struct Span {
     before_start: usize,
@@ -29,7 +29,7 @@ enum Op {
     Insert(usize),
 }
 
-pub fn hunks(before: &str, after: &str, limit: usize) -> Result<Vec<Hunk>, TooLarge> {
+pub(crate) fn hunks(before: &str, after: &str, limit: usize) -> Result<Vec<Hunk>, TooLarge> {
     let spans = spans(before, after);
     let mut total = 0usize;
     for span in &spans {
@@ -53,7 +53,7 @@ pub fn hunks(before: &str, after: &str, limit: usize) -> Result<Vec<Hunk>, TooLa
         .collect())
 }
 
-pub fn map_offset(before: &str, after: &str, offset: usize) -> Option<usize> {
+pub(crate) fn map_offset(before: &str, after: &str, offset: usize) -> Option<usize> {
     if offset > before.len() {
         return None;
     }

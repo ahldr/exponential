@@ -224,13 +224,13 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
         .find(|entry| entry["name"] == "preview")
         .unwrap();
     assert_eq!(preview["read_only"], true);
-    assert!(
-        preview["flags"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|flag| flag["name"] == "--vault")
-    );
+    let preview_flags: Vec<&str> = preview["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flag| flag["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(preview_flags, vec!["--vault"]);
     let index = data["commands"]
         .as_array()
         .unwrap()
