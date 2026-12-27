@@ -2,8 +2,8 @@ use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use exponential_core::LocalDate;
@@ -140,6 +140,48 @@ fn headers(addr: SocketAddr, token: &str) -> String {
     format!(
         "Host: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\n"
     )
+}
+
+type Signal = (Mutex<bool>, Condvar);
+
+fn set_signal(signal: &Arc<Signal>) {
+    let (lock, ready) = &**signal;
+    *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+    ready.notify_all();
+}
+
+fn wait_for_signal(signal: &Arc<Signal>, timeout: Duration) -> bool {
+    let (lock, ready) = &**signal;
+    let deadline = Instant::now() + timeout;
+    let mut value = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    while !*value {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        let (guard, waited) = ready
+            .wait_timeout(value, remaining)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        value = guard;
+        if waited.timed_out() {
+            return *value;
+        }
+    }
+    true
+}
+
+struct SignalGuard(Arc<Signal>);
+
+impl SignalGuard {
+    fn release(&self) {
+        set_signal(&self.0);
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        set_signal(&self.0);
+    }
 }
 
 const MUTATION: &str = r#"{"jsonrpc":"2.0","method":"test.mutate","id":1}"#;
@@ -2060,8 +2102,39 @@ fn web_title_edit_refuses_symlinked_org_target_and_leaves_outside_file() {
 }
 
 #[test]
+fn rejects_invalid_web_server_config() {
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut cases = Vec::new();
+    let mut config = WebServerConfig::new();
+    config.max_connections = 0;
+    cases.push(config);
+    let mut config = WebServerConfig::new();
+    config.max_connections = tokio::sync::Semaphore::MAX_PERMITS
+        .checked_add(1)
+        .expect("semaphore limit has room for one more");
+    cases.push(config);
+    let mut config = WebServerConfig::new();
+    config.header_read_timeout = Duration::ZERO;
+    cases.push(config);
+    let mut config = WebServerConfig::new();
+    config.graceful_shutdown_timeout = Duration::ZERO;
+    cases.push(config);
+    for config in cases {
+        let result = WebServer::bind_with_config(
+            addr,
+            WebToken::generate().unwrap(),
+            MethodRegistry::new(),
+            config,
+        );
+        assert!(
+            matches!(result, Err(ServerError::InvalidConfig(_))),
+            "expected invalid config rejection"
+        );
+    }
+}
+
+#[test]
 fn blocking_rpc_handler_does_not_stall_assets_or_other_requests() {
-    use std::sync::{Condvar, Mutex};
     use std::thread;
 
     let entered = Arc::new((Mutex::new(false), Condvar::new()));
@@ -2072,22 +2145,14 @@ fn blocking_rpc_handler_does_not_stall_assets_or_other_requests() {
         let release = Arc::clone(&release);
         registry
             .register("test.block", move |_| {
-                let (lock, ready) = &*entered;
-                *lock.lock().unwrap() = true;
-                ready.notify_all();
-                let (lock, resume) = &*release;
-                let mut released = lock.lock().unwrap();
-                while !*released {
-                    let (guard, _) = resume
-                        .wait_timeout(released, Duration::from_secs(5))
-                        .unwrap();
-                    released = guard;
-                }
-                Ok(json!({"released": true}))
+                set_signal(&entered);
+                let released = wait_for_signal(&release, Duration::from_secs(5));
+                Ok(json!({"released": released}))
             })
             .unwrap();
     }
     let (server, token) = web_server(registry);
+    let release_guard = SignalGuard(Arc::clone(&release));
     let addr = server.local_addr();
     let blocked_token = token.clone();
     let blocker = thread::spawn(move || {
@@ -2100,16 +2165,10 @@ fn blocking_rpc_handler_does_not_stall_assets_or_other_requests() {
         )
     });
 
-    let (lock, ready) = &*entered;
-    let mut started = lock.lock().unwrap();
-    let start = Instant::now();
-    while !*started {
-        let remaining = Duration::from_secs(2).saturating_sub(start.elapsed());
-        assert!(!remaining.is_zero(), "blocking handler never started");
-        let (guard, _) = ready.wait_timeout(started, remaining).unwrap();
-        started = guard;
-    }
-    drop(started);
+    assert!(
+        wait_for_signal(&entered, Duration::from_secs(2)),
+        "blocking handler never started"
+    );
 
     let asset_start = Instant::now();
     let asset = request(addr, "GET", "/app.js", &format!("Host: {addr}\r\n"), "");
@@ -2129,9 +2188,7 @@ fn blocking_rpc_handler_does_not_stall_assets_or_other_requests() {
         "static assets or other RPCs stalled behind blocking handler"
     );
 
-    let (lock, resume) = &*release;
-    *lock.lock().unwrap() = true;
-    resume.notify_all();
+    release_guard.release();
     let response = blocker.join().unwrap();
     assert_eq!(status(&response), 200);
     assert!(response.contains(r#""released":true"#));
@@ -2390,4 +2447,73 @@ fn graceful_shutdown_closes_trickling_header_connection_promptly() {
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
     drop(stream);
+}
+
+#[test]
+fn shutdown_deadline_bounds_blocked_handler_without_hanging() {
+    use std::thread;
+
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let finished = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut registry = MethodRegistry::with_builtins();
+    {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        let finished = Arc::clone(&finished);
+        registry
+            .register("test.stall", move |_| {
+                set_signal(&entered);
+                let released = wait_for_signal(&release, Duration::from_secs(5));
+                set_signal(&finished);
+                Ok(json!({"released": released}))
+            })
+            .unwrap();
+    }
+    let token = WebToken::generate().unwrap();
+    let secret = token.expose().to_owned();
+    let mut config = WebServerConfig::new();
+    config.graceful_shutdown_timeout = Duration::from_millis(500);
+    let server =
+        WebServer::bind_with_config("127.0.0.1:0".parse().unwrap(), token, registry, config)
+            .unwrap();
+    let release_guard = SignalGuard(Arc::clone(&release));
+    let addr = server.local_addr();
+    let client = thread::spawn(move || {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let body = r#"{"jsonrpc":"2.0","method":"test.stall","id":1}"#;
+        write!(
+            stream,
+            "POST /api HTTP/1.1\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            headers(addr, &secret),
+            body.len()
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        let mut response = Vec::new();
+        let _ = stream.read_to_end(&mut response);
+    });
+
+    assert!(
+        wait_for_signal(&entered, Duration::from_secs(2)),
+        "stalled handler never started"
+    );
+    let start = Instant::now();
+    server.shutdown();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "shutdown used more than one grace bound: {elapsed:?}"
+    );
+    assert!(elapsed >= Duration::from_millis(400));
+
+    release_guard.release();
+    assert!(
+        wait_for_signal(&finished, Duration::from_secs(2)),
+        "detached handler did not finish after release"
+    );
+    client.join().unwrap();
 }

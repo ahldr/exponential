@@ -579,3 +579,50 @@ fn shutdown_interrupts_trickled_frame_within_bounded_time() {
     writer.join().unwrap();
     drop(stream);
 }
+
+#[test]
+fn slow_handler_does_not_drop_buffered_pipelined_frame() {
+    let mut registry = MethodRegistry::with_builtins();
+    registry
+        .register("test.slow", |_| {
+            thread::sleep(Duration::from_millis(150));
+            Ok(json!({"slow": true}))
+        })
+        .unwrap();
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let mut config = ServerConfig::new(addr, AuthToken::new(TEST_TOKEN).unwrap());
+    config.read_timeout = Duration::from_millis(50);
+    let server = RpcServer::bind(config, registry).unwrap();
+    let (mut reader, mut stream) = connect(server.local_addr());
+    send_line(
+        &mut stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "auth.authenticate",
+            "params": { "token": TEST_TOKEN },
+            "id": 1,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        read_json(&mut reader)["result"],
+        json!({ "authenticated": true })
+    );
+
+    let pipelined = format!(
+        "{}\n{}\n",
+        r#"{"jsonrpc":"2.0","method":"test.slow","id":2}"#,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":3}"#
+    );
+    stream.write_all(pipelined.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    let slow = read_json(&mut reader);
+    assert_eq!(slow["id"], 2);
+    assert_eq!(slow["result"], json!({"slow": true}));
+    let ping = read_json(&mut reader);
+    assert_eq!(ping["id"], 3);
+    assert_eq!(ping["result"], json!({"status": "ok"}));
+    drop(stream);
+    drop(reader);
+    server.shutdown();
+}

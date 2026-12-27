@@ -355,9 +355,9 @@ fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
     let mut writer = stream.try_clone()?;
     let mut frame_reader = FrameReader::new(stream, state.max_frame_bytes);
     let mut authenticated = false;
-    let mut deadline = Instant::now() + state.read_timeout;
 
     while !state.shutdown.load(Ordering::Acquire) {
+        let deadline = Instant::now() + state.read_timeout;
         let frame = match frame_reader.read_frame(deadline, &state.shutdown) {
             Ok(frame) => frame,
             Err(error)
@@ -372,7 +372,6 @@ fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
             Err(_) => break,
         };
 
-        deadline = Instant::now() + state.read_timeout;
         match frame {
             ReadFrame::Eof | ReadFrame::HttpProbe => break,
             ReadFrame::TooLarge => {

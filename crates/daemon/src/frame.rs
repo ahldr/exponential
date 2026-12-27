@@ -48,7 +48,10 @@ impl<R: Read> FrameReader<R> {
         shutdown: &AtomicBool,
     ) -> io::Result<ReadFrame> {
         loop {
-            check_readable(deadline, shutdown)?;
+            check_shutdown(shutdown)?;
+            if self.reader.buffer().is_empty() {
+                check_deadline(deadline)?;
+            }
             let available = match self.reader.fill_buf() {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
@@ -59,7 +62,7 @@ impl<R: Read> FrameReader<R> {
                 }
                 Err(error) => return Err(error),
             };
-            check_readable(deadline, shutdown)?;
+            check_shutdown(shutdown)?;
             if available.is_empty() {
                 self.buf.clear();
                 return Ok(ReadFrame::Eof);
@@ -129,13 +132,17 @@ pub(crate) fn write_encoded(writer: &mut impl Write, encoded: &[u8]) -> io::Resu
     writer.flush()
 }
 
-fn check_readable(deadline: Instant, shutdown: &AtomicBool) -> io::Result<()> {
+fn check_shutdown(shutdown: &AtomicBool) -> io::Result<()> {
     if shutdown.load(Ordering::Acquire) {
         return Err(io::Error::new(
             ErrorKind::ConnectionAborted,
             "server shutting down",
         ));
     }
+    Ok(())
+}
+
+fn check_deadline(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline {
         return Err(io::Error::new(ErrorKind::TimedOut, "frame read timed out"));
     }
@@ -240,5 +247,16 @@ mod tests {
         let mut reader = FrameReader::new(ChunkedReader(VecDeque::new()), 16);
         let error = reader.read_frame(Instant::now(), &shutdown).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn consumes_buffered_frame_even_when_deadline_passed() {
+        let shutdown = AtomicBool::new(false);
+        let mut reader = FrameReader::new(ChunkedReader(VecDeque::from([&b"one\ntwo\n"[..]])), 16);
+        assert_eq!(read(&mut reader), ReadFrame::Line("one".into()));
+        assert_eq!(
+            reader.read_frame(Instant::now(), &shutdown).unwrap(),
+            ReadFrame::Line("two".into())
+        );
     }
 }

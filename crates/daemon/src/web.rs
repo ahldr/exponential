@@ -75,6 +75,11 @@ impl WebServerConfig {
                 "max_connections must be greater than zero",
             ));
         }
+        if self.max_connections > Semaphore::MAX_PERMITS {
+            return Err(ServerError::InvalidConfig(
+                "max_connections exceeds the semaphore limit",
+            ));
+        }
         if self.header_read_timeout.is_zero() {
             return Err(ServerError::InvalidConfig(
                 "header_read_timeout must be greater than zero",
@@ -140,12 +145,11 @@ impl WebServer {
         });
         let app = Router::new().fallback(any(handle)).with_state(state);
         let (shutdown, receiver) = oneshot::channel();
-        let shutdown_timeout = config.graceful_shutdown_timeout;
         let thread = thread::Builder::new()
             .name("exp-web".into())
             .spawn(move || {
-                runtime.block_on(run_web(listener, app, config, receiver));
-                runtime.shutdown_timeout(shutdown_timeout);
+                let remaining = runtime.block_on(run_web(listener, app, config, receiver));
+                runtime.shutdown_timeout(remaining);
             })?;
         Ok(Self {
             local_addr,
@@ -183,7 +187,7 @@ async fn run_web(
     app: Router,
     config: WebServerConfig,
     shutdown: oneshot::Receiver<()>,
-) {
+) -> Duration {
     tokio::pin!(shutdown);
     let semaphore = Arc::new(Semaphore::new(config.max_connections));
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -223,15 +227,15 @@ async fn run_web(
             serve_web_connection(stream, app, header_read_timeout, &mut connection_shutdown).await;
         });
     }
+    let shutdown_deadline = tokio::time::Instant::now() + config.graceful_shutdown_timeout;
     let _ = shutdown_tx.send(true);
     let drain = async { while tasks.join_next().await.is_some() {} };
-    if tokio::time::timeout(config.graceful_shutdown_timeout, drain)
-        .await
-        .is_err()
-    {
+    let remaining = shutdown_deadline.saturating_duration_since(tokio::time::Instant::now());
+    if tokio::time::timeout(remaining, drain).await.is_err() {
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
+    shutdown_deadline.saturating_duration_since(tokio::time::Instant::now())
 }
 
 async fn serve_web_connection(
@@ -316,6 +320,7 @@ async fn read_bounded_body(body: Body) -> Result<Bytes, BodyReadError> {
     }
 }
 
+// Stops before polling once the limit is reached, so the final frame may overshoot it.
 async fn discard_body_bounded(body: Body) {
     let mut body = body;
     let mut drained = 0usize;
