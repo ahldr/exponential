@@ -1452,7 +1452,10 @@ fn has_json_flag(args: &[OsString]) -> bool {
                 index += 2;
                 continue;
             }
-            Some("--vault" | "--exclude" | "--today") => {
+            Some(
+                "--vault" | "--exclude" | "--today" | "--index" | "--repo" | "--cache" | "--task"
+                | "--max-commits" | "--slug" | "--lock-dir",
+            ) => {
                 index += 2;
                 continue;
             }
@@ -1801,5 +1804,39 @@ mod tests {
             );
             assert_eq!(err.format, *expected_format, "args={args:?}");
         }
+    }
+
+    #[test]
+    fn has_json_flag_skips_option_values_for_all_value_taking_flags() {
+        for flag in [
+            "--vault",
+            "--exclude",
+            "--today",
+            "--index",
+            "--repo",
+            "--cache",
+            "--task",
+            "--max-commits",
+            "--slug",
+            "--lock-dir",
+        ] {
+            let as_value: Vec<OsString> = [flag, "--json"].into_iter().map(Into::into).collect();
+            assert!(
+                !has_json_flag(&as_value),
+                "{flag} should consume --json as its value, not as an output flag"
+            );
+
+            let followed_by_json: Vec<OsString> = [flag, "val", "--json"]
+                .into_iter()
+                .map(Into::into)
+                .collect();
+            assert!(
+                has_json_flag(&followed_by_json),
+                "--json after {flag} val should be detected"
+            );
+        }
+
+        let err = parse(&["git-links", "--unknown", "--task", "--json"]).unwrap_err();
+        assert_eq!(err.format, OutputFormat::Human);
     }
 }

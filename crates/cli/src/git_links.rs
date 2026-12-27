@@ -1,10 +1,13 @@
 use std::{
     collections::{BTreeMap, HashSet},
-    fs,
+    fs::{self, OpenOptions},
+    io::Write as _,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use exponential_org::FileRevision;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -30,6 +33,7 @@ const MAX_CANDIDATE_BYTES: usize = 96;
 const MAX_KEY_PREFIX_BYTES: usize = 32;
 const MAX_KEY_DIGITS: usize = 12;
 const MAX_SELECTOR_BYTES: usize = 256;
+static NEXT_CACHE_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GitLinksRequest {
@@ -1036,12 +1040,7 @@ fn cache_fingerprint(
         bytes.extend_from_slice(reference.commit.as_bytes());
         bytes.push(b'\n');
     }
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in bytes {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    format!("{hash:016x}")
+    FileRevision::from_bytes(&bytes).to_string()
 }
 
 enum CacheRead {
@@ -1099,13 +1098,31 @@ fn write_cache(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    let temporary = path.with_file_name(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
-    fs::write(&temporary, bytes).map_err(|error| {
-        CliError::io(format!(
+    let sequence = NEXT_CACHE_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{nonce}-{sequence}",
+        std::process::id()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(CliError::io(format!(
             "cannot write git link cache {}: {error}",
             temporary.display()
-        ))
-    })?;
+        )));
+    }
     fs::rename(&temporary, path).map_err(|error| {
         let _ = fs::remove_file(&temporary);
         CliError::io(format!(
@@ -1199,4 +1216,57 @@ pub fn write_human(
         .map_err(write_err)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_cache_uses_private_atomic_temp_files_and_file_revision_fingerprints() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "exp-git-links-cache-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("links.json");
+
+        write_cache(&cache, b"{\"v\":1}\n").unwrap();
+        write_cache(&cache, b"{\"v\":2}\n").unwrap();
+        assert_eq!(fs::read(&cache).unwrap(), b"{\"v\":2}\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::symlink_metadata(&cache).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries.len(), 1);
+
+        let head = HeadInfo {
+            branch: Some("master".into()),
+            commit: Some("0123456789abcdef".into()),
+            detached: false,
+            unborn: false,
+        };
+        let refs = RefSnapshot {
+            refs: Vec::new(),
+            truncated: false,
+            empty: false,
+            non_utf8: 0,
+        };
+        let fp1 = cache_fingerprint(Path::new("/repo"), &head, &refs, 100);
+        let fp2 = cache_fingerprint(Path::new("/repo"), &head, &refs, 101);
+        assert!(exponential_commands::is_full_revision(&fp1), "{fp1}");
+        assert_ne!(fp1, fp2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

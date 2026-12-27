@@ -74,7 +74,13 @@ fn discover_vault_matching(
     request: &FilesRequest,
     include_conflict_copies: bool,
 ) -> Result<Vec<PathBuf>, CliError> {
-    let metadata = fs::symlink_metadata(&request.vault).map_err(|error| {
+    let root = fs::canonicalize(&request.vault).map_err(|error| {
+        CliError::io(format!(
+            "cannot inspect vault {}: {error}",
+            request.vault.display()
+        ))
+    })?;
+    let metadata = fs::symlink_metadata(&root).map_err(|error| {
         CliError::io(format!(
             "cannot inspect vault {}: {error}",
             request.vault.display()
@@ -87,7 +93,7 @@ fn discover_vault_matching(
         )));
     }
 
-    discover(&request.vault, &request.excludes, include_conflict_copies)
+    discover(&root, &request.excludes, include_conflict_copies)
 }
 
 pub fn run(request: &FilesRequest) -> Result<FilesReport, CliError> {
@@ -158,4 +164,47 @@ fn discover(
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn discover_vault_accepts_symlinked_root_while_skipping_internal_symlinks() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("exp-files-symlink-{}-{nonce}", std::process::id()));
+        let real = dir.join("real-vault");
+        let linked = dir.join("linked-vault");
+        let outside = dir.join("outside.org");
+        let linked_file = dir.join("linked-file");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("tasks.org"), "* TODO Real\n").unwrap();
+        fs::write(&outside, "* TODO Outside\n").unwrap();
+        symlink(&outside, real.join("escape.org")).unwrap();
+        symlink(&real, &linked).unwrap();
+        symlink(&outside, &linked_file).unwrap();
+
+        let files = discover_vault(&FilesRequest {
+            vault: linked,
+            excludes: Vec::new(),
+        })
+        .unwrap();
+        assert_eq!(files, vec![PathBuf::from("tasks.org")]);
+
+        assert!(
+            discover_vault(&FilesRequest {
+                vault: linked_file,
+                excludes: Vec::new(),
+            })
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

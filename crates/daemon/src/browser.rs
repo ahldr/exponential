@@ -48,6 +48,7 @@ pub struct VaultViews {
     coordination_dir: Option<PathBuf>,
     method_names: Option<Arc<Mutex<std::collections::BTreeSet<String>>>>,
     read_cache: Mutex<Option<CachedRead>>,
+    read_cache_max_bytes: usize,
 }
 
 struct CachedRead {
@@ -192,15 +193,31 @@ impl VaultViews {
             coordination_dir: None,
             method_names: None,
             read_cache: Mutex::new(None),
+            read_cache_max_bytes: READ_CACHE_MAX_SOURCE_BYTES,
         })
+    }
+
+    #[cfg(test)]
+    fn with_read_cache_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.read_cache_max_bytes = max_bytes;
+        self
+    }
+
+    fn lock_read_cache(&self) -> std::sync::MutexGuard<'_, Option<CachedRead>> {
+        match self.read_cache.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                *guard = None;
+                self.read_cache.clear_poison();
+                guard
+            }
+        }
     }
 
     /// Drops the cached read snapshot so the next read revalidates and rebuilds it.
     pub fn invalidate_read_cache(&self) {
-        match self.read_cache.lock() {
-            Ok(mut cache) => *cache = None,
-            Err(poisoned) => *poisoned.into_inner() = None,
-        }
+        *self.lock_read_cache() = None;
     }
 
     pub fn with_coordination_dir(mut self, directory: impl Into<PathBuf>) -> Self {
@@ -340,27 +357,25 @@ impl VaultViews {
     ) -> Result<(Arc<ReadVault>, Option<String>), RpcError> {
         let (disk, source_bytes) = self.load_disk_files()?;
         let root = self.vault.root().to_path_buf();
-        let (previous, cached_records) = match self.read_cache.lock() {
-            Ok(mut cache) => {
-                if let Some(cached) = cache.as_mut()
-                    && cached.root == root
-                    && cached.source_bytes == source_bytes
-                    && same_disk_files(&cached.files, &disk)
-                {
-                    let revision = today.map(|today| cached.revision_for(today));
-                    return Ok((Arc::clone(&cached.vault), revision));
-                }
-                let previous = cache.as_ref().map(|cached| {
-                    (
-                        cached.root.clone(),
-                        cached.source_bytes,
-                        cached.files.clone(),
-                    )
-                });
-                let cached_records = cache.as_ref().map(|cached| cached.files.clone());
-                (previous, cached_records)
+        let (previous, cached_records) = {
+            let mut cache = self.lock_read_cache();
+            if let Some(cached) = cache.as_mut()
+                && cached.root == root
+                && cached.source_bytes == source_bytes
+                && same_disk_files(&cached.files, &disk)
+            {
+                let revision = today.map(|today| cached.revision_for(today));
+                return Ok((Arc::clone(&cached.vault), revision));
             }
-            Err(_) => (None, None),
+            let previous = cache.as_ref().map(|cached| {
+                (
+                    cached.root.clone(),
+                    cached.source_bytes,
+                    cached.files.clone(),
+                )
+            });
+            let cached_records = cache.as_ref().map(|cached| cached.files.clone());
+            (previous, cached_records)
         };
         let records: Vec<FileRecord> = disk
             .iter()
@@ -403,38 +418,39 @@ impl VaultViews {
         };
         let vault = Arc::new(ReadVault::from_parts(source, records.clone())?);
         let revision = today.map(|today| snapshot_revision(&vault.source.files, today));
-        if cacheable_read(records.len(), source_bytes) {
+        if cacheable_read_with_limit(records.len(), source_bytes, self.read_cache_max_bytes) {
             let revisions = today
                 .zip(revision.clone())
                 .map(|(today, revision)| vec![(today.day_number(), revision)])
                 .unwrap_or_default();
-            if let Ok(mut cache) = self.read_cache.lock() {
-                let should_store = match cache.as_ref() {
-                    None => true,
-                    Some(current) => {
-                        (current.root == root
-                            && current.source_bytes == source_bytes
-                            && same_files(&current.files, &records))
-                            || previous.as_ref().is_some_and(
-                                |(previous_root, previous_bytes, previous_files)| {
-                                    current.root == root
-                                        && current.root == *previous_root
-                                        && current.source_bytes == *previous_bytes
-                                        && same_files(&current.files, previous_files)
-                                },
-                            )
-                    }
-                };
-                if should_store {
-                    *cache = Some(CachedRead {
-                        root,
-                        files: records,
-                        vault: Arc::clone(&vault),
-                        source_bytes,
-                        revisions,
-                    });
+            let mut cache = self.lock_read_cache();
+            let should_store = match cache.as_ref() {
+                None => true,
+                Some(current) => {
+                    (current.root == root
+                        && current.source_bytes == source_bytes
+                        && same_files(&current.files, &records))
+                        || previous.as_ref().is_some_and(
+                            |(previous_root, previous_bytes, previous_files)| {
+                                current.root == root
+                                    && current.root == *previous_root
+                                    && current.source_bytes == *previous_bytes
+                                    && same_files(&current.files, previous_files)
+                            },
+                        )
                 }
+            };
+            if should_store {
+                *cache = Some(CachedRead {
+                    root,
+                    files: records,
+                    vault: Arc::clone(&vault),
+                    source_bytes,
+                    revisions,
+                });
             }
+        } else {
+            *self.lock_read_cache() = None;
         }
         Ok((vault, revision))
     }
@@ -527,8 +543,12 @@ fn same_disk_files(records: &[FileRecord], disk: &[DiskFile]) -> bool {
             .all(|(record, file)| record.path == file.path && record.revision == file.revision)
 }
 
-fn cacheable_read(file_count: usize, source_bytes: usize) -> bool {
-    file_count <= READ_CACHE_MAX_FILES && source_bytes <= READ_CACHE_MAX_SOURCE_BYTES
+fn cacheable_read_with_limit(
+    file_count: usize,
+    source_bytes: usize,
+    max_source_bytes: usize,
+) -> bool {
+    file_count <= READ_CACHE_MAX_FILES && source_bytes <= max_source_bytes
 }
 
 fn view_sections(evaluated: EvaluatedView) -> Vec<ViewSection> {
@@ -721,13 +741,22 @@ mod tests {
 
     #[test]
     fn cacheable_read_enforces_entry_bounds() {
-        assert!(cacheable_read(0, 0));
-        assert!(cacheable_read(
+        assert!(cacheable_read_with_limit(0, 0, READ_CACHE_MAX_SOURCE_BYTES));
+        assert!(cacheable_read_with_limit(
             READ_CACHE_MAX_FILES,
+            READ_CACHE_MAX_SOURCE_BYTES,
             READ_CACHE_MAX_SOURCE_BYTES
         ));
-        assert!(!cacheable_read(READ_CACHE_MAX_FILES + 1, 1));
-        assert!(!cacheable_read(1, READ_CACHE_MAX_SOURCE_BYTES + 1));
+        assert!(!cacheable_read_with_limit(
+            READ_CACHE_MAX_FILES + 1,
+            1,
+            READ_CACHE_MAX_SOURCE_BYTES
+        ));
+        assert!(!cacheable_read_with_limit(
+            1,
+            READ_CACHE_MAX_SOURCE_BYTES + 1,
+            READ_CACHE_MAX_SOURCE_BYTES
+        ));
     }
 
     #[test]
@@ -828,5 +857,53 @@ mod tests {
             LocalDate::from_ymd(2026, 12, 24).unwrap(),
         );
         assert_ne!(null_in_source, next_day);
+    }
+
+    #[test]
+    fn read_cache_clears_on_oversized_vault_and_recovers_from_poisoned_mutex() {
+        let root = std::env::temp_dir().join(format!(
+            "exp-browser-cache-hardening-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("a.org");
+        fs::write(&path, "* TODO Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n").unwrap();
+
+        let views = Arc::new(
+            VaultViews::open(&root, false)
+                .unwrap()
+                .with_read_cache_max_bytes(128),
+        );
+        let day = LocalDate::from_ymd(2026, 12, 23).unwrap();
+        let _ = views.read_vault_at(day).unwrap();
+        assert!(views.lock_read_cache().is_some());
+
+        // Poison the read_cache mutex and ensure read_vault recovers and re-populates cleanly.
+        let poisoned_views = Arc::clone(&views);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_views.read_cache.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+        assert!(views.read_cache.is_poisoned());
+        let (recovered, _) = views.read_vault_at(day).unwrap();
+        assert_eq!(recovered.source.nodes[0].title, "Alpha");
+        assert!(views.lock_read_cache().is_some());
+
+        // Exceeding read_cache_max_bytes must clear the stale cached entry rather than retaining it.
+        let oversized = format!(
+            "* TODO Big\n:PROPERTIES:\n:ID: big\n:END:\n{}\n",
+            "x".repeat(200)
+        );
+        fs::write(&path, oversized).unwrap();
+        let (big, _) = views.read_vault_at(day).unwrap();
+        assert_eq!(big.source.nodes[0].title, "Big");
+        assert!(views.lock_read_cache().is_none());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

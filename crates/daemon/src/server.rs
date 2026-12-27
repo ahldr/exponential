@@ -195,17 +195,32 @@ impl MethodRegistry {
         if self.handlers.contains_key(&method) {
             return Err(RegistryError::DuplicateMethod(method));
         }
-        if let Ok(mut names) = self.names.lock() {
-            names.insert(method.clone());
-        }
+        let mut names = match self.names.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.names.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        names.insert(method.clone());
+        drop(names);
         self.handlers.insert(method, Box::new(handler));
         Ok(())
     }
 
     pub(crate) fn dispatch(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
+        self.dispatch_with_limit(method, params, DEFAULT_MAX_FRAME_BYTES)
+    }
+
+    pub(crate) fn dispatch_with_limit(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        request_bytes: usize,
+    ) -> Result<Value, RpcError> {
         if method == "system.capabilities" && !self.handlers.contains_key(method) {
             expect_no_params(params)?;
-            return Ok(self.capabilities());
+            return Ok(self.capabilities(request_bytes));
         }
         let Some(handler) = self.handlers.get(method) else {
             return Err(RpcError::method_not_found(method));
@@ -213,7 +228,7 @@ impl MethodRegistry {
         handler(params)
     }
 
-    fn capabilities(&self) -> Value {
+    fn capabilities(&self, request_bytes: usize) -> Value {
         let mut methods: BTreeMap<&str, ()> = self
             .handlers
             .keys()
@@ -223,18 +238,25 @@ impl MethodRegistry {
         let methods: Vec<&str> = methods.into_keys().collect();
         json!({
             "protocol": crate::protocol::JSONRPC_VERSION,
-            "editing": self.handlers.contains_key("node.edit_title")
-                || self.handlers.contains_key("inbox.capture")
-                || self.handlers.contains_key("node.create"),
-            "previews": self.handlers.contains_key("command.preview"),
-            "undo": self.handlers.contains_key("history.undo"),
-            "notifications": false,
+            "protocol_version": 1,
+            "editing": self.handlers.contains_key("mutations.retry_scope")
+                && (self.handlers.contains_key("node.edit_title")
+                    || self.handlers.contains_key("inbox.capture")
+                    || self.handlers.contains_key("node.create")),
+            "previews": self.handlers.contains_key("batch.preview")
+                || self.handlers.contains_key("command.preview"),
+            "undo": self.handlers.contains_key("history.undo")
+                || self.handlers.contains_key("undo.apply"),
+            "notifications": self.handlers.contains_key("notifications.list")
+                || self.handlers.contains_key("preferences.get"),
             "search": self.handlers.contains_key("search.query"),
-            "changeFeed": self.handlers.contains_key("changes.poll"),
+            "changeFeed": self.handlers.contains_key("changes.subscribe")
+                && self.handlers.contains_key("changes.poll"),
             "methods": methods,
             "limits": {
-                "request_bytes": DEFAULT_MAX_FRAME_BYTES,
+                "request_bytes": request_bytes,
                 "response_bytes": MAX_RESPONSE_BYTES,
+                "batch_requests": MAX_BATCH_REQUESTS,
                 "batch_items": MAX_BATCH_REQUESTS,
                 "body_bytes": crate::protocol::MAX_BODY_BYTES,
                 "preview_bytes": crate::protocol::MAX_PREVIEW_BYTES,
@@ -562,7 +584,9 @@ fn handle_request(
     } else if !*authenticated {
         Err(RpcError::unauthorized("authentication required"))
     } else {
-        state.registry.dispatch(&request.method, request.params)
+        state
+            .registry
+            .dispatch_with_limit(&request.method, request.params, state.max_frame_bytes)
     };
 
     let id = request.id?;
@@ -642,5 +666,149 @@ mod tests {
             .register("system.ping", |_| Ok(json!({})))
             .unwrap_err();
         assert_eq!(err, RegistryError::DuplicateMethod("system.ping".into()));
+    }
+
+    #[test]
+    fn registry_capabilities_reports_configured_frame_limit_and_aligned_flags() {
+        let mut registry = MethodRegistry::new();
+        registry
+            .register("node.edit_title", |_| Ok(json!({})))
+            .unwrap();
+        registry
+            .register("changes.poll", |_| Ok(json!({})))
+            .unwrap();
+        let partial = registry
+            .dispatch_with_limit("system.capabilities", None, 32_768)
+            .unwrap();
+        assert_eq!(partial["protocol"], "2.0");
+        assert_eq!(partial["protocol_version"], 1);
+        assert_eq!(partial["editing"], false);
+        assert_eq!(partial["changeFeed"], false);
+        assert_eq!(partial["limits"]["request_bytes"], 32_768);
+        assert_eq!(partial["limits"]["batch_requests"], MAX_BATCH_REQUESTS);
+        assert_eq!(partial["limits"]["batch_items"], MAX_BATCH_REQUESTS);
+
+        registry
+            .register("mutations.retry_scope", |_| Ok(json!({})))
+            .unwrap();
+        registry
+            .register("changes.subscribe", |_| Ok(json!({})))
+            .unwrap();
+        let complete = registry
+            .dispatch_with_limit("system.capabilities", None, 131_072)
+            .unwrap();
+        assert_eq!(complete["editing"], true);
+        assert_eq!(complete["changeFeed"], true);
+        assert_eq!(complete["limits"]["request_bytes"], 131_072);
+    }
+
+    #[test]
+    fn rpc_server_capabilities_reports_custom_max_frame_bytes_over_tcp() {
+        use std::io::{BufRead, BufReader};
+
+        let registry = MethodRegistry::with_builtins();
+        let mut config = ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            AuthToken::new("secret-cap-token").unwrap(),
+        );
+        config.max_frame_bytes = 32_768;
+        let server = RpcServer::bind(config, registry).unwrap();
+
+        let mut stream = TcpStream::connect(server.local_addr()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+        writeln!(
+            stream,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "auth.authenticate",
+                "params": { "token": "secret-cap-token" }
+            })
+        )
+        .unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let auth: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(auth["result"]["authenticated"], true);
+
+        line.clear();
+        writeln!(
+            stream,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "system.capabilities"
+            })
+        )
+        .unwrap();
+        reader.read_line(&mut line).unwrap();
+        let caps: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(caps["result"]["limits"]["request_bytes"], 32_768);
+        assert_eq!(caps["result"]["protocol_version"], 1);
+        assert_eq!(caps["result"]["protocol"], "2.0");
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn method_registry_and_browser_capabilities_recover_from_poisoned_names_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "exp-server-poison-names-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.org"), "* TODO One\n").unwrap();
+
+        let mut registry = MethodRegistry::new();
+        let views = crate::VaultViews::open(&root, false).unwrap();
+        views.register(&mut registry).unwrap();
+
+        let poisoned_names = registry.method_names();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_names.lock().unwrap();
+            panic!("intentional names poison");
+        })
+        .join();
+        assert!(registry.method_names().is_poisoned());
+
+        registry
+            .register("custom.after_poison", |_| Ok(json!({})))
+            .unwrap();
+        assert!(!registry.method_names().is_poisoned());
+        let caps = registry.dispatch("system.capabilities", None).unwrap();
+        let methods = caps["methods"].as_array().unwrap();
+        assert!(
+            methods.iter().any(|method| method == "custom.after_poison"),
+            "missing method after poison recovery: {methods:?}"
+        );
+
+        let poisoned_for_read = registry.method_names();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_for_read.lock().unwrap();
+            panic!("intentional read poison");
+        })
+        .join();
+        assert!(registry.method_names().is_poisoned());
+        let caps_after_read = registry.dispatch("system.capabilities", None).unwrap();
+        assert!(!registry.method_names().is_poisoned());
+        assert!(
+            caps_after_read["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|method| method == "custom.after_poison")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

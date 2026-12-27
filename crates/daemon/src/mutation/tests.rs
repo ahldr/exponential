@@ -1303,3 +1303,126 @@ fn post_write_history_lock_failure_is_uncertain_and_keeps_key_pending() {
     assert_eq!(retried.code, UNCERTAIN_OUTCOME);
     assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
 }
+
+#[test]
+fn net_revert_batch_preserves_prior_redo_and_uncertain_revert_publishes_feed() {
+    let vault = Vault::new("net-revert-batch");
+    let service = vault.service();
+    let scope = service.scope.clone();
+    let rev0 = vault.revision("tasks.org");
+
+    let mut registry = MethodRegistry::new();
+    service.feed.register(&mut registry).unwrap();
+
+    service.edit_title(request(scope.clone())).unwrap();
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), AFTER);
+    service
+        .history_step(
+            Some(json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "undo-seed",
+            })),
+            true,
+        )
+        .unwrap();
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+
+    let sub = registry
+        .dispatch("changes.subscribe", None)
+        .expect("subscribe");
+    let stream = sub["stream"].as_str().unwrap().to_owned();
+    let cursor0 = sub["cursor"].as_u64().unwrap();
+
+    let batch_result = service
+        .batch_apply(Some(json!({
+            "retry_scope": scope.clone(),
+            "retry_key": "batch-net-revert",
+            "items": [
+                {
+                    "method": "node.edit_title",
+                    "params": {
+                        "id": "task",
+                        "title": "Temp",
+                        "expected_revision": rev0.clone()
+                    }
+                },
+                {
+                    "method": "node.edit_title",
+                    "params": {
+                        "id": "task",
+                        "title": "Before",
+                        "expected_revision": rev0
+                    }
+                }
+            ]
+        })))
+        .unwrap();
+    assert_eq!(batch_result["changed"], true);
+    assert_eq!(batch_result["undo_token"], Value::Null);
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), BEFORE);
+
+    let undo_err = service
+        .history_step(
+            Some(json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "undo-after-net-revert",
+            })),
+            true,
+        )
+        .unwrap_err();
+    assert!(
+        undo_err.message.contains("nothing to undo"),
+        "{}",
+        undo_err.message
+    );
+
+    let redo_ok = service
+        .history_step(
+            Some(json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "redo-preserved",
+            })),
+            false,
+        )
+        .unwrap();
+    assert_eq!(redo_ok["changed"], true);
+    assert_eq!(fs::read_to_string(vault.source()).unwrap(), AFTER);
+
+    let poll1 = registry
+        .dispatch(
+            "changes.poll",
+            Some(json!({ "stream": stream.clone(), "cursor": cursor0 })),
+        )
+        .expect("poll after batch");
+    let events1 = poll1["events"].as_array().unwrap();
+    assert!(
+        events1
+            .iter()
+            .any(|event| event["change"]["command"] == BATCH_APPLY),
+        "{events1:?}"
+    );
+    let cursor1 = poll1["cursor"].as_u64().unwrap();
+
+    service.record_uncertain_batch_history(
+        &BatchRequest {
+            retry_scope: scope,
+            retry_key: "uncertain-net-revert".into(),
+            actor_label: Some("test-actor".into()),
+            items: Vec::new(),
+        },
+        Vec::new(),
+        None,
+        true,
+    );
+    let poll2 = registry
+        .dispatch(
+            "changes.poll",
+            Some(json!({ "stream": stream, "cursor": cursor1 })),
+        )
+        .expect("poll after uncertain net revert");
+    let events2 = poll2["events"].as_array().unwrap();
+    assert_eq!(events2.len(), 1, "{events2:?}");
+    assert_eq!(events2[0]["change"]["kind"], "vault.invalidated");
+    assert_eq!(events2[0]["change"]["command"], BATCH_APPLY);
+    assert_eq!(events2[0]["change"]["actor_label"], "test-actor");
+}
