@@ -373,6 +373,9 @@ fn deleting_the_index_and_rebuilding_restores_identical_project_query_view_and_r
         &workspace.vault,
         &["index", "rebuild", "--index", &index_arg],
     );
+    let before_delete = read_cli_outputs(&workspace.vault);
+    assert_eq!(before_delete, baseline);
+    assert_eq!(workspace.snapshot_vault(), before);
     fs::remove_file(&workspace.index).unwrap();
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut sidecar = workspace.index.as_os_str().to_os_string();
