@@ -12,7 +12,7 @@ generated. If the browser helper fails, the example prints a warning with the
 base URL and stays usable through the printed token. The bundled
 page is the S1 daily workspace, read-only unless the service advertises
 editing and history capabilities for revision-checked inline title editing,
-capture/New task and session undo/redo. On connect it performs
+detail/Peek field editing, capture/New task and session undo/redo. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
 instead of `vault.snapshot`; `diagnostics.list` feeds the read-only diagnostics
@@ -74,7 +74,8 @@ focus-grouping, detail/peek, snippet-range and saved-view helpers.
 before applying, suppresses duplicate sends, delays the `Saving…` label by
 300 ms, confirms only after a successful snapshot refresh, and keeps the draft
 for stale or uncertain outcomes without automatic replay or optimistic vault
-state. `drafts.js` stores capture and edit drafts device-locally per vault in
+state. `fields.js` owns shared field validation/date/tag helpers used by the
+detail and Peek editors. `drafts.js` stores capture and edit drafts device-locally per vault in
 browser storage with required base revisions, 300 ms debounce and default
 seven-day expiry; the sidebar Drafts section renders only non-empty drafts,
 recovers current-revision edits across reload/restart, treats missing or empty
@@ -234,12 +235,15 @@ to the capture/New task composer (see [`docs/web-capture.md`](../../docs/web-cap
 
 The paged workspace enables revision-checked title editing when the service
 advertises `editing: true` with `node.edit_title` and
-`mutations.retry_scope`, capture and managed create additionally require
-`inbox.capture`/`node.create` and an editing capability, complete/reopen
-additionally require `node.complete` and `node.reopen`, and session undo/redo
-requires `undo: true` with `history.undo` and `history.redo`. In-file structure
-edits use their shared commands when advertised. Other create, edit, archive,
-delete, drag, body, batch and saved-view vault writes remain disabled with a
+`mutations.retry_scope`, detail/Peek field editing per advertised command
+(`node.set_priority`, `node.set_tags`, `node.set_scheduled`,
+`node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.edit_body`,
+`node.toggle_checklist`), capture and managed create when
+`inbox.capture`/`node.create` are advertised, complete/reopen when
+`node.complete` and `node.reopen` are advertised, in-file structure commands
+per advertised method, and session undo/redo when it also advertises
+`undo: true` with `history.undo` and `history.redo`. Other edit, archive,
+delete, drag, batch and saved-view vault writes remain disabled with a
 readable read-only or unavailable reason. Complete and reopen require an
 explicit `completed_at` local wall-clock time, write the resolved workflow
 keyword plus `CLOSED` and one `LOGBOOK` state entry for ordinary tasks (reopen
@@ -247,14 +251,21 @@ removes `CLOSED` and prepends its state entry), and keep unrelated
 bytes/line endings/children intact; repeaters and habits remain refused by
 shared lifecycle policy. A paged service without editing capability, a
 read-only snapshot, archived tasks, notes/no-workflow nodes and unmanaged nodes
-without IDs refuse with zero preview or mutation RPCs and zero vault bytes.
-The legacy
+without IDs refuse title, field and lifecycle edits with zero preview or
+mutation RPCs and zero vault bytes. The legacy
 snapshot-only fallback used when a service lacks paged reads keeps the same
 revision-checked `node.edit_title` preview path (including `--lock-dir` title
 edits) for compatibility with snapshot-only embedders; it is not used by the
-bundled service. The ledger and pending move journals still apply as described
-below. Other mutations, batch apply and field editors are not available from
-the bundled workspace yet (WEB-14).
+bundled service. Detail and Peek render explicit field controls for priority,
+local tags (inherited tags remain locked with visible origin), scheduled and
+deadline dates, effort, energy, body notes and checklist toggles, with disabled
+reasons for missing methods, read-only/stale states, unsupported clearing and
+file-level nodes or unsupported bodies; edits preview/apply through the shared
+dispatcher, preserve exact CRLF/drawers through the shared commands, retain
+stale/uncertain drafts without auto-replay, refresh current surfaces preserving
+focus/scroll and record session history. The ledger and pending move journals
+still apply as described below. Other mutations, batch apply and conflict
+dialogs are not available from the bundled workspace yet (WEB-14).
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -309,7 +320,12 @@ keeps `web.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
 `perf_browser.test.mjs` covers the opt-in performance browser probe's startup,
 timeout, signal and cleanup paths; see
 [web performance](../../docs/web-performance.md).
-Inline title-editor tests cover IME/dead-key/
+Detail/Peek field tests in `web-fields.test.js` cover preview/apply for every
+field command, inherited-tag origins, pending/duplicate saves, stale and lost
+replies, history labels, focus/scroll refresh, device-local field drafts and
+read-only/missing-capability zero-write refusals; the Rust
+`field_commands_preserve_crlf_drawers_and_undo_exact_bytes` test verifies
+temp-vault CRLF/drawer byte preservation and undo. Inline title-editor tests cover IME/dead-key/
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
 fresh retry keys, delayed pending and duplicate suppression, refresh-gated
 confirmation and revision feedback, Esc draft restore, stale Reload latest/
@@ -431,7 +447,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -514,22 +530,28 @@ still returns `-32602` even when `known_revision` matches.
   `query` (shared canonical query string, ≤ 8,192 bytes, nesting ≤ 16);
   optional `group` (`kind`, `state`, `priority`, `none`), `sort` (`title`,
   `state`, `priority`, `deadline` with optional `+`/`-` prefix), `direction`
-  (`asc`/`desc`), `today`, `known_revision`, `limit` (`1..=200`, default 50),
+  (`asc`/`desc`), `layout` (`board`, evaluating ad-hoc queries with the shared
+  Board columns), `today`, `known_revision`, `limit` (`1..=200`, default 50),
   and either `offset` or opaque `cursor`. Returns canonical `query`, `today`,
   `known_revision`/`snapshot_revision`, `total`, `offset`, `limit`,
   `returned`, `has_more`, `next_cursor`, `grouped`, flat `nodes` or `groups`
   (`label`, `total`, page `nodes`), and `files` with full revisions for files
-  containing returned nodes. Node summaries include metadata only, never file
-  bodies. Named views and ad-hoc queries use the shared index/query engine and
+  containing returned nodes. Board-layout responses instead include
+  vault-wide file workflow metadata (including empty files and zero-result
+  filters) so custom declared columns survive filtering. Node summaries include
+  metadata only, never file bodies. Named views and ad-hoc queries use the shared index/query engine and
   match `vault.snapshot` and `exp query` membership/order; grouped pages keep
   full group totals and emit empty named groups on the first page. A matching
   `known_revision` returns `{"unchanged": true, ...}`.
 - **`node.detail`** — parameters: exactly one of `id` or `key` (trimmed,
   non-empty, ≤ 256 bytes, no control characters). Returns `node` summary,
   `file` (`path`, full `revision`), `location`, `span`
-  (`byte_start`/`byte_end` and `subtree_byte_end`), `body` byte/line span
-  without body text, effective `tags` and `local_tags`, `properties` with
-  line/value spans, `planning`, `checklists`, `relations` (`outgoing` and
+  (`byte_start`/`byte_end` and `subtree_byte_end`), `body` byte/line span plus
+  editable LF-normalized `text`, `editable` and a disabled `reason` when the
+  shared body command cannot edit that section (file-level nodes omit text),
+  effective `tags`, `local_tags` and `inherited_tags` (`tag` plus origin
+  `source`), `properties` with line/value spans, `planning`, `checklists` with
+  span and `offset` for `node.toggle_checklist`, `relations` (`outgoing` and
   `incoming` with resolution `resolved`/`missing`/`ambiguous` and target
   summaries), sorted `activity` evidence (`state_log`, `clock`, `closed`) with
   `activity_recorded`, file `workflow` (`supported`, `declaration`, `active`,

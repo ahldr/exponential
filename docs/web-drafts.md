@@ -4,9 +4,11 @@
 drafts, keyed per vault on the device. Drafts never enter Org files or sync,
 and saving a draft sends no JSON-RPC write. Both the paged workspace (list
 rows, board cards, peek and detail when title editing is enabled) and the
-legacy snapshot fallback wire it to the inline DOM title editor; the shared
-command dispatcher stays the only path that submits a write. A read-only paged
-service without editing capabilities keeps drafts listed but refuses recovery.
+legacy snapshot fallback wire it to the inline DOM title editor; the same store
+also persists field drafts for priority, labels, dates, effort, energy and body
+editors on paged detail and Peek (`field` is the field name). The shared command
+dispatcher stays the only path that submits a write. A read-only paged service
+without editing capabilities keeps drafts listed but refuses recovery.
 
 ## Records and storage
 
@@ -34,7 +36,8 @@ Drafts live in `localStorage` under
 ```
 
 - `kind` is `capture` (target `new`, default field `capture`) or `edit`
-  (durable Org node ID target and field such as `title`). Capture drafts also
+  (durable Org node ID target and field such as `title`, `priority`, `tags`,
+  `scheduled`, `deadline`, `effort`, `energy` or `body`). Capture drafts also
   accept plain-text `fields` when a future composer needs them.
 - `content` is the draft text. Empty content is never stored; saving empty
   content removes the entry and the sidebar section hides when no drafts
@@ -70,9 +73,10 @@ read; a new explicit draft save replaces the unreadable envelope.
 
 ## Debounce and recovery
 
-- Typing in the title editor marks the session draft immediately and schedules
-  local persistence after **300 ms**. Empty input or returning to the original
-  title removes the draft immediately.
+- Typing or changing a title/field editor marks the session draft immediately
+  and schedules local persistence after **300 ms**. Empty input or returning to
+  the original value removes the draft immediately; body/field cancellation
+  flushes any dirty draft.
 - Explicit dismissal (`Esc` cancel) and explicit submit flush the draft before
   closing or sending so a save inside the debounce window is not lost. Cancel
   announces `Draft saved locally` when the flush reached device storage and
@@ -166,7 +170,9 @@ before reload and storage-event list refresh. `web-title-editor.test.js`
 covers paged off-view draft classification with **Open task**,
 `node.detail` revision verification, per-draft hydration and recovery,
 not-found task verification marking drafts stale, plus preserving an
-in-debounce draft before a paged stale poll.
+in-debounce draft before a paged stale poll. `web-fields.test.js` covers
+per-field 300 ms persistence for effort, field recovery, stale draft retention
+on detail/Peek and no token/snapshot persistence in draft storage.
 
 Capture drafts are wired to the capture/create composer (see
 [web capture](web-capture.md)): title, destination, state and priority persist
@@ -174,9 +180,13 @@ with the destination file revision from the bounded paged `vault.files`
 metadata index (or the fallback snapshot), the composer offers explicit
 **Resume draft** with destination and age without swapping into fresh typing,
 revalidates stale offers after held metadata refreshes, stale capture drafts
-offer Compare/Copy text/Discard, and confirmed creates remove the draft. Limits: other field editors and modal conflict dialogs remain VIM-4
-work; session undo/redo history is implemented in `history.js` and documented
-in [web session undo and redo](web-history.md). Real-browser
-clipboard permission fallback, native screen-reader announcements and
-cross-browser storage/BroadcastChannel behavior remain platform verification
-rather than claimed by the Node DOM harness.
+offer Compare/Copy text/Discard, and confirmed creates remove the draft.
+Limits: title drafts are wired on paged/fallback inline rows/board cards plus
+paged detail/Peek; field drafts are wired for priority, labels, dates, effort,
+energy and body on paged detail and Peek (checklist toggles are immediate and
+keep no draft). Modal conflict dialogs and other mutations remain later
+tickets; session undo/redo history is implemented in `history.js` and
+documented in [web session undo and redo](web-history.md). Real-browser clipboard permission
+fallback, native screen-reader announcements and cross-browser
+storage/BroadcastChannel behavior remain platform verification rather than
+claimed by the Node DOM harness.

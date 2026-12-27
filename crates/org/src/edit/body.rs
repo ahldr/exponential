@@ -112,11 +112,10 @@ fn log_input(entry: LogEntry<'_>) -> Result<(&'static str, &str), EditError> {
     }
 }
 
-pub(super) fn body_patch(
-    doc: &Document<'_>,
-    node: Node<'_, '_>,
-    value: &str,
-) -> Result<super::Patch, EditError> {
+fn body_bounds<'d, 's>(
+    doc: &'d Document<'s>,
+    node: Node<'d, 's>,
+) -> Result<(&'d Headline<'s>, usize, usize, &'s str), EditError> {
     let headline = node.headline()?;
     let section = &headline.section;
     if !section.logbooks.is_empty()
@@ -184,6 +183,20 @@ pub(super) fn body_patch(
     if body_end < body_start {
         body_end = body_start;
     }
+    Ok((headline, body_start, body_end, eol))
+}
+
+pub(super) fn editable_body(doc: &Document<'_>, node: Node<'_, '_>) -> Result<String, EditError> {
+    let (_, body_start, body_end, _) = body_bounds(doc, node)?;
+    Ok(doc.source.value[body_start..body_end].to_owned())
+}
+
+pub(super) fn body_patch(
+    doc: &Document<'_>,
+    node: Node<'_, '_>,
+    value: &str,
+) -> Result<super::Patch, EditError> {
+    let (headline, body_start, body_end, eol) = body_bounds(doc, node)?;
     let mut normalized = normalize_body(value, eol)?;
     if !normalized.is_empty() && body_start > 0 && !doc.source.value[..body_start].ends_with('\n') {
         let mut with_separator = String::from(eol);

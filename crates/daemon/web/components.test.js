@@ -381,6 +381,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "boot.js",
     "safe-dom.js",
     "dates.js",
+    "fields.js",
     "signals.js",
     "controls.js",
     "views.js",

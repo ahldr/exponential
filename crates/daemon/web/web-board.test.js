@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
@@ -357,6 +359,10 @@ function createClient(server, options = {}) {
       const failure = failures.find((entry) => entry.method === request.method && !entry.used);
       if (failure) {
         failure.used = true;
+        if (failure.afterWrite) {
+          await server.handle(request);
+          throw new Error(failure.message || "network error");
+        }
         if (failure.status) {
           return {
             ok: false,
@@ -845,7 +851,9 @@ function createBoardServer(options = {}) {
         let nodes = clone(state.nodes);
         const query = params.query || "kind:task archived:false";
         if (params.query) {
-          if (params.query.includes("tag:visible")) {
+          if (params.query.includes("ZeroMatch")) {
+            nodes = [];
+          } else if (params.query.includes("tag:visible")) {
             nodes = nodes.filter((item) => Array.isArray(item.tags) && item.tags.includes("visible"));
           } else if (params.query.includes('"Alpha"')) {
             nodes = nodes.filter((item) => item.title === "Alpha");
@@ -1598,4 +1606,371 @@ test("pending board move marks card Moving then Saving after 300ms, suppresses d
   await settle();
   assert.match(fdoc.byId("live-assertive").textContent, /couldn’t confirm/);
   assert.equal(failing.state.calls.filter((call) => call.method === "node.set_rank").length, beforeBlocked);
+});
+
+test("previous-column keyboard move and palette top/bottom reorder share previewed commands", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  await selectBoardCard(harness, "w4");
+  keydown(doc, doc.byId("view"), "KeyH", { key: "H", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.nodes.find((item) => item.id === "w4").keyword, "OPEN");
+  assert.equal(server.state.nodes.find((item) => item.id === "w4").rank, "a");
+  assert.deepEqual(boardColumnIds(doc, "WORK"), ["w5"]);
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1", "w4"]);
+  const previews = server.state.calls.filter((call) => call.method === "command.preview");
+  assert.equal(previews.length, 2);
+  assert.equal(previews[0].params.command, "node.set_workflow_state");
+  assert.equal(previews[1].params.command, "node.set_rank");
+  assert.equal(server.state.calls.filter((call) => call.method === "batch.apply").length, 1);
+
+  const paletteServer = createBoardServer();
+  const paletteHarness = setup(paletteServer, { pathname: "/board" });
+  await openBoard(paletteHarness);
+  const pdoc = paletteHarness.doc;
+  await selectBoardCard(paletteHarness, "w3");
+  await choosePaletteCommand(paletteHarness, "Reorder active task");
+  const options = byClass(pdoc.byId("modal-root"), "exp-structure-option");
+  assert.deepEqual(
+    options.map((option) => option.textContent),
+    ["Move to top of OPEN", "Move to bottom of OPEN"]
+  );
+  assert.equal(pdoc.activeElement, options[0]);
+  await options[0].click();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(paletteServer.state.nodes.find((item) => item.id === "w3").rank, "5");
+  assert.deepEqual(boardColumnIds(pdoc, "OPEN"), ["w3", "w1", "w2", "o1"]);
+  const firstRank = paletteServer.state.calls.filter((call) => call.method === "node.set_rank").at(-1);
+  assert.equal(firstRank.params.rank, "5");
+
+  await choosePaletteCommand(paletteHarness, "Reorder active task");
+  const bottomOptions = byClass(pdoc.byId("modal-root"), "exp-structure-option");
+  await bottomOptions[1].click();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(paletteServer.state.nodes.find((item) => item.id === "w3").rank, "a");
+  assert.deepEqual(boardColumnIds(pdoc, "OPEN"), ["w1", "w2", "o1", "w3"]);
+  assert.equal(paletteServer.state.calls.filter((call) => call.method === "node.set_rank").length, 2);
+});
+
+test("drag threshold is exactly 4px and dropping on the current slot is a no-op", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const source = boardCardFor(doc, "w1");
+  const card = boardCardButton(doc, "w1");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  doc.elementFromPoint = () => card;
+  const beforeCalls = server.state.calls.length;
+  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 31 });
+  doc.emit("pointermove", { clientX: 3.99, clientY: 0, target: card });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), null);
+  doc.emit("pointermove", { clientX: 4, clientY: 0, target: card });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  assert.equal(source.getAttribute("data-slot-height"), "80");
+  doc.emit("pointerup", { clientX: 4, clientY: 0, target: card });
+  await settle();
+  await settle();
+  assert.equal(server.state.calls.length, beforeCalls);
+  assert.equal(doc.byId("announcer").textContent, "No change; the card stays in place.");
+  assert.equal(harness.app.state.history.canUndo(), false);
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "A");
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
+});
+
+test("drag drop into an empty column previews state and rank and focuses the moved card", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const source = boardCardFor(doc, "w1");
+  const card = boardCardButton(doc, "w1");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  const shipped = boardColumn(doc, "SHIPPED");
+  doc.elementFromPoint = () => shipped;
+  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 32 });
+  doc.emit("pointermove", { clientX: 20, clientY: 120, target: shipped });
+  await settle();
+  assert.equal(shipped.getAttribute("data-drop-target"), "true");
+  assert.equal(shipped.getAttribute("data-drop-insertion-index"), "0");
+  const indicator = byClass(shipped, "exp-drop-indicator")[0];
+  assert.equal(indicator.hidden, false);
+  assert.equal(indicator.getAttribute("data-insertion-index"), "0");
+  assert.match(doc.byId("announcer").textContent, /Drop to move “Alpha” to SHIPPED/);
+  doc.emit("pointerup", { clientX: 20, clientY: 120, target: shipped });
+  await settle();
+  await settle();
+  await settle();
+  const moved = server.state.nodes.find((item) => item.id === "w1");
+  assert.equal(moved.keyword, "SHIPPED");
+  assert.equal(moved.rank, "V");
+  assert.deepEqual(boardColumnIds(doc, "SHIPPED"), ["w1"]);
+  assert.equal(doc.activeElement, boardCardButton(doc, "w1"));
+  assert.equal(server.state.calls.filter((call) => call.method === "batch.apply").length, 1);
+});
+
+test("stale poll during an active drag cancels the drag with zero drop mutation", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const source = boardCardFor(doc, "w1");
+  const card = boardCardButton(doc, "w1");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  const work = boardColumn(doc, "WORK");
+  doc.elementFromPoint = () => work;
+  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 33 });
+  doc.emit("pointermove", { clientX: 20, clientY: 120, target: work });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  const indicator = byClass(work, "exp-drop-indicator")[0];
+  assert.equal(indicator.hidden, false);
+  server.bumpRevision("a.org");
+  const callsBeforePoll = server.state.calls.length;
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), null);
+  assert.equal(work.getAttribute("data-drop-target"), null);
+  assert.equal(indicator.hidden, true);
+  assert.equal(doc.byId("stale").hidden, false);
+  const postPollMutations = server.state.calls
+    .slice(callsBeforePoll)
+    .filter((call) => call.method !== "view.query");
+  assert.equal(postPollMutations.length, 0);
+  doc.emit("pointerup", { clientX: 20, clientY: 120, target: work });
+  await settle();
+  assert.equal(server.state.calls.filter((call) => call.method === "command.preview").length, 0);
+  assert.equal(server.state.calls.filter((call) => call.method === "batch.apply").length, 0);
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
+});
+
+test("touch long-press starts board drag after 300ms and movement before it cancels", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const source = boardCardFor(doc, "w1");
+  const card = boardCardButton(doc, "w1");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  const work = boardColumn(doc, "WORK");
+  doc.elementFromPoint = () => work;
+
+  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 41, pointerType: "touch" });
+  doc.emit("pointermove", { clientX: 12, clientY: 0, target: card, pointerType: "touch" });
+  await settle();
+  harness.clock.advance(300);
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), null);
+  doc.emit("pointerup", { clientX: 12, clientY: 0, target: card, pointerType: "touch" });
+  await settle();
+  assert.equal(server.state.calls.filter((call) => call.method === "command.preview").length, 0);
+
+  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 42, pointerType: "touch" });
+  await settle();
+  harness.clock.advance(299);
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), null);
+  harness.clock.advance(1);
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  doc.emit("pointermove", { clientX: 20, clientY: 120, target: work, pointerType: "touch" });
+  await settle();
+  doc.emit("pointerup", { clientX: 20, clientY: 120, target: work, pointerType: "touch" });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
+  assert.deepEqual(boardColumnIds(doc, "WORK"), ["w4", "w5", "w1"]);
+});
+
+test("uncertain pre-write board move reconciles on Reload and explicit retry reuses its retry key; lost reply reloads without replay", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, {
+    pathname: "/board",
+    failures: [{ method: "node.set_rank", transport: true, message: "connection lost" }],
+  });
+  await openBoard(harness);
+  const doc = harness.doc;
+  await selectBoardCard(harness, "w1");
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.match(doc.byId("live-assertive").textContent, /couldn’t confirm the move/);
+  assert.equal(doc.byId("stale").hidden, false);
+  const firstRankCalls = harness.client.sent.filter((call) => call.method === "node.set_rank");
+  assert.equal(firstRankCalls.length, 1);
+  const firstRetryKey = firstRankCalls[0].params.retry_key;
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "A");
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 0);
+  await harness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(doc.byId("stale").hidden, true);
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  const retryRankCalls = harness.client.sent.filter((call) => call.method === "node.set_rank");
+  assert.equal(retryRankCalls.length, 2);
+  assert.equal(retryRankCalls[1].params.retry_key, firstRetryKey);
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "D");
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w2", "w1", "w3", "o1"]);
+
+  const lostServer = createBoardServer();
+  const lostHarness = setup(lostServer, {
+    pathname: "/board",
+    failures: [{ method: "node.set_rank", transport: true, message: "lost reply", afterWrite: true }],
+  });
+  await openBoard(lostHarness);
+  const ldoc = lostHarness.doc;
+  await selectBoardCard(lostHarness, "w1");
+  keydown(ldoc, ldoc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.match(ldoc.byId("live-assertive").textContent, /couldn’t confirm the move/);
+  assert.equal(lostServer.state.nodes.find((item) => item.id === "w1").rank, "D");
+  assert.deepEqual(boardColumnIds(ldoc, "OPEN"), ["w1", "w2", "w3", "o1"]);
+  assert.equal(lostHarness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
+  await lostHarness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(ldoc.byId("stale").hidden, true);
+  assert.deepEqual(boardColumnIds(ldoc, "OPEN"), ["w2", "w1", "w3", "o1"]);
+  assert.equal(lostHarness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
+  assert.equal(lostHarness.app.state.history.canUndo(), false);
+});
+
+test("multi-selection refuses state commands and drag readiness with zero RPC", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  await selectBoardCard(harness, "w1");
+  await byClass(boardCardFor(doc, "w2"), "exp-card-checkbox")[0].click();
+  await settle();
+  await byClass(boardCardFor(doc, "w1"), "exp-card-checkbox")[0].click();
+  await settle();
+  assert.equal(harness.app.state.selectedKeys.length, 2);
+  const before = server.state.calls.length;
+  keydown(doc, doc.byId("view"), "KeyS", { key: "s" });
+  await settle();
+  assert.equal(doc.byId("modal-root").children.length, 0);
+  assert.match(doc.byId("announcer").textContent, /one card at a time/);
+  await choosePaletteCommand(harness, "Set status");
+  assert.equal(doc.byId("modal-root").children.length, 0);
+  assert.equal(harness.client.sent.filter((call) => call.method === "command.preview").length, 0);
+  assert.equal(boardCardButton(doc, "w1").getAttribute("data-draggable"), "false");
+  const card = boardCardButton(doc, "w1");
+  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 44 });
+  doc.emit("pointermove", { clientX: 20, clientY: 20, target: card });
+  doc.emit("pointerup", { clientX: 20, clientY: 20, target: card });
+  await settle();
+  assert.equal(boardCardFor(doc, "w1").getAttribute("data-dragging"), null);
+  assert.equal(
+    server.state.calls.slice(before).filter((call) => call.method === "command.preview" || call.method === "batch.apply").length,
+    0
+  );
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
+});
+
+test("filtered move-out selects the next neighbor, focuses it and announces once; data-draggable matches CSS", async () => {
+  const server = createBoardServer({ flatFiltered: true });
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  assert.equal(boardCardButton(doc, "w1").getAttribute("data-draggable"), "true");
+  assert.equal(boardCardFor(doc, "w1").getAttribute("data-draggable"), null);
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.ok(css.includes('.exp-board-card[data-draggable="true"]'));
+  const announcer = doc.byId("announcer");
+  const messages = [];
+  let announcerText = announcer.textContent;
+  Object.defineProperty(announcer, "textContent", {
+    configurable: true,
+    get() {
+      return announcerText;
+    },
+    set(value) {
+      announcerText = String(value);
+      if (announcerText) messages.push(announcerText);
+    },
+  });
+  const input = allElements(doc.byId("filter-bar"), (element) => element.id === "view-filter-input")[0];
+  input.value = "state:OPEN";
+  input.emit("keydown", { key: "Enter" });
+  await settle();
+  await settle();
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1"]);
+  await selectBoardCard(harness, "w1");
+  keydown(doc, doc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w2", "w3", "o1"]);
+  assert.deepEqual(boardColumnIds(doc, "WORK"), []);
+  assert.equal(harness.app.state.selectedKey, "a.org\u0000100");
+  assert.equal(doc.activeElement, boardCardButton(doc, "w2"));
+  const movedOutMessages = messages.filter((message) => /Moved out of this view/.test(message));
+  assert.equal(movedOutMessages.length, 1);
+  assert.match(movedOutMessages[0], /Moved “Alpha” to WORK\. Moved out of this view\./);
+
+  const zeroServer = createBoardServer({ flatFiltered: true });
+  const zeroHarness = setup(zeroServer, { pathname: "/board" });
+  await openBoard(zeroHarness);
+  const zdoc = zeroHarness.doc;
+  const zinput = allElements(zdoc.byId("filter-bar"), (element) => element.id === "view-filter-input")[0];
+  zinput.value = "ZeroMatch";
+  zinput.emit("keydown", { key: "Enter" });
+  await settle();
+  await settle();
+  assert.deepEqual(
+    zeroHarness.app.state.workspace.sections.map((section) => section.label),
+    ["OPEN", "WORK", "SHIPPED"]
+  );
+  assert.match(allText(zdoc.byId("view")), /No tasks match/);
+  assert.equal(allText(zdoc.byId("view")).includes("TO DO"), false);
+});
+
+test("pending board overlay is absolutely positioned and data-draggable targets the board card CSS", async () => {
+  const gate = createGate("node.set_rank", "before");
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board", gates: [gate] });
+  await openBoard(harness);
+  const doc = harness.doc;
+  await selectBoardCard(harness, "w1");
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  await settle();
+  await settle();
+  const wrapper = boardCardFor(doc, "w1");
+  const pending = byClass(wrapper, "exp-board-move-pending")[0];
+  assert.ok(pending);
+  assert.ok(allText(pending).includes("Moving…"));
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.exp-card-wrap \.exp-board-move-pending\s*\{[^}]*position:\s*absolute;/);
+  assert.match(css, /\.exp-card-wrap \.exp-board-move-pending\s*\{[^}]*pointer-events:\s*none;/);
+  assert.ok(css.includes('.exp-board-card[data-draggable="true"]'));
+  assert.ok(css.includes("cursor: grab;"));
+  gate.enter();
+  gate.release();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(byClass(wrapper, "exp-board-move-pending").length, 0);
 });

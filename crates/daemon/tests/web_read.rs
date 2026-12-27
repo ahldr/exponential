@@ -1755,6 +1755,14 @@ fn node_detail_reads_file_level_node_without_returning_body_text() {
     let body_end = detail["body"]["byte_end"].as_u64().unwrap() as usize;
     assert!(source[..body_end].contains("#+TITLE: Project"));
     assert!(!detail.to_string().contains("BODY_SECRET_FILE_PARAGRAPH"));
+    assert_eq!(detail["body"]["editable"], false);
+    assert!(detail["body"]["text"].is_null());
+    assert!(
+        detail["body"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requires a headline")
+    );
     assert_eq!(detail["activity_recorded"], true);
     assert_eq!(detail["activity"][0]["kind"], "clock");
     let property_names: Vec<&str> = detail["properties"]
@@ -1765,6 +1773,63 @@ fn node_detail_reads_file_level_node_without_returning_body_text() {
         .collect();
     assert!(property_names.contains(&"ID"));
     assert!(property_names.contains(&"EXP_SCHEMA"));
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn node_detail_exposes_editable_body_tag_origins_and_checklist_offsets() {
+    let vault = TempVault::new("editable-body");
+    let source = concat!(
+        "#+TITLE: Project\r\n",
+        "#+FILETAGS: :home:\r\n",
+        "#+TODO: TODO NEXT | DONE\r\n",
+        "* TODO Parent :parent:\n",
+        ":PROPERTIES:\n",
+        ":ID: parent\n",
+        ":END:\n",
+        "** TODO Child :local:\n",
+        "SCHEDULED: <2026-12-20 Sun 09:30> DEADLINE: <2026-12-24 Thu>\n",
+        ":PROPERTIES:\n",
+        ":ID: child\n",
+        ":END:\n",
+        "Notes line\n",
+        "- [ ] first\n",
+        "- [X] second\n",
+    );
+    vault.write("tasks.org", source);
+    let before = vault.snapshot();
+    let server = Server::from_vault(&vault, false, None);
+    let detail = server.ok("node.detail", Some(json!({"id": "child"})));
+    assert_eq!(detail["file"]["path"], "tasks.org");
+    assert_eq!(detail["file"]["active_states"], json!(["TODO", "NEXT"]));
+    assert_eq!(detail["file"]["terminal_states"], json!(["DONE"]));
+    assert_eq!(detail["file"]["workflow_supported"], true);
+    assert_eq!(detail["body"]["editable"], true);
+    assert!(detail["body"]["reason"].is_null());
+    let body = detail["body"]["text"].as_str().unwrap();
+    assert!(body.contains("Notes line\n- [ ] first\n- [X] second"));
+    assert!(!body.contains(":PROPERTIES:"));
+    assert!(!body.contains("SCHEDULED:"));
+    assert!(!body.contains("\r"));
+    assert_eq!(detail["tags"], json!(["home", "parent", "local"]));
+    assert_eq!(detail["local_tags"], json!(["local"]));
+    assert_eq!(
+        detail["inherited_tags"],
+        json!([
+            {"tag": "home", "source": "file tags (#+FILETAGS)"},
+            {"tag": "parent", "source": "parent task \"Parent\""}
+        ])
+    );
+    let checklists = detail["checklists"].as_array().unwrap();
+    assert_eq!(checklists.len(), 2);
+    assert_eq!(
+        checklists[0]["offset"].as_u64().unwrap() as usize,
+        source.find("- [ ] first").unwrap()
+    );
+    assert_eq!(
+        checklists[1]["offset"].as_u64().unwrap() as usize,
+        source.find("- [X] second").unwrap()
+    );
     assert_eq!(vault.snapshot(), before);
 }
 
@@ -2396,6 +2461,7 @@ fn vault_files_exposes_explicit_bounded_workflow_metadata() {
     assert_eq!(default["active_states"], json!(["TODO"]));
     assert_eq!(default["terminal_states"], json!(["DONE"]));
     assert_eq!(default["workflow_supported"], true);
+    assert_eq!(inbox["terminal_states"], json!(["DONE"]));
     let snapshot = server.ok("vault.snapshot", Some(json!({"today": "2026-12-23"})));
     let snapshot_files = snapshot["files"].as_array().unwrap();
     let snapshot_file = |path: &str| {
@@ -2408,10 +2474,12 @@ fn vault_files_exposes_explicit_bounded_workflow_metadata() {
     let snapshot_custom = snapshot_file("custom.org");
     assert!(snapshot_custom["capture_state"].is_null());
     assert_eq!(snapshot_custom["active_states"], json!(["OPEN", "REVIEW"]));
+    assert_eq!(snapshot_custom["terminal_states"], json!(["DONE"]));
     assert_eq!(snapshot_custom["workflow_supported"], true);
     let snapshot_unsupported = snapshot_file("unsupported.org");
     assert!(snapshot_unsupported["capture_state"].is_null());
     assert_eq!(snapshot_unsupported["active_states"], json!([]));
+    assert_eq!(snapshot_unsupported["terminal_states"], json!([]));
     assert_eq!(snapshot_unsupported["workflow_supported"], false);
     assert_eq!(result["snapshot_revision"], snapshot["snapshot_revision"]);
     server.error("vault.files", Some(json!({"bogus": true})), -32602);
@@ -2564,5 +2632,117 @@ fn node_detail_reads_logbook_state_entries_for_reopen_selection() {
             .as_str()
             .unwrap()
             .contains("from \"TODO\"")
+    );
+}
+
+#[test]
+fn view_query_board_layout_carries_vault_workflow_metadata_for_filters_and_empty_results() {
+    let vault = TempVault::new("board-layout-filter");
+    vault.write(
+        "a.org",
+        "#+TODO: OPEN WORK | SHIPPED\n* OPEN Alpha\n:PROPERTIES:\n:ID: alpha\n:EXP_RANK: A\n:END:\n",
+    );
+    vault.write(
+        "b.org",
+        "#+TODO: TODO NEXT | DONE\n* TODO Beta\n:PROPERTIES:\n:ID: beta\n:END:\n",
+    );
+    vault.write("c.org", "#+TODO: CUSTOM | ARCHIVED\n");
+    let server = Server::from_vault(&vault, false, None);
+    let today = "2026-12-23";
+    let board = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "kind:task archived:false state:OPEN",
+            "layout": "board",
+            "today": today,
+        })),
+    );
+    assert_eq!(board["layout"], "board");
+    assert_eq!(board["grouped"], true);
+    let labels: Vec<&str> = board["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "OPEN", "WORK", "SHIPPED", "TODO", "NEXT", "DONE", "CUSTOM", "ARCHIVED"
+        ]
+    );
+    let group_titles = |board: &Value, label: &str| -> Vec<String> {
+        board["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["label"] == label)
+            .unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(group_titles(&board, "OPEN"), ["Alpha"]);
+    assert!(group_titles(&board, "TODO").is_empty());
+    let files = board["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    let file = |path: &str| {
+        files
+            .iter()
+            .find(|file| file["path"] == path)
+            .unwrap_or_else(|| panic!("missing file metadata for {path}"))
+            .clone()
+    };
+    assert_eq!(file("a.org")["active_states"], json!(["OPEN", "WORK"]));
+    assert_eq!(file("a.org")["terminal_states"], json!(["SHIPPED"]));
+    assert_eq!(file("b.org")["active_states"], json!(["TODO", "NEXT"]));
+    assert_eq!(file("b.org")["terminal_states"], json!(["DONE"]));
+    assert_eq!(file("c.org")["active_states"], json!(["CUSTOM"]));
+    assert_eq!(file("c.org")["terminal_states"], json!(["ARCHIVED"]));
+
+    let mixed = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "kind:task archived:false state:TODO",
+            "layout": "board",
+            "today": today,
+        })),
+    );
+    assert_eq!(mixed["total"], 1);
+    assert_eq!(group_titles(&mixed, "TODO"), ["Beta"]);
+    assert!(group_titles(&mixed, "OPEN").is_empty());
+    assert_eq!(mixed["files"].as_array().unwrap().len(), 3);
+
+    let zero = server.ok(
+        "view.query",
+        Some(json!({
+            "query": "kind:task archived:false state:WAITING",
+            "layout": "board",
+            "today": today,
+        })),
+    );
+    assert_eq!(zero["total"], 0);
+    assert_eq!(zero["returned"], 0);
+    let zero_labels: Vec<&str> = zero["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(zero_labels, labels);
+    assert!(
+        zero["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|group| group["nodes"].as_array().unwrap().is_empty())
+    );
+    assert_eq!(zero["files"].as_array().unwrap().len(), 3);
+    server.error(
+        "view.query",
+        Some(json!({"query": "kind:task archived:false", "layout": "list"})),
+        -32602,
     );
 }

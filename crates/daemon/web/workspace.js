@@ -664,6 +664,7 @@
     if (settings.limit !== undefined && settings.limit !== null) params.limit = settings.limit;
     if (useQuery) params.query = query;
     else params.view = spec.viewId;
+    if (spec.layout === "board") params.layout = "board";
     if (settings.today) params.today = settings.today;
     if (settings.cursor) params.cursor = settings.cursor;
     else if (settings.offset) params.offset = settings.offset;
@@ -1061,6 +1062,14 @@
     const properties = (detail && detail.properties) || [];
     const effort = propertyByName(properties, "EFFORT");
     const energy = node.energy || propertyByName(properties, "ENERGY") || "Inherit";
+    const tagSources = {};
+    if (Array.isArray(detail && detail.inherited_tags)) {
+      for (const entry of detail.inherited_tags) {
+        if (entry && typeof entry.tag === "string") {
+          tagSources[entry.tag] = typeof entry.source === "string" ? entry.source : "inherited";
+        }
+      }
+    }
     const relations = groupedRelations(detail && detail.relations);
     const relationValue = (label) => {
       const group = relations.find((entry) => entry.label === label);
@@ -1083,6 +1092,7 @@
         inherited: Array.isArray(detail.local_tags)
           ? (detail.tags || []).filter((tag) => !detail.local_tags.includes(tag))
           : [],
+        tagSources,
       },
       { label: "Scheduled", value: node.scheduled || "Not scheduled", emptyText: "Not scheduled" },
       { label: "Deadline", value: node.deadline || "No deadline", emptyText: "No deadline" },
@@ -1315,6 +1325,11 @@
       checked: Boolean(entry && entry.state === "checked"),
       state: entry && entry.state ? String(entry.state) : "unchecked",
       line: Number(entry && entry.line) || 0,
+      offset: Number(entry && (entry.offset !== undefined ? entry.offset : entry.byte_start)) || 0,
+      byte_start: Number(entry && entry.byte_start) || 0,
+      byte_end: Number(entry && entry.byte_end) || 0,
+      marker_byte_start: Number(entry && entry.marker_byte_start) || 0,
+      marker_byte_end: Number(entry && entry.marker_byte_end) || 0,
     }));
     const diagnostics = (Array.isArray(source.diagnostics) ? source.diagnostics : []).map((entry) => ({
       kind: entry && entry.kind ? String(entry.kind) : "diagnostic",
@@ -1331,6 +1346,18 @@
             body.line_start || 0
           }–${body.line_end || 0} (bytes ${body.byte_start}–${body.byte_end}).`
         : "Body text is not returned by node.detail.";
+    const inheritedTagSources = {};
+    if (Array.isArray(source.inherited_tags)) {
+      for (const entry of source.inherited_tags) {
+        if (entry && typeof entry.tag === "string") {
+          inheritedTagSources[entry.tag] =
+            typeof entry.source === "string" ? entry.source : "inherited";
+        }
+      }
+    }
+    const localEnergy = propertyByName(source.properties || [], "EXP_ENERGY");
+    const bodyText =
+      typeof body.text === "string" ? body.text : null;
     const workflow = normalizeWorkflowInfo(source.workflow);
     const lifecycle = lifecycleInfo(source, node);
     const children = normalizeChildren(source.children);
@@ -1373,6 +1400,12 @@
       diagnostics,
       propertiesList: detailPropertiesList(source),
       descriptionUnavailable: bodySpanText,
+      bodyText,
+      bodyEditable: body.editable === true,
+      bodyReason: typeof body.reason === "string" ? body.reason : "",
+      inheritedTagSources,
+      localEnergy,
+      energyEffective: node.energy || "",
       sourceText: `${file.path || node.path || "(unknown)"}:${location.line || node.line || 0}`,
       revision: file.revision || "",
       workflow,
@@ -1397,7 +1430,10 @@
       key: detail.key,
       title: detail.title,
       state: detail.state,
-      description: detail.descriptionUnavailable,
+      description:
+        detail.bodyText !== null && detail.bodyText !== undefined
+          ? detail.bodyText
+          : detail.descriptionUnavailable,
       properties,
       relations,
       subtasks: (detail.children || []).map((child) => ({
@@ -1815,7 +1851,13 @@
         )
       );
     }
-    const allStandard = Array.from(workflows.values()).every(workflowIsStandard);
+    const workflowValues = Array.from(workflows.values());
+    const allStandard =
+      workflowValues.length > 0 &&
+      workflowValues.every(
+        (workflow) => workflow.supported === false || workflow.states.length > 0
+      ) &&
+      workflowValues.every(workflowIsStandard);
     const labels = [];
     if (allStandard) {
       labels.push(...STANDARD_BOARD_COLUMNS);

@@ -740,3 +740,134 @@ test("filtered flat board responses regroup into declared workflow or category c
     ]
   );
 });
+
+test("filtered board regrouping keeps declared custom and mixed columns for zero results without guessing standard from empty files", () => {
+  const customFiles = [
+    {
+      path: "a.org",
+      revision: "rev-a",
+      active_states: ["OPEN", "WORK"],
+      terminal_states: ["SHIPPED"],
+      workflow_supported: true,
+    },
+    {
+      path: "b.org",
+      revision: "rev-b",
+      active_states: ["OPEN"],
+      terminal_states: ["DONE"],
+      workflow_supported: true,
+    },
+  ];
+  const zeroCustom = workspace.boardSectionsForNodes([], customFiles);
+  assert.deepEqual(
+    zeroCustom.map((section) => [section.label, section.nodes.length]),
+    [
+      ["OPEN", 0],
+      ["WORK", 0],
+      ["SHIPPED", 0],
+      ["DONE", 0],
+    ]
+  );
+  const mixedFiles = [
+    ...customFiles,
+    {
+      path: "c.org",
+      revision: "rev-c",
+      active_states: ["TODO", "NEXT"],
+      terminal_states: ["DONE", "CANCELLED"],
+      workflow_supported: true,
+    },
+  ];
+  const zeroMixed = workspace.boardSectionsForNodes([], mixedFiles);
+  assert.deepEqual(
+    zeroMixed.map((section) => section.label),
+    ["OPEN", "WORK", "SHIPPED", "DONE", "TODO", "NEXT", "CANCELLED"]
+  );
+  const noFiles = workspace.boardSectionsForNodes([], []);
+  assert.deepEqual(noFiles, []);
+  const nodesOnly = workspace.boardSectionsForNodes(
+    [
+      { id: "x", path: "a.org", title: "Loose", keyword: "CUSTOM", rank: "A", byte_start: 0 },
+      { id: "y", path: "a.org", title: "No state", keyword: null, rank: null, byte_start: 50 },
+    ],
+    []
+  );
+  assert.deepEqual(
+    nodesOnly.map((section) => [section.label, section.nodes.map((node) => node.id)]),
+    [
+      ["CUSTOM", ["x"]],
+      ["NO STATE", ["y"]],
+    ]
+  );
+});
+
+test("legacy file metadata without terminal_states infers terminal states from path nodes for board validation", () => {
+  const legacyFile = {
+    path: "legacy.org",
+    revision: "rev-legacy",
+    capture_state: null,
+    active_states: ["OPEN", "WORK"],
+    workflow_supported: true,
+  };
+  const pathNodes = [
+    { id: "open", path: "legacy.org", title: "Open", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 0 },
+    { id: "done", path: "legacy.org", title: "Done", keyword: "SHIPPED", is_terminal: true, rank: "B", byte_start: 50 },
+  ];
+  const workflow = workspace.workflowStatesForFile(legacyFile, pathNodes);
+  assert.equal(workflow.explicit, true);
+  assert.equal(workflow.terminalKnown, false);
+  assert.deepEqual(workflow.active, ["OPEN", "WORK"]);
+  assert.deepEqual(workflow.terminal, ["SHIPPED"]);
+  assert.deepEqual(workflow.states, ["OPEN", "WORK", "SHIPPED"]);
+  const options = workspace.boardStateOptions(pathNodes[0], [legacyFile], pathNodes);
+  assert.equal(options.ok, true);
+  assert.deepEqual(options.states, ["OPEN", "WORK", "SHIPPED"]);
+  const plan = workspace.boardMovePlan({
+    node: pathNodes[0],
+    columns: [
+      { label: "OPEN", nodes: [pathNodes[0]] },
+      { label: "SHIPPED", nodes: [pathNodes[1]] },
+    ],
+    destinationLabel: "SHIPPED",
+    insertionIndex: 1,
+    files: [legacyFile],
+    viewNodes: pathNodes,
+    revisionForPath: () => "rev-legacy",
+  });
+  assert.equal(plan.kind, "move");
+  assert.equal(plan.targetState, "SHIPPED");
+  assert.equal(plan.commands[0].method, "node.set_workflow_state");
+  const standardLegacy = workspace.workflowStatesForFile(
+    {
+      path: "std.org",
+      revision: "rev-std",
+      active_states: ["TODO", "NEXT"],
+      workflow_supported: true,
+    },
+    [{ id: "todo", path: "std.org", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 }]
+  );
+  assert.deepEqual(standardLegacy.states, ["TODO", "NEXT"]);
+  const standardPlan = workspace.boardMovePlan({
+    node: { id: "todo", path: "std.org", title: "Todo", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 },
+    columns: [
+      { label: "TO DO", nodes: [{ id: "todo", path: "std.org", title: "Todo", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 }] },
+      { label: "IN PROGRESS", nodes: [] },
+      { label: "WAITING", nodes: [] },
+      { label: "COMPLETE", nodes: [] },
+    ],
+    destinationLabel: "IN PROGRESS",
+    insertionIndex: 0,
+    files: [
+      {
+        path: "std.org",
+        revision: "rev-std",
+        active_states: ["TODO", "NEXT"],
+        workflow_supported: true,
+      },
+    ],
+    viewNodes: [{ id: "todo", path: "std.org", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 }],
+    revisionForPath: () => "rev-std",
+  });
+  assert.equal(standardPlan.kind, "move");
+  assert.equal(standardPlan.targetState, "NEXT");
+});

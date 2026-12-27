@@ -18,6 +18,7 @@
     "/pwa.js",
     "/safe-dom.js",
     "/dates.js",
+    "/fields.js",
     "/signals.js",
     "/controls.js",
     "/views.js",
