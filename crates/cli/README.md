@@ -109,7 +109,10 @@ headline interpretation must match the destination workflow, and existing
 destination bytes, line-ending style and formatting are preserved except for
 the appended bytes. JSON reports include `created`, `rewritten_links`,
 `edit` (`byte_start`, `byte_end`, `removed`, `inserted`, `line`),
-`before_revision`, `after_revision`, `before_bytes` and `after_bytes`.
+`before_revision`, `after_revision`, `before_bytes` and `after_bytes`;
+committed `template-instantiate` reports also include `actor: "exp-cli"` and
+`actor_label: null` (MCP replaces these as above), while read-only
+`template-preview` reports carry no actor attribution.
 
 `edit-title` changes a headline title. The title must be a nonempty, trimmed
 single line without NUL and must not be interpreted as another headline field

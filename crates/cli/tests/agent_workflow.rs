@@ -1078,6 +1078,24 @@ fn cli_and_mcp_complete_refile_parity_and_undo_restoration() {
             PARITY_TASKS.as_bytes(),
             "{label}: second undo must restore exact initial bytes"
         );
+        let (code, redone, output) = fixture.json(&["redo", &vault, &locks]);
+        assert_eq!(code, Some(0), "{label}: {output:?}");
+        assert_eq!(redone["data"]["changed"], true);
+        assert_cli_actor(&redone["data"], label);
+        assert_eq!(
+            fixture.read("tasks.org"),
+            cli_completed,
+            "{label}: first redo must restore the completed task bytes"
+        );
+        let (code, redone, output) = fixture.json(&["redo", &vault, &locks]);
+        assert_eq!(code, Some(0), "{label}: {output:?}");
+        assert_eq!(redone["data"]["changed"], true);
+        assert_cli_actor(&redone["data"], label);
+        assert_eq!(
+            fixture.read("tasks.org"),
+            cli_split,
+            "{label}: second redo must restore the split task bytes"
+        );
     }
 }
 

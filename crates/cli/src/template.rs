@@ -564,6 +564,14 @@ pub fn write_validate_result(
     }
 }
 
+#[derive(Serialize)]
+struct AttributedTemplatePlanReport<'a> {
+    #[serde(flatten)]
+    report: &'a TemplatePlanReport,
+    actor: &'static str,
+    actor_label: Option<&'static str>,
+}
+
 pub fn write_plan_result(
     writer: &mut impl Write,
     format: OutputFormat,
@@ -599,6 +607,15 @@ pub fn write_plan_result(
             };
             write_human()
         }
+        OutputFormat::Json if committed => output::write_success(
+            writer,
+            command,
+            &AttributedTemplatePlanReport {
+                report,
+                actor: "exp-cli",
+                actor_label: None,
+            },
+        ),
         OutputFormat::Json => output::write_success(writer, command, report),
     };
     result

@@ -365,6 +365,11 @@ fn instantiate_task_template_twice_with_fresh_deep_copied_subtree_and_unchanged_
         "Second review",
         Some("NEXT"),
     ));
+    assert_eq!(first["data"]["actor"], "exp-cli");
+    assert!(first["data"]["actor_label"].is_null());
+    assert_eq!(second["data"]["actor"], "exp-cli");
+    assert!(second["data"]["actor_label"].is_null());
+
     let second_created = second["data"]["created"].as_array().unwrap();
     assert_eq!(second_created.len(), 2);
     let third_id = second_created[0]["id"].as_str().unwrap();
@@ -438,6 +443,8 @@ fn preview_reports_exact_bytes_and_ids_without_writing() {
         preview["data"]["rewritten_links"].as_array().unwrap().len(),
         1
     );
+    assert!(preview["data"].get("actor").is_none());
+    assert!(preview["data"].get("actor_label").is_none());
 }
 
 #[test]
