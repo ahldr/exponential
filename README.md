@@ -49,8 +49,9 @@ dependencies and platform requirements.
    goals, capacity planning, reminders and related-note navigation in the web
    frontend.
 5. **Extend to optional surfaces.** Add a thin macOS helper after the web
-   MVP, evaluate the Android path and offline client after device evidence,
-   and add the optional installable PWA shell.
+   MVP, add the native Android client
+   ([ADR 0018](docs/adr/0018-native-android-client.md)) after the web MVP and
+   device prerequisites, and add the optional installable PWA shell.
 6. **Package and prove recovery.** Ship supported clients with installation
    guidance, platform checks and a fresh-device restore from Org files.
    Evaluate optional semantic search separately against representative data.
@@ -349,6 +350,7 @@ Use a temporary copy when testing the CLI.
 | [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |
 | [0013](docs/adr/0013-neovim-motion-daemon.md) | Superseded | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback; superseded by [0015](docs/adr/0015-web-first-local-frontend.md) |
 | [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |
-| [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments |
+| [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments; Android timing amended by 0018 |
 | [0016](docs/adr/0016-shared-validated-command-execution.md) | Accepted | Shared validated command planning, previews, batches and history for CLI and RPC |
 | [0017](docs/adr/0017-local-web-launch-token.md) | Proposed | One-shot local web launch URL token for `--open`/`just web`, stripped before connect with fail-closed fallback |
+| [0018](docs/adr/0018-native-android-client.md) | Accepted | Native Kotlin/Compose Android phone client using local Org files and shared core contracts, after web MVP and device prerequisites; mobile web best-effort only |

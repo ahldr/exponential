@@ -1589,14 +1589,14 @@ Verified 2026-12-26 in worktree from master be7c13d: VaultViews revalidates file
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Paused until web MVP exit and device evaluation: evaluate touch navigation, selection, soft keyboard, screen reader and resume without assuming egui; results inform AND-2.
-** SOMEDAY Choose native Compose or embedded local web service for Android on device results
+** SOMEDAY Validate native Kotlin/Compose Android client design on device results
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff6ebb64962
 :EXP_KEY: AND-2
 :EXP_MODEL: openai/gpt-6-luna#low
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff53fb156eb][AND-1]]
-Paused and re-scoped: compare a native Kotlin/Compose shell with embedding the local web UI/service on a real device using AND-1 and AND-3 results; no GUI-1 or egui assumption.
+Paused and re-scoped: validate the native Kotlin/Compose Android client design using local Org files and shared core contracts on a real device using AND-1 and AND-3 results; no embedded-web comparison and no GUI-1 or egui assumption.
 ** SOMEDAY Validate access to a shared Org directory with Android storage permissions and Syncthing
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff7eceb3908
@@ -1618,7 +1618,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4ff6ebb64962][AND-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff7eceb3908][AND-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd8a6a06340][PLAN-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb04fd21c92][SYNC-3]]
-Paused P2: re-scope to local files plus the shared core for the chosen Android path, covering offline capture, editing, search, board, agenda and review. Depends on rewritten AND-2/AND-3 and planning views; no second vault database or offline queue.
+Paused P2: implement offline capture, editing, search, board, agenda and review in the native Kotlin/Compose Android client using local Org files plus shared core contracts. Depends on AND-2/AND-3 and planning views; no second vault database or offline queue and no hosted backend.
 ** SOMEDAY Add share-sheet and voice capture, widgets, Quick Settings and notification actions
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff93dc8f39b

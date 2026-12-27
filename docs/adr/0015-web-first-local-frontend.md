@@ -1,6 +1,6 @@
 # 0015. Adopt a web-first local frontend
 
-**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) (proposed) for one-shot local loopback launch URL token provisioning.
+**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) (proposed) for one-shot local loopback launch URL token provisioning, and by [0018](0018-native-android-client.md) for D-10 and Android platform timing (native Kotlin/Compose phone client; mobile web best-effort only).
 
 ## Context
 
@@ -220,16 +220,19 @@ frontend replace the retired egui preview. The re-scoped macOS helper
 around the local service, no second UI stack) is paused until after the web
 MVP and re-scoped as S5 work. It is not a prerequisite for the web artifact.
 
-Android is re-evaluated after the web MVP with real-device results (D-10):
-compare a native Kotlin/Compose shell with embedding the local web UI/service,
-keep shared Org files and core, and pause `AND-1`–`AND-7` until then with no
-egui assumption. No earlier `AND-*` scope is promised. Reduce stale planning
-dependency wiring only as the rewritten tickets state.
+Android (D-10, amended by [0018](0018-native-android-client.md)): the planned
+phone path is a native Kotlin/Compose client using local Org files and shared
+core contracts, built as later device-constrained work after the web MVP and
+real-device results. Mobile web is not the phone path and gets best-effort
+support only. Keep shared Org files and core, and pause `AND-1`–`AND-7` until
+then with no egui assumption. No earlier `AND-*` scope is promised. Reduce
+stale planning dependency wiring only as the rewritten tickets state.
 
 Browser support and test tooling (D-12): support current and previous major
 versions of WebKit-based macOS browsers, Chromium-based browsers on macOS and
 Linux, and Gecko-based browsers on macOS and Linux in the MVP; mobile browsers
-are out of MVP until Android re-evaluation. Keep deterministic Node/DOM unit
+are out of MVP and best-effort only, not the Android phone path
+([0018](0018-native-android-client.md)). Keep deterministic Node/DOM unit
 harnesses in the normal workspace suite. Add dev-only headless browser
 automation in Linux CI for routes, keyboard, multi-tab, reload, offline network
 log and CSP, plus automated accessibility checks and contrast fixtures. Run
@@ -272,7 +275,7 @@ the detailed slice and disposition tables.
 | D-07 | Reminders device-local only; never edit Org planning dates; only Org dates cross devices; browser notifications only while open. |
 | D-08 | Per-instance OS-random token via trusted local flow or connection gate; memory only, never API URLs/storage/DOM/logs; one-shot loopback launch URL token allowed by ADR 0017 under fail-closed stripping; macOS wrapper after web MVP. |
 | D-09 | Same-origin JSON-RPC change-feed polling with opaque cursor via `changes.subscribe`/`changes.poll`; optional same-origin stream later only with tests. |
-| D-10 | Android re-evaluated after web MVP/device results; compare native Compose with embedded local web UI/service; `AND-*` paused, no earlier scope promise. |
+| D-10 | Amended by [0018](0018-native-android-client.md): native Kotlin/Compose Android phone client using local Org files and shared core contracts after web MVP/device resources; mobile web and embedded web UI/service rejected as phone path; `AND-*` paused, no earlier scope promise. |
 | D-11 | Semantic search only after `IDX-7` evidence; local model off by default, never changes ranking, account for Android cost. |
 | D-12 | Support current/previous WebKit, Chromium and Gecko browsers on macOS/Linux; Node DOM harness plus headless CI browser checks, automated a11y, manual macOS screen-reader/IME/clipboard protocol. |
 | D-13 | Web key-map amendments applied: `Space` peek, `Mod-K`/`:`, `Mod-Z`/`Mod-Shift-Z` redo (no `Ctrl-R`), `x` row/detail distinction, `Mod-B`, `m o`/`m O`, `t`, `m l`; schema-gated features stay disabled until separate approval. |
@@ -292,9 +295,10 @@ the detailed slice and disposition tables.
   peeking, selection and local state need a client store and key engine; a
   bundled static SPA keeps the Rust service thin and avoids a second template
   authority.
-- **Native shell first (Tauri/Electron/Compose)** or hosted web service:
+- **Native desktop shell first (Tauri/Electron)** or hosted web service:
   rejected for the MVP because the browser already runs against the loopback
-  service and mobile timing requires later device evidence.
+  service and Android timing requires later device evidence; ADR 0018 adopts
+  Compose for the later native Android phone client.
 - **Persist cycles, rules, templates or saved views in Org now:** rejected
   until a separate schema decision preserves Org readability, round-trips and
   migration; device-local storage keeps the MVP inside schema v1.
@@ -304,8 +308,9 @@ the detailed slice and disposition tables.
   security boundaries with testable behavior. ADR 0017 narrows the URL rule
   only to a one-shot local launch navigation that is stripped before RPC; it
   does not permit persistent, shareable or API-query tokens.
-- **Assume native Android now:** rejected until post-MVP real-device
-  evaluation, avoiding a second UI stack choice before the web path proves.
+- **Start native Android implementation now:** rejected until post-MVP
+  real-device evaluation; ADR 0018 adopts the native Kotlin/Compose client as
+  the later phone path without starting it early or pausing web MVP work.
 
 ## Consequences and unresolved risks
 
