@@ -18,6 +18,7 @@ struct Fixture {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    excludes: Vec<String>,
 }
 
 impl Fixture {
@@ -26,6 +27,10 @@ impl Fixture {
     }
 
     fn with_files(files: &[(&str, &str)]) -> Self {
+        Self::with_files_and_excludes(files, &[])
+    }
+
+    fn with_files_and_excludes(files: &[(&str, &str)], excludes: &[&str]) -> Self {
         let root = Self::temp_root();
         fs::DirBuilder::new()
             .recursive(true)
@@ -37,14 +42,23 @@ impl Fixture {
             .create(root.join("locks"))
             .unwrap();
         for (file, contents) in files {
-            fs::write(root.join("vault").join(file), contents).unwrap();
+            let path = root.join("vault").join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(path, contents).unwrap();
         }
-        let (child, stdin, stdout) = Self::spawn(&root);
+        let excludes: Vec<String> = excludes
+            .iter()
+            .map(|exclude| (*exclude).to_owned())
+            .collect();
+        let (child, stdin, stdout) = Self::spawn_at(&root, &root.join("vault"), &excludes);
         Self {
             root,
             child,
             stdin,
             stdout,
+            excludes,
         }
     }
 
@@ -62,12 +76,13 @@ impl Fixture {
         fs::write(root.join("real-vault").join(file), contents).unwrap();
         std::os::unix::fs::symlink("real-vault", root.join("linked-vault")).unwrap();
         let linked = root.join("linked-vault");
-        let (child, stdin, stdout) = Self::spawn_at(&root, &linked);
+        let (child, stdin, stdout) = Self::spawn_at(&root, &linked, &[]);
         Self {
             root,
             child,
             stdin,
             stdout,
+            excludes: Vec::new(),
         }
     }
 
@@ -80,17 +95,22 @@ impl Fixture {
         std::env::temp_dir().join(format!("exp-mcp-{}-{nonce}-{sequence}", std::process::id()))
     }
 
-    fn spawn(root: &Path) -> (Child, ChildStdin, BufReader<ChildStdout>) {
-        Self::spawn_at(root, &root.join("vault"))
-    }
-
-    fn spawn_at(root: &Path, vault: &Path) -> (Child, ChildStdin, BufReader<ChildStdout>) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_exp"))
+    fn spawn_at(
+        root: &Path,
+        vault: &Path,
+        excludes: &[String],
+    ) -> (Child, ChildStdin, BufReader<ChildStdout>) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_exp"));
+        command
             .arg("mcp")
             .arg("--vault")
             .arg(vault)
             .arg("--lock-dir")
-            .arg(root.join("locks"))
+            .arg(root.join("locks"));
+        for exclude in excludes {
+            command.arg("--exclude").arg(exclude);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -104,7 +124,8 @@ impl Fixture {
     fn restart(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let (child, stdin, stdout) = Self::spawn_at(&self.root, &self.root.join("vault"));
+        let (child, stdin, stdout) =
+            Self::spawn_at(&self.root, &self.root.join("vault"), &self.excludes);
         self.child = child;
         self.stdin = stdin;
         self.stdout = stdout;
@@ -1192,4 +1213,387 @@ fn template_tools_validate_preview_and_instantiate_with_fresh_ids() {
         fs::read(fixture.path("templates.org")).unwrap(),
         templates.as_bytes()
     );
+}
+
+#[test]
+fn excludes_hide_files_from_reads_and_mutations_through_mcp() {
+    const PUBLIC_PARENT_ID: &str = "0190f0f0-0000-7000-8000-000000000001";
+    const PUBLIC_CHILD_ID: &str = "0190f0f0-0000-7000-8000-000000000002";
+    const PUBLIC_DEST_ID: &str = "0190f0f0-0000-7000-8000-000000000003";
+    const SECRET_ID: &str = "0190f0f0-0000-7000-8000-000000000004";
+    const SECRET_PARENT_ID: &str = "0190f0f0-0000-7000-8000-000000000005";
+
+    let tasks = format!(
+        "#+TITLE: Tasks\n* TODO Parent\n:PROPERTIES:\n:ID: {PUBLIC_PARENT_ID}\n:END:\n* TODO Child\n:PROPERTIES:\n:ID: {PUBLIC_CHILD_ID}\n:END:\n"
+    );
+    let other =
+        format!("#+TITLE: Other\n* TODO Destination\n:PROPERTIES:\n:ID: {PUBLIC_DEST_ID}\n:END:\n");
+    let templates = concat!(
+        "#+TITLE: Templates\n",
+        "* Task template\n",
+        ":PROPERTIES:\n",
+        ":ID: tpl-exclude-task\n",
+        ":EXP_TYPE: note\n",
+        ":EXP_TEMPLATE: task\n",
+        ":END:\n",
+        "#+BEGIN_EXAMPLE\n",
+        "* TODO Template body\n",
+        ":PROPERTIES:\n",
+        ":ID: tpl-exclude-root\n",
+        ":END:\n",
+        "#+END_EXAMPLE\n",
+    );
+    let secret = format!(
+        "#+TITLE: Secret\n* TODO Secret parent\n:PROPERTIES:\n:ID: {SECRET_PARENT_ID}\n:END:\n* TODO Secret child\n:PROPERTIES:\n:ID: {SECRET_ID}\n:END:\n* TODO Colliding child\n:PROPERTIES:\n:ID: {PUBLIC_CHILD_ID}\n:END:\n"
+    );
+    let tasks_revision = FileRevision::from_bytes(tasks.as_bytes()).to_string();
+    let other_revision = FileRevision::from_bytes(other.as_bytes()).to_string();
+    let secret_revision = FileRevision::from_bytes(secret.as_bytes()).to_string();
+    let mut fixture = Fixture::with_files_and_excludes(
+        &[
+            ("templates.org", templates),
+            ("tasks.org", tasks.as_str()),
+            ("other.org", other.as_str()),
+            ("secret/a.org", secret.as_str()),
+        ],
+        &["secret"],
+    );
+    let scope = fixture.retry_scope();
+
+    let files = fixture.tool("files", json!({}));
+    assert_eq!(
+        files["structuredContent"]["files"],
+        json!(["other.org", "tasks.org", "templates.org"])
+    );
+    let secret_revision_read = fixture.tool("file_revision", json!({ "path": "secret/a.org" }));
+    assert_eq!(
+        secret_revision_read["isError"], true,
+        "{secret_revision_read}"
+    );
+    assert_eq!(
+        secret_revision_read["structuredContent"]["error"]["code"],
+        "validation_error"
+    );
+    let secret_show = fixture.tool("show", json!({ "selector": SECRET_ID }));
+    assert_eq!(secret_show["isError"], true, "{secret_show}");
+    assert_eq!(
+        secret_show["structuredContent"]["error"]["code"],
+        "validation_error"
+    );
+    let list = fixture.tool("list", json!({ "today": "2026-12-25" }));
+    assert_eq!(list["isError"], false, "{list}");
+    assert!(!list.to_string().contains("Secret"));
+
+    let preview_excluded = fixture.tool(
+        "template_preview",
+        json!({
+            "template": "tpl-exclude-task",
+            "file": "secret/a.org",
+            "title": "Blocked"
+        }),
+    );
+    assert_eq!(preview_excluded["isError"], true, "{preview_excluded}");
+    assert_eq!(
+        preview_excluded["structuredContent"]["error"]["code"],
+        "validation_error"
+    );
+    let preview_error = preview_excluded["structuredContent"]["error"].clone();
+
+    let rejected = vec![
+        (
+            "template_instantiate",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-template",
+                "template": "tpl-exclude-task",
+                "file": "secret/a.org",
+                "expected_revision": secret_revision,
+                "title": "Blocked"
+            }),
+        ),
+        (
+            "capture",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-capture",
+                "file": "secret/a.org",
+                "expected_revision": secret_revision,
+                "title": "Blocked"
+            }),
+        ),
+        (
+            "create_task",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-create",
+                "file": "secret/a.org",
+                "expected_revision": secret_revision,
+                "state": "TODO",
+                "title": "Blocked"
+            }),
+        ),
+        (
+            "edit_title",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-edit",
+                "target": SECRET_ID,
+                "expected_revision": secret_revision,
+                "title": "Blocked"
+            }),
+        ),
+        (
+            "set_rank",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-rank",
+                "target": SECRET_ID,
+                "expected_revision": secret_revision,
+                "rank": "A1"
+            }),
+        ),
+        (
+            "complete",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-complete",
+                "target": SECRET_ID,
+                "expected_revision": secret_revision
+            }),
+        ),
+        (
+            "reopen",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-reopen",
+                "target": SECRET_ID,
+                "expected_revision": secret_revision
+            }),
+        ),
+        (
+            "refile",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-refile",
+                "target": SECRET_ID,
+                "expected_revision": secret_revision,
+                "parent": SECRET_PARENT_ID
+            }),
+        ),
+        (
+            "move",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-move-source",
+                "target": SECRET_ID,
+                "source_revision": secret_revision,
+                "parent": PUBLIC_DEST_ID,
+                "destination_revision": other_revision
+            }),
+        ),
+        (
+            "move",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-move-parent",
+                "target": PUBLIC_CHILD_ID,
+                "source_revision": tasks_revision,
+                "parent": SECRET_PARENT_ID,
+                "destination_revision": secret_revision
+            }),
+        ),
+        (
+            "refile",
+            json!({
+                "retry_scope": scope.clone(),
+                "retry_key": "rejected-refile-parent",
+                "target": PUBLIC_CHILD_ID,
+                "expected_revision": tasks_revision,
+                "parent": SECRET_PARENT_ID
+            }),
+        ),
+    ];
+    for (tool, arguments) in rejected {
+        let result = fixture.tool(tool, arguments);
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        assert_eq!(
+            result["structuredContent"]["error"]["code"], "validation_error",
+            "{tool}: {result}"
+        );
+        if tool == "template_instantiate" {
+            assert_eq!(
+                result["structuredContent"]["error"], preview_error,
+                "{result}"
+            );
+        }
+    }
+    assert_eq!(
+        fs::read_to_string(fixture.path("secret/a.org")).unwrap(),
+        secret
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("tasks.org")).unwrap(),
+        tasks
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("other.org")).unwrap(),
+        other
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("templates.org")).unwrap(),
+        templates
+    );
+
+    #[cfg(target_os = "macos")]
+    {
+        let templates_revision = fixture.file_revision("templates.org");
+        assert_eq!(
+            templates_revision,
+            FileRevision::from_bytes(templates.as_bytes()).to_string()
+        );
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let instantiated = fixture.tool(
+            "template_instantiate",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-template",
+                "template": "tpl-exclude-task",
+                "file": "tasks.org",
+                "expected_revision": tasks_revision,
+                "title": "From MCP"
+            }),
+        );
+        assert_eq!(instantiated["isError"], false, "{instantiated}");
+        assert!(
+            fs::read_to_string(fixture.path("tasks.org"))
+                .unwrap()
+                .contains("* TODO From MCP\n")
+        );
+
+        let other_revision = fixture.file_revision("other.org");
+        let captured = fixture.tool(
+            "capture",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-capture",
+                "file": "other.org",
+                "expected_revision": other_revision,
+                "title": "Captured"
+            }),
+        );
+        assert_eq!(captured["isError"], false, "{captured}");
+        assert_eq!(captured["structuredContent"]["path"], "other.org");
+
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let created = fixture.tool(
+            "create_task",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-create",
+                "file": "tasks.org",
+                "expected_revision": tasks_revision,
+                "state": "TODO",
+                "title": "Created"
+            }),
+        );
+        assert_eq!(created["isError"], false, "{created}");
+        let created_id = created["structuredContent"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let edited = fixture.tool(
+            "edit_title",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-edit",
+                "target": created_id,
+                "expected_revision": tasks_revision,
+                "title": "Renamed"
+            }),
+        );
+        assert_eq!(edited["isError"], false, "{edited}");
+        assert!(edited["structuredContent"]["actor_label"].is_null());
+
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let ranked = fixture.tool(
+            "set_rank",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-rank",
+                "target": created_id,
+                "expected_revision": tasks_revision,
+                "rank": "A1"
+            }),
+        );
+        assert_eq!(ranked["isError"], false, "{ranked}");
+
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let completed = fixture.tool(
+            "complete",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-complete",
+                "target": created_id,
+                "expected_revision": tasks_revision
+            }),
+        );
+        assert_eq!(completed["isError"], false, "{completed}");
+
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let reopened = fixture.tool(
+            "reopen",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-reopen",
+                "target": created_id,
+                "expected_revision": tasks_revision
+            }),
+        );
+        assert_eq!(reopened["isError"], false, "{reopened}");
+
+        let tasks_revision = fixture.file_revision("tasks.org");
+        let refiled = fixture.tool(
+            "refile",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-refile",
+                "target": PUBLIC_CHILD_ID,
+                "expected_revision": tasks_revision,
+                "parent": PUBLIC_PARENT_ID
+            }),
+        );
+        assert_eq!(refiled["isError"], false, "{refiled}");
+        assert!(
+            fs::read_to_string(fixture.path("tasks.org"))
+                .unwrap()
+                .contains("** TODO Child\n")
+        );
+
+        let source_revision = fixture.file_revision("tasks.org");
+        let destination_revision = fixture.file_revision("other.org");
+        let moved = fixture.tool(
+            "move",
+            json!({
+                "retry_scope": scope,
+                "retry_key": "visible-move",
+                "target": PUBLIC_CHILD_ID,
+                "source_revision": source_revision,
+                "parent": PUBLIC_DEST_ID,
+                "destination_revision": destination_revision
+            }),
+        );
+        assert_eq!(moved["isError"], false, "{moved}");
+        assert_eq!(moved["structuredContent"]["source_path"], "tasks.org");
+        assert_eq!(moved["structuredContent"]["destination_path"], "other.org");
+        assert_eq!(
+            fs::read_to_string(fixture.path("secret/a.org")).unwrap(),
+            secret
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.path("templates.org")).unwrap(),
+            templates
+        );
+    }
 }

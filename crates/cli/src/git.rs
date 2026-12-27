@@ -471,47 +471,86 @@ fn run_git_at(root: &Path, args: &[&str], max_stdout: usize) -> Result<GitOutput
         .env("LC_ALL", "C")
         .env("GIT_ALLOW_PROTOCOL", "")
         .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
+    run_bounded_command(command, root, max_stdout)
+}
+
+fn run_bounded_command(
+    mut command: Command,
+    root: &Path,
+    max_stdout: usize,
+) -> Result<GitOutput, CliError> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(|error| {
         CliError::io(format!(
             "cannot run local git for {}: {error}",
             root.display()
         ))
     })?;
-    let mut stdout = Vec::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        pipe.by_ref()
-            .take((max_stdout as u64).saturating_add(1))
-            .read_to_end(&mut stdout)
-            .map_err(|error| CliError::io(format!("cannot read git output: {error}")))?;
-    }
-    let truncated = stdout.len() > max_stdout;
-    if truncated {
-        stdout.truncate(max_stdout);
-        let _ = child.kill();
-    }
-    let mut stderr = Vec::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe
-            .by_ref()
-            .take(MAX_STDERR_BYTES as u64)
-            .read_to_end(&mut stderr);
-    }
-    let status = child
-        .wait()
-        .map_err(|error| CliError::io(format!("cannot wait for git: {error}")))?;
+    let (read_result, stdout, stderr, status_result, truncated) = std::thread::scope(|scope| {
+        let stderr_reader = child
+            .stderr
+            .take()
+            .map(|pipe| scope.spawn(move || read_bounded_stderr(pipe, MAX_STDERR_BYTES)));
+        let mut stdout = Vec::new();
+        let read_result = match child.stdout.take() {
+            Some(mut pipe) => pipe
+                .by_ref()
+                .take((max_stdout as u64).saturating_add(1))
+                .read_to_end(&mut stdout),
+            None => Ok(0),
+        };
+        let truncated = stdout.len() > max_stdout;
+        if truncated {
+            stdout.truncate(max_stdout);
+        }
+        if truncated || read_result.is_err() {
+            let _ = child.kill();
+        }
+        let status_result = child.wait();
+        if status_result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let stderr = stderr_reader
+            .map(|handle| handle.join().unwrap_or_default())
+            .unwrap_or_default();
+        (read_result, stdout, stderr, status_result, truncated)
+    });
+    read_result.map_err(|error| CliError::io(format!("cannot read git output: {error}")))?;
+    let status =
+        status_result.map_err(|error| CliError::io(format!("cannot wait for git: {error}")))?;
     Ok(GitOutput {
         stdout,
         stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
         success: status.success() || truncated,
         truncated,
     })
+}
+
+fn read_bounded_stderr(mut pipe: impl Read, limit: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match pipe.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                let remaining = limit.saturating_sub(kept.len());
+                if remaining > 0 {
+                    kept.extend_from_slice(&buffer[..remaining.min(read)]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    kept
 }
 
 fn git_failure(action: &str, output: &GitOutput) -> CliError {
@@ -597,4 +636,30 @@ pub fn truncate_bytes(value: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     value[..end].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn drains_large_stderr_and_truncates_large_stdout_without_deadlock() {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "i=0; while [ $i -lt 4096 ]; do printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' >&2; i=$((i+1)); done; i=0; while [ $i -lt 1024 ]; do printf 'oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo'; i=$((i+1)); done",
+        ]);
+        let started = Instant::now();
+        let output = run_bounded_command(command, Path::new("."), 4096).unwrap();
+        assert!(output.truncated);
+        assert_eq!(output.stdout.len(), 4096);
+        assert!(output.stdout.iter().all(|&byte| byte == b'o'));
+        assert_eq!(output.stderr.len(), MAX_STDERR_BYTES);
+        assert!(output.stderr.bytes().all(|byte| byte == b'e'));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "bounded process took too long"
+        );
+    }
 }

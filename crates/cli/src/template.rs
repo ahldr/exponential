@@ -124,6 +124,7 @@ pub fn preview(request: &TemplatePreviewRequest) -> Result<TemplatePlanReport, C
     let loaded = LoadedVault::open(&request.files)?;
     let plan = build_plan(
         &loaded,
+        &request.files.excludes,
         &request.template,
         &request.file,
         &request.title,
@@ -133,7 +134,10 @@ pub fn preview(request: &TemplatePreviewRequest) -> Result<TemplatePlanReport, C
     Ok(plan.report)
 }
 
-pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
+pub fn instantiate(
+    args: &[OsString],
+    excludes: &[PathBuf],
+) -> Result<TemplatePlanReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
     let text = |index: usize| {
@@ -154,9 +158,17 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
     let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
-        excludes: Vec::new(),
+        excludes: excludes.to_vec(),
     })?;
-    let plan = build_plan(&loaded, selector, file, title, state, Some(expected))?;
+    let plan = build_plan(
+        &loaded,
+        excludes,
+        selector,
+        file,
+        title,
+        state,
+        Some(expected),
+    )?;
     let before_source = fs::read_to_string(canonical_vault.join(&plan.destination_path))
         .map_err(|error| CliError::io(format!("cannot read template destination: {error}")))?;
     let after_source = std::str::from_utf8(&plan.updated)
@@ -200,6 +212,7 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
 
 fn build_plan(
     loaded: &LoadedVault,
+    excludes: &[PathBuf],
     selector: &str,
     requested_path: &str,
     title: &str,
@@ -209,6 +222,7 @@ fn build_plan(
     let definitions = load_templates(loaded)?;
     let definition = resolve_template(&definitions, selector)?;
     let path = normalize_destination(requested_path)?;
+    crate::files::ensure_not_excluded(Path::new(&path), excludes)?;
     if path == TEMPLATE_FILE {
         return Err(CliError::validation(format!(
             "cannot instantiate a template into {TEMPLATE_FILE}; choose another destination file"

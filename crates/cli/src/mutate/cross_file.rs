@@ -1,4 +1,9 @@
-use std::{ffi::OsString, fs, io::Write, path::Path};
+use std::{
+    ffi::OsString,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use exponential_org::{EditTarget, FileRevision, MoveEndpoint, MoveRevisions, WriteCoordinator};
 use serde::Serialize;
@@ -29,7 +34,7 @@ pub struct MoveReport {
     actor_label: Option<&'static str>,
 }
 
-pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
+pub fn run_move(args: &[OsString], excludes: &[PathBuf]) -> Result<MoveReport, CliError> {
     let lock_dir = Path::new(&args[1]);
     let (root, canonical_locks) = crate::coord::resolve_write_dirs(Path::new(&args[0]), lock_dir)?;
     let supplied_sync = std::path::absolute(lock_dir).map_err(|error| {
@@ -44,7 +49,7 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
     let writer = crate::coord::lock_writer(&coordinator, &root, &canonical_locks)?;
     let vault = LoadedVault::open_for_mutation(&FilesRequest {
         vault: root.clone(),
-        excludes: Vec::new(),
+        excludes: excludes.to_vec(),
     })?;
     let moving = vault.resolve_node(text_arg(args, 2)?)?;
     let parent = vault.resolve_node(text_arg(args, 4)?)?;

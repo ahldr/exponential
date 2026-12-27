@@ -34,6 +34,20 @@ pub struct FilesReport {
     pub files: Vec<String>,
 }
 
+pub fn is_excluded(relative: &Path, excludes: &[PathBuf]) -> bool {
+    excludes.iter().any(|exclude| relative.starts_with(exclude))
+}
+
+pub fn ensure_not_excluded(relative: &Path, excludes: &[PathBuf]) -> Result<(), CliError> {
+    if is_excluded(relative, excludes) {
+        return Err(CliError::validation(format!(
+            "path is excluded from the vault: {}",
+            relative.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn normalize_exclude(path: PathBuf) -> Result<PathBuf, CliError> {
     if path.is_absolute()
         || path
@@ -120,7 +134,7 @@ fn discover(
             })?;
             let name = entry.file_name();
             let relative = parent.join(&name);
-            if name == ".git" || excludes.iter().any(|exclude| relative.starts_with(exclude)) {
+            if name == ".git" || is_excluded(&relative, excludes) {
                 continue;
             }
             let kind = entry.file_type().map_err(|error| {
