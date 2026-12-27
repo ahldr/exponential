@@ -474,7 +474,7 @@ test("headless Chrome renders shell, tokens, density, focus and fonts at desktop
   for (const loaded of ["sans400", "sans500", "sans600", "mono400", "mono500", "mono600"]) {
     assert.equal(report.fonts[loaded], true, `${loaded} font should be loaded`);
   }
-  assert.match(report.fonts.bodyFamily, /IBM Plex Sans/);
+  assert.match(report.fonts.bodyFamily, /Exponential Sans/);
   assert.deepEqual(rgb(report.colors.body), [11, 13, 17]);
   assert.deepEqual(rgb(report.colors.sidebar), [8, 10, 13]);
   assert.deepEqual(rgb(report.colors.statusStarted), [231, 184, 92]);

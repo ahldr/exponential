@@ -61,8 +61,9 @@ again. Treat the launch URL as sensitive and do not share it. The page keeps
 the token in the password field until closed or cleared; it is not saved in
 browser storage. Assets are bundled in the
 daemon binary with a strict no-store CSP and no remote resources. The shell
-loads local IBM Plex Sans/Mono WOFF2 fonts (weights 400/500/600 from
-`@ibm/plex` 6.4.1, under the bundled SIL Open Font License and notice in
+loads local `Exponential Sans`/`Exponential Mono` WOFF2 subsets (renamed
+weights 400/500/600 derived from IBM Plex in the `@ibm/plex` 6.4.1 package,
+under the bundled SIL Open Font License and notice in
 `/fonts/`), applies dark/light and comfortable/dense preference tokens before
 first paint from device-local preferences, and exposes reusable CSP-safe DOM
 primitives split by responsibility (`safe-dom`, `dates`, `signals`, `controls`,

@@ -1173,8 +1173,8 @@ test("design tokens define dark, light and dense values with AA contrast minima"
   }
   assert.ok(css.includes("animation-duration: 0.01ms !important"));
   assert.ok(css.includes("font-variant-numeric: tabular-nums"));
-  assert.ok(css.includes("--font-sans: \"IBM Plex Sans\""));
-  assert.ok(css.includes("--font-mono: \"IBM Plex Mono\""));
+  assert.ok(css.includes("--font-sans: \"Exponential Sans\""));
+  assert.ok(css.includes("--font-mono: \"Exponential Mono\""));
   assert.equal((css.match(/@font-face/g) || []).length, 6);
   for (const weight of ["400", "500", "600"]) {
     assert.ok(css.includes(`font-weight: ${weight};`), `missing weight ${weight}`);
