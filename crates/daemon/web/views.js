@@ -24,6 +24,7 @@
       type: "button",
       class: "exp-group-header-title",
       "aria-expanded": String(!options.collapsed),
+      "data-group": options.group === undefined || options.group === null ? undefined : String(options.group),
       on: options.onToggle ? { click: options.onToggle } : undefined,
     });
     toggle.append(icon(doc, options.collapsed ? "chevron-right" : "chevron-down", { size: 12 }));
@@ -77,6 +78,22 @@
       },
     });
     if (selected) checkbox.append(icon(doc, "check", { size: 12 }));
+    if (opts.fold) {
+      const foldButton = h(doc, "button", {
+        type: "button",
+        class: "exp-row-fold",
+        "aria-expanded": String(!opts.fold.collapsed),
+        "aria-label": (opts.fold.collapsed ? "Expand " : "Collapse ") + title,
+        on: {
+          click: (event) => {
+            stopEvent(event);
+            if (opts.fold.onToggle) opts.fold.onToggle(event);
+          },
+        },
+      });
+      foldButton.append(icon(doc, opts.fold.collapsed ? "chevron-right" : "chevron-down", { size: 12 }));
+      gutter.append(foldButton);
+    }
     gutter.append(checkbox);
     row.append(gutter);
 

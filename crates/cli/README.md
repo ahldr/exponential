@@ -272,7 +272,8 @@ surface, so offline edits produce the same accepted parameters, revision
 checks, Org byte patches, conflict rules and exact hunks. Supported `METHOD`
 values (also listed by `exp schema`) are `node.edit_title`, `node.create`,
 `inbox.capture`, `node.set_workflow_state`, `node.complete`, `node.reopen`,
-`node.set_rank`, `node.set_parent`, `node.set_priority`, `node.set_tags`,
+`node.set_rank`, `node.set_parent`, `node.promote_subtree`,
+`node.demote_subtree`, `node.reorder_subtree`, `node.set_priority`, `node.set_tags`,
 `node.set_scheduled`, `node.set_deadline`, `node.set_effort`,
 `node.set_energy`, `node.set_property`, `node.edit_body`,
 `node.toggle_checklist`, `relationship.add`, `relationship.remove`,

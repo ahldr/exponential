@@ -105,7 +105,11 @@ never copied to browser storage. The topbar Undo/Redo buttons, palette,
 oldest eviction warns in `#history-feedback` when a delete can no longer be
 undone, new mutations clear redo, and stale/external-edit or multi-file
 revision mismatches refuse with named paths and zero writes. See
-[`docs/web-history.md`](../../docs/web-history.md). Row selection
+[`docs/web-history.md`](../../docs/web-history.md). In-file structure edits
+(promote/demote depth, same-file sibling reorder via `node.reorder_subtree`,
+same-file subtree moves via `node.set_parent`) and device-local folds share
+keyboard, palette and drag/drop named commands through preview/apply and
+history; see [`docs/web-structure.md`](../../docs/web-structure.md). Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -713,9 +717,11 @@ gate, so concurrent CLI and service writes either complete in order or fail
 with `-32003`/exit code 5 without overwriting each other. The default registry
 and browser preview without `--lock-dir` do not install mutations. On macOS,
 `--lock-dir` registers these RPC methods; the bundled workspace calls
-`command.preview`, `node.edit_title` and `history.undo`/`history.redo` when
-capabilities advertise editing and undo, while the remaining command methods
-and `batch.apply` are available to API clients but not yet wired to UI
+`command.preview`, `node.edit_title`, `node.promote_subtree`,
+`node.demote_subtree`, `node.reorder_subtree`, `node.set_parent` and
+`history.undo`/`history.redo` when capabilities advertise editing and the
+corresponding methods (and undo), while the remaining field/delete command
+methods and `batch.apply` are available to API clients but not yet wired to UI
 surfaces (WEB-14). The service also registers previews, batch apply and
 process-local undo described below; the retry ledger is not an undo store or a
 second vault replica.
@@ -812,7 +818,9 @@ object with:
   `low`), `inbox.capture` (`path`, `title`),
   `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
   (`id`, optional `state`), `node.set_rank` (`id`, `rank`),
-  `node.set_parent` (`id`, `parent`), `node.set_priority` (`id`, `high` |
+  `node.set_parent` (`id`, `parent`), `node.promote_subtree` /
+  `node.demote_subtree` (`id`), `node.reorder_subtree` (`id`, exactly one of
+  `before` or `after` sibling ID), `node.set_priority` (`id`, `high` |
   `medium` | `low`), `node.set_tags` (`id`, `tags`), `node.set_scheduled` /
   `node.set_deadline` (`id`, `timestamp`), `node.set_effort` (`id`, `H:MM`),
   `node.set_energy` (`id`, `low` | `medium` | `high`), `node.set_property`
@@ -838,7 +846,16 @@ habit and repeating tasks consistently. `node.set_parent` refiles within one
 file through shared span edits; moving between files uses the metadata-guarded
 journaled move and returns `journal_retained: true`. Both paths validate the
 shared parent graph (including cross-file `EXP_PARENT` ancestry) before writing
-and refuse cycles without changing bytes or creating a journal. `node.archive`,
+and refuse cycles without changing bytes or creating a journal.
+`node.promote_subtree` and `node.demote_subtree` shift every headline in the
+target subtree one level up or down using the shared Org span edits and refuse
+level-1 promotion without writing. `node.reorder_subtree` moves one subtree
+before or after a same-parent sibling in the same file, preserves every byte
+outside the moved subtree span, is a no-op when already adjacent, and refuses
+self, descendant, non-sibling or cross-file anchors before writing; all three
+commands record one history entry, return `id`, `files` and `undo_token` where
+changed, and work through `command.preview`, `batch.apply`, `exp preview` and
+`exp apply` with the same stale-revision refusal. `node.archive`,
 `node.unarchive` and `node.delete` change only the target subtree's spans and
 refuse nodes with children; archive uses the local `ARCHIVE` tag.
 `relationship.add` and `relationship.remove` preserve file line endings and
@@ -964,9 +981,10 @@ unavailable, `-32007` means an attempt is pending or its outcome is uncertain
 (inspect the vault and never reuse the key automatically), and `-32602` means
 invalid, oversized or unregistered command parameters.
 
-This surface does not add `node.promote`, `node.set_key`, `node.set_type`,
-`node.duplicate`, batch preview, move-journal acknowledgement RPCs, search or
-device-local stores. Cross-file move recovery/acknowledgement and the supported
+This surface does not add unmanaged-node promotion `node.promote`,
+`node.set_key`, `node.set_type`, `node.duplicate`, batch preview, move-journal
+acknowledgement RPCs, search or device-local stores; in-file depth edits use
+`node.promote_subtree`/`node.demote_subtree` and `node.reorder_subtree`. Cross-file move recovery/acknowledgement and the supported
 platform guarantee (macOS metadata-safe replacement) remain those of the CLI
 and `VaultMutations`; non-macOS builds do not register `VaultMutations`.
 
