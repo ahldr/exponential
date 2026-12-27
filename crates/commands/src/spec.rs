@@ -85,6 +85,26 @@ impl<'de> Deserialize<'de> for PriorityParam {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacementParam {
+    EndOfFile,
+    After,
+    Before,
+    LastChild,
+}
+
+impl PlacementParam {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EndOfFile => "end_of_file",
+            Self::After => "after",
+            Self::Before => "before",
+            Self::LastChild => "last_child",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RelationshipParam {
     DependsOn,
@@ -180,6 +200,10 @@ struct CreateSpec {
     id: Option<String>,
     #[serde(default)]
     priority: Option<PriorityParam>,
+    #[serde(default)]
+    placement: Option<PlacementParam>,
+    #[serde(default)]
+    anchor_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -333,6 +357,8 @@ pub enum Spec {
         expected_revisions: BTreeMap<String, String>,
         id: Option<String>,
         priority: Option<PriorityParam>,
+        placement: PlacementParam,
+        anchor_id: Option<String>,
     },
     Capture {
         path: String,
@@ -595,6 +621,24 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
             if let Some(id) = &parsed.id {
                 validate_generated_id(id)?;
             }
+            let placement = parsed.placement.unwrap_or(PlacementParam::EndOfFile);
+            match placement {
+                PlacementParam::EndOfFile => {
+                    if parsed.anchor_id.is_some() {
+                        return Err(CommandError::invalid_params(
+                            "anchor_id requires placement after, before or last_child",
+                        ));
+                    }
+                }
+                _ => {
+                    let anchor = parsed.anchor_id.as_deref().ok_or_else(|| {
+                        CommandError::invalid_params(
+                            "placement after, before or last_child requires anchor_id",
+                        )
+                    })?;
+                    validate_id_field(anchor)?;
+                }
+            }
             Spec::Create {
                 path: parsed.path,
                 state: parsed.state,
@@ -602,6 +646,8 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                 expected_revisions: parsed.expected_revisions,
                 id: parsed.id,
                 priority: parsed.priority,
+                placement,
+                anchor_id: parsed.anchor_id,
             }
         }
         "inbox.capture" => {

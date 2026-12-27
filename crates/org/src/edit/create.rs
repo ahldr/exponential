@@ -1,7 +1,15 @@
 use crate::regions::local_variables;
-use crate::{Document, Workflow, parse};
+use crate::{Document, Headline, Workflow, parse};
 
-use super::{EditError, check_structure, line_ending_at};
+use super::{EditError, EditTarget, check_structure, line_ending_at, resolve_headline};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskPlacement<'a> {
+    EndOfFile,
+    After(&'a str),
+    Before(&'a str),
+    LastChild(&'a str),
+}
 
 pub struct AppendCapture {
     pub source: String,
@@ -20,7 +28,83 @@ pub fn append_task_with_priority(
     id: &str,
     priority: Option<&str>,
 ) -> Result<String, EditError> {
-    let priority = match priority {
+    insert_task_with_placement(source, TaskPlacement::EndOfFile, state, title, id, priority)
+}
+
+pub fn insert_task_with_placement(
+    source: &str,
+    placement: TaskPlacement<'_>,
+    state: &str,
+    title: &str,
+    id: &str,
+    priority: Option<&str>,
+) -> Result<String, EditError> {
+    let priority_letter = validate_task(source, title, priority)?;
+    let before = parse(source);
+    let before_headlines = before.headlines.len();
+    let (output, created_index, anchor_id) = match placement {
+        TaskPlacement::EndOfFile => {
+            let eol = line_ending_at(source, source.len(), "\n");
+            let mut output = source.to_owned();
+            if !output.is_empty() && !output.ends_with(eol) {
+                output.push_str(eol);
+            }
+            output.push_str(&task_block(1, state, title, id, priority_letter, eol));
+            (output, before_headlines, None)
+        }
+        TaskPlacement::After(anchor)
+        | TaskPlacement::Before(anchor)
+        | TaskPlacement::LastChild(anchor) => {
+            let anchor_idx = resolve_headline(&before, EditTarget::Id(anchor))?;
+            let anchor_headline = &before.headlines[anchor_idx];
+            let level = match placement {
+                TaskPlacement::LastChild(_) => anchor_headline.level + 1,
+                _ => anchor_headline.level,
+            };
+            let (insert_at, created_index) = match placement {
+                TaskPlacement::Before(_) => (anchor_headline.source.span().start, anchor_idx),
+                _ => {
+                    let end = before.headlines[anchor_idx + 1..]
+                        .iter()
+                        .position(|headline| headline.level <= anchor_headline.level)
+                        .map_or(before.headlines.len(), |offset| anchor_idx + 1 + offset);
+                    (anchor_headline.subtree.span().end, end)
+                }
+            };
+            let eol = line_ending_at(source, insert_at, "\n");
+            let mut output = String::with_capacity(source.len() + 256);
+            output.push_str(&source[..insert_at]);
+            if insert_at > 0 && !source[..insert_at].ends_with('\n') {
+                output.push_str(eol);
+            }
+            output.push_str(&task_block(level, state, title, id, priority_letter, eol));
+            output.push_str(&source[insert_at..]);
+            (output, created_index, Some(anchor))
+        }
+    };
+    let document = parse(&output);
+    if document.headlines.len() != before_headlines + 1 {
+        return Err(EditError::Invalid(
+            "created task was not parsed as a new headline",
+        ));
+    }
+    let created = document
+        .headlines
+        .get(created_index)
+        .ok_or(EditError::Unsupported("created task missing from source"))?;
+    validate_created_headline(created, state, title, id, priority_letter)?;
+    if let Some(anchor) = anchor_id {
+        validate_placement(&document, created_index, anchor, placement)?;
+    }
+    Ok(output)
+}
+
+fn validate_task(
+    source: &str,
+    title: &str,
+    priority: Option<&str>,
+) -> Result<Option<char>, EditError> {
+    let priority_letter = match priority {
         None => None,
         Some("A") => Some('A'),
         Some("B") => Some('B'),
@@ -38,40 +122,50 @@ pub fn append_task_with_priority(
     {
         return Err(EditError::Invalid("invalid task title"));
     }
-    let before_headlines = before.headlines.len();
-    let eol = line_ending_at(source, source.len(), "\n");
-    let mut output = source.to_owned();
-    if !output.is_empty() && !output.ends_with(eol) {
-        output.push_str(eol);
+    Ok(priority_letter)
+}
+
+fn task_block(
+    level: usize,
+    state: &str,
+    title: &str,
+    id: &str,
+    priority: Option<char>,
+    eol: &str,
+) -> String {
+    let mut block = String::new();
+    for _ in 0..level {
+        block.push('*');
     }
-    output.push_str("* ");
-    output.push_str(state);
-    output.push(' ');
+    block.push(' ');
+    block.push_str(state);
+    block.push(' ');
     if let Some(letter) = priority {
-        output.push_str("[#");
-        output.push(letter);
-        output.push_str("] ");
+        block.push_str("[#");
+        block.push(letter);
+        block.push_str("] ");
     }
-    output.push_str(title);
-    output.push_str(eol);
-    output.push_str(":PROPERTIES:");
-    output.push_str(eol);
-    output.push_str(":ID: ");
-    output.push_str(id);
-    output.push_str(eol);
-    output.push_str(":EXP_TYPE: task");
-    output.push_str(eol);
-    output.push_str(":END:");
-    output.push_str(eol);
-    let document = parse(&output);
-    if document.headlines.len() != before_headlines + 1 {
-        return Err(EditError::Invalid(
-            "created task was not parsed as a new headline",
-        ));
-    }
-    let Some(created) = document.headlines.last() else {
-        return Err(EditError::Unsupported("created task missing from source"));
-    };
+    block.push_str(title);
+    block.push_str(eol);
+    block.push_str(":PROPERTIES:");
+    block.push_str(eol);
+    block.push_str(":ID: ");
+    block.push_str(id);
+    block.push_str(eol);
+    block.push_str(":EXP_TYPE: task");
+    block.push_str(eol);
+    block.push_str(":END:");
+    block.push_str(eol);
+    block
+}
+
+fn validate_created_headline(
+    created: &Headline<'_>,
+    state: &str,
+    title: &str,
+    id: &str,
+    priority: Option<char>,
+) -> Result<(), EditError> {
     let has_expected_properties = created.section.properties.as_ref().is_some_and(|drawer| {
         matches!(
             drawer.entries.as_slice(),
@@ -95,8 +189,7 @@ pub fn append_task_with_priority(
         }
         _ => false,
     };
-    if created.level != 1
-        || created.keyword.map(|value| value.as_str()) != Some(state)
+    if created.keyword.map(|value| value.as_str()) != Some(state)
         || created.title.as_str() != title
         || !priority_matches
         || !created.tags.is_empty()
@@ -106,7 +199,58 @@ pub fn append_task_with_priority(
             "title would be interpreted as another Org headline field",
         ));
     }
-    Ok(output)
+    Ok(())
+}
+
+fn validate_placement(
+    document: &Document<'_>,
+    created_index: usize,
+    anchor: &str,
+    placement: TaskPlacement<'_>,
+) -> Result<(), EditError> {
+    let anchor_index = resolve_headline(document, EditTarget::Id(anchor))?;
+    let created = &document.headlines[created_index];
+    let anchor_headline = &document.headlines[anchor_index];
+    let parent_matches = match placement {
+        TaskPlacement::Before(_) => created_index + 1 == anchor_index,
+        TaskPlacement::After(_) => created_index > anchor_index,
+        TaskPlacement::LastChild(_) => created.parent == Some(anchor_index),
+        TaskPlacement::EndOfFile => true,
+    };
+    if !parent_matches {
+        return Err(EditError::Invalid(
+            "created task was not placed relative to the anchor",
+        ));
+    }
+    if matches!(placement, TaskPlacement::LastChild(_)) {
+        let stop = document.headlines[anchor_index + 1..]
+            .iter()
+            .position(|headline| headline.level <= anchor_headline.level)
+            .map_or(document.headlines.len(), |offset| anchor_index + 1 + offset);
+        if created_index + 1 != stop {
+            return Err(EditError::Invalid(
+                "created sub-task was not the last child of the anchor",
+            ));
+        }
+        return Ok(());
+    }
+    if created.level != anchor_headline.level || created.parent != anchor_headline.parent {
+        return Err(EditError::Invalid(
+            "created sibling was not at the same depth and parent",
+        ));
+    }
+    if matches!(placement, TaskPlacement::After(_)) {
+        let stop = document.headlines[anchor_index + 1..]
+            .iter()
+            .position(|headline| headline.level <= anchor_headline.level)
+            .map_or(document.headlines.len(), |offset| anchor_index + 1 + offset);
+        if created_index != stop {
+            return Err(EditError::Invalid(
+                "created sibling was not immediately after the anchor subtree",
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub fn append_capture(source: &str, title: &str) -> Result<AppendCapture, EditError> {
