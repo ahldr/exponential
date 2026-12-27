@@ -42,9 +42,18 @@
   const vault = doc.querySelector("#vault-label");
   if (vault) vault.textContent = "Vault: Fixture · today 2026-12-23";
   const viewTitle = doc.querySelector("#view-title");
-  if (viewTitle) viewTitle.textContent = mode === "board" ? "Status board" : mode === "detail" ? "Task detail" : "All tasks";
+  if (viewTitle) {
+    viewTitle.textContent =
+      mode === "board"
+        ? "Status board"
+        : mode === "detail"
+          ? "Task detail"
+          : mode === "reading"
+            ? "Backlog"
+            : "All tasks";
+  }
   const viewCount = doc.querySelector("#view-count");
-  if (viewCount) viewCount.textContent = "48";
+  if (viewCount) viewCount.textContent = mode === "reading" ? "105" : "48";
   const query = doc.querySelector("#view-query");
   if (query) query.textContent = "Query: kind:task archived:false";
   const tabs = doc.querySelector("#tabs");
@@ -150,7 +159,8 @@
     bar.append(ExpDom.button(doc, { label: "Clear", size: "sm", variant: "ghost" }));
   }
   function renderReading() {
-    const container = ExpDom.h(doc, "div", { class: "exp-list" });
+    const filteredEmpty = params.get("filter") === "empty";
+    const longUnbrokenTitle = "UnbrokenTitleIdentifier" + "x".repeat(72);
     const groups = [
       {
         label: "Field notes",
@@ -177,9 +187,23 @@
           {
             id: "fn-34",
             key: "FN-34",
-            title:
-              "Pack spare batteries and check the headlamp charge before the night crossing to the far hide and back",
+            title: "Pack spare batteries",
             keyword: "TODO",
+          },
+          {
+            id: "fn-35",
+            key: "FN-35",
+            title: longUnbrokenTitle,
+            keyword: "TODO",
+            deadline: "2026-12-29",
+          },
+          {
+            id: "fn-36",
+            key: "FN-36",
+            title: "Confirm the custom review state",
+            keyword: "REVIEW",
+            priority: "B",
+            deadline: "2026-12-20",
           },
         ],
       },
@@ -192,18 +216,66 @@
             title: "Measure the kitchen window",
             keyword: "NEXT",
             priority: "B",
-            deadline: "2026-12-29",
+            deadline: "2026-12-24",
           },
           {
             id: "hr-09",
             key: "HR-09",
             title: "Pack spare batteries",
             keyword: "TODO",
+          },
+          {
+            id: "hr-10",
+            key: "HR-10",
+            title: "Ask Jo about the spare latch",
+            keyword: "TODO",
+            priority: "A",
             deadline: "2026-12-30",
           },
         ],
       },
+      {
+        label: "Later work",
+        rows: Array.from({ length: 97 }, (_, index) => {
+          const number = index + 1;
+          return {
+            id: `bulk-${number}`,
+            key: `BULK-${String(number).padStart(3, "0")}`,
+            title: `Backlog sample ${String(number).padStart(3, "0")}`,
+            keyword: ["TODO", "NEXT", "ACTIVE", "WAITING"][index % 4],
+            priority: [null, "A", "B", "C"][index % 4],
+            deadline: index % 9 === 0 ? "2026-12-31" : "",
+          };
+        }),
+      },
     ];
+    if (filteredEmpty) {
+      if (viewCount) viewCount.textContent = "0";
+      const bar = doc.querySelector("#filter-bar");
+      if (bar) {
+        bar.hidden = false;
+        bar.replaceChildren();
+        const queryLabel = ExpDom.h(doc, "span", {
+          class: "exp-filter-query",
+          text: "View query: kind:task archived:false",
+        });
+        const chip = ExpDom.h(doc, "div", { class: "exp-filter-chip" });
+        chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Temporary filter" }));
+        chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "status:REVIEW" }));
+        bar.append(queryLabel, chip);
+      }
+      view.setAttribute("role", "region");
+      view.append(
+        ExpDom.emptyState(doc, {
+          kind: "filtered",
+          title: "No tasks match “status:REVIEW” in Backlog",
+          body: "The temporary filter returned no matches. Clear it to restore this view.",
+          actionLabel: "Clear filters",
+        })
+      );
+      return;
+    }
+    const container = ExpDom.h(doc, "div", { class: "exp-list" });
     for (const group of groups) {
       const section = ExpDom.h(doc, "section", { class: "exp-group" });
       section.append(ExpDom.groupHeader(doc, { label: group.label, count: group.rows.length }));
@@ -439,11 +511,16 @@
       const dateNode = row.querySelector(".exp-row-date");
       const dateBox = dateNode ? dateNode.getBoundingClientRect() : null;
       const checkbox = row.querySelector(".exp-row-checkbox");
+      const statusNode = row.querySelector(".exp-status-glyph");
+      const priorityNode = row.querySelector(".exp-row-priority");
       return {
         id: row.getAttribute("data-id"),
         state: row.getAttribute("data-state"),
         height: box.height,
         title: titleBox ? { x: titleBox.x, width: titleBox.width } : null,
+        titleText: titleNode ? titleNode.textContent : "",
+        keyword: statusNode ? String(statusNode.getAttribute("aria-label") || "").replace(/^State: /, "") : "",
+        dateText: dateNode ? dateNode.textContent : "",
         actions: actionsBox
           ? {
               x: actionsBox.x,
@@ -452,13 +529,51 @@
             }
           : null,
         dateRight: dateBox ? dateBox.x + dateBox.width : null,
-        priorityUnset: row.querySelector(".exp-row-priority")
-          ? row.querySelector(".exp-row-priority").getAttribute("data-unset") === "true"
-          : null,
+        priorityUnset: priorityNode ? priorityNode.getAttribute("data-unset") === "true" : null,
         checked: checkbox ? checkbox.getAttribute("aria-checked") === "true" : false,
         peekRail: getComputedStyle(row, "::before").backgroundColor,
       };
     });
+  const menuNode = q("#view-menu");
+  const exportMenuNode = q("#view-export-menu");
+  const menuOpen = Boolean(menuNode && !menuNode.hidden);
+  const menuState = (node) => {
+    if (!node) return null;
+    const box = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return {
+      x: box.x,
+      y: box.y,
+      width: box.width,
+      height: box.height,
+      right: box.x + box.width,
+      bottom: box.y + box.height,
+      clientHeight: node.clientHeight,
+      scrollHeight: node.scrollHeight,
+      scrollTop: node.scrollTop,
+      overflowY: style.overflowY,
+    };
+  };
+  const hitInfo = (selector) => {
+    const node = q(selector);
+    if (!node) return null;
+    const box = node.getBoundingClientRect();
+    const hit = doc.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return {
+      id: node.id || node.className || node.tagName,
+      rect: { x: box.x, y: box.y, width: box.width, height: box.height },
+      hit: hit
+        ? {
+            id: hit.id || null,
+            tag: hit.tagName,
+            className: typeof hit.className === "string" ? hit.className : "",
+            insideExportMenu: exportMenuNode ? exportMenuNode.contains(hit) : false,
+            insideViewMenu: menuNode ? menuNode.contains(hit) : false,
+          }
+        : null,
+    };
+  };
+  const readingRowData = mode === "reading" ? readingRows() : [];
   const readingReport =
     mode === "reading"
       ? {
@@ -468,12 +583,24 @@
             menuButton: rect("#view-overflow"),
           },
           groupTitles: boxes(".exp-group-header-title"),
-          rows: readingRows(),
-          menu: q("#view-menu") && !q("#view-menu").hidden ? rect("#view-menu") : null,
+          rows: readingRowData,
+          pageSize: 50,
+          pageCount: Math.ceil(readingRowData.length / 50),
+          empty: params.get("filter") === "empty",
+          emptyText: q("#view") ? q("#view").textContent : "",
+          filterBar: rect("#filter-bar"),
+          menu: menuOpen ? rect("#view-menu") : null,
+          menuState: menuOpen ? menuState(menuNode) : null,
           exportMenu:
-            q("#view-export-menu") && !q("#view-export-menu").hidden
-              ? rect("#view-export-menu")
-              : null,
+            exportMenuNode && !exportMenuNode.hidden ? rect("#view-export-menu") : null,
+          exportMenuState:
+            exportMenuNode && !exportMenuNode.hidden ? menuState(exportMenuNode) : null,
+          warning: q("#view-export-warning") && !q("#view-export-warning").closest("[hidden]")
+            ? rect("#view-export-warning")
+            : null,
+          warningHit: menuOpen ? hitInfo("#view-export-warning") : null,
+          csvHit: menuOpen ? hitInfo("#export-csv") : null,
+          markdownHit: menuOpen ? hitInfo("#export-markdown") : null,
           menuText: q("#view-export-menu") ? q("#view-export-menu").textContent : "",
         }
       : null;

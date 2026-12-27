@@ -620,31 +620,187 @@ test("headless Chrome verifies board geometry, detail columns and responsive ref
   approx(tiny.report.rects.palette.height, 844, 0.5, "mobile palette height");
 });
 
-test("headless Chrome records §2.9 reading fixture evidence and stable row geometry across hover and focus", { timeout: 120000 }, async () => {
+function assertReadingRows(report, expectedHeight, label) {
+  assert.ok(report.document.scrollWidth <= report.document.clientWidth, `${label}: no horizontal page scroll`);
+  assert.equal(report.reading.rows.length, 105, `${label}: three-page fixture row count`);
+  assert.ok(report.reading.pageCount >= 3, `${label}: fixture spans at least three pages`);
+  for (const row of report.reading.rows) {
+    approx(row.height, expectedHeight, 0.5, `${label}: row height`);
+  }
+  const titleXs = report.reading.rows.map((row) => row.title.x);
+  for (const x of titleXs) approx(x, titleXs[0], 0.5, `${label}: first title glyph aligns across groups`);
+  const dateRights = report.reading.rows
+    .filter((row) => row.dateRight !== null)
+    .map((row) => row.dateRight);
+  assert.ok(dateRights.length >= 6, `${label}: dated rows present`);
+  for (const right of dateRights) approx(right, dateRights[0], 0.5, `${label}: last date digit aligns across rows`);
+
+  const duplicates = report.reading.rows.filter((row) => row.titleText === "Pack spare batteries");
+  assert.deepEqual(
+    duplicates.map((row) => row.id).sort(),
+    ["fn-34", "hr-09"],
+    `${label}: duplicate title keeps distinct IDs`
+  );
+  const custom = report.reading.rows.find((row) => row.id === "fn-36");
+  assert.equal(custom.keyword, "REVIEW", `${label}: custom workflow keyword`);
+  assert.match(custom.dateText, /2026-12-20/, `${label}: overdue date`);
+  const unbroken = report.reading.rows.find((row) => row.id === "fn-35");
+  assert.ok(unbroken.titleText.length >= 80, `${label}: long title`);
+  assert.equal(/\s/.test(unbroken.titleText), false, `${label}: unbroken title has no spaces`);
+
+  const selected = report.reading.rows.find((row) => row.id === "fn-32");
+  assert.equal(selected.state, "peek-current", `${label}: checked+Peek state`);
+  assert.equal(selected.checked, true, `${label}: checked membership`);
+  assert.notEqual(selected.peekRail, "rgba(0, 0, 0, 0)", `${label}: Peek rail`);
+  assert.equal(selected.priorityUnset, false, `${label}: set priority shown`);
+  const low = report.reading.rows.find((row) => row.id === "fn-33");
+  assert.equal(low.priorityUnset, false, `${label}: low priority glyph shown`);
+  const unset = report.reading.rows.filter((row) => row.priorityUnset).map((row) => row.id);
+  assert.ok(unset.includes("fn-34") && unset.includes("hr-09"), `${label}: unset priority hidden`);
+  assert.equal(report.focus.active, true, `${label}: focus active`);
+  assert.equal(report.focus.outlineStyle, "solid", `${label}: focus outline`);
+  assert.equal(report.focus.outlineWidth, "2px", `${label}: focus outline width`);
+}
+
+function assertReadingMenu(report, width, height, label) {
+  const reading = report.reading;
+  assert.ok(reading.menu, `${label}: view menu visible`);
+  assert.ok(reading.exportMenu, `${label}: export submenu visible`);
+  assert.ok(reading.menuText.includes("Exports leave the protected vault"), `${label}: warning text`);
+  assert.equal(reading.menuState.overflowY, "visible", `${label}: root menu is not a scroll container`);
+  assert.equal(reading.menuState.scrollTop, 0, `${label}: root menu does not scroll`);
+  assert.equal(reading.exportMenuState.scrollTop, 0, `${label}: submenu does not scroll on open`);
+  for (const key of ["menu", "exportMenu", "warning"]) {
+    const box = reading[key];
+    assert.ok(box, `${label}: ${key} rect present`);
+    assert.ok(box.x >= 0 && box.y >= 0, `${label}: ${key} starts in viewport`);
+    assert.ok(box.x + box.width <= width + 0.5, `${label}: ${key} stays inside viewport width`);
+    assert.ok(box.y + box.height <= height + 0.5, `${label}: ${key} stays inside viewport height`);
+  }
+  assert.ok(reading.warning.y >= reading.exportMenu.y, `${label}: warning inside submenu`);
+  assert.ok(reading.warning.y + reading.warning.height <= reading.exportMenu.y + reading.exportMenu.height, `${label}: warning not clipped`);
+  for (const key of ["csvHit", "markdownHit", "warningHit"]) {
+    const info = reading[key];
+    assert.ok(info && info.hit, `${label}: ${key} hit-test present`);
+    assert.equal(info.hit.insideExportMenu, true, `${label}: ${key} hit belongs to export menu`);
+    assert.ok(
+      info.rect.x >= reading.exportMenu.x - 0.5 &&
+        info.rect.y >= reading.exportMenu.y - 0.5 &&
+        info.rect.x + info.rect.width <= reading.exportMenu.x + reading.exportMenu.width + 0.5 &&
+        info.rect.y + info.rect.height <= reading.exportMenu.y + reading.exportMenu.height + 0.5,
+      `${label}: ${key} lies inside visible submenu`
+    );
+  }
+  const anchor = reading.heading.menuButton;
+  assert.ok(reading.menu.y >= anchor.y + anchor.height, `${label}: menu opens at its anchor below the trigger`);
+  assert.equal(report.focus.active, true, `${label}: focused menu item active`);
+  assert.equal(report.focus.outlineStyle, "solid", `${label}: menu focus outline`);
+  assert.equal(report.focus.outlineWidth, "2px", `${label}: menu focus outline width`);
+}
+
+async function assertReadingGeometryProbe(query, width, height, expectedHeight, label) {
+  await measure(label, query, { width, height, screenshot: false });
+  const allMetrics = () =>
+    evaluate(`(() => Array.from(document.querySelectorAll(".exp-task-row")).map((row) => {
+      const title = row.querySelector(".exp-row-title").getBoundingClientRect();
+      const box = row.getBoundingClientRect();
+      const actions = row.querySelector(".exp-row-actions");
+      return {
+        id: row.getAttribute("data-id"),
+        titleX: title.x,
+        titleWidth: title.width,
+        height: box.height,
+        x: box.x,
+        y: box.y,
+        width: box.width,
+        actionsOpacity: actions ? getComputedStyle(actions).opacity : null,
+      };
+    }))()`);
+  const assertMetricsStable = (before, after, stage) => {
+    assert.equal(after.length, before.length, `${label} ${stage}: row count`);
+    for (let index = 0; index < before.length; index += 1) {
+      const a = before[index];
+      const b = after[index];
+      approx(b.titleX, a.titleX, 0.5, `${label} ${stage}: ${a.id} title x`);
+      approx(b.titleWidth, a.titleWidth, 0.5, `${label} ${stage}: ${a.id} title width`);
+      approx(b.height, a.height, 0.5, `${label} ${stage}: ${a.id} row height`);
+      approx(b.x, a.x, 0.5, `${label} ${stage}: ${a.id} row x`);
+      approx(b.y, a.y, 0.5, `${label} ${stage}: ${a.id} row y`);
+      approx(b.width, a.width, 0.5, `${label} ${stage}: ${a.id} row width`);
+    }
+  };
+  const activeRowId = () =>
+    evaluate(`(() => {
+      const active = document.activeElement;
+      const row = active && active.closest ? active.closest(".exp-task-row") : null;
+      return row ? row.getAttribute("data-id") : null;
+    })()`);
+
+  const before = await allMetrics();
+  assert.equal(before.length, 105);
+  for (const row of before) approx(row.height, expectedHeight, 0.5, `${label}: initial row height`);
+  const target = before[1];
+  await cdp.send("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    x: target.x + target.width / 2,
+    y: target.y + target.height / 2,
+  });
+  await delay(100);
+  const hovered = await allMetrics();
+  assertMetricsStable(before, hovered, "hover");
+  assert.equal(hovered[1].actionsOpacity, "1", `${label}: hover reveals reserved actions`);
+  assert.equal(await activeRowId(), "fn-32", `${label}: hover never chooses a keyboard target`);
+
+  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+  await evaluate('document.querySelectorAll(".exp-row-open")[2].focus()');
+  await delay(60);
+  const focused = await allMetrics();
+  assertMetricsStable(before, focused, "focus");
+  assert.equal(focused[2].actionsOpacity, "1", `${label}: focus reveals reserved actions`);
+  const focusStyle = await evaluate(`(() => {
+    const row = document.querySelectorAll(".exp-task-row")[2];
+    const open = row.querySelector(".exp-row-open");
+    return {
+      outline: getComputedStyle(open).outlineStyle,
+      width: getComputedStyle(open).outlineWidth,
+    };
+  })()`);
+  assert.equal(focusStyle.outline, "solid", `${label}: focused row outline style`);
+  assert.equal(focusStyle.width, "2px", `${label}: focused row outline width`);
+
+  await evaluate('document.querySelectorAll(".exp-row-open")[0].focus()');
+  await delay(60);
+  const combined = await evaluate(`(() => {
+    const row = document.querySelectorAll(".exp-task-row")[0];
+    const open = row.querySelector(".exp-row-open");
+    const checkbox = row.querySelector(".exp-row-checkbox");
+    const actions = row.querySelector(".exp-row-actions");
+    return {
+      state: row.getAttribute("data-state"),
+      rail: getComputedStyle(row, "::before").backgroundColor,
+      checked: checkbox ? checkbox.getAttribute("aria-checked") : null,
+      actionOpacity: actions ? getComputedStyle(actions).opacity : null,
+      outline: getComputedStyle(open).outlineStyle,
+      outlineWidth: getComputedStyle(open).outlineWidth,
+    };
+  })()`);
+  assert.equal(combined.state, "peek-current", `${label}: checked+Peek state survives focus`);
+  assert.notEqual(combined.rail, "rgba(0, 0, 0, 0)", `${label}: Peek rail survives focus`);
+  assert.equal(combined.checked, "true", `${label}: checked box survives focus`);
+  assert.equal(combined.actionOpacity, "1", `${label}: selected row actions visible`);
+  assert.equal(combined.outline, "solid", `${label}: combined focus outline`);
+  assert.equal(combined.outlineWidth, "2px", `${label}: combined focus outline width`);
+  const afterCombined = await allMetrics();
+  assertMetricsStable(before, afterCombined, "checked+peek focus");
+}
+
+test("headless Chrome records §2.9 reading fixture evidence and stable row geometry across hover and focus", { timeout: 180000 }, async () => {
   await ready;
   const dark = await measure(
     "reading-dark-1440x900",
     new URLSearchParams({ mode: "reading", theme: "dark", density: "comfortable" })
   );
-  assert.ok(dark.report.document.scrollWidth <= dark.report.document.clientWidth, "no horizontal page scroll");
-  assert.equal(dark.report.reading.rows.length, 5);
-  for (const row of dark.report.reading.rows) approx(row.height, 40, 0.5, "reading comfortable row");
-  const titleXs = dark.report.reading.rows.map((row) => row.title.x);
-  for (const x of titleXs) approx(x, titleXs[0], 0.5, "first title glyph aligns across groups");
-  const dateRights = dark.report.reading.rows
-    .filter((row) => row.dateRight !== null)
-    .map((row) => row.dateRight);
-  assert.ok(dateRights.length >= 4);
-  for (const right of dateRights) approx(right, dateRights[0], 0.5, "last date digit aligns across rows");
-  const selectedRow = dark.report.reading.rows.find((row) => row.id === "fn-32");
-  assert.equal(selectedRow.state, "peek-current");
-  assert.equal(selectedRow.checked, true);
-  assert.notEqual(selectedRow.peekRail, "rgba(0, 0, 0, 0)");
-  assert.equal(selectedRow.priorityUnset, false);
-  assert.equal(dark.report.reading.rows.filter((row) => row.priorityUnset).length, 2);
-  assert.equal(dark.report.focus.active, true);
-  assert.equal(dark.report.focus.outlineStyle, "solid");
-  assert.equal(dark.report.focus.outlineWidth, "2px");
+  assertReadingRows(dark.report, 40, "reading dark comfortable");
   approx(dark.report.rects.viewHeader.height, 48, 0.5, "reading header height");
   assert.ok(dark.report.reading.heading.title.x < dark.report.reading.heading.count.x, "view name and count stay together");
 
@@ -653,33 +809,46 @@ test("headless Chrome records §2.9 reading fixture evidence and stable row geom
     new URLSearchParams({ mode: "reading", theme: "light", density: "dense" }),
     { width: 1280, height: 800 }
   );
-  assert.ok(lightDense.report.document.scrollWidth <= lightDense.report.document.clientWidth);
+  assertReadingRows(lightDense.report, 32, "reading light dense");
   approx(lightDense.report.rects.viewHeader.height, 44, 0.5, "dense reading header");
-  for (const row of lightDense.report.reading.rows) approx(row.height, 32, 0.5, "reading dense row");
-  const denseTitleXs = lightDense.report.reading.rows.map((row) => row.title.x);
-  for (const x of denseTitleXs) approx(x, denseTitleXs[0], 0.5, "dense first title glyph aligns");
+  assert.equal(lightDense.report.document.theme, "light");
+  assert.equal(lightDense.report.document.density, "dense");
+
+  const emptyDark = await measure(
+    "reading-empty-dark-1440x900",
+    new URLSearchParams({ mode: "reading", theme: "dark", density: "comfortable", filter: "empty" })
+  );
+  assert.ok(emptyDark.report.document.scrollWidth <= emptyDark.report.document.clientWidth);
+  assert.equal(emptyDark.report.reading.empty, true);
+  assert.equal(emptyDark.report.reading.rows.length, 0);
+  assert.ok(emptyDark.report.reading.emptyText.includes("No tasks match"));
+  assert.ok(emptyDark.report.reading.emptyText.includes("Clear filters"));
+  approx(emptyDark.report.reading.filterBar.height, 40, 0.5, "filtered-empty filter bar");
+
+  const emptyLightDense = await measure(
+    "reading-empty-light-dense-1280x800",
+    new URLSearchParams({ mode: "reading", theme: "light", density: "dense", filter: "empty" }),
+    { width: 1280, height: 800 }
+  );
+  assert.ok(emptyLightDense.report.document.scrollWidth <= emptyLightDense.report.document.clientWidth);
+  assert.equal(emptyLightDense.report.reading.empty, true);
+  assert.equal(emptyLightDense.report.reading.rows.length, 0);
+  assert.ok(emptyLightDense.report.reading.emptyText.includes("No tasks match"));
+  assert.ok(emptyLightDense.report.reading.emptyText.includes("Clear filters"));
+  approx(emptyLightDense.report.reading.filterBar.height, 36, 0.5, "dense filtered-empty filter bar");
 
   const menu = await measure(
     "reading-menu-dark-1440x900",
     new URLSearchParams({ mode: "reading", theme: "dark", menu: "export" })
   );
-  assert.ok(menu.report.reading.menu, "view overflow menu should be visible");
-  assert.ok(menu.report.reading.exportMenu, "export submenu should be visible");
-  assert.ok(menu.report.reading.menuText.includes("Exports leave the protected vault"));
-  assert.ok(menu.report.reading.menu.x >= 0 && menu.report.reading.menu.y >= 0);
-  assert.ok(menu.report.reading.menu.x + menu.report.reading.menu.width <= 1440);
-  assert.ok(menu.report.reading.menu.y + menu.report.reading.menu.height <= 900);
-  const anchor = menu.report.reading.heading.menuButton;
-  assert.ok(menu.report.reading.menu.y >= anchor.y + anchor.height, "menu opens at its anchor below the trigger");
-  assert.equal(menu.report.focus.active, true);
-  assert.equal(menu.report.focus.outlineStyle, "solid");
-  assert.equal(menu.report.focus.outlineWidth, "2px");
+  assertReadingMenu(menu.report, 1440, 900, "menu dark 1440x900");
 
   const zoom = await measure(
     "reading-menu-zoom-720x450",
     new URLSearchParams({ mode: "reading", theme: "dark", menu: "export" }),
     { width: 720, height: 450 }
   );
+  assertReadingMenu(zoom.report, 720, 450, "menu zoom 720x450");
   assert.ok(zoom.report.document.scrollWidth <= zoom.report.document.clientWidth, "200% zoom page does not scroll horizontally");
   const focusedRect = await evaluate(`(() => {
     const node = document.activeElement;
@@ -698,80 +867,29 @@ test("headless Chrome records §2.9 reading fixture evidence and stable row geom
     { width: 900, height: 720 }
   );
   assert.ok(narrow.report.document.scrollWidth <= narrow.report.document.clientWidth);
+  assert.equal(narrow.report.reading.rows.length, 105);
   for (const row of narrow.report.reading.rows) approx(row.height, 40, 0.5, "narrow reading row");
+  const narrowTitleXs = narrow.report.reading.rows.map((row) => row.title.x);
+  for (const x of narrowTitleXs) approx(x, narrowTitleXs[0], 0.5, "narrow title glyph alignment");
+  const narrowDates = narrow.report.reading.rows
+    .filter((row) => row.dateRight !== null)
+    .map((row) => row.dateRight);
+  for (const right of narrowDates) approx(right, narrowDates[0], 0.5, "narrow date alignment");
 
-  // Stable title/row geometry across hover and focus at fixed width.
-  await measure(
-    "reading-geometry-1280x800",
-    new URLSearchParams({ mode: "reading", theme: "dark" }),
-    { width: 1280, height: 800, screenshot: false }
+  await assertReadingGeometryProbe(
+    new URLSearchParams({ mode: "reading", theme: "dark", density: "comfortable" }),
+    1440,
+    900,
+    40,
+    "reading-probe-dark-1440x900"
   );
-  const measureTarget = (index) =>
-    evaluate(`(() => {
-      const rows = Array.from(document.querySelectorAll(".exp-task-row"));
-      const row = rows[${index}];
-      const title = row.querySelector(".exp-row-title").getBoundingClientRect();
-      const box = row.getBoundingClientRect();
-      const actions = row.querySelector(".exp-row-actions");
-      const active = document.activeElement;
-      return {
-        id: row.getAttribute("data-id"),
-        title: { x: title.x, width: title.width },
-        row: { x: box.x, y: box.y, width: box.width, height: box.height },
-        actionsOpacity: actions ? getComputedStyle(actions).opacity : null,
-        activeId: active && active.getAttribute ? active.getAttribute("data-id") || active.className : null,
-        outline: row.querySelector(".exp-row-open")
-          ? getComputedStyle(row.querySelector(".exp-row-open")).outlineStyle
-          : null,
-        outlineWidth: row.querySelector(".exp-row-open")
-          ? getComputedStyle(row.querySelector(".exp-row-open")).outlineWidth
-          : null,
-      };
-    })()`);
-  const before = await measureTarget(1);
-  await cdp.send("Input.dispatchMouseEvent", {
-    type: "mouseMoved",
-    x: before.row.x + before.row.width / 2,
-    y: before.row.y + before.row.height / 2,
-  });
-  await delay(100);
-  const hovered = await measureTarget(1);
-  approx(hovered.title.x, before.title.x, 0.5, "hover keeps title x");
-  approx(hovered.title.width, before.title.width, 0.5, "hover keeps title width");
-  approx(hovered.row.height, before.row.height, 0.5, "hover keeps row height");
-  assert.equal(hovered.actionsOpacity, "1");
-  assert.equal(hovered.activeId, before.activeId, "hover never chooses a keyboard target");
-
-  await cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
-  await evaluate('document.querySelectorAll(".exp-row-open")[1].focus()');
-  await delay(60);
-  const focused = await measureTarget(1);
-  assert.equal(focused.outline, "solid");
-  assert.equal(focused.outlineWidth, "2px");
-  approx(focused.title.x, before.title.x, 0.5, "focus keeps title x");
-  approx(focused.title.width, before.title.width, 0.5, "focus keeps title width");
-  approx(focused.row.height, before.row.height, 0.5, "focus keeps row height");
-  assert.equal(focused.actionsOpacity, "1", "focus reveals reserved row actions");
-
-  await evaluate('document.querySelectorAll(".exp-row-open")[0].focus()');
-  await delay(60);
-  const combined = await evaluate(`(() => {
-    const row = document.querySelectorAll(".exp-task-row")[0];
-    const open = row.querySelector(".exp-row-open");
-    const checkbox = row.querySelector(".exp-row-checkbox");
-    return {
-      state: row.getAttribute("data-state"),
-      rail: getComputedStyle(row, "::before").backgroundColor,
-      checked: checkbox ? checkbox.getAttribute("aria-checked") : null,
-      outline: getComputedStyle(open).outlineStyle,
-      outlineWidth: getComputedStyle(open).outlineWidth,
-    };
-  })()`);
-  assert.equal(combined.state, "peek-current");
-  assert.notEqual(combined.rail, "rgba(0, 0, 0, 0)");
-  assert.equal(combined.checked, "true");
-  assert.equal(combined.outline, "solid");
-  assert.equal(combined.outlineWidth, "2px");
+  await assertReadingGeometryProbe(
+    new URLSearchParams({ mode: "reading", theme: "light", density: "dense" }),
+    1280,
+    800,
+    32,
+    "reading-probe-light-dense-1280x800"
+  );
 });
 
 test("headless Chrome verifies peek, palette and state surface geometry", { timeout: 120000 }, async () => {

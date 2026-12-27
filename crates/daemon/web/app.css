@@ -1188,8 +1188,7 @@ svg {
   z-index: var(--z-popover);
   min-width: 216px;
   max-width: min(280px, calc(100vw - 16px));
-  max-height: calc(100dvh - var(--topbar-h) - 16px);
-  overflow-y: auto;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1273,9 +1272,16 @@ svg {
   left: 0;
   right: auto;
   min-width: 232px;
+  max-height: calc(100dvh - var(--topbar-h) - 80px);
+  overflow-y: auto;
   z-index: calc(var(--z-popover) + 1);
   padding: var(--space-2);
   gap: var(--space-1);
+}
+
+.exp-menu[data-placement="above"] .exp-submenu {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 
 .exp-menu-warning {
@@ -4390,6 +4396,12 @@ svg {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+.exp-display-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
 }
 
 .exp-display-row {

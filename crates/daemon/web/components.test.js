@@ -198,6 +198,7 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     "id=\"view-menu\"",
     "id=\"view-menu-export\"",
     "id=\"view-export-menu\"",
+    "id=\"view-export-warning\"",
     "id=\"export-csv\"",
     "id=\"export-markdown\"",
     "id=\"export-warning\"",
@@ -1143,6 +1144,8 @@ test("design tokens define dark, light and dense values with AA contrast minima"
   assert.match(css, /\.exp-row-open:focus-visible[^}]*outline-width:/);
   assert.match(css, /\.exp-row-priority\[data-unset="true"\][^}]*visibility:\s*hidden/);
   assert.match(css, /\.exp-row-date[^}]*font-variant-numeric:\s*tabular-nums/);
+  assert.match(css, /\.exp-menu\s*\{[^}]*overflow:\s*visible/);
+  assert.match(css, /\.exp-submenu\s*\{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.exp-filter-bar:empty[^}]*display:\s*none/);
   assert.match(css, /\.exp-view-query:empty[^}]*display:\s*none/);
 });

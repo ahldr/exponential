@@ -1947,6 +1947,10 @@ test("saved device views validate labels, persist device-locally, query view.que
   const modal = doc.byId("modal-root");
   const input = modal.querySelector("#save-view-label");
   assert.ok(input);
+  assert.ok(
+    byTag(modal, "use").some((node) => node.getAttribute("href") === "#i-save-view"),
+    "save view modal uses the bundled save-view icon"
+  );
   input.value = "Triage";
   const save = byClass(modal, "exp-btn").find((button) => allText(button) === "Save device-local view");
   await save.click();
@@ -1976,6 +1980,34 @@ test("saved device views validate labels, persist device-locally, query view.que
   assert.equal(byClass(doc.byId("view"), "exp-btn").some((button) => allText(button) === "Plan review"), false);
   assert.equal(server.state.mutations.length, 0);
   assert.equal(byTag(doc.byId("view"), "SCRIPT").length, 0);
+});
+
+test("save view modal dismiss returns focus to the invoking control", async () => {
+  const { doc, app } = await setup({ path: "/tasks" });
+  const rowOpen = doc.byId("view").querySelector(".exp-row-open");
+  assert.ok(rowOpen);
+  rowOpen.focus();
+  assert.equal(doc.activeElement, rowOpen);
+  await app.executeCommand("view.save", { kind: "view" }, { source: "key" });
+  await flush();
+  const modal = doc.byId("modal-root");
+  assert.ok(modal.querySelector("#save-view-label"));
+  assert.ok(byTag(modal, "use").some((node) => node.getAttribute("href") === "#i-save-view"));
+  assert.equal(doc.activeElement, modal.querySelector("#save-view-label"));
+  keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(modal.children.length, 0);
+  assert.equal(doc.activeElement, rowOpen);
+
+  await app.executeCommand("view.save", { kind: "view" }, { source: "pointer" });
+  await flush();
+  assert.ok(modal.querySelector("#save-view-label"));
+  const close = byClass(modal, "exp-modal-close")[0];
+  assert.ok(close);
+  await close.click();
+  await flush();
+  assert.equal(modal.children.length, 0);
+  assert.equal(doc.activeElement, rowOpen);
 });
 
 test("keyboard selection, counts, palette and help operate on paged rows with read-only disabled reasons", async () => {
@@ -2498,6 +2530,19 @@ test("view overflow menu is keyboard accessible, returns focus and keeps export 
   assert.equal(menu.hidden, true);
   assert.equal(exportMenu.hidden, true);
   assert.equal(overflow.getAttribute("aria-expanded"), "false");
+
+  // Tab dismisses the menu without suppressing default focus advancement.
+  await overflow.click();
+  assert.equal(doc.activeElement, exportItem);
+  const tabEvent = keydown(doc, exportItem, "Tab", { key: "Tab" });
+  assert.equal(tabEvent.defaultPrevented, false);
+  assert.equal(menu.hidden, true);
+  assert.equal(doc.activeElement, overflow);
+  await overflow.click();
+  const shiftTabEvent = keydown(doc, exportItem, "Tab", { key: "Tab", shiftKey: true });
+  assert.equal(shiftTabEvent.defaultPrevented, false);
+  assert.equal(menu.hidden, true);
+  assert.equal(doc.activeElement, overflow);
 
   // Menu placement opens below/start and flips above/end at viewport edges.
   win.innerWidth = 1280;

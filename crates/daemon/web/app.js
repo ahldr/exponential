@@ -172,6 +172,7 @@ function createApp(options) {
     displayOverrides: {},
     displayModal: null,
     saveViewModal: null,
+    saveViewOpener: null,
     viewMenuOpen: false,
     viewMenuSubmenu: false,
     savedViews: [],
@@ -1153,7 +1154,6 @@ function createApp(options) {
       return;
     }
     if (key === "Tab") {
-      if (typeof event.preventDefault === "function") event.preventDefault();
       closeViewMenu({ restoreFocus: true });
       return;
     }
@@ -2240,6 +2240,15 @@ function createApp(options) {
         return true;
       }
       return false;
+    }
+    if (locator.fieldId === "save-view-opener") {
+      const opener = state.saveViewOpener;
+      if (!opener || opener.disabled || opener.isConnected === false || typeof opener.focus !== "function") {
+        return false;
+      }
+      opener.focus();
+      state.saveViewOpener = null;
+      return true;
     }
     const entries = visibleEntries();
     if (locator.itemId) {
@@ -6248,6 +6257,8 @@ function createApp(options) {
     }
     if (!modalRoot) return;
     closeViewMenu({ restoreFocus: false });
+    state.saveViewOpener =
+      doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
     state.saveViewModal = { kind: "save-view", spec, value: "" };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({
@@ -6257,8 +6268,8 @@ function createApp(options) {
           surface: "view",
           viewId: state.route ? state.route.viewId || state.route.name : null,
           itemId: null,
-          triggerId: "save-view",
-          fieldId: null,
+          triggerId: null,
+          fieldId: "save-view-opener",
           fallbackOrder: ["heading"],
         },
         data: { modalKind: "save-view" },
@@ -8013,7 +8024,10 @@ function createApp(options) {
       dialog.setAttribute("aria-label", "Save view");
       dialog.setAttribute("data-width", "360");
       const header = element("div", "exp-display-header");
-      header.append(element("h2", "exp-detail-heading", "Save view on this device"));
+      const heading = element("div", "exp-display-heading");
+      heading.append(ExpDom.icon(doc, "save-view", { size: 16 }));
+      heading.append(element("h2", "exp-detail-heading", "Save view on this device"));
+      header.append(heading);
       const close = registerFocus(
         element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-modal-close", "Close"),
         "save:close"
