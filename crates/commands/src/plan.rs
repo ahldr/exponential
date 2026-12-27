@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use exponential_core::{
-    Command, DomainNode, DomainState, EntityKind, EntityType, LifecycleError, NodeId,
-    NodeRelationship, Relationship as CoreRelationship, TransitionError, Workflow,
-    WorkflowDeclaration, WorkflowTransitionKind, apply, plan_workflow_transition,
+    Command, DomainState, EntityKind, EntityType, LifecycleError, NodeId, NodeRelationship,
+    Relationship as CoreRelationship, TransitionError, WorkflowTransitionKind, apply,
+    plan_workflow_transition,
 };
 use exponential_index::VaultConfig;
 use exponential_org::{
@@ -931,66 +931,52 @@ fn validate_dependency_addition(
     source: &str,
     target: &str,
 ) -> Result<(), LifecycleError> {
-    let workflow = Workflow::new(WorkflowDeclaration {
-        active: vec!["TODO".to_owned()],
-        terminal: vec!["DONE".to_owned()],
-    })
-    .expect("default workflow is valid");
-    let todo = workflow.recognize("TODO").expect("default active state");
-    let entity_type =
-        EntityType::new(EntityKind::Task, Some(todo)).expect("task with state is valid");
+    let source_id = NodeId::parse(source).map_err(|_| LifecycleError::UnknownRelationshipSource)?;
+    let target_id = NodeId::parse(target).map_err(|_| LifecycleError::UnknownTarget)?;
+    let edge = NodeRelationship {
+        source: source_id.clone().into(),
+        kind: CoreRelationship::DependsOn,
+        target: target_id.clone().into(),
+    };
+    Command::AddRelationship(edge)
+        .validate()
+        .map_err(LifecycleError::InvalidCommand)?;
     let nodes = snapshot
         .index
         .all_nodes()
         .map_err(|_| LifecycleError::UnknownTarget)?;
-    let mut domain_nodes = Vec::new();
-    for node in nodes {
-        let Some(id) = node.id else {
-            continue;
-        };
-        let Ok(id) = NodeId::parse(id) else {
-            continue;
-        };
-        domain_nodes.push(DomainNode {
-            id: id.into(),
-            title: node.title,
-            entity_type: entity_type.clone(),
-            parent: None,
-            archived: node.tags.iter().any(|tag| tag == "ARCHIVE"),
-            rank: None,
-        });
-    }
-    let mut domain = DomainState::new(domain_nodes)?;
+    let known: HashSet<&str> = nodes.iter().filter_map(|node| node.id.as_deref()).collect();
+    let mut outgoing: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     for document in snapshot.files.values() {
         let parsed = parse(document);
-        collect_dependency_edges(&parsed.preamble, &mut domain, &workflow)?;
+        collect_dependency_targets(&parsed.preamble, &known, &mut outgoing);
         for headline in &parsed.headlines {
-            collect_dependency_edges(&headline.section, &mut domain, &workflow)?;
+            collect_dependency_targets(&headline.section, &known, &mut outgoing);
         }
     }
-    let edge = NodeRelationship {
-        source: NodeId::parse(source)
-            .map_err(|_| LifecycleError::UnknownRelationshipSource)?
-            .into(),
-        kind: CoreRelationship::DependsOn,
-        target: NodeId::parse(target)
-            .map_err(|_| LifecycleError::UnknownTarget)?
-            .into(),
+    let Some(path) = dependency_path(&target_id, &source_id, &outgoing) else {
+        return Ok(());
     };
-    apply(&mut domain, &workflow, Command::AddRelationship(edge))?;
-    Ok(())
+    let cycle = std::iter::once(source_id)
+        .chain(path)
+        .map(Into::into)
+        .collect();
+    Err(LifecycleError::DependencyCycle(cycle))
 }
 
-fn collect_dependency_edges(
+fn collect_dependency_targets(
     section: &Section<'_>,
-    domain: &mut DomainState,
-    workflow: &Workflow,
-) -> Result<(), LifecycleError> {
+    known: &HashSet<&str>,
+    outgoing: &mut HashMap<NodeId, Vec<NodeId>>,
+) {
     let Some(source) = section_id(section) else {
-        return Ok(());
+        return;
     };
+    if !known.contains(source) {
+        return;
+    }
     let Ok(source_id) = NodeId::parse(source) else {
-        return Ok(());
+        return;
     };
     for relationship in &section.relationships {
         if relationship.kind != OrgRelationship::DependsOn {
@@ -999,17 +985,49 @@ fn collect_dependency_edges(
         let Some(link) = section.links.get(relationship.link) else {
             continue;
         };
-        let Ok(target_id) = NodeId::parse(link.target.as_str()) else {
+        let target = link.target.as_str();
+        if !known.contains(target) {
+            continue;
+        }
+        let Ok(target_id) = NodeId::parse(target) else {
             continue;
         };
-        let edge = NodeRelationship {
-            source: source_id.clone().into(),
-            kind: CoreRelationship::DependsOn,
-            target: target_id.into(),
-        };
-        apply(domain, workflow, Command::AddRelationship(edge))?;
+        outgoing
+            .entry(source_id.clone())
+            .or_default()
+            .push(target_id);
     }
-    Ok(())
+}
+
+fn dependency_path(
+    start: &NodeId,
+    target: &NodeId,
+    outgoing: &HashMap<NodeId, Vec<NodeId>>,
+) -> Option<Vec<NodeId>> {
+    let mut pending = VecDeque::from([start.clone()]);
+    let mut previous: HashMap<NodeId, Option<NodeId>> = HashMap::from([(start.clone(), None)]);
+    while let Some(current) = pending.pop_front() {
+        if &current == target {
+            let mut path = vec![current.clone()];
+            let mut cursor = current;
+            while let Some(Some(parent)) = previous.get(&cursor) {
+                let parent = parent.clone();
+                path.push(parent.clone());
+                cursor = parent;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        if let Some(next_nodes) = outgoing.get(&current) {
+            for next in next_nodes {
+                if !previous.contains_key(next) {
+                    previous.insert(next.clone(), Some(current.clone()));
+                    pending.push_back(next.clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn section_id<'s>(section: &Section<'s>) -> Option<&'s str> {

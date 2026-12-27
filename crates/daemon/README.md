@@ -785,9 +785,10 @@ journaled move and returns `journal_retained: true`. `node.archive`,
 refuse nodes with children; archive uses the local `ARCHIVE` tag.
 `relationship.add` and `relationship.remove` preserve file line endings and
 EOF termination symmetrically, including files without a final newline;
-dependency additions are validated against the shared core dependency graph
-over the evolving vault snapshot: existing edges are never dropped, and cycles
-or inconsistent pre-existing dependency graphs are refused without writes.
+dependency additions validate cycle reachability from the candidate target back
+to its source over the evolving vault dependency adjacency, so real cycles are
+refused without writes while unrelated duplicate IDs, self-edges or invalid
+graphs elsewhere in the vault do not block an unrelated valid edge.
 `node.edit_body` replaces the description body only when the existing body has
 no drawers, blocks, comments, links or relationships; it preserves headline,
 planning, property, logbook, clock, link, relationship and attachment metadata,

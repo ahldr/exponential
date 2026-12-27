@@ -2612,3 +2612,112 @@ fn registered_web_capabilities_expose_mutation_limits() {
         );
     }
 }
+
+#[test]
+fn dependency_addition_ignores_unrelated_broken_graphs_and_refuses_cycles() {
+    let vault = Vault::new("dependency-isolation");
+    let clean_before = concat!(
+        "* TODO Source\n",
+        ":PROPERTIES:\n",
+        ":ID: source\n",
+        ":END:\n",
+        "* TODO Target\n",
+        ":PROPERTIES:\n",
+        ":ID: target\n",
+        ":END:\n",
+    );
+    let broken = concat!(
+        "* TODO Duplicate one\n",
+        ":PROPERTIES:\n",
+        ":ID: dup\n",
+        ":END:\n",
+        "* TODO Duplicate two\n",
+        ":PROPERTIES:\n",
+        ":ID: dup\n",
+        ":END:\n",
+        "* TODO Self loop\n",
+        ":PROPERTIES:\n",
+        ":ID: self\n",
+        ":END:\n",
+        "Depends on: [[id:self]]\n",
+        "* TODO Cycle A\n",
+        ":PROPERTIES:\n",
+        ":ID: cyc-a\n",
+        ":END:\n",
+        "Depends on: [[id:cyc-b]]\n",
+        "* TODO Cycle B\n",
+        ":PROPERTIES:\n",
+        ":ID: cyc-b\n",
+        ":END:\n",
+        "Depends on: [[id:cyc-a]]\n",
+    );
+    vault.write("clean.org", clean_before);
+    vault.write("broken.org", broken);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let applied = client.result(
+        "relationship.add",
+        request(
+            &scope,
+            "dep-valid",
+            "relationship.add",
+            json!({
+                "id": "source",
+                "kind": "depends_on",
+                "target": "target",
+                "expected_revisions": {"clean.org": vault.revision("clean.org")},
+            }),
+        ),
+    );
+    assert_eq!(applied["changed"], true, "{applied}");
+    let after = vault.read("clean.org");
+    assert_eq!(
+        after,
+        clean_before.replace(
+            ":ID: source\n:END:\n",
+            ":ID: source\n:END:\nDepends on: [[id:target]]\n",
+        )
+    );
+    assert_eq!(vault.read("broken.org"), broken);
+
+    let cycle = client.call(
+        "relationship.add",
+        request(
+            &scope,
+            "dep-cycle",
+            "relationship.add",
+            json!({
+                "id": "target",
+                "kind": "depends_on",
+                "target": "source",
+                "expected_revisions": {"clean.org": vault.revision("clean.org")},
+            }),
+        ),
+    );
+    assert_eq!(cycle["error"]["code"], INVALID_PARAMS, "{cycle}");
+    assert!(
+        cycle["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("DependencyCycle"),
+        "{cycle}"
+    );
+    let self_edge = client.call(
+        "relationship.add",
+        request(
+            &scope,
+            "dep-self",
+            "relationship.add",
+            json!({
+                "id": "source",
+                "kind": "depends_on",
+                "target": "source",
+                "expected_revisions": {"clean.org": vault.revision("clean.org")},
+            }),
+        ),
+    );
+    assert_eq!(self_edge["error"]["code"], INVALID_PARAMS, "{self_edge}");
+    assert_eq!(vault.read("clean.org"), after);
+    assert_eq!(vault.read("broken.org"), broken);
+}
