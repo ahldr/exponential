@@ -1529,3 +1529,102 @@ fn web_title_edit_preview_and_apply_preserve_surrounding_vault_bytes() {
     );
     server.shutdown();
 }
+
+#[test]
+fn web_inbox_capture_matches_cli_bytes_and_undo_restores() {
+    const BEFORE: &str = "#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n";
+    const AFTER: &str =
+        "#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n* INBOX Buy milk\r\n";
+    let cli_fixture = Fixture::new("cli-capture-parity");
+    cli_fixture.write("inbox.org", BEFORE);
+    let cli_revision = cli_fixture.revision("inbox.org");
+    let cli_output = cli_fixture.run_json(&[
+        "capture",
+        cli_fixture.vault.to_str().unwrap(),
+        cli_fixture.state.to_str().unwrap(),
+        "inbox.org",
+        &cli_revision,
+        "Buy milk",
+    ]);
+    assert!(
+        cli_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_output.stderr)
+    );
+    let cli_bytes = cli_fixture.read_bytes("inbox.org");
+    assert_eq!(cli_bytes, AFTER.as_bytes());
+
+    let fixture = Fixture::new("web-capture-parity");
+    fixture.write("inbox.org", BEFORE);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let revision = fixture.revision("inbox.org");
+    let preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "inbox.capture",
+            "params": {
+                "path": "inbox.org",
+                "title": "Buy milk",
+                "expected_revisions": {"inbox.org": revision},
+            },
+        }),
+    );
+    assert_eq!(preview["result"]["command"], "inbox.capture", "{preview}");
+    assert_eq!(preview["result"]["changed"], true, "{preview}");
+    assert_eq!(preview["result"]["state"], "INBOX", "{preview}");
+    assert_eq!(fixture.read("inbox.org"), BEFORE);
+
+    let applied = api(
+        addr,
+        &token,
+        "inbox.capture",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "web-capture-parity-1",
+            "actor_label": "browser-capture",
+            "path": "inbox.org",
+            "title": "Buy milk",
+            "expected_revisions": {"inbox.org": revision},
+        }),
+    );
+    assert_eq!(applied["result"]["changed"], true, "{applied}");
+    assert_eq!(applied["result"]["state"], "INBOX", "{applied}");
+    assert!(applied["result"]["undo_token"].is_string(), "{applied}");
+    let web_bytes = fixture.read_bytes("inbox.org");
+    assert_eq!(web_bytes, cli_bytes);
+    let written = String::from_utf8(web_bytes).unwrap();
+    assert_eq!(written.matches("* INBOX Buy milk").count(), 1);
+    assert!(!written.contains(":PROPERTIES:"));
+    assert!(!written.contains(":ID:"));
+
+    let undone = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "web-capture-parity-undo",
+            "actor_label": "browser-capture",
+        }),
+    );
+    assert_eq!(undone["result"]["changed"], true, "{undone}");
+    assert_eq!(fixture.read("inbox.org"), BEFORE);
+    assert_eq!(fixture.read_bytes("inbox.org"), BEFORE.as_bytes());
+    let redone = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "web-capture-parity-redo",
+            "actor_label": "browser-capture",
+        }),
+    );
+    assert_eq!(redone["result"]["changed"], true, "{redone}");
+    assert_eq!(fixture.read_bytes("inbox.org"), cli_bytes);
+    server.shutdown();
+}

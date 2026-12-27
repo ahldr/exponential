@@ -392,6 +392,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "dispatcher.js",
     "drafts.js",
     "history.js",
+    "composer.js",
     "remap.js",
   ];
   for (const file of files) {

@@ -9,8 +9,8 @@ use exponential_core::{
 use exponential_index::VaultConfig;
 use exponential_org::{
     CheckboxState, Edit, EditTarget, FileRevision, PlanningKind,
-    RelationshipKind as OrgRelationship, Section, append_capture, append_task, edit, parse,
-    refile_subtree, refile_subtree_to_checked,
+    RelationshipKind as OrgRelationship, Section, append_capture, append_task_with_priority, edit,
+    parse, refile_subtree, refile_subtree_to_checked,
 };
 use serde_json::{Map, Value, json};
 
@@ -146,6 +146,7 @@ pub fn plan_in_snapshot(
             title,
             expected_revisions,
             id,
+            priority,
         } => {
             let source = snapshot.file(path)?;
             check_expected(snapshot, base, expected_revisions, &[path])?;
@@ -192,12 +193,22 @@ pub fn plan_in_snapshot(
             apply(&mut domain, &workflow, command).map_err(|error| {
                 CommandError::invalid_params(format!("cannot create task: {error:?}"))
             })?;
-            let after = append_task(source, state, title, &generated_id).map_err(edit_error)?;
+            let priority_flag = priority.map(|value| match value.as_str() {
+                "high" => "A",
+                "medium" => "B",
+                _ => "C",
+            });
+            let after =
+                append_task_with_priority(source, state, title, &generated_id, priority_flag)
+                    .map_err(edit_error)?;
             let mut extras = Map::new();
             extras.insert("id".into(), json!(generated_id));
             extras.insert("path".into(), json!(path));
             extras.insert("state".into(), json!(state));
             extras.insert("title".into(), json!(title));
+            if let Some(priority) = priority {
+                extras.insert("priority".into(), json!(priority.as_str()));
+            }
             Ok(make_plan(
                 snapshot,
                 method,

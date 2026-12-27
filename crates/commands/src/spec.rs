@@ -174,6 +174,8 @@ struct CreateSpec {
     expected_revisions: BTreeMap<String, String>,
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    priority: Option<PriorityParam>,
 }
 
 #[derive(Deserialize)]
@@ -313,6 +315,7 @@ pub enum Spec {
         title: String,
         expected_revisions: BTreeMap<String, String>,
         id: Option<String>,
+        priority: Option<PriorityParam>,
     },
     Capture {
         path: String,
@@ -553,6 +556,7 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                 title: parsed.title,
                 expected_revisions: parsed.expected_revisions,
                 id: parsed.id,
+                priority: parsed.priority,
             }
         }
         "inbox.capture" => {

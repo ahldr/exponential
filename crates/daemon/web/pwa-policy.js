@@ -27,6 +27,7 @@
     "/dispatcher.js",
     "/drafts.js",
     "/history.js",
+    "/composer.js",
     "/dom.js",
     "/export.js",
     "/commands.js",

@@ -227,6 +227,8 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
         "file": FileRecord {
             path: cap_text(&indexed.path, &mut truncated),
             revision: cap_text(&file_revision, &mut truncated),
+            capture_state: None,
+            active_states: Vec::new(),
         },
         "location": {
             "path": output_path,

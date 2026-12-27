@@ -168,11 +168,14 @@ covers paged off-view draft classification with **Open task**,
 not-found task verification marking drafts stale, plus preserving an
 in-debounce draft before a paged stale poll.
 
-Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
-are wired to an editor in this change (paged and fallback inline rows/board
-cards plus paged peek/detail). Other field editors and modal conflict dialogs
-remain VIM-4 work; session undo/redo history is implemented in `history.js`
-and documented in [web session undo and redo](web-history.md). Real-browser
+Capture drafts are wired to the capture/create composer (see
+[web capture](web-capture.md)): title, destination, state and priority persist
+with the destination file revision, the composer offers explicit **Resume
+draft** with destination and age without swapping into fresh typing, stale
+capture drafts offer Compare/Copy text/Discard, and confirmed creates remove
+the draft. Limits: other field editors and modal conflict dialogs remain VIM-4
+work; session undo/redo history is implemented in `history.js` and documented
+in [web session undo and redo](web-history.md). Real-browser
 clipboard permission fallback, native screen-reader announcements and
 cross-browser storage/BroadcastChannel behavior remain platform verification
 rather than claimed by the Node DOM harness.

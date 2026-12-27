@@ -11,8 +11,8 @@ browser (`open` on macOS, `xdg-open` on Linux) at
 generated. If the browser helper fails, the example prints a warning with the
 base URL and stays usable through the printed token. The bundled
 page is the S1 daily workspace, read-only unless the service advertises
-editing and history capabilities for revision-checked inline title editing and
-session undo/redo. On connect it performs
+editing and history capabilities for revision-checked inline title editing,
+capture/New task and session undo/redo. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
 instead of `vault.snapshot`; `diagnostics.list` feeds the read-only diagnostics
@@ -86,7 +86,16 @@ are never persisted there; corrupt stored envelopes are reported and left
 untouched on read until a later save replaces them, while unavailable or
 throwing storage and rejected writes surface a status notice and fall back to
 session memory until a later save succeeds. Vault switches reset session draft
-state. `history.js` keeps session-local metadata (labels, affected paths,
+state. `composer.js` holds capture title validation, destination keyword
+summaries, capture/create command parameter builders and UUIDv7 generation; the
+capture/New task composer uses it with `drafts.js` capture drafts (destination,
+state, priority and destination revision; explicit Resume draft with
+destination and age), shows the destination and resulting keyword before
+submit, keeps State/Priority folded, appends unmanaged captures via
+`inbox.capture` without ID/drawer, creates managed tasks via `node.create`
+with a fresh UUIDv7 ID and optional priority, shares the dispatcher, history,
+focus return and read-only gating, and is documented in
+[`docs/web-capture.md`](../../docs/web-capture.md). `history.js` keeps session-local metadata (labels, affected paths,
 before/after revisions and byte sizes, delete flags) for applied web mutations
 and executes `Mod+Z`/`Mod+Shift+Z` (Windows/Linux `Ctrl+Y`, never `Ctrl+R`)
 through the shared dispatcher and RPC-6 `history.undo`/`history.redo`; exact
@@ -203,15 +212,16 @@ unavailable) and never write draft text to the vault. Paged drafts hydrate from
 `view.query` file revisions or `node.detail` model revisions; drafts based on
 older revisions show Compare, Discard and Copy text and are never applied
 automatically; stale conflicts preserve editor content and require explicit
-Reload and reapply. Capture drafts are supported by the same store while
-capture composer resume remains WEB-17.
+Reload and reapply. Capture drafts are supported by the same store and wired
+to the capture/New task composer (see [`docs/web-capture.md`](../../docs/web-capture.md)).
 
 The paged workspace enables revision-checked title editing when the service
 advertises `editing: true` with `node.edit_title` and
 `mutations.retry_scope`, and session undo/redo when it also advertises
-`undo: true` with `history.undo` and `history.redo`; all other create, edit,
-archive, delete, drag, body, batch and saved-view vault writes remain disabled
-with a readable read-only or unavailable reason. A paged service without
+`undo: true` with `history.undo` and `history.redo`; capture and managed create
+also require `inbox.capture`/`node.create` and an editing capability. Other
+create, edit, archive, delete, drag, body, batch and saved-view vault writes
+remain disabled with a readable read-only or unavailable reason. A paged service without
 editing capability, a read-only snapshot and unmanaged nodes without IDs refuse
 title edits with zero preview or mutation RPCs and zero vault bytes. The legacy
 snapshot-only fallback used when a service lacks paged reads keeps the same
@@ -393,7 +403,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -785,7 +795,8 @@ object with:
   `{"tasks.org": "<sha256-hex> (128 bytes)"}`). It must name exactly the
   affected file set (one file, or both files for a cross-file move).
 - A target and command fields: `node.create` (`path`, `state`, `title`,
-  optional canonical UUIDv7 `id`), `inbox.capture` (`path`, `title`),
+  optional canonical UUIDv7 `id`, optional `priority` `high` | `medium` |
+  `low`), `inbox.capture` (`path`, `title`),
   `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
   (`id`, optional `state`), `node.set_rank` (`id`, `rank`),
   `node.set_parent` (`id`, `parent`), `node.set_priority` (`id`, `high` |
@@ -800,8 +811,10 @@ object with:
   `node.unarchive` and `node.delete` (`id`).
 
 `node.create` and `inbox.capture` use the shared Org append rules: fresh managed
-IDs are UUIDv7, created tasks carry `EXP_TYPE: task`, and a repeated identical
-top-level capture returns `changed: false`. `node.set_tags` edits local
+IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
+`[#A]`/`[#B]`/`[#C]` priority, and a repeated identical top-level capture
+returns `changed: false`. Snapshot/view file records expose
+`capture_state` and `active_states` for destination previews. `node.set_tags` edits local
 headline tags only and refuses adding `ARCHIVE` to a node with children like
 `node.archive`. Completing, reopening and `node.set_workflow_state` share the
 core workflow transition policy with the CLI: invalid, duplicate or additive

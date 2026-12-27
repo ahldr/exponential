@@ -183,10 +183,10 @@ history.undo/redo byte restoration.
 
 ## Limitations
 
-Only title editing is wired to an editor and therefore records history today;
-future VIM-4/VIM-9/VIM-10/VIM-11/VIEW-4 mutation tickets should record their
-applied results through the same `recordAppliedMutation` hook and dispatcher
-without adding a second vault state or history path. The browser session
+Title editing and capture/new task (`inbox.capture` and `node.create`) record
+history today; future VIM-4/VIM-9/VIM-10/VIM-11/VIEW-4 mutation tickets should
+record their applied results through the same `recordAppliedMutation` hook and
+dispatcher without adding a second vault state or history path. The browser session
 history is intentionally lost on page reload, and daemon history is
 process-local and lost on service restart, matching RPC-6; retained cross-file
 move journals still require CLI acknowledgement. Real-browser IME, screen

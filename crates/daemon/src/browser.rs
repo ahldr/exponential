@@ -95,6 +95,10 @@ struct SnapshotReport {
 struct FileRecord {
     path: String,
     revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capture_state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    active_states: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -282,9 +286,14 @@ impl VaultViews {
         let (disk, source_bytes) = self.load_disk_files()?;
         let records: Vec<FileRecord> = disk
             .iter()
-            .map(|file| FileRecord {
-                path: file.path.clone(),
-                revision: file.revision.clone(),
+            .map(|file| {
+                let (capture_state, active_states) = capture_metadata(&file.source);
+                FileRecord {
+                    path: file.path.clone(),
+                    revision: file.revision.clone(),
+                    capture_state,
+                    active_states,
+                }
             })
             .collect();
         let root = self.vault.root().to_path_buf();
@@ -408,6 +417,29 @@ impl VaultViews {
             Ok(records)
         })
     }
+}
+
+pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<String>) {
+    use exponential_org::Workflow;
+    let document = exponential_org::parse(source);
+    let state = match &document.workflow {
+        Workflow::Default => Some("TODO"),
+        Workflow::Declared(_) if document.workflow.terminal("INBOX") == Some(false) => {
+            Some("INBOX")
+        }
+        Workflow::Declared(_) if document.workflow.terminal("TODO") == Some(false) => Some("TODO"),
+        _ => None,
+    };
+    let active = match &document.workflow {
+        Workflow::Default => vec!["TODO".to_owned()],
+        Workflow::Declared(_) => document
+            .workflow
+            .active_and_terminal()
+            .map(|(active, _)| active)
+            .unwrap_or_default(),
+        Workflow::Unsupported => Vec::new(),
+    };
+    (state, active)
 }
 
 fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
@@ -564,6 +596,33 @@ mod tests {
             .iter()
             .map(|(path, source)| ((*path).to_owned(), (*source).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn capture_metadata_reports_capture_keyword_and_active_states() {
+        assert_eq!(
+            capture_metadata("#+TODO: INBOX TODO NEXT | DONE CANCELLED\n* INBOX One\n"),
+            (
+                Some("INBOX"),
+                vec!["INBOX".to_owned(), "TODO".to_owned(), "NEXT".to_owned()]
+            )
+        );
+        assert_eq!(
+            capture_metadata("#+TODO: TODO NEXT | DONE\n* TODO One\n"),
+            (Some("TODO"), vec!["TODO".to_owned(), "NEXT".to_owned()])
+        );
+        assert_eq!(
+            capture_metadata("* TODO Default workflow\n"),
+            (Some("TODO"), vec!["TODO".to_owned()])
+        );
+        assert_eq!(
+            capture_metadata("#+TODO: OPEN REVIEW | DONE\n"),
+            (None, vec!["OPEN".to_owned(), "REVIEW".to_owned()])
+        );
+        assert_eq!(
+            capture_metadata("#+SEQ_TODO: TODO | DONE\n"),
+            (None, Vec::new())
+        );
     }
 
     #[test]

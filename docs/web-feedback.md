@@ -3,7 +3,8 @@
 `crates/daemon/web/dispatcher.js` is the shared browser command dispatcher
 for revision-checked writes. It implements the §2.9 Feedback lifecycle over
 the RPC-6 command surface and is wired to the inline DOM title editor in both
-the bundled paged workspace and the snapshot fallback. Paged title editing is
+the bundled paged workspace and the snapshot fallback, and to the capture/new
+task composer (see [web capture](web-capture.md)). Paged title editing is
 enabled only when `system.capabilities` advertises `editing: true` together
 with `node.edit_title` and `mutations.retry_scope` and `mutations.retry_scope`
 returns a scope; other paged mutations stay disabled with a readable reason.
@@ -216,11 +217,12 @@ vault.
 ## Limitations
 
 - Paged inline title editing is enabled only when the service advertises
-  `editing: true` with `node.edit_title` and `mutations.retry_scope`; all other
-  paged mutations, field editors, conflict dialogs and bulk actions remain
-  disabled/read-only until later tickets (VIM-4 or later). A paged service
-  without editing capabilities and an unmanaged/no-ID target refuse without
-  writes. Durable 7-day drafts live in `drafts.js` for paged and fallback title
+  `editing: true` with `node.edit_title` and `mutations.retry_scope`; capture
+  and managed create additionally require `inbox.capture`/`node.create`
+  (see [web capture](web-capture.md)). Other paged mutations, field editors,
+  conflict dialogs and bulk actions remain disabled/read-only until later
+  tickets (VIM-4 or later). A paged service without editing capabilities and
+  an unmanaged/no-ID target refuse without writes. Durable 7-day drafts live in `drafts.js` for paged and fallback title
   editors and are documented in [web device-local drafts](web-drafts.md);
   session undo/redo history lives in `history.js` and is documented in
   [web session undo and redo](web-history.md).

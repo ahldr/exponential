@@ -2862,3 +2862,47 @@ fn edit_title_response_shape_matches_direct_batch_and_preview() {
     assert_eq!(result["files"][0]["path"], "tasks.org");
     assert_eq!(result["revision"], result["files"][0]["after_revision"]);
 }
+
+#[test]
+fn create_command_accepts_optional_priority_and_records_undo() {
+    let vault = Vault::new("create-priority");
+    vault.write("tasks.org", "#+TODO: TODO NEXT | DONE\n");
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let id = uuid::Uuid::now_v7().to_string();
+    let params = json!({
+        "path": "tasks.org",
+        "state": "TODO",
+        "title": "Call bank",
+        "priority": "high",
+        "id": id,
+        "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+    });
+    let preview = client.result(
+        "command.preview",
+        json!({"command": "node.create", "params": params.clone()}),
+    );
+    assert_eq!(preview["changed"], true);
+    assert_eq!(preview["priority"], "high");
+    let created = client.result(
+        "node.create",
+        request(&scope, "create-priority-1", "node.create", params),
+    );
+    assert_eq!(created["changed"], true);
+    assert_eq!(created["id"], id);
+    assert_eq!(created["priority"], "high");
+    assert_eq!(
+        vault.read("tasks.org"),
+        format!(
+            "#+TODO: TODO NEXT | DONE\n* TODO [#A] Call bank\n:PROPERTIES:\n:ID: {id}\n:EXP_TYPE: task\n:END:\n"
+        )
+    );
+    assert!(created["undo_token"].is_string());
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "undo-create-priority", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true);
+    assert_eq!(vault.read("tasks.org"), "#+TODO: TODO NEXT | DONE\n");
+}

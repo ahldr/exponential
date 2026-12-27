@@ -21,8 +21,9 @@ stdio (`mcp`). The bundled browser frontend implements the S1 daily workspace
 over paged RPCs: deep-link routes for tasks by ID or unique key, the five
 built-in views, detail and peek, global search, in-view filters, device-local
 display overrides and saved views, diagnostics, explicit
-stale/disconnect/reload states, revision-checked inline title editing and
-session undo/redo when the service advertises those capabilities. A snapshot
+stale/disconnect/reload states, revision-checked inline title editing,
+capture/New task with managed and unmanaged paths, and session undo/redo when
+the service advertises those capabilities. A snapshot
 fallback remains when a service does not advertise the paged reads. `RPC-6`
 and the shared key engine in `VIM-12` are complete; other S2 mutation editing
 is tracked by `WEB-14`.
@@ -135,9 +136,10 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` rather than full snapshots; it fails closed to a labelled
 snapshot fallback with a named message when a service lacks those reads.
 Navigation, search, filtering, saved views, theme/density changes and
-diagnostics send no mutation RPCs and write no vault bytes; paged title editing
-and its session undo/redo are the only vault writes, enabled only when the
-service advertises editing (and history for undo/redo).
+diagnostics send no mutation RPCs and write no vault bytes; paged title editing,
+capture/New task and their session undo/redo are the vault writes, enabled only
+when the service advertises editing and the corresponding methods (and history
+for undo/redo).
 The paged workspace and legacy snapshot fallback
 provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
@@ -170,7 +172,14 @@ until a later save replaces them; unavailable or throwing storage and rejected
 writes surface a status notice and fall back to session memory until a later
 save succeeds. Other tabs reassert dirty drafts before refreshing the list.
 Only draft records are persisted; tokens and vault snapshots never enter
-browser storage. See
+browser storage. The capture/new task composer (`c`, sidebar **New task** and
+palette **New task**) uses the device-local `capture.inbox_file` destination
+(default existing `inbox.org`), shows the destination and resulting keyword
+before submit, keeps State/Priority folded until requested, sends unmanaged
+`inbox.capture` appends without ID or drawer and managed `node.create` creates
+with a fresh UUIDv7 ID (optional priority), uses the shared dispatcher and
+device-local capture drafts with explicit Resume draft, and refuses read-only
+services with zero writes; see [web capture](docs/web-capture.md). See
 [web command feedback](docs/web-feedback.md) and
 [web device-local drafts](docs/web-drafts.md). Applied web mutations also have
 session-local undo/redo with `Mod+Z`, `Mod+Shift+Z` and Windows/Linux `Ctrl+Y`
