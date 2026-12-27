@@ -64,7 +64,7 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
     let target_path = canonical_vault.join(&normalized);
 
     let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
-    let writer = crate::coord::lock_writer(&coordinator)?;
+    let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),

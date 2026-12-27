@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::atomic::{AtomicU64, Ordering},
@@ -26,7 +27,10 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("exp-{label}-{}-{nonce}-{seq}", std::process::id()));
         fs::create_dir_all(root.join("vault")).unwrap();
-        fs::create_dir_all(root.join("locks")).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(root.join("locks"))
+            .unwrap();
         Self { root }
     }
 
@@ -118,7 +122,7 @@ fn history_vault_key(vault: &Path) -> String {
 
 fn forged_history_entry(before: &str, after: &str) -> Value {
     json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "vault": "",
         "next_token": 2,
         "undo": [{
@@ -135,12 +139,18 @@ fn forged_history_entry(before: &str, after: &str) -> Value {
     })
 }
 
+fn write_history_bytes(lock_dir: &Path, bytes: &[u8]) {
+    let path = lock_dir.join("cli-history.json");
+    fs::write(&path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 fn write_history_document(lock_dir: &Path, document: &Value) {
-    fs::write(
-        lock_dir.join("cli-history.json"),
-        serde_json::to_vec(document).unwrap(),
-    )
-    .unwrap();
+    write_history_bytes(lock_dir, &serde_json::to_vec(document).unwrap());
 }
 
 fn reconstruct(before: &str, hunks: &[Value]) -> String {
@@ -1161,7 +1171,10 @@ fn history_is_bound_to_its_vault_and_never_writes_across_boundaries() {
     let second = Fixture::new("history-vault-b");
     second.write("tasks.org", before);
     let forged_lock = second.root.join("forged-locks");
-    fs::create_dir(&forged_lock).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&forged_lock)
+        .unwrap();
     let mut entry = forged_history_entry(before, "* TODO Changed\n");
     entry["vault"] = json!(history_vault_key(&second.vault()));
     entry["undo"][0]["files"][0]["path"] = json!("../outside.org");
@@ -1193,11 +1206,11 @@ fn history_rejects_corrupt_inconsistent_and_oversized_documents() {
     let before = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
     fixture.write("tasks.org", before);
     let lock_dir = fixture.root.join("forged-locks");
-    fs::create_dir(&lock_dir).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&lock_dir).unwrap();
     let lock_arg = lock_dir.to_string_lossy().into_owned();
     let valid = forged_history_entry(before, "* TODO Changed\n");
 
-    fs::write(lock_dir.join("cli-history.json"), b"{not json").unwrap();
+    write_history_bytes(&lock_dir, b"{not json");
     let (code, payload, _) = fixture.json(&["undo", "vault", &lock_arg]);
     assert_eq!(code, Some(3));
     assert!(
@@ -1208,6 +1221,12 @@ fn history_rejects_corrupt_inconsistent_and_oversized_documents() {
     );
 
     let cases: Vec<(&str, Value)> = vec![
+        ("old schema version", {
+            let mut doc = valid.clone();
+            doc["vault"] = json!(history_vault_key(&fixture.vault()));
+            doc["schema_version"] = json!(1);
+            doc
+        }),
         ("files: []", {
             let mut doc = valid.clone();
             doc["vault"] = json!(history_vault_key(&fixture.vault()));
@@ -1274,7 +1293,7 @@ fn history_rejects_corrupt_inconsistent_and_oversized_documents() {
                 }));
             }
             json!({
-                "schema_version": 1,
+                "schema_version": 2,
                 "vault": history_vault_key(&fixture.vault()),
                 "next_token": 202,
                 "undo": entries,
@@ -1463,7 +1482,7 @@ fn named_mutations_preflight_history_before_writing() {
     let fixture = Fixture::new("history-preflight");
     const BEFORE: &str = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
     fixture.write("tasks.org", BEFORE);
-    fs::write(fixture.locks().join("cli-history.json"), b"{corrupt").unwrap();
+    write_history_bytes(&fixture.locks(), b"{corrupt");
     let rev = revision(BEFORE);
     let output = fixture.exp(&[
         "edit-title",
@@ -1548,4 +1567,221 @@ fn named_mutations_and_history_work_with_non_utf8_vault_paths() {
         assert_eq!(output.status.code(), Some(4), "{output:?}");
         assert_eq!(fs::read_to_string(vault.join("tasks.org")).unwrap(), BEFORE);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn other_commands_reconcile_pending_undo_or_redo_journal_before_continuing() {
+    fn encode_journal(entries: &[(&Path, &[u8], &[u8])]) -> Vec<u8> {
+        let mut out = b"EXPWRITE1\n".to_vec();
+        out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+        for (path, before, after) in entries {
+            let path = path.to_str().unwrap().as_bytes();
+            out.extend_from_slice(&(path.len() as u32).to_be_bytes());
+            out.extend_from_slice(path);
+            out.extend_from_slice(&(before.len() as u32).to_be_bytes());
+            out.extend_from_slice(before);
+            out.extend_from_slice(&(after.len() as u32).to_be_bytes());
+            out.extend_from_slice(after);
+        }
+        out
+    }
+
+    const BEFORE: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let high_params = |before: &str| {
+        json!({
+            "id": "task",
+            "priority": "high",
+            "expected_revisions": {"tasks.org": revision(before)},
+        })
+        .to_string()
+    };
+    let medium_params = |before: &str| {
+        json!({
+            "id": "task",
+            "priority": "medium",
+            "expected_revisions": {"tasks.org": revision(before)},
+        })
+        .to_string()
+    };
+    let prepare_pending_undo = |fixture: &Fixture| -> String {
+        fixture.write("tasks.org", BEFORE);
+        let (code, _, _) = fixture.json(&[
+            "apply",
+            "vault",
+            "locks",
+            "node.set_priority",
+            &high_params(BEFORE),
+        ]);
+        assert_eq!(code, Some(0));
+        let after = fixture.read("tasks.org");
+        fixture.write("tasks.org", BEFORE);
+        let target = fixture.vault().canonicalize().unwrap().join("tasks.org");
+        fs::write(
+            fixture.locks().join("write.journal"),
+            encode_journal(&[(&target, after.as_bytes(), BEFORE.as_bytes())]),
+        )
+        .unwrap();
+        after
+    };
+
+    // Pending undo journal + no-op apply reconciles undo to redo.
+    let fixture = Fixture::new("pending-undo-noop-apply");
+    let after = prepare_pending_undo(&fixture);
+    let (code, applied, output) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.set_priority",
+        &medium_params(BEFORE),
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], false);
+    assert!(!fixture.locks().join("write.journal").exists());
+    let (code, nothing, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        nothing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    let (code, redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(redone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), after);
+
+    // Pending undo journal + real apply pushes the new entry without reviving stale undo.
+    let fixture = Fixture::new("pending-undo-real-apply");
+    prepare_pending_undo(&fixture);
+    let rank_params = json!({
+        "id": "task",
+        "rank": "a1",
+        "expected_revisions": {"tasks.org": revision(BEFORE)},
+    })
+    .to_string();
+    let (code, applied, output) =
+        fixture.json(&["apply", "vault", "locks", "node.set_rank", &rank_params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    let ranked = fixture.read("tasks.org");
+    assert!(ranked.contains(":EXP_RANK: a1\n"));
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, nothing, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        nothing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    let (code, _redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), ranked);
+
+    // Pending undo journal + batch reconciles before recording the batch entry.
+    let fixture = Fixture::new("pending-undo-batch");
+    prepare_pending_undo(&fixture);
+    let batch_items = json!([{
+        "method": "node.set_rank",
+        "params": {
+            "id": "task",
+            "rank": "a1",
+            "expected_revisions": {"tasks.org": revision(BEFORE)},
+        },
+    }])
+    .to_string();
+    let (code, applied, output) = fixture.json(&["batch", "vault", "locks", &batch_items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    let ranked = fixture.read("tasks.org");
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, nothing, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        nothing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    let (code, _redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), ranked);
+
+    // Pending undo journal + named mutation reconciles before writing a new entry.
+    let fixture = Fixture::new("pending-undo-named");
+    prepare_pending_undo(&fixture);
+    let output = fixture.exp(&[
+        "edit-title",
+        "vault",
+        "locks",
+        "task",
+        &revision(BEFORE),
+        "Renamed",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let renamed = "* TODO [#B] Renamed\n:PROPERTIES:\n:ID: task\n:END:\n";
+    assert_eq!(fixture.read("tasks.org"), renamed);
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, nothing, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        nothing["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    let (code, _redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), renamed);
+
+    // Pending redo journal + no-op apply reconciles redo to undo.
+    let fixture = Fixture::new("pending-redo-noop-apply");
+    fixture.write("tasks.org", BEFORE);
+    let (code, _, _) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.set_priority",
+        &high_params(BEFORE),
+    ]);
+    assert_eq!(code, Some(0));
+    let after = fixture.read("tasks.org");
+    let (code, _, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    fixture.write("tasks.org", &after);
+    let target = fixture.vault().canonicalize().unwrap().join("tasks.org");
+    fs::write(
+        fixture.locks().join("write.journal"),
+        encode_journal(&[(&target, BEFORE.as_bytes(), after.as_bytes())]),
+    )
+    .unwrap();
+    let (code, applied, output) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.set_priority",
+        &high_params(&after),
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], false);
+    assert!(!fixture.locks().join("write.journal").exists());
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, _redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), after);
 }

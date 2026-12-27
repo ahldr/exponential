@@ -245,10 +245,14 @@ and verified and its bytes are synced. Publication keeps a hard-link backup of
 the previous target until the parent directory is synced; a sync failure
 restores the previous index (or removes a new target) and returns an I/O error
 so a failed rebuild does not report success after replacing the target.
-Rebuilding recovers a missing or corrupt index without changing any vault byte.
-JSON reports `vault`, `excludes`, resolved `index`, `files` and `nodes`. Read
-commands still build their in-memory index per invocation; the rebuilt file is
-the same derived library index without a persistent watcher or default cache.
+Backup cleanup after a successful publication is best-effort: if removing the
+backup fails, the rebuild still succeeds and reports the leftover path in
+`backup_leftover` (JSON) and a warning line (human). Rebuilding recovers a
+missing or corrupt index without changing any vault byte.
+JSON reports `vault`, `excludes`, resolved `index`, `files` and `nodes` (plus
+`backup_leftover` only when cleanup fails). Read commands still build their
+in-memory index per invocation; the rebuilt file is the same derived library
+index without a persistent watcher or default cache.
 
 `preview`, `apply` and `batch` use the shared validated command planner and
 executor in `exponential-commands` that also backs the daemon's RPC command
@@ -310,37 +314,53 @@ stopped the batch, otherwise `4` if an I/O-class rejection occurred, otherwise
 `3` if any non-conflict rejection occurred, otherwise `0`; the structured batch
 report is still printed on these domain failures. An uncertain write exits `4`
 with an error envelope and records the applied prefix in history when possible;
-a post-write in-memory snapshot refresh failure also records the committed item
-plus prior prefix and returns an uncertain `io_error` naming the committed
-paths instead of an ordinary error. Single-item batches preserve the
+the error names the confirmed `committed prefix` and the current item's
+`affected item paths` (including first-item uncertainty where the committed
+prefix is empty). A post-write in-memory snapshot refresh failure records the
+committed item plus prior prefix and returns an uncertain `io_error` naming
+both path sets instead of an ordinary error. Single-item batches preserve the
 cross-file move journal behavior.
 
 `exp undo` and `exp redo` use a vault-bound history file `cli-history.json`
 (with `cli-history.lock`, both created with `0600` permissions on Unix) in
-`LOCK_DIR`, outside the vault. History is keyed by the lossless encoded bytes of the canonical vault
-path, so vault paths that are not UTF-8 still work. Named mutations
+`LOCK_DIR`, outside the vault. History documents use internal schema version
+`2`; older pre-release history documents are rejected rather than migrated.
+History is keyed by the lossless encoded bytes of the canonical vault path, so
+vault paths that are not UTF-8 still work. Existing history files and the lock
+must be regular private files: symlinks, directories and group/world-accessible
+permissions are refused before reading or writing instead of being trusted.
+Every mutating command (`apply`, `batch`, `undo`, `redo` and the named
+mutations) first detects a pending `write.journal`, recovers it under the
+coordinator, opens history and reconciles any interrupted undo/redo step to the
+matching stack side, even when the new command is a no-op. All of these
+commands use the same private coordination-directory validation, exclusive
+writer gate and coordinated move-sync path as the other mutations, holding the
+writer guard from snapshot loading and planning through commit and history
+updates. Named mutations
 (`capture`, `create-task`, `edit-title`, `set-rank`, `complete`, `reopen`,
-`refile`, `move` and `template-instantiate`) open and validate history before
-writing, so corrupt or foreign history refuses before any bytes change;
+`refile`, `move` and `template-instantiate`) also open and validate history
+before writing, so corrupt or foreign history refuses before any bytes change;
 `apply` and `batch` record one entry with exact before/after UTF-8 bytes and
 revisions per affected file plus an optional cross-file move pair. History
 keeps at most 200 entries and 20 MiB (oldest entries evicted), clears redo only
-when bytes change and no-ops retain redo. Loading validates the schema and vault
-binding, non-empty file lists, canonical unique `undo-N` tokens, a `next_token`
-ahead of every existing token, non-duplicated relative paths, byte/revision
-consistency, valid move pairs, and the 200-entry/20 MiB bounds; corrupt JSON,
-duplicate tokens/paths, empty entries, revision mismatches and over-limit files
-are refused without writing. Cross-file move recording re-reads both files and
-verifies their revisions equal the revisions returned by the move; a mismatch
-or any inconsistent record is refused instead of persisting corrupt history.
-
+when bytes change and no-ops retain redo. Loading validates schema version 2
+and vault binding, non-empty file lists, canonical unique `undo-N` tokens, a
+`next_token` ahead of every existing token, non-duplicated relative paths,
+byte/revision consistency, valid move pairs, and the 200-entry/20 MiB bounds;
+corrupt JSON, duplicate tokens/paths, empty entries, revision mismatches and
+over-limit files are refused without writing. Cross-file move recording re-reads
+both files and verifies their revisions equal the revisions returned by the
+move; a mismatch or any inconsistent record is refused instead of persisting
+corrupt history.
 Undo requires every current file revision and exact bytes to equal the recorded
 after image; redo requires the before image. Any external edit is refused with
-exit `5` naming every changed path and writes zero bytes. Undo/redo recover any
-pending `write.journal` before opening or selecting history. If a crash
-interrupted a multi-file undo or redo after the vault replacement but before
+exit `5` naming every changed path and writes zero bytes. Pending
+`write.journal` recovery and history reconciliation happen before any mutating
+command opens/records history or plans its edit, so a later no-op or new
+mutation cannot strand a stale undo/redo entry. If a crash interrupted a
+multi-file undo or redo after the vault replacement but before
 `finish_undo`/`finish_redo`, recovery reconciles the completed step to the
-matching stack side, so the history is not stranded. Regular undo/redo
+matching stack side. Regular undo/redo
 preflights all files and uses the coordinator's multi-file write journal and
 metadata guard; cross-file moves replay through the move journal and return
 `journal_retained: true`, so the move journal must be acknowledged with

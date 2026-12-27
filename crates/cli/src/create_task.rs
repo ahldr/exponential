@@ -50,7 +50,7 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
     }
     let path = relative_path.to_string_lossy().into_owned();
     let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
-    let writer = crate::coord::lock_writer(&coordinator)?;
+    let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),

@@ -13,7 +13,7 @@ use exponential_commands::{
 };
 use exponential_index::VaultConfig;
 use exponential_org::{
-    RecordedMove as OrgRecordedMove, WriteCoordinator, WriteError, read_revision,
+    RecordedMove as OrgRecordedMove, WriteCoordinator, WriteError, WriterGuard, read_revision,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -79,15 +79,13 @@ pub fn apply(
     let params = parse_params(Some(text_arg(args, 3)?))?;
     let spec = parse_spec(method, Some(params)).map_err(map_command_error)?;
     let (vault_root, lock_dir, config, coordinator) = open_write_context(vault_path, lock_path)?;
-    coordinator
-        .recover_pending_batch_write()
-        .map_err(map_write_error)?;
+    let guard = crate::coord::lock_writer(&coordinator, &vault_root, &lock_dir)?;
     let mut plan = exponential_commands::plan(&config, &spec).map_err(map_command_error)?;
     let changed = plan.changed();
     let mut history = changed
         .then(|| History::open(&lock_dir, &vault_root))
         .transpose()?;
-    let execute_result = execute(&mut plan, &coordinator, &config);
+    let execute_result = execute(&mut plan, &coordinator, &config, &guard);
     execute_result.map_err(map_apply_error)?;
     let undo_token = match history.as_mut() {
         Some(history) if changed => {
@@ -136,9 +134,7 @@ pub fn batch(
         specs.push(parse_spec(&item.method, Some(item.params.clone())).map_err(map_command_error)?);
     }
     let (vault_root, lock_dir, config, coordinator) = open_write_context(vault_path, lock_path)?;
-    coordinator
-        .recover_pending_batch_write()
-        .map_err(map_write_error)?;
+    let guard = crate::coord::lock_writer(&coordinator, &vault_root, &lock_dir)?;
     let mut snapshot = Snapshot::load(&config).map_err(map_command_error)?;
     let base_revisions = snapshot.base_revisions();
     if specs.len() > 1 && specs.iter().any(|spec| is_cross_file_move(&snapshot, spec)) {
@@ -217,32 +213,32 @@ pub fn batch(
             );
             continue;
         }
-        if let Err(error) = execute(&mut plan, &coordinator, &config) {
-            match error {
-                ApplyError::Rejected(error) => {
-                    let exit = error_status(&error);
-                    if error_status(&error) == ExitStatus::Conflict {
-                        stopped = true;
-                    }
-                    highest_rejection = Some(higher_status(highest_rejection, exit));
-                    results.push(json!({
-                        "index": index,
-                        "method": method,
-                        "status": "rejected",
-                        "error": error_value(&error),
-                    }));
-                    continue;
+        match execute_batch_item(
+            &mut plan,
+            &coordinator,
+            &config,
+            &guard,
+            &mut history,
+            &state,
+            index,
+            execute,
+        ) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                let exit = error_status(&error);
+                if exit == ExitStatus::Conflict {
+                    stopped = true;
                 }
-                ApplyError::Uncertain => {
-                    return Err(uncertain_batch_after_commit(
-                        &mut history,
-                        &state.history_files,
-                        state.move_operation.clone(),
-                        index,
-                        "item write outcome is uncertain",
-                    ));
-                }
+                highest_rejection = Some(higher_status(highest_rejection, exit));
+                results.push(json!({
+                    "index": index,
+                    "method": method,
+                    "status": "rejected",
+                    "error": error_value(&error),
+                }));
+                continue;
             }
+            Err(error) => return Err(error),
         }
         commit_batch_item(
             &mut snapshot,
@@ -294,6 +290,42 @@ struct BatchState {
     changed: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn execute_batch_item<F>(
+    plan: &mut Plan,
+    coordinator: &WriteCoordinator,
+    config: &VaultConfig,
+    guard: &WriterGuard<'_>,
+    history: &mut History,
+    state: &BatchState,
+    index: usize,
+    execute_plan: F,
+) -> Result<Result<(), CommandError>, CliError>
+where
+    F: FnOnce(
+        &mut Plan,
+        &WriteCoordinator,
+        &VaultConfig,
+        &WriterGuard<'_>,
+    ) -> Result<(), ApplyError>,
+{
+    match execute_plan(plan, coordinator, config, guard) {
+        Ok(()) => Ok(Ok(())),
+        Err(ApplyError::Rejected(error)) => Ok(Err(error)),
+        Err(ApplyError::Uncertain) => {
+            let affected_paths = plan_paths(plan);
+            Err(uncertain_batch_after_commit(
+                history,
+                &state.history_files,
+                state.move_operation.clone(),
+                index,
+                &affected_paths,
+                "item write outcome is uncertain",
+            ))
+        }
+    }
+}
+
 fn commit_batch_item<F>(
     snapshot: &mut Snapshot,
     plan: &Plan,
@@ -312,15 +344,21 @@ where
         &mut state.history_files,
         plan,
     );
+    let affected_paths = plan_paths(plan);
     refresh(snapshot, plan).map_err(|error| {
         uncertain_batch_after_commit(
             history,
             &state.history_files,
             state.move_operation.clone(),
             index,
+            &affected_paths,
             &format!("snapshot refresh failed after committed bytes: {error}"),
         )
     })
+}
+
+fn plan_paths(plan: &Plan) -> Vec<String> {
+    plan.files.iter().map(|file| file.path.clone()).collect()
 }
 
 fn record_committed_plan(
@@ -353,26 +391,29 @@ fn uncertain_batch_after_commit(
     history_files: &[RecordedFile],
     move_operation: Option<RecordedMove>,
     index: usize,
+    affected_paths: &[String],
     detail: &str,
 ) -> CliError {
-    let paths: Vec<&str> = history_files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect();
-    let paths_text = if paths.is_empty() {
-        "(none)".to_owned()
-    } else {
-        paths.join(", ")
-    };
+    let prefix_text = display_paths(history_files.iter().map(|file| file.path.as_str()));
+    let affected_text = display_paths(affected_paths.iter().map(String::as_str));
     if let Err(error) = history.record(history_files.to_vec(), move_operation) {
         return CliError::uncertain(format!(
-            "batch outcome is uncertain after item {index}: {detail}; committed paths: {paths_text}; history could not be saved: {}; inspect the vault before retrying",
+            "batch outcome is uncertain after item {index}: {detail}; committed prefix: {prefix_text}; affected item paths: {affected_text}; history could not be saved: {}; inspect the vault before retrying",
             error.message()
         ));
     }
     CliError::uncertain(format!(
-        "batch outcome is uncertain after item {index}: {detail}; committed paths: {paths_text}; inspect the vault before retrying"
+        "batch outcome is uncertain after item {index}: {detail}; committed prefix: {prefix_text}; affected item paths: {affected_text}; inspect the vault before retrying"
     ))
+}
+
+fn display_paths<'a>(paths: impl Iterator<Item = &'a str>) -> String {
+    let paths: Vec<&str> = paths.collect();
+    if paths.is_empty() {
+        "(none)".to_owned()
+    } else {
+        paths.join(", ")
+    }
 }
 
 pub fn history_step(
@@ -383,14 +424,8 @@ pub fn history_step(
 ) -> Result<(), CliError> {
     let (vault_root, lock_dir, _config, coordinator) =
         open_write_context(Path::new(&args[0]), Path::new(&args[1]))?;
-    let had_pending_write_journal = fs::symlink_metadata(lock_dir.join("write.journal")).is_ok();
-    coordinator
-        .recover_pending_batch_write()
-        .map_err(map_write_error)?;
+    let guard = crate::coord::lock_writer(&coordinator, &vault_root, &lock_dir)?;
     let mut history = History::open(&lock_dir, &vault_root)?;
-    if had_pending_write_journal {
-        history.reconcile_recovered_step(&vault_root)?;
-    }
     let entry = if undo {
         history.last_undo().cloned()
     } else {
@@ -426,9 +461,16 @@ pub fn history_step(
         )));
     }
     let journal_retained = if let Some(move_operation) = &entry.move_operation {
-        replay_move_history(&entry, move_operation, undo, &vault_root, &coordinator)?
+        replay_move_history(
+            &entry,
+            move_operation,
+            undo,
+            &vault_root,
+            &coordinator,
+            &guard,
+        )?
     } else {
-        apply_history_writes(&entry, undo, &vault_root, &coordinator)?;
+        apply_history_writes(&entry, undo, &vault_root, &coordinator, &guard)?;
         false
     };
     if undo {
@@ -481,6 +523,7 @@ fn apply_history_writes(
     undo: bool,
     vault_root: &Path,
     coordinator: &WriteCoordinator,
+    guard: &WriterGuard<'_>,
 ) -> Result<(), CliError> {
     let paths: Vec<PathBuf> = entry
         .files
@@ -505,7 +548,7 @@ fn apply_history_writes(
         })
         .collect();
     coordinator
-        .write_batch_durable_with_metadata_guard(&writes)
+        .write_batch_durable_with_metadata_guard_locked(guard, &writes)
         .map_err(map_write_error)?;
     Ok(())
 }
@@ -516,6 +559,7 @@ fn replay_move_history(
     undo: bool,
     vault_root: &Path,
     coordinator: &WriteCoordinator,
+    guard: &WriterGuard<'_>,
 ) -> Result<bool, CliError> {
     if entry.files.len() != 2 {
         return Err(CliError::conflict(
@@ -555,14 +599,17 @@ fn replay_move_history(
         )
     };
     coordinator
-        .replay_recorded_move(OrgRecordedMove {
-            source: request_source,
-            destination: request_destination,
-            source_before,
-            source_after,
-            destination_before,
-            destination_after,
-        })
+        .replay_recorded_move_locked(
+            guard,
+            OrgRecordedMove {
+                source: request_source,
+                destination: request_destination,
+                source_before,
+                source_after,
+                destination_before,
+                destination_after,
+            },
+        )
         .map_err(|error| map_apply_error(exponential_commands::move_error(error)))?;
     Ok(true)
 }
@@ -571,28 +618,22 @@ fn open_write_context(
     vault: &Path,
     lock_dir: &Path,
 ) -> Result<(PathBuf, PathBuf, VaultConfig, WriteCoordinator), CliError> {
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
-    })?;
+    let (canonical_vault, canonical_lock) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
     if !canonical_vault.is_dir() {
         return Err(CliError::io(format!(
             "vault {} is not a directory",
             vault.display()
         )));
     }
-    let canonical_lock = fs::canonicalize(lock_dir).map_err(|error| {
+    let supplied_sync = std::path::absolute(lock_dir).map_err(|error| {
         CliError::io(format!(
             "cannot resolve lock directory {}: {error}",
             lock_dir.display()
         ))
     })?;
-    if !canonical_lock.is_dir() || canonical_lock.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "lock directory must exist outside the vault",
-        ));
-    }
-    let coordinator =
-        WriteCoordinator::new(canonical_lock.clone()).with_vault_root(&canonical_vault);
+    let coordinator = WriteCoordinator::new(canonical_lock.clone())
+        .with_move_sync_dir(supplied_sync)
+        .with_vault_root(&canonical_vault);
     Ok((
         canonical_vault.clone(),
         canonical_lock,
@@ -1156,7 +1197,8 @@ mod tests {
         assert_eq!(error.status(), ExitStatus::Io);
         assert!(error.outcome_uncertain());
         assert!(error.message().contains("snapshot refresh failed"));
-        assert!(error.message().contains("tasks.org"));
+        assert!(error.message().contains("committed prefix: tasks.org"));
+        assert!(error.message().contains("affected item paths: tasks.org"));
         assert!(state.changed);
         let entry = history.last_undo().unwrap();
         assert_eq!(entry.files.len(), 1);
@@ -1165,6 +1207,59 @@ mod tests {
         assert!(entry.files[0].after_bytes.contains("[#A]"));
         drop(history);
         assert!(locks.join("cli-history.json").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn batch_first_item_uncertain_reports_affected_paths_without_recording_prefix() {
+        let root = temp_root("batch-uncertain-first");
+        let vault = root.join("vault");
+        let locks = root.join("locks");
+        fs::create_dir(&vault).unwrap();
+        fs::create_dir(&locks).unwrap();
+        const BEFORE: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+        fs::write(vault.join("tasks.org"), BEFORE).unwrap();
+        let canonical_vault = fs::canonicalize(&vault).unwrap();
+        let config = VaultConfig::new(canonical_vault.clone());
+        let snapshot = Snapshot::load(&config).unwrap();
+        let base = snapshot.base_revisions();
+        let spec = parse_spec(
+            "node.set_priority",
+            Some(json!({
+                "id": "task",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": base["tasks.org"].to_string()},
+            })),
+        )
+        .unwrap();
+        let mut plan = plan_in_snapshot(&snapshot, &spec, &base).unwrap();
+        let coordinator =
+            WriteCoordinator::new(locks.clone()).with_vault_root(canonical_vault.clone());
+        let guard = coordinator.lock_writer().unwrap();
+        let mut history = History::open(&locks, &canonical_vault).unwrap();
+        let state = BatchState::default();
+        let error = execute_batch_item(
+            &mut plan,
+            &coordinator,
+            &config,
+            &guard,
+            &mut history,
+            &state,
+            0,
+            |_, _, _, _| Err(ApplyError::Uncertain),
+        )
+        .unwrap_err();
+        assert_eq!(error.status(), ExitStatus::Io);
+        assert!(error.outcome_uncertain());
+        let message = error.message();
+        assert!(message.contains("committed prefix: (none)"), "{message}");
+        assert!(
+            message.contains("affected item paths: tasks.org"),
+            "{message}"
+        );
+        assert!(history.last_undo().is_none());
+        drop(history);
+        assert!(!locks.join("cli-history.json").exists());
         let _ = fs::remove_dir_all(root);
     }
 }

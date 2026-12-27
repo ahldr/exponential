@@ -15,7 +15,7 @@ use crate::exit::CliError;
 
 const HISTORY_FILE: &str = "cli-history.json";
 const HISTORY_LOCK: &str = "cli-history.lock";
-const HISTORY_SCHEMA_VERSION: u32 = 1;
+const HISTORY_SCHEMA_VERSION: u32 = 2;
 const VAULT_KEY_PREFIX: &str = "os-bytes-v1:";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -88,6 +88,7 @@ impl History {
     pub(crate) fn open(lock_dir: &Path, vault: &Path) -> Result<Self, CliError> {
         let vault_key = vault_key(vault);
         let lock_path = lock_dir.join(HISTORY_LOCK);
+        ensure_private_regular(&lock_path, "history lock")?;
         let lock = open_private_file(&lock_path, true).map_err(|error| {
             CliError::io(format!(
                 "cannot lock history {}: {error}",
@@ -101,39 +102,22 @@ impl History {
             ))
         })?;
         let path = lock_dir.join(HISTORY_FILE);
-        let document = match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                if !metadata.file_type().is_file() {
-                    return Err(CliError::validation(format!(
-                        "history path must be a regular file: {}",
-                        path.display()
-                    )));
-                }
-                let bytes = fs::read(&path).map_err(|error| {
-                    CliError::io(format!("cannot read history {}: {error}", path.display()))
-                })?;
-                let document: HistoryDocument =
-                    serde_json::from_slice(&bytes).map_err(|error| {
-                        CliError::validation(format!(
-                            "invalid history file {}: {error}",
-                            path.display()
-                        ))
-                    })?;
-                validate_document(&document, &vault_key, &path)?;
-                document
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => HistoryDocument {
+        let document = if ensure_private_regular(&path, "history file")? {
+            let bytes = fs::read(&path).map_err(|error| {
+                CliError::io(format!("cannot read history {}: {error}", path.display()))
+            })?;
+            let document: HistoryDocument = serde_json::from_slice(&bytes).map_err(|error| {
+                CliError::validation(format!("invalid history file {}: {error}", path.display()))
+            })?;
+            validate_document(&document, &vault_key, &path)?;
+            document
+        } else {
+            HistoryDocument {
                 schema_version: HISTORY_SCHEMA_VERSION,
                 vault: vault_key,
                 next_token: 1,
                 undo: Vec::new(),
                 redo: Vec::new(),
-            },
-            Err(error) => {
-                return Err(CliError::io(format!(
-                    "cannot inspect history {}: {error}",
-                    path.display()
-                )));
             }
         };
         Ok(Self {
@@ -236,6 +220,7 @@ impl History {
             ".cli-history-{}-{nonce}-{sequence}.tmp",
             std::process::id()
         ));
+        ensure_private_regular(&temp, "history temporary file")?;
         let result = (|| -> io::Result<()> {
             let mut file = open_private_file(&temp, true)?;
             file.write_all(&bytes)?;
@@ -446,6 +431,35 @@ fn entry_bytes(files: &[RecordedFile]) -> usize {
         .fold(0usize, usize::saturating_add)
 }
 
+fn ensure_private_regular(path: &Path, label: &str) -> Result<bool, CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_file() {
+                return Err(CliError::validation(format!(
+                    "{label} must be a regular file: {}",
+                    path.display()
+                )));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    return Err(CliError::validation(format!(
+                        "{label} must not be group- or world-accessible: {}",
+                        path.display()
+                    )));
+                }
+            }
+            Ok(true)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(CliError::io(format!(
+            "cannot inspect {label} {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
 fn open_private_file(path: &Path, create: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(create);
@@ -568,6 +582,42 @@ mod tests {
         drop(reopened);
         let other = History::open(&locks, &root.join("other-vault"));
         assert!(other.is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_rejects_loose_permissions_and_symlinked_lock() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temp_root("permissions");
+        let locks = root.join("locks");
+        fs::create_dir(&locks).unwrap();
+        let vault = root.join("vault");
+        fs::create_dir(&vault).unwrap();
+        let lock_path = locks.join(HISTORY_LOCK);
+        fs::write(&lock_path, b"").unwrap();
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = History::open(&locks, &vault).err().unwrap();
+        assert_eq!(error.status(), crate::exit::ExitStatus::Validation);
+        assert!(error.message().contains("group- or world-accessible"));
+
+        fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let history_path = locks.join(HISTORY_FILE);
+        fs::write(&history_path, b"{}").unwrap();
+        fs::set_permissions(&history_path, fs::Permissions::from_mode(0o640)).unwrap();
+        let error = History::open(&locks, &vault).err().unwrap();
+        assert_eq!(error.status(), crate::exit::ExitStatus::Validation);
+        assert!(error.message().contains("group- or world-accessible"));
+
+        fs::remove_file(&history_path).unwrap();
+        fs::remove_file(&lock_path).unwrap();
+        let target = root.join("real-lock");
+        fs::write(&target, b"").unwrap();
+        symlink(&target, &lock_path).unwrap();
+        let error = History::open(&locks, &vault).err().unwrap();
+        assert_eq!(error.status(), crate::exit::ExitStatus::Validation);
+        assert!(error.message().contains("regular file"));
         let _ = fs::remove_dir_all(root);
     }
 }

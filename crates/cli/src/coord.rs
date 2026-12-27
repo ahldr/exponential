@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use exponential_org::{WriteCoordinator, WriteError, WriterGuard};
 
-use crate::exit::CliError;
+use crate::{exit::CliError, history::History};
 
 pub(crate) fn resolve_write_dirs(
     vault: &Path,
@@ -53,11 +53,28 @@ pub(crate) fn ensure_private_directory(path: &Path) -> Result<(), CliError> {
 
 pub(crate) fn lock_writer<'a>(
     coordinator: &'a WriteCoordinator,
+    vault_root: &Path,
+    lock_dir: &Path,
 ) -> Result<WriterGuard<'a>, CliError> {
     let guard = coordinator.lock_writer().map_err(write_error)?;
+    let journal = lock_dir.join("write.journal");
+    let had_pending_write_journal = match fs::symlink_metadata(&journal) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(CliError::io(format!(
+                "cannot inspect write journal {}: {error}",
+                journal.display()
+            )));
+        }
+    };
     coordinator
         .recover_pending_batch_write_locked(&guard)
         .map_err(write_error)?;
+    if had_pending_write_journal {
+        let mut history = History::open(lock_dir, vault_root)?;
+        history.reconcile_recovered_step(vault_root)?;
+    }
     coordinator
         .ensure_no_pending_move_locked(&guard)
         .map_err(write_error)?;

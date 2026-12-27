@@ -39,7 +39,7 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
     let coordinator = WriteCoordinator::new(&canonical_locks)
         .with_move_sync_dir(supplied_sync)
         .with_vault_root(&root);
-    let writer = crate::coord::lock_writer(&coordinator)?;
+    let writer = crate::coord::lock_writer(&coordinator, &root, &canonical_locks)?;
     let vault = LoadedVault::open_for_mutation(&FilesRequest {
         vault: root.clone(),
         excludes: Vec::new(),

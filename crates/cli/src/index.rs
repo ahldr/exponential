@@ -30,6 +30,8 @@ pub struct IndexRebuildReport {
     index: String,
     files: usize,
     nodes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_leftover: Option<String>,
 }
 
 pub fn rebuild(request: &IndexRebuildRequest) -> Result<IndexRebuildReport, CliError> {
@@ -111,13 +113,14 @@ pub fn rebuild(request: &IndexRebuildRequest) -> Result<IndexRebuildReport, CliE
             let _ = fs::remove_file(PathBuf::from(sidecar));
         }
     }
-    let report = result?;
+    let (nodes, backup_leftover) = result?;
     Ok(IndexRebuildReport {
         vault: request.files.vault_display(),
         excludes: request.files.excludes_display(),
         index: target.display().to_string(),
         files: loaded.len(),
-        nodes: report,
+        nodes,
+        backup_leftover,
     })
 }
 
@@ -125,10 +128,15 @@ fn rebuild_temp(
     temp: &Path,
     target: &Path,
     loaded: &[(String, String)],
-) -> Result<usize, CliError> {
+) -> Result<(usize, Option<String>), CliError> {
     let nodes = build_verified_temp(temp, loaded)?;
-    publish_index(temp, target, |parent| fs::File::open(parent)?.sync_all())?;
-    Ok(nodes)
+    let backup_leftover = publish_index(
+        temp,
+        target,
+        |parent| fs::File::open(parent)?.sync_all(),
+        |path| fs::remove_file(path),
+    )?;
+    Ok((nodes, backup_leftover))
 }
 
 fn build_verified_temp(temp: &Path, loaded: &[(String, String)]) -> Result<usize, CliError> {
@@ -169,7 +177,8 @@ fn publish_index(
     temp: &Path,
     target: &Path,
     sync_parent: impl Fn(&Path) -> io::Result<()>,
-) -> Result<(), CliError> {
+    remove_backup: impl Fn(&Path) -> io::Result<()>,
+) -> Result<Option<String>, CliError> {
     let parent = target.parent().ok_or_else(|| {
         CliError::io(format!(
             "index target has no parent directory: {}",
@@ -217,15 +226,15 @@ fn publish_index(
             ),
         }));
     }
-    if let Some(backup) = backup {
-        fs::remove_file(&backup).map_err(|error| {
-            CliError::io(format!(
-                "index published but backup {} could not be removed: {error}",
-                backup.display()
-            ))
-        })?;
+    if let Some(backup) = backup
+        && let Err(error) = remove_backup(&backup)
+    {
+        return Ok(Some(format!(
+            "index published but backup {} could not be removed: {error}",
+            backup.display()
+        )));
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn write_result(
@@ -235,12 +244,20 @@ pub fn write_result(
 ) -> Result<(), CliError> {
     match format {
         OutputFormat::Json => crate::output::write_success(writer, "index-rebuild", report),
-        OutputFormat::Human => writeln!(
-            writer,
-            "{}: rebuilt {} file(s), {} node(s) at {}",
-            report.vault, report.files, report.nodes, report.index
-        )
-        .map_err(|error| CliError::io(format!("cannot report index rebuild: {error}"))),
+        OutputFormat::Human => {
+            writeln!(
+                writer,
+                "{}: rebuilt {} file(s), {} node(s) at {}",
+                report.vault, report.files, report.nodes, report.index
+            )
+            .map_err(|error| CliError::io(format!("cannot report index rebuild: {error}")))?;
+            if let Some(leftover) = &report.backup_leftover {
+                writeln!(writer, "warning: {leftover}").map_err(|error| {
+                    CliError::io(format!("cannot report index rebuild: {error}"))
+                })?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -267,7 +284,12 @@ mod tests {
         let temp = root.join(".index.tmp");
         fs::write(&target, b"previous index bytes").unwrap();
         fs::write(&temp, b"new index bytes").unwrap();
-        let error = publish_index(&temp, &target, |_| Err(io::Error::other("sync failed")));
+        let error = publish_index(
+            &temp,
+            &target,
+            |_| Err(io::Error::other("sync failed")),
+            |_| Ok(()),
+        );
         assert!(error.is_err());
         assert!(
             error
@@ -282,15 +304,44 @@ mod tests {
         assert!(!PathBuf::from(backup).exists());
 
         fs::write(&temp, b"new index bytes").unwrap();
-        publish_index(&temp, &target, |_| Ok(())).unwrap();
+        assert!(
+            publish_index(&temp, &target, |_| Ok(()), |path| fs::remove_file(path))
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(fs::read(&target).unwrap(), b"new index bytes");
         assert!(!temp.exists());
 
         let fresh = root.join("fresh.sqlite");
         let temp = root.join(".fresh.tmp");
         fs::write(&temp, b"fresh index bytes").unwrap();
-        assert!(publish_index(&temp, &fresh, |_| Err(io::Error::other("sync failed"))).is_err());
+        assert!(
+            publish_index(
+                &temp,
+                &fresh,
+                |_| Err(io::Error::other("sync failed")),
+                |path| fs::remove_file(path),
+            )
+            .is_err()
+        );
         assert!(!fresh.exists());
+
+        fs::write(&temp, b"cleanup index bytes").unwrap();
+        let leftover = publish_index(
+            &temp,
+            &target,
+            |_| Ok(()),
+            |_| Err(io::Error::other("cleanup failed")),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(leftover.contains("cleanup failed"));
+        assert_eq!(fs::read(&target).unwrap(), b"cleanup index bytes");
+        let mut backup = temp.as_os_str().to_os_string();
+        backup.push(".bak");
+        let backup = PathBuf::from(backup);
+        assert!(backup.exists());
+        let _ = fs::remove_file(backup);
         let _ = fs::remove_dir_all(root);
     }
 }

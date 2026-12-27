@@ -58,7 +58,7 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
     let lock_dir = Path::new(&args[1]);
     let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
     let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
-    let writer = crate::coord::lock_writer(&coordinator)?;
+    let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open_for_mutation(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
