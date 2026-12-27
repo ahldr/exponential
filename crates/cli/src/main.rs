@@ -120,15 +120,15 @@ fn execute(parsed: ParsedInvocation) -> Result<ExitStatus, CliError> {
         Invocation::ConflictSources(args) => conflict::show(&args, &mut stdout)?,
         Invocation::ConflictResolve(args) => conflict::resolve(&args, &mut stdout)?,
         Invocation::Capture(args) => {
-            let report = capture::run(&args)?;
+            let report = capture::run(&args, &[])?;
             capture::write_result(&mut stdout, format, &args[0], &report)?;
         }
         Invocation::EditTitle(args) => {
-            let report = mutate::run(mutate::MutationKind::EditTitle, &args)?;
+            let report = mutate::run(mutate::MutationKind::EditTitle, &args, &[])?;
             mutate::write_result(&mut stdout, format, "edit-title", &args[0], &report)?;
         }
         Invocation::CreateTask(args) => {
-            let report = create_task::run(&args)?;
+            let report = create_task::run(&args, &[])?;
             create_task::write_result(&mut stdout, format, &args[0], &report)?;
         }
         Invocation::TemplateValidate(request) => {
@@ -140,7 +140,7 @@ fn execute(parsed: ParsedInvocation) -> Result<ExitStatus, CliError> {
             template::write_plan_result(&mut stdout, format, "template-preview", &report, false)?;
         }
         Invocation::TemplateInstantiate(args) => {
-            let report = template::instantiate(&args)?;
+            let report = template::instantiate(&args, &[])?;
             template::write_plan_result(
                 &mut stdout,
                 format,
@@ -150,23 +150,23 @@ fn execute(parsed: ParsedInvocation) -> Result<ExitStatus, CliError> {
             )?;
         }
         Invocation::SetRank(args) => {
-            let report = mutate::run(mutate::MutationKind::SetRank, &args)?;
+            let report = mutate::run(mutate::MutationKind::SetRank, &args, &[])?;
             mutate::write_result(&mut stdout, format, "set-rank", &args[0], &report)?;
         }
         Invocation::Complete(args) => {
-            let report = mutate::run(mutate::MutationKind::Complete, &args)?;
+            let report = mutate::run(mutate::MutationKind::Complete, &args, &[])?;
             mutate::write_result(&mut stdout, format, "complete", &args[0], &report)?;
         }
         Invocation::Reopen(args) => {
-            let report = mutate::run(mutate::MutationKind::Reopen, &args)?;
+            let report = mutate::run(mutate::MutationKind::Reopen, &args, &[])?;
             mutate::write_result(&mut stdout, format, "reopen", &args[0], &report)?;
         }
         Invocation::Refile(args) => {
-            let report = mutate::run(mutate::MutationKind::Refile, &args)?;
+            let report = mutate::run(mutate::MutationKind::Refile, &args, &[])?;
             mutate::write_result(&mut stdout, format, "refile", &args[0], &report)?;
         }
         Invocation::Move(args) => {
-            let report = mutate::cross_file::run_move(&args)?;
+            let report = mutate::cross_file::run_move(&args, &[])?;
             mutate::cross_file::write_move_result(&mut stdout, format, &args[1], &report)?;
         }
         Invocation::MoveInspect(args) => move_journal::inspect(&args, &mut stdout)?,

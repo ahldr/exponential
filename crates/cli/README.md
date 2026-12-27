@@ -655,7 +655,13 @@ newline-delimited JSON-RPC 2.0 message per frame. It opens no network listener
 and needs no daemon, account or hosted backend. `--vault` defaults to the
 current directory and is resolved to its canonical path at startup, so a
 symlinked vault path is accepted for reads, `file_revision` and mutations
-consistently. `--exclude` applies to discovery and read tools.
+consistently. `--exclude` applies to discovery, read tools, and MCP mutation
+tools. Excluded paths cannot be mutated or used as template destinations, and
+excluded files' IDs do not participate in selector resolution. For `capture`,
+`create_task` and `template_instantiate`, excluded destinations are rejected
+before reserving a retry key or acquiring coordination locks; `template_preview`
+and `template_instantiate` reject excluded destinations identically. CLI
+mutation commands do not accept `--exclude` and still scan the whole vault.
 `--lock-dir` is required and must already be an existing private coordination
 directory outside the vault, with the same exclusive ownership and permission
 rules as other coordinated writers. `mcp` rejects `--json` and `--format`. The
@@ -690,10 +696,13 @@ Mutation tools call the same validated domain and Org operations as the
 corresponding CLI commands, use coordinated writes with `--lock-dir`, and
 require an explicit file path or node selector (`ID` or `EXP_KEY`) plus
 complete `expected_revision` tokens from `file_revision` (both
-`source_revision` and `destination_revision` for `move`). Mutations resolve
-selectors across the whole vault; `--exclude` does not hide files from target
-resolution. Successful mutation results include `actor: "mcp-stdio"` and the
-optional self-reported `actor_label`; this attribution is not authentication.
+`source_revision` and `destination_revision` for `move`). MCP mutations honor
+the server's `--exclude` options: excluded paths cannot be targeted, excluded
+IDs do not participate in selector resolution, and `template_instantiate`
+matches `template_preview` for excluded destinations. CLI positional mutation
+commands still scan the whole vault because they do not accept `--exclude`.
+Successful mutation results include `actor: "mcp-stdio"` and the optional
+self-reported `actor_label`; this attribution is not authentication.
 
 Call `retry_scope` to obtain the scope bound to the coordination ledger, then
 supply it with a fresh unique `retry_key` and the original parameters for each

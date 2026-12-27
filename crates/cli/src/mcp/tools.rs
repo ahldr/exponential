@@ -392,6 +392,9 @@ trait MutationArgs: Serialize {
     fn retry_key(&self) -> &str;
     fn actor_label(&self) -> Option<&str>;
     fn validate(&self) -> Result<(), String>;
+    fn validate_excludes(&self, _excludes: &[PathBuf]) -> Result<(), CliError> {
+        Ok(())
+    }
     fn execute(&self, server: &Server) -> Result<Value, CliError>;
 }
 
@@ -401,6 +404,9 @@ fn call_mutation<T: MutationArgs>(server: &Server, args: T) -> Result<Value, Rpc
         return Ok(error_tool_result(&StructuredError::retry_conflict(
             "retry scope does not match; call retry_scope and inspect the vault before submitting a new mutation",
         )));
+    }
+    if let Err(error) = args.validate_excludes(&server.files.excludes) {
+        return Ok(error_tool_result(&StructuredError::from_cli(error)));
     }
     let normalized = serde_json::to_string(&NormalizedRequest {
         tool: T::TOOL,
@@ -671,6 +677,10 @@ impl MutationArgs for TemplateInstantiateArgs {
         validate_title(&self.title)
     }
 
+    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
+        files::ensure_not_excluded(Path::new(&self.file), excludes)
+    }
+
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
         let mut args = mutation_args(server);
         args.extend([
@@ -682,7 +692,7 @@ impl MutationArgs for TemplateInstantiateArgs {
         if let Some(state) = &self.state {
             args.push(state.clone().into());
         }
-        let report = template::instantiate(&args)?;
+        let report = template::instantiate(&args, &server.files.excludes)?;
         encode_report(&report)
     }
 }
@@ -721,6 +731,10 @@ impl MutationArgs for CaptureArgs {
         validate_title(&self.title)
     }
 
+    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
+        files::ensure_not_excluded(Path::new(&self.file), excludes)
+    }
+
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
         let mut args = mutation_args(server);
         args.extend([
@@ -728,7 +742,7 @@ impl MutationArgs for CaptureArgs {
             self.expected_revision.clone().into(),
             self.title.clone().into(),
         ]);
-        let report = capture::run(&args)?;
+        let report = capture::run(&args, &server.files.excludes)?;
         encode_report(&report)
     }
 }
@@ -769,6 +783,10 @@ impl MutationArgs for CreateTaskArgs {
         validate_title(&self.title)
     }
 
+    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
+        files::ensure_not_excluded(Path::new(&self.file), excludes)
+    }
+
     fn execute(&self, server: &Server) -> Result<Value, CliError> {
         let mut args = mutation_args(server);
         args.extend([
@@ -777,7 +795,7 @@ impl MutationArgs for CreateTaskArgs {
             self.state.clone().into(),
             self.title.clone().into(),
         ]);
-        let report = create_task::run(&args)?;
+        let report = create_task::run(&args, &server.files.excludes)?;
         encode_report(&report)
     }
 }
@@ -823,7 +841,11 @@ impl MutationArgs for EditTitleArgs {
             self.expected_revision.clone().into(),
             self.title.clone().into(),
         ]);
-        let report = mutate::run(mutate::MutationKind::EditTitle, &args)?;
+        let report = mutate::run(
+            mutate::MutationKind::EditTitle,
+            &args,
+            &server.files.excludes,
+        )?;
         encode_report(&report)
     }
 }
@@ -869,7 +891,7 @@ impl MutationArgs for SetRankArgs {
             self.expected_revision.clone().into(),
             self.rank.clone().into(),
         ]);
-        let report = mutate::run(mutate::MutationKind::SetRank, &args)?;
+        let report = mutate::run(mutate::MutationKind::SetRank, &args, &server.files.excludes)?;
         encode_report(&report)
     }
 }
@@ -918,7 +940,11 @@ impl MutationArgs for CompleteMutationArgs {
         if let Some(state) = &self.state {
             args.push(state.clone().into());
         }
-        let report = mutate::run(mutate::MutationKind::Complete, &args)?;
+        let report = mutate::run(
+            mutate::MutationKind::Complete,
+            &args,
+            &server.files.excludes,
+        )?;
         encode_report(&report)
     }
 }
@@ -967,7 +993,7 @@ impl MutationArgs for ReopenMutationArgs {
         if let Some(state) = &self.state {
             args.push(state.clone().into());
         }
-        let report = mutate::run(mutate::MutationKind::Reopen, &args)?;
+        let report = mutate::run(mutate::MutationKind::Reopen, &args, &server.files.excludes)?;
         encode_report(&report)
     }
 }
@@ -1013,7 +1039,7 @@ impl MutationArgs for RefileArgs {
             self.expected_revision.clone().into(),
             self.parent.clone().into(),
         ]);
-        let report = mutate::run(mutate::MutationKind::Refile, &args)?;
+        let report = mutate::run(mutate::MutationKind::Refile, &args, &server.files.excludes)?;
         encode_report(&report)
     }
 }
@@ -1062,7 +1088,7 @@ impl MutationArgs for MoveArgs {
             self.parent.clone().into(),
             self.destination_revision.clone().into(),
         ]);
-        let report = mutate::cross_file::run_move(&args)?;
+        let report = mutate::cross_file::run_move(&args, &server.files.excludes)?;
         encode_report(&report)
     }
 }

@@ -1,4 +1,8 @@
-use std::{ffi::OsString, io::Write, path::Path};
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use exponential_core::{Command, DomainState, EntityKind, EntityType, NodeId, apply};
 use exponential_org::{FileRevision, WriteCoordinator, diagnose, parse};
@@ -23,7 +27,7 @@ pub struct CreateTaskReport {
     actor_label: Option<&'static str>,
 }
 
-pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
+pub fn run(args: &[OsString], excludes: &[PathBuf]) -> Result<CreateTaskReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
     let text = |index: usize| {
@@ -50,12 +54,13 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
             "FILE must be a discovered vault-relative .org path",
         ));
     }
+    crate::files::ensure_not_excluded(relative_path, excludes)?;
     let path = relative_path.to_string_lossy().into_owned();
     let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
     let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
-        excludes: Vec::new(),
+        excludes: excludes.to_vec(),
     })?;
     let source = loaded
         .source(&path)

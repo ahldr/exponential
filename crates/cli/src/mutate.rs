@@ -1,4 +1,8 @@
-use std::{ffi::OsString, io::Write, path::Path};
+use std::{
+    ffi::OsString,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use exponential_core::{
     Command, ExpTypeProperty, LifecycleSupport, NodeId, TransitionSubject,
@@ -55,7 +59,11 @@ struct PlannedStateChange {
     next_state: String,
 }
 
-pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliError> {
+pub fn run(
+    kind: MutationKind,
+    args: &[OsString],
+    excludes: &[PathBuf],
+) -> Result<MutationReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
     let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
@@ -63,7 +71,7 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
     let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open_for_mutation(&FilesRequest {
         vault: canonical_vault.clone(),
-        excludes: Vec::new(),
+        excludes: excludes.to_vec(),
     })?;
     let selector = text_arg(args, 2)?;
     let expected = text_arg(args, 3)?;

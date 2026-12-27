@@ -124,6 +124,7 @@ pub fn preview(request: &TemplatePreviewRequest) -> Result<TemplatePlanReport, C
     let loaded = LoadedVault::open(&request.files)?;
     let plan = build_plan(
         &loaded,
+        &request.files.excludes,
         &request.template,
         &request.file,
         &request.title,
@@ -133,7 +134,10 @@ pub fn preview(request: &TemplatePreviewRequest) -> Result<TemplatePlanReport, C
     Ok(plan.report)
 }
 
-pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
+pub fn instantiate(
+    args: &[OsString],
+    excludes: &[PathBuf],
+) -> Result<TemplatePlanReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
     let text = |index: usize| {
@@ -149,14 +153,24 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
     if state == Some("") {
         return Err(CliError::validation("state must not be empty"));
     }
+    let normalized_destination = normalize_destination(file)?;
+    crate::files::ensure_not_excluded(Path::new(&normalized_destination), excludes)?;
     let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
     let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
     let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
-        excludes: Vec::new(),
+        excludes: excludes.to_vec(),
     })?;
-    let plan = build_plan(&loaded, selector, file, title, state, Some(expected))?;
+    let plan = build_plan(
+        &loaded,
+        excludes,
+        selector,
+        file,
+        title,
+        state,
+        Some(expected),
+    )?;
     let before_source = fs::read_to_string(canonical_vault.join(&plan.destination_path))
         .map_err(|error| CliError::io(format!("cannot read template destination: {error}")))?;
     let after_source = std::str::from_utf8(&plan.updated)
@@ -200,15 +214,17 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
 
 fn build_plan(
     loaded: &LoadedVault,
+    excludes: &[PathBuf],
     selector: &str,
     requested_path: &str,
     title: &str,
     state: Option<&str>,
     expected_revision: Option<&str>,
 ) -> Result<PreparedPlan, CliError> {
+    let path = normalize_destination(requested_path)?;
+    crate::files::ensure_not_excluded(Path::new(&path), excludes)?;
     let definitions = load_templates(loaded)?;
     let definition = resolve_template(&definitions, selector)?;
-    let path = normalize_destination(requested_path)?;
     if path == TEMPLATE_FILE {
         return Err(CliError::validation(format!(
             "cannot instantiate a template into {TEMPLATE_FILE}; choose another destination file"
@@ -640,9 +656,33 @@ pub fn write_plan_result(
 
 #[cfg(test)]
 mod tests {
-    use super::collect_forbidden_vault_ids;
+    use std::{
+        ffi::OsString,
+        fs,
+        os::unix::fs::DirBuilderExt,
+        path::{Path, PathBuf},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    use super::{collect_forbidden_vault_ids, instantiate};
     use crate::exit::ExitStatus;
     use exponential_index::IndexError;
+    use exponential_org::FileRevision;
+
+    fn encode_write_journal(entries: &[(&Path, &[u8], &[u8])]) -> Vec<u8> {
+        let mut out = b"EXPWRITE1\n".to_vec();
+        out.extend_from_slice(&(entries.len() as u32).to_be_bytes());
+        for (path, before, after) in entries {
+            let path = path.to_str().unwrap().as_bytes();
+            out.extend_from_slice(&(path.len() as u32).to_be_bytes());
+            out.extend_from_slice(path);
+            out.extend_from_slice(&(before.len() as u32).to_be_bytes());
+            out.extend_from_slice(before);
+            out.extend_from_slice(&(after.len() as u32).to_be_bytes());
+            out.extend_from_slice(after);
+        }
+        out
+    }
 
     #[test]
     fn index_failure_propagates_as_io_error() {
@@ -651,5 +691,84 @@ mod tests {
         assert_eq!(error.status(), ExitStatus::Io);
         assert!(error.message().contains("cannot inspect indexed vault IDs"));
         assert!(error.message().contains("unavailable"));
+    }
+
+    #[test]
+    fn excluded_destination_rejects_before_locking_or_journal_recovery() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "exp-template-excludes-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(root.join("vault"))
+            .unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(root.join("locks"))
+            .unwrap();
+        let vault = fs::canonicalize(root.join("vault")).unwrap();
+        let locks = fs::canonicalize(root.join("locks")).unwrap();
+        let before = "* TODO Existing\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+        let after = "* TODO Recovered\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+        fs::write(vault.join("tasks.org"), before).unwrap();
+        fs::create_dir(vault.join("secret")).unwrap();
+        let secret = "#+TITLE: Secret\n* TODO Hidden\n";
+        fs::write(vault.join("secret/a.org"), secret).unwrap();
+        let templates = concat!(
+            "#+TITLE: Templates\n",
+            "* Task template\n",
+            ":PROPERTIES:\n",
+            ":ID: tpl-exclude\n",
+            ":EXP_TYPE: note\n",
+            ":EXP_TEMPLATE: task\n",
+            ":END:\n",
+            "#+BEGIN_EXAMPLE\n",
+            "* TODO Template body\n",
+            ":PROPERTIES:\n",
+            ":ID: tpl-root\n",
+            ":END:\n",
+            "#+END_EXAMPLE\n",
+        );
+        fs::write(vault.join("templates.org"), templates).unwrap();
+        let journal = locks.join("write.journal");
+        let journal_bytes = encode_write_journal(&[(
+            &vault.join("tasks.org"),
+            before.as_bytes(),
+            after.as_bytes(),
+        )]);
+        fs::write(&journal, &journal_bytes).unwrap();
+        let secret_revision = FileRevision::from_bytes(secret.as_bytes()).to_string();
+        let args = vec![
+            OsString::from(vault.as_os_str()),
+            OsString::from(locks.as_os_str()),
+            OsString::from("tpl-exclude"),
+            OsString::from("secret/a.org"),
+            OsString::from(secret_revision),
+            OsString::from("Blocked"),
+        ];
+        let error = match instantiate(&args, &[PathBuf::from("secret")]) {
+            Ok(_) => panic!("excluded destination should be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(error.status(), ExitStatus::Validation);
+        assert!(error.message().contains("excluded"), "{}", error.message());
+        assert_eq!(
+            fs::read(vault.join("tasks.org")).unwrap(),
+            before.as_bytes()
+        );
+        assert_eq!(fs::read(&journal).unwrap(), journal_bytes);
+        let mut lock_entries: Vec<String> = fs::read_dir(&locks)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        lock_entries.sort();
+        assert_eq!(lock_entries, vec!["write.journal"]);
+        fs::remove_dir_all(root).unwrap();
     }
 }

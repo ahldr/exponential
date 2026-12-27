@@ -78,14 +78,14 @@ fn mutation_tool(name: &str, description: &str, fields: Value, required: &[&str]
 
 fn node_selector() -> Value {
     bounded_string(
-        "Exact node ID or EXP_KEY resolved across the vault; must match exactly one node",
+        "Exact node ID or EXP_KEY resolved across non-excluded vault files; must match exactly one node",
         256,
     )
 }
 
 fn file_path() -> Value {
     bounded_string(
-        "Vault-relative .org file path without parent directory components",
+        "Vault-relative .org file path without parent directory components; excluded paths are rejected",
         1024,
     )
 }

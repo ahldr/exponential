@@ -27,7 +27,7 @@ pub struct CaptureReport {
     actor_label: Option<&'static str>,
 }
 
-pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
+pub fn run(args: &[OsString], excludes: &[PathBuf]) -> Result<CaptureReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
     let text = |index: usize| {
@@ -62,6 +62,7 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
 
     let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
     let normalized: PathBuf = relative_path.components().collect();
+    crate::files::ensure_not_excluded(&normalized, excludes)?;
     let path = normalized.to_string_lossy().replace('\\', "/");
     let target_path = canonical_vault.join(&normalized);
 
@@ -69,7 +70,7 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
     let writer = crate::coord::lock_writer(&coordinator, &canonical_vault, &canonical_locks)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
-        excludes: Vec::new(),
+        excludes: excludes.to_vec(),
     })?;
     let source = loaded
         .source(&path)
