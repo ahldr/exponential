@@ -525,7 +525,7 @@ impl WriteCoordinator {
             ));
         }
         if format == MoveFormat::Retained {
-            sync_directory_ancestors(journal_dir)?;
+            sync_directory_ancestors(self.move_sync_dir())?;
             sync_directory(parent(&source_path)?)?;
             sync_directory(parent(&destination_path)?)?;
         }
@@ -639,7 +639,7 @@ impl WriteCoordinator {
             Err(error) => return Err(error.into()),
         };
         let journal = MoveJournal::decode(&snapshot.bytes)?;
-        sync_directory_ancestors(parent(&path)?)?;
+        sync_directory_ancestors(self.move_sync_dir())?;
         let format = MoveFormat::from_bytes(&snapshot.bytes)?;
         match format {
             MoveFormat::Legacy => {
@@ -665,7 +665,7 @@ impl WriteCoordinator {
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 self.validate_move_directory()?;
-                return sync_directory_ancestors(parent(&path)?);
+                return sync_directory_ancestors(self.move_sync_dir());
             }
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
             Err(source) => return Err(io_error(&path, "inspect coordination marker", source)),
@@ -689,7 +689,7 @@ impl WriteCoordinator {
             Err(source) => return Err(io_error(&path, "publish coordination marker", source)),
         }
         checkpoint(Stage::MarkerPublished)?;
-        sync_directory_ancestors(parent(&path)?)?;
+        sync_directory_ancestors(self.move_sync_dir())?;
         checkpoint(Stage::MarkerDirectorySynced)
     }
 

@@ -6,6 +6,23 @@ use exponential_org::{
 
 use crate::exit::CliError;
 
+fn write_coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
+    crate::coord::ensure_private_directory(path)?;
+    let canonical = std::fs::canonicalize(path).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve coordination directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    let supplied = std::path::absolute(path).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve coordination directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    Ok(WriteCoordinator::new(canonical).with_move_sync_dir(supplied))
+}
+
 fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
     if !path.is_dir() {
         return Err(CliError::validation(format!(
@@ -13,8 +30,7 @@ fn coordinator(path: &Path) -> Result<WriteCoordinator, CliError> {
             path.display()
         )));
     }
-    crate::coord::ensure_private_directory(path)?;
-    let coordinator = WriteCoordinator::new(path);
+    let coordinator = write_coordinator(path)?;
     coordinator.validate_move_directory().map_err(move_error)?;
     Ok(coordinator)
 }
@@ -62,8 +78,7 @@ pub fn inspect(args: &[OsString], writer: &mut impl Write) -> Result<(), CliErro
 }
 
 pub fn inspect_legacy(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError> {
-    crate::coord::ensure_private_directory(Path::new(&args[0]))?;
-    let coordinator = WriteCoordinator::new(Path::new(&args[0]));
+    let coordinator = write_coordinator(Path::new(&args[0]))?;
     let pending = coordinator
         .inspect_move_for_adoption()
         .map_err(move_error)?;
@@ -103,8 +118,7 @@ pub fn adopt(args: &[OsString], writer: &mut impl Write) -> Result<(), CliError>
     if args[4] != "--confirm" {
         return Err(CliError::usage("move-adopt requires --confirm"));
     }
-    crate::coord::ensure_private_directory(Path::new(&args[0]))?;
-    let coordinator = WriteCoordinator::new(Path::new(&args[0]));
+    let coordinator = write_coordinator(Path::new(&args[0]))?;
     let pending = coordinator
         .inspect_move_for_adoption()
         .map_err(move_error)?;
@@ -226,7 +240,11 @@ mod tests {
         .unwrap();
         let link = root.join("link");
         symlink(&state, &link).unwrap();
-        assert_eq!(coordinator(&link).unwrap(), WriteCoordinator::new(&link));
+        assert_eq!(
+            coordinator(&link).unwrap(),
+            WriteCoordinator::new(fs::canonicalize(&state).unwrap())
+                .with_move_sync_dir(std::path::absolute(&link).unwrap())
+        );
         fs::remove_dir_all(&root).unwrap();
     }
 }

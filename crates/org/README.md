@@ -169,7 +169,13 @@ out-of-band completion state. `ensure_no_pending_move_locked` checks retained
 move journals and write transactions under that guard before planning.
 Lock files must have exactly one hard link; gate and target lock files with
 multiple links are rejected before any exclusive lock attempt, preventing a
-shared inode from deadlocking the writer against itself.
+shared inode from deadlocking the writer against itself. The coordinator's
+lock directory is the operational identity for locks, write journals,
+transactions and recovery; `with_move_sync_dir` separately supplies an absolute
+unresolved path used only to sync move-journal ancestors, so relative paths or
+changed working directories cannot bypass the validated coordination state.
+Write-journal ancestor syncing resolves relative paths and intermediate symlink
+targets before syncing.
 
 All cooperating writers must use the same persistent lock directory. The
 caller prepares edits from the snapshot before submitting them. The

@@ -225,6 +225,7 @@ fn publish_resolution(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteCoordinator {
     lock_dir: PathBuf,
+    move_sync_dir: PathBuf,
     vault_root: Option<PathBuf>,
 }
 
@@ -252,10 +253,23 @@ impl WriterGuard<'_> {
 impl WriteCoordinator {
     /// Creates a coordinator storing advisory lock files in `lock_dir`, which must stay outside synced vaults.
     pub fn new(lock_dir: impl Into<PathBuf>) -> Self {
+        let lock_dir = lock_dir.into();
         Self {
-            lock_dir: lock_dir.into(),
+            move_sync_dir: lock_dir.clone(),
+            lock_dir,
             vault_root: None,
         }
+    }
+
+    /// Keeps `lock_dir` as the operational coordination identity while syncing
+    /// move-journal publication ancestors through the supplied absolute path.
+    pub fn with_move_sync_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.move_sync_dir = path.into();
+        self
+    }
+
+    pub(crate) fn move_sync_dir(&self) -> &Path {
+        &self.move_sync_dir
     }
 
     pub fn with_vault_root(mut self, vault_root: impl Into<PathBuf>) -> Self {
@@ -1410,11 +1424,36 @@ fn take_u32(bytes: &[u8]) -> Result<(u32, &[u8]), &'static str> {
 }
 
 fn sync_batch_ancestors(directory: &Path) -> Result<(), WriteError> {
-    for ancestor in directory.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
+    let absolute = std::path::absolute(directory)
+        .map_err(|source| io_error(directory, "resolve directory", source))?;
+    let mut pending = vec![absolute];
+    let mut inspected = BTreeSet::new();
+    let mut synced = BTreeSet::new();
+    while let Some(directory) = pending.pop() {
+        for path in directory.ancestors() {
+            if !inspected.insert(path.to_path_buf()) {
+                break;
+            }
+            let resolved = fs::canonicalize(path)
+                .map_err(|source| io_error(path, "resolve directory", source))?;
+            if fs::symlink_metadata(path)
+                .map_err(|source| io_error(path, "inspect directory", source))?
+                .is_symlink()
+            {
+                let target = fs::read_link(path)
+                    .map_err(|source| io_error(path, "read directory link", source))?;
+                let parent = match path.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() => parent,
+                    _ => Path::new("."),
+                };
+                pending.push(parent.join(target));
+            }
+            for ancestor in std::iter::once(path).chain(resolved.ancestors()) {
+                if !ancestor.as_os_str().is_empty() && synced.insert(ancestor.to_path_buf()) {
+                    sync_directory_required(ancestor)?;
+                }
+            }
         }
-        sync_directory_required(ancestor)?;
     }
     Ok(())
 }

@@ -503,9 +503,12 @@ rejects group- or world-accessible mode bits on the directory and ledger
 exclusive advisory lock on the coordination directory for the ledger's
 lifetime; the embedder must still exclude shared ACLs. `open` validates the
 canonicalized vault and coordination paths for containment, privacy and ledger
-identity, but constructs the writer from the supplied coordination path so
-move publication and history replay sync chained-symlink ancestors as required
-by ADR 0011. Use the same coordination
+identity and keeps the canonical coordination directory as the operational
+writer identity for locks, write journals, transactions and recovery across
+working-directory changes. It separately captures an absolute, unresolved
+supplied coordination path for move-journal ancestor syncing, so move
+publication and history replay sync chained-symlink ancestors as required by
+ADR 0011 without letting later cwd changes redirect the gate or journals. Use the same coordination
 directory as other cooperating writers. Every mutating call from TCP or HTTP
 acquires the shared writer gate before reading or planning and holds it through
 its writes, journal publication and history update: title edits, validated

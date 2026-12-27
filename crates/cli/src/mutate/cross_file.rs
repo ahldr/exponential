@@ -28,8 +28,16 @@ pub struct MoveReport {
 
 pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
     let lock_dir = Path::new(&args[1]);
-    let (root, _) = crate::coord::resolve_write_dirs(Path::new(&args[0]), lock_dir)?;
-    let coordinator = WriteCoordinator::new(lock_dir).with_vault_root(&root);
+    let (root, canonical_locks) = crate::coord::resolve_write_dirs(Path::new(&args[0]), lock_dir)?;
+    let supplied_sync = std::path::absolute(lock_dir).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve lock directory {}: {error}",
+            lock_dir.display()
+        ))
+    })?;
+    let coordinator = WriteCoordinator::new(&canonical_locks)
+        .with_move_sync_dir(supplied_sync)
+        .with_vault_root(&root);
     let writer = crate::coord::lock_writer(&coordinator)?;
     let vault = LoadedVault::open_for_mutation(&FilesRequest {
         vault: root.clone(),

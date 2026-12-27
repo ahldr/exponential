@@ -108,6 +108,7 @@ impl VaultMutations {
     pub fn open(vault: &Path, coordination_dir: &Path, feed: ChangeFeed) -> io::Result<Self> {
         let vault = fs::canonicalize(vault)?;
         let canonical_coordination = fs::canonicalize(coordination_dir)?;
+        let supplied_coordination = std::path::absolute(coordination_dir)?;
         let metadata = canonical_coordination.metadata()?;
         if !vault.is_dir()
             || !metadata.is_dir()
@@ -123,7 +124,9 @@ impl VaultMutations {
             .ok_or_else(|| io::Error::other("expected a UTF-8 vault path"))?;
         let ledger = RetryLedger::open(&canonical_coordination, vault_name)?;
         let scope = ledger.scope.clone();
-        let coordinator = WriteCoordinator::new(coordination_dir).with_vault_root(&vault);
+        let coordinator = WriteCoordinator::new(&canonical_coordination)
+            .with_move_sync_dir(supplied_coordination)
+            .with_vault_root(&vault);
         coordinator
             .recover_pending_batch_write()
             .map_err(|error| io::Error::other(error.to_string()))?;

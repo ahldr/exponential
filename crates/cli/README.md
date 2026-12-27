@@ -199,10 +199,12 @@ cooperating CLI and service writes serialize instead of interleaving. A stale
 revision still exits with code 5 and writes nothing. A pending move journal or
 conflicting `write.journal` is checked under the writer gate before node
 resolution or planning and blocks with exit code 5; a matching vault-bound
-`write.journal` is rolled forward before planning. Cross-file `move` validates
-the canonical coordination directory but publishes and syncs journals through
-the supplied coordination path, preserving chained-symlink ancestors required
-by the durability contract. Lock files with multiple hard links are refused
+`write.journal` is rolled forward before planning. Cross-file `move` and the
+move-journal commands keep the canonical coordination directory as the
+operational identity for locks, write journals, transactions and recovery while
+retaining an absolute, unresolved supplied path solely for move-journal
+ancestor syncing, preserving chained-symlink ancestors required by the
+durability contract. Lock files with multiple hard links are refused
 without locking. Direct CLI mutations do not open the retry ledger, so they can
 share the coordination directory with one active service/MCP ledger owner while
 waiting on the writer gate; do not run two ledger-owning servers on the same

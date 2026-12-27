@@ -1251,3 +1251,129 @@ fn http_history_move_replay_uses_supplied_chained_symlink_for_publication() {
     assert!(fixture.state.join("move.journal").exists());
     server.shutdown();
 }
+
+#[test]
+fn cwd_relative_service_child() {
+    let Ok(second) = std::env::var("EXP_SERVICE_CHILD_SECOND") else {
+        return;
+    };
+    let revision = std::env::var("EXP_SERVICE_CHILD_REVISION").unwrap();
+    let feed = ChangeFeed::new("cwd-child").unwrap();
+    let mut registry = MethodRegistry::new();
+    VaultMutations::open(Path::new("vault"), Path::new("state"), feed)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    let token = WebToken::generate().unwrap();
+    let secret = token.expose().to_owned();
+    let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
+    let addr = server.local_addr();
+    println!("READY {addr} {secret}");
+    std::io::stdout().flush().unwrap();
+    std::env::set_current_dir(second).unwrap();
+    println!("CWD_CHANGED");
+    std::io::stdout().flush().unwrap();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    let scope = retry_scope(addr, &secret);
+    let response = api(
+        addr,
+        &secret,
+        "node.edit_title",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "cwd-child",
+            "id": "task",
+            "expected_revision": revision,
+            "title": "Changed",
+        }),
+    );
+    println!("RESPONSE {response}");
+    std::io::stdout().flush().unwrap();
+    std::process::exit(0);
+}
+
+#[test]
+fn service_keeps_original_gate_and_journal_after_cwd_change() {
+    const BEFORE: &str = "* TODO Before\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let fixture = Fixture::new("cwd-service");
+    fixture.write("tasks.org", BEFORE);
+    let second = fixture.root.join("second");
+    fs::DirBuilder::new().mode(0o700).create(&second).unwrap();
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(second.join("state"))
+        .unwrap();
+    let journal = fixture.state.join("move.journal");
+    fs::write(&journal, b"pending").unwrap();
+    let gate = fixture.state.join("move-gate.lock");
+    let revision = fixture.revision("tasks.org");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "cwd_relative_service_child", "--nocapture"])
+        .current_dir(&fixture.root)
+        .env("EXP_SERVICE_CHILD_SECOND", &second)
+        .env("EXP_SERVICE_CHILD_REVISION", &revision)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        assert!(
+            reader.read_line(&mut line).unwrap() > 0,
+            "service child exited before becoming ready"
+        );
+        if line.trim().starts_with("READY ") {
+            break;
+        }
+    }
+    loop {
+        line.clear();
+        assert!(
+            reader.read_line(&mut line).unwrap() > 0,
+            "service child exited before changing cwd"
+        );
+        if line.trim() == "CWD_CHANGED" {
+            break;
+        }
+    }
+    let coordinator = WriteCoordinator::new(&fixture.state).with_vault_root(&fixture.vault);
+    let guard = coordinator.lock_writer().unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"ATTEMPT\n")
+        .unwrap();
+    child.stdin.as_mut().unwrap().flush().unwrap();
+    wait_for_open_path(child.id(), &gate);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(fs::read(&journal).unwrap(), b"pending");
+    drop(guard);
+    loop {
+        line.clear();
+        assert!(
+            reader.read_line(&mut line).unwrap() > 0,
+            "service child exited without responding"
+        );
+        if let Some(payload) = line.trim().strip_prefix("RESPONSE ") {
+            let response: Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(response["error"]["code"], -32003, "{response}");
+            assert!(
+                response["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("pending move"),
+                "{response}"
+            );
+            break;
+        }
+    }
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(fs::read(&journal).unwrap(), b"pending");
+    assert!(!second.join("state/move.journal").exists());
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
