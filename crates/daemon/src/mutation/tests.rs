@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, mpsc};
 use std::time::Duration;
 
-use exponential_index::Index;
+use exponential_index::{Index, VaultConfig};
 use exponential_org::FileRevision;
 
 use super::*;
@@ -652,6 +652,204 @@ fn concurrent_edits_with_distinct_keys_serialize_under_coordination() {
         .filter(|outcome| matches!(outcome, Err(error) if error.code == REVISION_CONFLICT))
         .count();
     assert_eq!((successes, conflicts), (1, 1));
+}
+
+#[test]
+fn shared_command_cache_revalidates_external_content_and_writes_nothing_on_preview() {
+    let vault = Vault::new("command-cache-external");
+    let original = "* TODO [#B] Alpha :tag:\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let external = "* TODO [#B] Bravo :tag:\n:PROPERTIES:\n:ID: task\n:END:\n";
+    assert_eq!(original.len(), external.len());
+    vault.write("tasks.org", original);
+    let service = vault.service();
+    let config = VaultConfig::new(fs::canonicalize(vault.vault()).unwrap());
+    let original_revision = FileRevision::from_bytes(original.as_bytes()).to_string();
+    let preview_params = json!({
+        "command": "node.set_priority",
+        "params": {
+            "id": "task",
+            "priority": "high",
+            "expected_revisions": {"tasks.org": original_revision},
+        },
+    });
+    let preview = service.preview(Some(preview_params.clone())).unwrap();
+    let spec = exponential_commands::parse_spec(
+        "node.set_priority",
+        Some(preview_params["params"].clone()),
+    )
+    .unwrap();
+    assert_eq!(
+        preview,
+        exponential_commands::preview(&config, &spec).unwrap()
+    );
+    assert_eq!(
+        service.preview(Some(preview_params.clone())).unwrap(),
+        preview
+    );
+    assert_eq!(
+        fs::read_to_string(vault.vault().join("tasks.org")).unwrap(),
+        original
+    );
+
+    let path = vault.vault().join("tasks.org");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, external).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let stale = service
+        .preview(Some(preview_params))
+        .expect_err("cached snapshot must not hide an external content edit");
+    assert_eq!(stale.code, REVISION_CONFLICT);
+    let stale_apply = service
+        .apply_command(
+            "node.set_priority",
+            Some(json!({
+                "retry_scope": service.scope.clone(),
+                "retry_key": "stale-after-external-edit",
+                "id": "task",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": original_revision},
+            })),
+        )
+        .expect_err("cached snapshot must not let a stale apply overwrite external bytes");
+    assert_eq!(stale_apply.code, REVISION_CONFLICT);
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    let external_revision = FileRevision::from_bytes(external.as_bytes()).to_string();
+    let fresh = service
+        .preview(Some(json!({
+            "command": "node.set_priority",
+            "params": {
+                "id": "task",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": external_revision},
+            },
+        })))
+        .unwrap();
+    let fresh_spec = exponential_commands::parse_spec(
+        "node.set_priority",
+        Some(json!({
+            "id": "task",
+            "priority": "high",
+            "expected_revisions": {"tasks.org": external_revision},
+        })),
+    )
+    .unwrap();
+    assert_eq!(
+        fresh,
+        exponential_commands::preview(&config, &fresh_spec).unwrap()
+    );
+    assert_eq!(
+        fresh["files"][0]["hunks"][0]["before"],
+        json!("* TODO [#B] Bravo :tag:\n")
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+}
+
+#[test]
+fn concurrent_previews_and_command_apply_share_cache_without_stale_results() {
+    let vault = Vault::new("command-cache-concurrent");
+    let original = "* TODO [#B] Alpha :tag:\n:PROPERTIES:\n:ID: task\n:END:\n";
+    vault.write("tasks.org", original);
+    let service = Arc::new(vault.service());
+    let scope = service.scope.clone();
+    let expected = FileRevision::from_bytes(original.as_bytes()).to_string();
+    let preview_params = json!({
+        "command": "node.set_priority",
+        "params": {
+            "id": "task",
+            "priority": "high",
+            "expected_revisions": {"tasks.org": expected},
+        },
+    });
+    assert_eq!(
+        service.preview(Some(preview_params.clone())).unwrap()["changed"],
+        true
+    );
+    let barrier = Arc::new(Barrier::new(5));
+    let mut readers = Vec::new();
+    for _ in 0..4 {
+        let service = Arc::clone(&service);
+        let barrier = Arc::clone(&barrier);
+        let preview_params = preview_params.clone();
+        readers.push(std::thread::spawn(move || {
+            barrier.wait();
+            for _ in 0..25 {
+                match service.preview(Some(preview_params.clone())) {
+                    Ok(value) => assert_eq!(value["changed"], true),
+                    Err(error) => assert_eq!(error.code, REVISION_CONFLICT),
+                }
+            }
+        }));
+    }
+    let apply_params = json!({
+        "retry_scope": scope,
+        "retry_key": "concurrent-cache-priority",
+        "id": "task",
+        "priority": "high",
+        "expected_revisions": {"tasks.org": expected},
+    });
+    let applier = {
+        let service = Arc::clone(&service);
+        let barrier = Arc::clone(&barrier);
+        std::thread::spawn(move || {
+            barrier.wait();
+            service.apply_command("node.set_priority", Some(apply_params))
+        })
+    };
+    for reader in readers {
+        reader.join().unwrap();
+    }
+    let applied = applier.join().unwrap().unwrap();
+    assert_eq!(applied["changed"], true);
+    let after = fs::read_to_string(vault.vault().join("tasks.org")).unwrap();
+    assert_eq!(
+        after,
+        "* TODO [#A] Alpha :tag:\n:PROPERTIES:\n:ID: task\n:END:\n"
+    );
+    let replay = service
+        .apply_command(
+            "node.set_priority",
+            Some(json!({
+                "retry_scope": service.scope.clone(),
+                "retry_key": "concurrent-cache-priority",
+                "id": "task",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": expected},
+            })),
+        )
+        .unwrap();
+    assert_eq!(replay, applied);
+    assert_eq!(
+        fs::read_to_string(vault.vault().join("tasks.org")).unwrap(),
+        after
+    );
+    let next_revision = FileRevision::from_bytes(after.as_bytes()).to_string();
+    let next_params = json!({
+        "id": "task",
+        "priority": "medium",
+        "expected_revisions": {"tasks.org": next_revision},
+    });
+    let preview = service
+        .preview(Some(json!({
+            "command": "node.set_priority",
+            "params": next_params.clone(),
+        })))
+        .unwrap();
+    let config = VaultConfig::new(fs::canonicalize(vault.vault()).unwrap());
+    let spec = exponential_commands::parse_spec("node.set_priority", Some(next_params)).unwrap();
+    assert_eq!(
+        preview,
+        exponential_commands::preview(&config, &spec).unwrap()
+    );
+    assert_eq!(preview["changed"], true);
+    assert_eq!(
+        fs::read_to_string(vault.vault().join("tasks.org")).unwrap(),
+        after
+    );
 }
 
 #[test]

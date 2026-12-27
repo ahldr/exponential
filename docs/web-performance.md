@@ -1,6 +1,6 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run and the WEB-14 S2 editing/command run.
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run, the WEB-14 S2 editing/command run and the WEB-21 command planning-cache run.
 
 **Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
 baseline was based on master `130895f`; WEB-9 follow-up runs were based on
@@ -473,3 +473,76 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   cross-browser keys, board drag) remain separate platform verification for
   WEB-4/VIM-6/VIEW-7/WEB-19 and the browser probe run is explicitly skipped
   with `--no-browser` here.
+
+
+## S2 command planning-cache results (WEB-21)
+
+**Run:** 2026-12-27, release build on the same Apple M1 reference host, shared
+host load averages 6.08 / 7.45 / 6.43 from parallel worktrees, against temporary
+10,000-task single-file and mixed fixtures plus a private temporary coordination
+directory; all fixtures were removed afterwards. Source base: `master` `bd9b767`
+plus the WEB-21 worktree changes. Command:
+
+```sh
+nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
+```
+
+The recorded run exited non-zero for the two unchanged measured budget failures
+that remain tracked separately: `shell_transfer_compressed` (675.52 KB vs
+500 KB, WEB-20) and `rpc_node_detail_p95_ms` (37.53 ms vs 20 ms, WEB-22).
+Counts: **11 pass, 2 fail, 19 unavailable, 14 info**. Every WEB-21 target row
+and the existing title/undo rows passed:
+
+| Check | WEB-14 recorded | WEB-21 run | Budget | Notes |
+| --- | ---: | ---: | ---: | --- |
+| `command.preview` `node.edit_title` p95 | 132.07 ms FAIL | **20.17 ms PASS** | ≤ 100 ms | 20 samples, 19.58–20.67 ms; read-only exact diff, zero vault bytes changed |
+| `command.preview` `node.set_priority` p95 | 131.50 ms FAIL | **20.01 ms PASS** | ≤ 100 ms | 20 samples, 19.45–20.02 ms; read-only field preview, zero vault bytes changed |
+| `node.edit_title` apply including atomic write/fsync p95 | 84.89 ms PASS | **84.92 ms PASS** | ≤ 150 ms | 20 samples, 74.26–87.89 ms |
+| `node.set_priority` apply including atomic write/fsync p95 | 190.58 ms FAIL | **115.85 ms PASS** | ≤ 150 ms | 20 samples, 83.06–117.79 ms; unchanged atomic write/fsync path |
+| `history.undo` after fresh title edit p95 | 68.91 ms PASS | **68.88 ms PASS** | ≤ 150 ms | 20 samples, 62.92–76.97 ms; exact restored bytes verified every sample |
+| `view.query` page 50 p95 | 38.77 ms PASS | 39.22 ms PASS | ≤ 100 ms | 20 samples |
+| `search.query` page 50 p95 | 38.22 ms PASS | 39.13 ms PASS | ≤ 150 ms | 20 samples |
+| Cold index one file p95 | 113.81 ms PASS | 118.48 ms PASS | ≤ 250 ms | in-memory `Index::from_files`, 10,000 nodes |
+| Cold index 1,000 files p95 | 757.49 ms PASS | 771.06 ms PASS | ≤ 1,000 ms | in-memory `Index::from_files`, 10,000 nodes |
+| Shell transfer compressed | 675.52 KB FAIL | 675.52 KB FAIL | ≤ 500 KB | unchanged; tracked as WEB-20 |
+| `node.detail` p95 | 36.97 ms FAIL | 37.53 ms FAIL | ≤ 20 ms | unchanged; tracked as WEB-22 |
+| Service idle CPU | 0.00% PASS | 0.00% PASS | < 1% | 3.01 s window |
+
+Two further final release runs at loads 7.32 / 7.74 / 6.51 and
+5.07 / 7.12 / 6.33 also passed both previews (20.26 / 20.04 ms and 19.99 /
+20.84 ms), title apply (96.26 ms and 125.49 ms) and undo (70.99 ms and
+97.14 ms). Priority apply passed in the first (91.01 ms, range 81.95–97.98 ms)
+and recorded a shared-host stall failure in the second (165.73 ms p95, range
+90.62–175.56 ms); earlier development runs during load averages of 9–12 also
+showed transient multi-hundred-millisecond fsync stalls across title, priority
+and undo rows. These are the observed values, not quiet-machine guarantees; no
+budget was raised or skipped.
+
+### Implementation and invalidation
+
+`exponential_index::nodes_from_source` derives the same node records as the
+SQLite/FTS ingest from one parsed Org source; a parity test compares it against
+`Index::from_files` on the mixed fixture and file metadata/aliases/templates.
+`exponential_commands::Snapshot` now keeps this lightweight derived planning
+catalog instead of rebuilding the in-memory SQLite/FTS index per request, and
+updates only changed paths by re-scanning the supplied source. A new
+per-vault bounded `SnapshotCache` in `exponential-commands` still enumerates
+the vault and reads and hashes every file's bytes on each request before
+reusing a snapshot; unchanged path/revision sets reuse the cached parsed
+catalog, while content edits (including same-size edits with restored mtimes),
+additions, deletions, renames and different vault roots rebuild or replace it.
+The cache is capped at 4,096 files and 32 MiB of source bytes (oversized vaults
+read uncached) and guards concurrent builders with generation/serial counters
+so a slow build cannot overwrite a newer cache entry. `VaultMutations` uses the
+cache for `command.preview`, command applies and the initial `batch.apply`
+snapshot; successful single-file command writes update the entry from the exact
+written bytes/revisions, cross-file moves and failed writes drop it, the
+specialized title edit invalidates it, and `invalidate_command_cache()` lets
+embedders drop it eagerly on watcher events (correctness does not depend on the
+watcher because every request revalidates the file bytes). Preview remains
+strictly read-only, stale expected revisions are still refused against fresh
+bytes, retry envelopes/receipts are unchanged, and atomic write/fsync behavior
+is unchanged. Tests added for planning parity, cache reuse/bounds/isolation,
+same-size restored-mtime edits, deletes/renames, zero-write preview parity with
+fresh planning, stale refusal after external edits, concurrent previews with
+apply and retry replay.

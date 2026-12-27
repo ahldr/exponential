@@ -30,6 +30,10 @@ pub use sync::{
 pub use timestamp::local_date_from_ymd;
 pub use watch::VaultWatcher;
 
+pub fn nodes_from_source(path: &str, source: &str) -> Vec<IndexedNode> {
+    ingest::source_nodes(path, source)
+}
+
 #[derive(Debug)]
 pub enum IndexError {
     Open {

@@ -894,6 +894,19 @@ the fuller limits described under Web read methods. Flags are derived from the
 registered methods, so a read-only registry reports editing, previews and undo
 as false. Methods not registered by the embedder return `-32601`.
 
+`command.preview` and validated commands share a per-`VaultMutations` bounded
+planning snapshot cache from `exponential-commands` (also available directly as
+`SnapshotCache`). Every request still enumerates the vault, reads and hashes
+the file bytes and compares content revisions before reusing cached parsed
+node records; content edits (including same-size edits with restored mtimes),
+additions, deletions, renames and separate vaults rebuild the entry, and vaults
+over 4,096 files or 32 MiB of source bytes read uncached. Preview never writes;
+successful single-file command writes refresh the cached entry from the exact
+written bytes/revisions, cross-file moves and failed writes drop it, and title
+edits invalidate it. Call `invalidate_command_cache()` to drop the entry eagerly
+on watcher invalidation; correctness does not depend on the watcher because
+every request revalidates the file bytes.
+
 Command methods share the same validation and Org span edits as the CLI where
 the CLI has an equivalent operation. `node.edit_title` keeps its existing
 parameters and response fields and also returns the standard `files` entry and

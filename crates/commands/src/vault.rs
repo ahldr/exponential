@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 
 use crate::{CommandError, is_full_revision};
@@ -6,76 +6,135 @@ use exponential_core::{
     ExpTypeProperty, LifecycleSupport, TransitionSubject, Workflow as CoreWorkflow,
     WorkflowDeclaration,
 };
-use exponential_index::{Index, IndexedNode, VaultConfig, discover_org_files};
+use exponential_index::{IndexedNode, VaultConfig, discover_org_files, nodes_from_source};
 use exponential_org::{
     FileRevision, Headline, WriteError, is_syncthing_conflict_copy, parse, read_revision,
 };
 
+pub(crate) struct DiskVault {
+    pub(crate) files: BTreeMap<String, String>,
+    pub(crate) revisions: BTreeMap<String, FileRevision>,
+    pub(crate) source_bytes: usize,
+}
+
+pub(crate) fn read_vault_files(vault: &VaultConfig) -> Result<DiskVault, CommandError> {
+    let paths =
+        discover_org_files(vault).map_err(|error| CommandError::unavailable(error.to_string()))?;
+    let mut files = BTreeMap::new();
+    let mut revisions = BTreeMap::new();
+    let mut source_bytes = 0usize;
+    for relative in paths {
+        let path = vault.root().join(&relative);
+        if !path
+            .parent()
+            .is_some_and(|parent| fs::canonicalize(parent).ok().as_deref() == Some(parent))
+        {
+            return Err(CommandError::conflict(
+                "vault directory changed; inspect the source again",
+            ));
+        }
+        let snapshot = read_revision(&path).map_err(|error| match error {
+            WriteError::SymlinkRefused { .. }
+            | WriteError::NotRegularFile { .. }
+            | WriteError::InvalidPath { .. } => {
+                CommandError::conflict("vault file is not a regular file")
+            }
+            other => CommandError::unavailable(other.to_string()),
+        })?;
+        let source = String::from_utf8(snapshot.bytes)
+            .map_err(|_| CommandError::conflict(format!("{relative} is not valid UTF-8")))?;
+        source_bytes = source_bytes.saturating_add(source.len());
+        revisions.insert(relative.clone(), snapshot.revision);
+        files.insert(relative, source);
+    }
+    Ok(DiskVault {
+        files,
+        revisions,
+        source_bytes,
+    })
+}
+
+#[derive(Clone)]
 pub struct Snapshot {
     pub(crate) files: BTreeMap<String, String>,
     pub(crate) revisions: BTreeMap<String, FileRevision>,
-    pub(crate) index: Index,
+    nodes: Vec<IndexedNode>,
+    node_indices_by_id: HashMap<String, Vec<usize>>,
 }
 
 impl Snapshot {
     pub fn load(vault: &VaultConfig) -> Result<Self, CommandError> {
-        let paths = discover_org_files(vault)
-            .map_err(|error| CommandError::unavailable(error.to_string()))?;
-        let mut files = BTreeMap::new();
-        let mut revisions = BTreeMap::new();
-        for relative in paths {
-            let path = vault.root().join(&relative);
-            if !path
-                .parent()
-                .is_some_and(|parent| fs::canonicalize(parent).ok().as_deref() == Some(parent))
-            {
-                return Err(CommandError::conflict(
-                    "vault directory changed; inspect the source again",
-                ));
-            }
-            let snapshot = read_revision(&path).map_err(|error| match error {
-                WriteError::SymlinkRefused { .. }
-                | WriteError::NotRegularFile { .. }
-                | WriteError::InvalidPath { .. } => {
-                    CommandError::conflict("vault file is not a regular file")
-                }
-                other => CommandError::unavailable(other.to_string()),
-            })?;
-            let source = String::from_utf8(snapshot.bytes)
-                .map_err(|_| CommandError::conflict(format!("{relative} is not valid UTF-8")))?;
-            revisions.insert(relative.clone(), snapshot.revision);
-            files.insert(relative, source);
+        Ok(Self::from_disk(read_vault_files(vault)?))
+    }
+
+    pub(crate) fn from_disk(disk: DiskVault) -> Self {
+        let mut nodes = Vec::new();
+        for (path, source) in &disk.files {
+            nodes.extend(nodes_from_source(path, source));
         }
-        let index = Index::from_files(
-            files
-                .iter()
-                .map(|(path, source)| (path.as_str(), source.as_str())),
-        )
-        .map_err(|error| CommandError::unavailable(error.to_string()))?;
-        Ok(Self {
-            files,
-            revisions,
-            index,
-        })
+        let mut snapshot = Self {
+            files: disk.files,
+            revisions: disk.revisions,
+            nodes,
+            node_indices_by_id: HashMap::new(),
+        };
+        snapshot.rebuild_node_indices();
+        snapshot
     }
 
     pub fn base_revisions(&self) -> BTreeMap<String, FileRevision> {
         self.revisions.clone()
     }
 
-    pub(crate) fn update_file(&mut self, path: &str, source: String, revision: FileRevision) {
-        self.files.insert(path.to_owned(), source);
-        self.revisions.insert(path.to_owned(), revision);
+    pub(crate) fn update_files<'a>(
+        &mut self,
+        updates: impl IntoIterator<Item = (&'a str, String, FileRevision)>,
+    ) {
+        let mut changed = false;
+        for (path, source, revision) in updates {
+            let nodes = nodes_from_source(path, &source);
+            let start = self.nodes.partition_point(|node| node.path.as_str() < path);
+            let end = start
+                + self.nodes[start..]
+                    .iter()
+                    .take_while(|node| node.path == path)
+                    .count();
+            self.nodes.splice(start..end, nodes);
+            self.files.insert(path.to_owned(), source);
+            self.revisions.insert(path.to_owned(), revision);
+            changed = true;
+        }
+        if changed {
+            self.rebuild_node_indices();
+        }
     }
 
-    pub(crate) fn rebuild_index(&mut self) -> Result<(), CommandError> {
-        self.index = Index::from_files(
-            self.files
-                .iter()
-                .map(|(path, source)| (path.as_str(), source.as_str())),
-        )
-        .map_err(|error| CommandError::unavailable(error.to_string()))?;
-        Ok(())
+    fn rebuild_node_indices(&mut self) {
+        self.node_indices_by_id.clear();
+        for (index, node) in self.nodes.iter().enumerate() {
+            if let Some(id) = node.id.as_deref() {
+                self.node_indices_by_id
+                    .entry(id.to_owned())
+                    .or_default()
+                    .push(index);
+            }
+        }
+    }
+
+    pub(crate) fn all_nodes(&self) -> &[IndexedNode] {
+        &self.nodes
+    }
+
+    pub(crate) fn nodes_by_id(&self, id: &str) -> Vec<&IndexedNode> {
+        self.node_indices_by_id
+            .get(id)
+            .map(|indices| {
+                indices
+                    .iter()
+                    .filter_map(|index| self.nodes.get(*index))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     pub fn file(&self, path: &str) -> Result<&str, CommandError> {
@@ -99,13 +158,10 @@ pub(crate) struct Located {
 }
 
 pub(crate) fn locate(snapshot: &Snapshot, id: &str) -> Result<Located, CommandError> {
-    let matches = snapshot
-        .index
-        .nodes_by_id(id)
-        .map_err(|error| CommandError::unavailable(error.to_string()))?;
+    let matches = snapshot.nodes_by_id(id);
     let node = match matches.len() {
         0 => return Err(CommandError::invalid_params("node ID not found in vault")),
-        1 => matches.into_iter().next().expect("single match"),
+        1 => matches[0].clone(),
         _ => return Err(CommandError::conflict("duplicate node ID in vault")),
     };
     if is_syncthing_conflict_copy(&node.path) {
