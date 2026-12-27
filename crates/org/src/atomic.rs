@@ -277,6 +277,24 @@ impl WriteCoordinator {
         self
     }
 
+    pub(crate) fn ensure_within_vault_root(&self, display: &Path) -> Result<(), WriteError> {
+        let Some(vault_root) = &self.vault_root else {
+            return Ok(());
+        };
+        let canonical_root = fs::canonicalize(vault_root)
+            .map_err(|source| io_error(vault_root, "resolve vault root", source))?;
+        reject_non_regular_if_present(display)?;
+        let (parent, _name) = split_target(display)?;
+        let canonical_parent =
+            fs::canonicalize(parent).map_err(|source| io_error(parent, "resolve", source))?;
+        if !canonical_parent.starts_with(&canonical_root) {
+            return Err(WriteError::InvalidPath {
+                path: display.to_path_buf(),
+            });
+        }
+        Ok(())
+    }
+
     /// Acquires exclusive writer ownership for a complete coordinated operation.
     /// Locked methods reuse this ownership without reacquiring the gate.
     pub fn lock_writer(&self) -> Result<WriterGuard<'_>, WriteError> {

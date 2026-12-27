@@ -415,12 +415,16 @@ impl FilterExpressionParser<'_> {
     }
 }
 
-fn combine_all(items: Vec<QueryFilter>) -> QueryFilter {
+fn combine_filters(
+    items: Vec<QueryFilter>,
+    unwrap: fn(QueryFilter) -> Result<Vec<QueryFilter>, QueryFilter>,
+    wrap: fn(Vec<QueryFilter>) -> QueryFilter,
+) -> QueryFilter {
     let mut flat = Vec::new();
     for item in items {
-        match item {
-            QueryFilter::All(children) => flat.extend(children),
-            item => flat.push(item),
+        match unwrap(item) {
+            Ok(children) => flat.extend(children),
+            Err(single) => flat.push(single),
         }
     }
     if flat.len() == 1
@@ -428,23 +432,29 @@ fn combine_all(items: Vec<QueryFilter>) -> QueryFilter {
     {
         return only;
     }
-    QueryFilter::All(flat)
+    wrap(flat)
+}
+
+fn combine_all(items: Vec<QueryFilter>) -> QueryFilter {
+    combine_filters(
+        items,
+        |item| match item {
+            QueryFilter::All(children) => Ok(children),
+            other => Err(other),
+        },
+        QueryFilter::All,
+    )
 }
 
 fn combine_any(items: Vec<QueryFilter>) -> QueryFilter {
-    let mut flat = Vec::new();
-    for item in items {
-        match item {
-            QueryFilter::Any(children) => flat.extend(children),
-            item => flat.push(item),
-        }
-    }
-    if flat.len() == 1
-        && let Some(only) = flat.pop()
-    {
-        return only;
-    }
-    QueryFilter::Any(flat)
+    combine_filters(
+        items,
+        |item| match item {
+            QueryFilter::Any(children) => Ok(children),
+            other => Err(other),
+        },
+        QueryFilter::Any,
+    )
 }
 
 fn parse_priority(value: &str) -> Option<char> {

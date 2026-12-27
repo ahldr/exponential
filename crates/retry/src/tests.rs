@@ -132,3 +132,57 @@ fn rejects_loose_symlinked_or_corrupted_ledgers_without_replacing_them() {
     assert!(state.open().is_err());
     assert_eq!(fs::read(&database).unwrap(), b"not a ledger");
 }
+
+#[test]
+fn opens_and_syncs_relative_state_directory_without_empty_ancestor_error() {
+    let state = StateDir::new("relative");
+    let nested = state.0.join("nested");
+    fs::DirBuilder::new().mode(0o700).create(&nested).unwrap();
+
+    // Build a relative path from current_dir to `nested` without mutating process cwd.
+    let cwd = fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+    let cwd_parts: Vec<_> = cwd.components().collect();
+    let target_parts: Vec<_> = nested.components().collect();
+    let common = cwd_parts
+        .iter()
+        .zip(&target_parts)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let mut relative = PathBuf::new();
+    for _ in common..cwd_parts.len() {
+        relative.push("..");
+    }
+    for part in &target_parts[common..] {
+        relative.push(part);
+    }
+    assert!(relative.is_relative());
+
+    let ledger = RetryLedger::open(&relative, "/vault").unwrap();
+    assert!(is_hex_scope(&ledger.scope));
+    let scope = ledger.scope.clone();
+    drop(ledger);
+
+    let reopened = RetryLedger::open(&relative, "/vault").unwrap();
+    assert_eq!(reopened.scope, scope);
+}
+
+#[test]
+fn failed_initialization_cleans_up_temp_file_and_never_wedges_future_open() {
+    fn fail_init(_connection: &Connection, _vault: &str) -> Result<(), Box<dyn std::error::Error>> {
+        Err("simulated init failure".into())
+    }
+
+    let state = StateDir::new("init-failure");
+    let database = state.0.join(LEDGER_NAME);
+    let error = create_initialized_database(&database, &state.0, "/vault", fail_init).unwrap_err();
+    assert!(error.to_string().contains("simulated init failure"));
+    assert!(!database.exists());
+    let remaining: Vec<_> = fs::read_dir(&state.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(remaining.is_empty(), "leftover files: {remaining:?}");
+
+    let ledger = state.open().unwrap();
+    assert!(is_hex_scope(&ledger.scope));
+}

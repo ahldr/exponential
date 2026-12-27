@@ -315,7 +315,7 @@ impl HabitSpec {
 
         let last_completion = history.last().copied();
         let completed_today = last_completion == Some(today);
-        let scheduled_date = planning_date(self.scheduled);
+        let scheduled_date = self.scheduled.date();
         let allowed = self.max_interval.unwrap_or(self.repeater.interval);
         let streak = compute_streak(&history, allowed, today);
 
@@ -825,13 +825,6 @@ fn count_missed_occurrences(max_due: LocalDate, interval: RepeatInterval, today:
             }
             u32::try_from(count).unwrap_or(u32::MAX)
         }
-    }
-}
-
-fn planning_date(time: PlanningTime) -> LocalDate {
-    match time {
-        PlanningTime::Date(date) => date,
-        PlanningTime::DateTime(dt) => dt.date,
     }
 }
 
