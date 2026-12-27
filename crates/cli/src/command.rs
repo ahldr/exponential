@@ -492,48 +492,7 @@ fn read_batch_input(raw: &str) -> Result<String, CliError> {
         if path.is_empty() {
             return Err(CliError::validation("@ batch input requires a file path"));
         }
-        let lstat = fs::symlink_metadata(path)
-            .map_err(|error| CliError::io(format!("cannot inspect batch input {path}: {error}")))?;
-        if !lstat.file_type().is_file() {
-            return Err(CliError::validation(format!(
-                "batch input must be a regular file: {path}"
-            )));
-        }
-        let file = fs::File::open(path)
-            .map_err(|error| CliError::io(format!("cannot read batch input {path}: {error}")))?;
-        let fstat = file
-            .metadata()
-            .map_err(|error| CliError::io(format!("cannot inspect batch input {path}: {error}")))?;
-        if !fstat.file_type().is_file() {
-            return Err(CliError::validation(format!(
-                "batch input must be a regular file: {path}"
-            )));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if lstat.dev() != fstat.dev() || lstat.ino() != fstat.ino() {
-                return Err(CliError::validation(format!(
-                    "batch input changed while opening: {path}"
-                )));
-            }
-        }
-        if fstat.len() > MAX_BATCH_INPUT_BYTES as u64 {
-            return Err(CliError::validation(format!(
-                "batch input exceeds {MAX_BATCH_INPUT_BYTES} bytes"
-            )));
-        }
-        let mut bytes = Vec::with_capacity((fstat.len() as usize).min(MAX_BATCH_INPUT_BYTES));
-        file.take((MAX_BATCH_INPUT_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| CliError::io(format!("cannot read batch input {path}: {error}")))?;
-        if bytes.len() > MAX_BATCH_INPUT_BYTES {
-            return Err(CliError::validation(format!(
-                "batch input exceeds {MAX_BATCH_INPUT_BYTES} bytes"
-            )));
-        }
-        return String::from_utf8(bytes)
-            .map_err(|_| CliError::validation("batch input must be UTF-8 JSON"));
+        return read_regular_batch_file(path);
     }
     if raw.len() > MAX_BATCH_INPUT_BYTES {
         return Err(CliError::validation(format!(
@@ -541,6 +500,95 @@ fn read_batch_input(raw: &str) -> Result<String, CliError> {
         )));
     }
     Ok(raw.to_owned())
+}
+
+fn read_regular_batch_file(path: &str) -> Result<String, CliError> {
+    let lstat = fs::symlink_metadata(path)
+        .map_err(|error| CliError::io(format!("cannot inspect batch input {path}: {error}")))?;
+    if !lstat.file_type().is_file() {
+        return Err(CliError::validation(format!(
+            "batch input must be a regular file: {path}"
+        )));
+    }
+    let file = open_regular_batch_file(path)?;
+    let fstat = file
+        .metadata()
+        .map_err(|error| CliError::io(format!("cannot inspect batch input {path}: {error}")))?;
+    if !fstat.file_type().is_file() {
+        return Err(CliError::validation(format!(
+            "batch input must be a regular file: {path}"
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if lstat.dev() != fstat.dev() || lstat.ino() != fstat.ino() {
+            return Err(CliError::validation(format!(
+                "batch input changed while opening: {path}"
+            )));
+        }
+    }
+    if fstat.len() > MAX_BATCH_INPUT_BYTES as u64 {
+        return Err(CliError::validation(format!(
+            "batch input exceeds {MAX_BATCH_INPUT_BYTES} bytes"
+        )));
+    }
+    let mut bytes = Vec::with_capacity((fstat.len() as usize).min(MAX_BATCH_INPUT_BYTES));
+    file.take((MAX_BATCH_INPUT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| CliError::io(format!("cannot read batch input {path}: {error}")))?;
+    if bytes.len() > MAX_BATCH_INPUT_BYTES {
+        return Err(CliError::validation(format!(
+            "batch input exceeds {MAX_BATCH_INPUT_BYTES} bytes"
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| CliError::validation("batch input must be UTF-8 JSON"))
+}
+
+// On macOS and Linux (x86_64/aarch64), open with O_NOFOLLOW | O_NONBLOCK so a swapped symlink
+// fails with ELOOP and a swapped FIFO cannot block before fstat. Other platforms fall back to
+// std-only lstat + open + fstat (plus Unix dev/ino identity verification when available).
+fn open_regular_batch_file(path: &str) -> Result<fs::File, CliError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    let eloop = {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = 0x0000_0004;
+        const O_NOFOLLOW: i32 = 0x0000_0100;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+        Some(62)
+    };
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let eloop = {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = 0x0000_0800;
+        const O_NOFOLLOW: i32 = 0x0002_0000;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+        Some(40)
+    };
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    let eloop = {
+        use std::os::unix::fs::OpenOptionsExt;
+        const O_NONBLOCK: i32 = 0x0000_0800;
+        const O_NOFOLLOW: i32 = 0x0001_0000;
+        options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+        Some(40)
+    };
+    #[cfg(not(any(
+        target_os = "macos",
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+    )))]
+    let eloop: Option<i32> = None;
+
+    options.open(path).map_err(|error| {
+        if eloop.is_some() && error.raw_os_error() == eloop {
+            CliError::validation(format!("batch input must be a regular file: {path}"))
+        } else {
+            CliError::io(format!("cannot read batch input {path}: {error}"))
+        }
+    })
 }
 
 fn parse_batch_items(raw: &str) -> Result<Vec<BatchItemInput>, CliError> {
@@ -1113,6 +1161,17 @@ mod tests {
             let sym_err = read_batch_input(&format!("@{}", link.display())).unwrap_err();
             assert_eq!(sym_err.status(), ExitStatus::Validation);
             assert!(sym_err.message().contains("regular file"));
+
+            let fifo = root.join("pipe.json");
+            if std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .is_ok_and(|status| status.success())
+            {
+                let fifo_err = read_batch_input(&format!("@{}", fifo.display())).unwrap_err();
+                assert_eq!(fifo_err.status(), ExitStatus::Validation);
+                assert!(fifo_err.message().contains("regular file"));
+            }
         }
 
         let oversized = root.join("huge.json");
@@ -1126,6 +1185,119 @@ mod tests {
         let utf8_err = read_batch_input(&format!("@{}", non_utf8.display())).unwrap_err();
         assert_eq!(utf8_err.status(), ExitStatus::Validation);
         assert!(utf8_err.message().contains("UTF-8"));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn cli_net_revert_batch_records_no_history_entry_and_preserves_prior_redo() {
+        use std::os::unix::fs::DirBuilderExt;
+
+        let root = temp_root("batch-net-revert");
+        let vault = root.join("vault");
+        let locks = root.join("locks");
+        fs::create_dir(&vault).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&locks).unwrap();
+        const INITIAL: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+        fs::write(vault.join("tasks.org"), INITIAL).unwrap();
+
+        let rev0 = exponential_org::FileRevision::from_bytes(INITIAL.as_bytes()).to_string();
+        let mut out = Vec::new();
+        apply(
+            &[
+                vault.clone().into_os_string(),
+                locks.clone().into_os_string(),
+                "node.set_priority".into(),
+                json!({
+                    "id": "task",
+                    "priority": "high",
+                    "expected_revisions": { "tasks.org": rev0 },
+                })
+                .to_string()
+                .into(),
+            ],
+            &mut out,
+            OutputFormat::Json,
+        )
+        .unwrap();
+
+        out.clear();
+        history_step(
+            &[
+                vault.clone().into_os_string(),
+                locks.clone().into_os_string(),
+            ],
+            true,
+            &mut out,
+            OutputFormat::Json,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(vault.join("tasks.org")).unwrap(),
+            INITIAL
+        );
+
+        out.clear();
+        let status = batch(
+            &[
+                vault.clone().into_os_string(),
+                locks.clone().into_os_string(),
+                json!([
+                    {
+                        "method": "node.set_priority",
+                        "params": {
+                            "id": "task",
+                            "priority": "high",
+                            "expected_revisions": { "tasks.org": rev0 },
+                        }
+                    },
+                    {
+                        "method": "node.set_priority",
+                        "params": {
+                            "id": "task",
+                            "priority": "medium",
+                            "expected_revisions": { "tasks.org": rev0 },
+                        }
+                    }
+                ])
+                .to_string()
+                .into(),
+            ],
+            &mut out,
+            OutputFormat::Json,
+        )
+        .unwrap();
+        assert_eq!(status, ExitStatus::Ok);
+        let batch_report: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(batch_report["data"]["undo_token"], Value::Null);
+        assert_eq!(
+            fs::read_to_string(vault.join("tasks.org")).unwrap(),
+            INITIAL
+        );
+
+        let canonical_vault = fs::canonicalize(&vault).unwrap();
+        let history = History::open(&locks, &canonical_vault).unwrap();
+        assert!(history.last_undo().is_none());
+        assert!(history.last_redo().is_some());
+        drop(history);
+
+        out.clear();
+        history_step(
+            &[
+                vault.clone().into_os_string(),
+                locks.clone().into_os_string(),
+            ],
+            false,
+            &mut out,
+            OutputFormat::Json,
+        )
+        .unwrap();
+        assert!(
+            fs::read_to_string(vault.join("tasks.org"))
+                .unwrap()
+                .contains("[#A]")
+        );
 
         let _ = fs::remove_dir_all(root);
     }

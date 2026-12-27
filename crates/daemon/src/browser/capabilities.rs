@@ -19,10 +19,14 @@ pub(super) fn capabilities(views: &VaultViews, params: Option<Value>) -> Result<
         .method_names
         .as_ref()
         .map(|names| {
-            names
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone()
+            match names.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => {
+                    names.clear_poison();
+                    poisoned.into_inner()
+                }
+            }
+            .clone()
         })
         .unwrap_or_default();
     let has = |method: &str| methods.contains(method);

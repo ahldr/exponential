@@ -633,10 +633,9 @@ impl VaultMutations {
         move_operation: Option<MoveHistory>,
         changed: bool,
     ) {
-        if history_files.is_empty() {
-            return;
-        }
-        if let Ok(mut history) = self.history.lock() {
+        if !history_files.is_empty()
+            && let Ok(mut history) = self.history.lock()
+        {
             history.push_with_move(to_history_files(history_files), move_operation);
         }
         if changed {

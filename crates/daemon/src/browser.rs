@@ -48,6 +48,7 @@ pub struct VaultViews {
     coordination_dir: Option<PathBuf>,
     method_names: Option<Arc<Mutex<std::collections::BTreeSet<String>>>>,
     read_cache: Mutex<Option<CachedRead>>,
+    read_cache_max_bytes: usize,
 }
 
 struct CachedRead {
@@ -191,7 +192,14 @@ impl VaultViews {
             coordination_dir: None,
             method_names: None,
             read_cache: Mutex::new(None),
+            read_cache_max_bytes: READ_CACHE_MAX_SOURCE_BYTES,
         })
+    }
+
+    #[cfg(test)]
+    fn with_read_cache_max_bytes(mut self, max_bytes: usize) -> Self {
+        self.read_cache_max_bytes = max_bytes;
+        self
     }
 
     fn lock_read_cache(&self) -> std::sync::MutexGuard<'_, Option<CachedRead>> {
@@ -399,7 +407,7 @@ impl VaultViews {
         };
         let vault = Arc::new(ReadVault::from_parts(source, records.clone())?);
         let revision = today.map(|today| snapshot_revision(&vault.source.files, today));
-        if cacheable_read(records.len(), source_bytes) {
+        if cacheable_read_with_limit(records.len(), source_bytes, self.read_cache_max_bytes) {
             let revisions = today
                 .zip(revision.clone())
                 .map(|(today, revision)| vec![(today.day_number(), revision)])
@@ -517,8 +525,12 @@ fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
             .all(|(left, right)| left.path == right.path && left.revision == right.revision)
 }
 
-fn cacheable_read(file_count: usize, source_bytes: usize) -> bool {
-    file_count <= READ_CACHE_MAX_FILES && source_bytes <= READ_CACHE_MAX_SOURCE_BYTES
+fn cacheable_read_with_limit(
+    file_count: usize,
+    source_bytes: usize,
+    max_source_bytes: usize,
+) -> bool {
+    file_count <= READ_CACHE_MAX_FILES && source_bytes <= max_source_bytes
 }
 
 fn view_sections(evaluated: EvaluatedView) -> Vec<ViewSection> {
@@ -699,13 +711,22 @@ mod tests {
 
     #[test]
     fn cacheable_read_enforces_entry_bounds() {
-        assert!(cacheable_read(0, 0));
-        assert!(cacheable_read(
+        assert!(cacheable_read_with_limit(0, 0, READ_CACHE_MAX_SOURCE_BYTES));
+        assert!(cacheable_read_with_limit(
             READ_CACHE_MAX_FILES,
+            READ_CACHE_MAX_SOURCE_BYTES,
             READ_CACHE_MAX_SOURCE_BYTES
         ));
-        assert!(!cacheable_read(READ_CACHE_MAX_FILES + 1, 1));
-        assert!(!cacheable_read(1, READ_CACHE_MAX_SOURCE_BYTES + 1));
+        assert!(!cacheable_read_with_limit(
+            READ_CACHE_MAX_FILES + 1,
+            1,
+            READ_CACHE_MAX_SOURCE_BYTES
+        ));
+        assert!(!cacheable_read_with_limit(
+            1,
+            READ_CACHE_MAX_SOURCE_BYTES + 1,
+            READ_CACHE_MAX_SOURCE_BYTES
+        ));
     }
 
     #[test]
@@ -822,7 +843,11 @@ mod tests {
         let path = root.join("a.org");
         fs::write(&path, "* TODO Alpha\n:PROPERTIES:\n:ID: alpha\n:END:\n").unwrap();
 
-        let views = Arc::new(VaultViews::open(&root, false).unwrap());
+        let views = Arc::new(
+            VaultViews::open(&root, false)
+                .unwrap()
+                .with_read_cache_max_bytes(128),
+        );
         let day = LocalDate::from_ymd(2026, 12, 23).unwrap();
         let _ = views.read_vault_at(day).unwrap();
         assert!(views.lock_read_cache().is_some());
@@ -839,10 +864,10 @@ mod tests {
         assert_eq!(recovered.source.nodes[0].title, "Alpha");
         assert!(views.lock_read_cache().is_some());
 
-        // Exceeding READ_CACHE_MAX_SOURCE_BYTES must clear the stale cached entry rather than retaining it.
+        // Exceeding read_cache_max_bytes must clear the stale cached entry rather than retaining it.
         let oversized = format!(
             "* TODO Big\n:PROPERTIES:\n:ID: big\n:END:\n{}\n",
-            "x".repeat(READ_CACHE_MAX_SOURCE_BYTES + 1)
+            "x".repeat(200)
         );
         fs::write(&path, oversized).unwrap();
         let (big, _) = views.read_vault_at(day).unwrap();

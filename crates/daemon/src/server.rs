@@ -195,9 +195,15 @@ impl MethodRegistry {
         if self.handlers.contains_key(&method) {
             return Err(RegistryError::DuplicateMethod(method));
         }
-        if let Ok(mut names) = self.names.lock() {
-            names.insert(method.clone());
-        }
+        let mut names = match self.names.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                self.names.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        names.insert(method.clone());
+        drop(names);
         self.handlers.insert(method, Box::new(handler));
         Ok(())
     }
@@ -694,5 +700,115 @@ mod tests {
         assert_eq!(complete["editing"], true);
         assert_eq!(complete["changeFeed"], true);
         assert_eq!(complete["limits"]["request_bytes"], 131_072);
+    }
+
+    #[test]
+    fn rpc_server_capabilities_reports_custom_max_frame_bytes_over_tcp() {
+        use std::io::{BufRead, BufReader};
+
+        let registry = MethodRegistry::with_builtins();
+        let mut config = ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            AuthToken::new("secret-cap-token").unwrap(),
+        );
+        config.max_frame_bytes = 32_768;
+        let server = RpcServer::bind(config, registry).unwrap();
+
+        let mut stream = TcpStream::connect(server.local_addr()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+
+        writeln!(
+            stream,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "auth.authenticate",
+                "params": { "token": "secret-cap-token" }
+            })
+        )
+        .unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let auth: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(auth["result"]["authenticated"], true);
+
+        line.clear();
+        writeln!(
+            stream,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "system.capabilities"
+            })
+        )
+        .unwrap();
+        reader.read_line(&mut line).unwrap();
+        let caps: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(caps["result"]["limits"]["request_bytes"], 32_768);
+        assert_eq!(caps["result"]["protocol_version"], 1);
+        assert_eq!(caps["result"]["protocol"], "2.0");
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn method_registry_and_browser_capabilities_recover_from_poisoned_names_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "exp-server-poison-names-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.org"), "* TODO One\n").unwrap();
+
+        let mut registry = MethodRegistry::new();
+        let views = crate::VaultViews::open(&root, false).unwrap();
+        views.register(&mut registry).unwrap();
+
+        let poisoned_names = registry.method_names();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_names.lock().unwrap();
+            panic!("intentional names poison");
+        })
+        .join();
+        assert!(registry.method_names().is_poisoned());
+
+        registry
+            .register("custom.after_poison", |_| Ok(json!({})))
+            .unwrap();
+        assert!(!registry.method_names().is_poisoned());
+        let caps = registry.dispatch("system.capabilities", None).unwrap();
+        let methods = caps["methods"].as_array().unwrap();
+        assert!(
+            methods.iter().any(|method| method == "custom.after_poison"),
+            "missing method after poison recovery: {methods:?}"
+        );
+
+        let poisoned_for_read = registry.method_names();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoned_for_read.lock().unwrap();
+            panic!("intentional read poison");
+        })
+        .join();
+        assert!(registry.method_names().is_poisoned());
+        let caps_after_read = registry.dispatch("system.capabilities", None).unwrap();
+        assert!(!registry.method_names().is_poisoned());
+        assert!(
+            caps_after_read["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|method| method == "custom.after_poison")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
