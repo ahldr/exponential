@@ -134,6 +134,31 @@ files and the retained journal before retrying. Some invalid output descriptors
 can be ignored by standard Rust output; if no result arrives, inspect the
 affected files even when the exit status is zero.
 
+### Local agent workflow
+
+A local agent can triage, split, complete and undo work through the standalone
+CLI and the stdio `exp mcp` adapter using a temporary vault and one shared
+private coordination directory. "Claiming" means setting an explicit workflow
+state plus actor attribution in the result; results contain `actor`
+(`exp-cli`/`mcp-stdio`) and optional self-reported `actor_label` (not
+authentication), plus explicit `state`/`previous_state` for transitions. No
+assignee, owner, team, member or role field exists, and no hosted agent, team
+role or network listener is involved.
+
+MCP covers capture, task creation, title/rank edits, completion/reopening,
+same-file refiling and cross-file moves. Use the CLI on the same vault and
+coordination directory for triage field edits (`apply`/`batch` for workflow
+state, priority, tags and dates), previews, move-journal acknowledgement and
+`undo`/`redo`; MCP has no undo tool, but its named mutations and MCP mutation
+tools share the vault-bound CLI history and undo restores exact previous bytes
+after either adapter. Stale revisions and external edits refuse with conflict
+and zero writes. Splitting creates children and reparents them; there is no
+delete/duplicate workflow. Cross-file moves retain a move journal and undo
+replays through it until acknowledged. History and retry receipts are
+device-local convenience rather than a vault backup; replaying an old MCP retry
+key after undo returns its recorded receipt without touching files. See the
+[CLI reference](../crates/cli/README.md#local-agent-workflow-triage-split-complete-and-undo).
+
 ### Concurrent edits, sync and conflicts
 
 Revision checks reduce accidental overwrites but are not distributed

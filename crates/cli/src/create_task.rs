@@ -19,6 +19,8 @@ pub struct CreateTaskReport {
     id: String,
     state: String,
     revision: String,
+    actor: &'static str,
+    actor_label: Option<&'static str>,
 }
 
 pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
@@ -142,6 +144,8 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
         id,
         state: state_name.to_owned(),
         revision: new_revision.to_string(),
+        actor: "exp-cli",
+        actor_label: None,
     })
 }
 

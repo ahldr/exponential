@@ -46,6 +46,8 @@ pub struct MutationReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
     revision: String,
+    actor: &'static str,
+    actor_label: Option<&'static str>,
 }
 
 struct PlannedStateChange {
@@ -199,6 +201,8 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
         previous_state,
         state,
         revision: new_revision.to_string(),
+        actor: "exp-cli",
+        actor_label: None,
     })
 }
 
@@ -340,6 +344,8 @@ mod tests {
             previous_state: None,
             state: None,
             revision: "revision-token".into(),
+            actor: "exp-cli",
+            actor_label: None,
         };
         for format in [OutputFormat::Human, OutputFormat::Json] {
             for fail_flush in [false, true] {

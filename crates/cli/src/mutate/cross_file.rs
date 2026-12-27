@@ -25,6 +25,8 @@ pub struct MoveReport {
     destination_path: String,
     destination_revision: String,
     journal_retained: bool,
+    actor: &'static str,
+    actor_label: Option<&'static str>,
 }
 
 pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
@@ -119,6 +121,8 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
         destination_path: parent.path,
         destination_revision: revisions.destination.to_string(),
         journal_retained: true,
+        actor: "exp-cli",
+        actor_label: None,
     })
 }
 

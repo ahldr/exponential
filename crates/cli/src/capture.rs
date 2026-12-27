@@ -23,6 +23,8 @@ pub struct CaptureReport {
     title: String,
     revision: String,
     created: bool,
+    actor: &'static str,
+    actor_label: Option<&'static str>,
 }
 
 pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
@@ -123,6 +125,8 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
         title: title.into(),
         revision: new_revision.to_string(),
         created: appended.created,
+        actor: "exp-cli",
+        actor_label: None,
     })
 }
 
@@ -195,6 +199,8 @@ mod tests {
             title: "Buy milk".into(),
             revision: "revision-token".into(),
             created: true,
+            actor: "exp-cli",
+            actor_label: None,
         };
         for format in [OutputFormat::Human, OutputFormat::Json] {
             for fail_flush in [false, true] {

@@ -509,7 +509,9 @@ fn cross_file_move_preserves_bytes_and_metadata_and_retains_journal() {
             "source_revision": revision(expected_source),
             "destination_path": "dest.org",
             "destination_revision": revision(&expected_destination),
-            "journal_retained": true
+            "journal_retained": true,
+            "actor": "exp-cli",
+            "actor_label": null
         })
     );
     assert!(

@@ -181,8 +181,10 @@ ID or `EXP_KEY` across the entire discovered vault and require a unique ID.
 Inspect the target file and obtain its complete revision token with
 `conflict-sources FILE FILE`, then pass that token as one quoted argument. The
 result includes the new token (and `previous_state` and `state` for `complete`
-and `reopen`). Stale revisions and pending move journals exit with code 5;
-ambiguous targets and unsupported edits fail without writing.
+and `reopen`), `actor: "exp-cli"` and `actor_label: null`; MCP replaces those
+attribution fields with `mcp-stdio` and its self-reported `actor_label`. Stale
+revisions and pending move journals exit with code 5; ambiguous targets and
+unsupported edits fail without writing.
 If reporting the result fails after the write, the command exits with code 4
 and reports the committed path and revision on stderr. Inspect before retrying.
 Some invalid stdout descriptors may be silently ignored by Rust's standard
@@ -716,6 +718,46 @@ optional declared active `state` for task templates. This adapter does not
 expose conflict resolution, move-journal recovery, archive/delete, batch
 previews, undo, batches or change feeds.
 When a mutation outcome is uncertain, stop and inspect files before retrying.
+
+### Local agent workflow: triage, split, complete and undo
+
+Local agents use the same validated CLI commands and MCP tools on a temporary
+vault and one private coordination directory. "Claiming" work means setting an
+explicit workflow state and recording actor attribution in the result; no
+assignee, owner, team, member or role model exists. Actor labels are
+self-reported attribution, not authentication, and no hosted agent, network
+listener or per-action approval is added.
+
+- Triage uses `exp capture`/`exp create-task` or CLI `apply`/`batch` with
+  `inbox.capture`, `node.create`, `node.set_workflow_state`,
+  `node.set_priority`, `node.set_tags`, `node.set_scheduled` and
+  `node.set_deadline`. MCP exposes `capture`, `create_task`, `edit_title`,
+  `set_rank`, `complete` and `reopen`, but not generic field edits or
+  `apply`/`batch`.
+- Split creates child tasks and reparents them with `exp refile`/`node.set_parent`
+  within a file, or `exp move`/MCP `move` across files. MCP `refile` and `move`
+  reparent tasks after `create_task`; CLI batches cannot mix task creation with
+  a potentially cross-file parent move. Cross-file moves retain a move journal
+  that must be acknowledged with the CLI `move-*` commands. Splitting does not
+  delete or duplicate an original task because no delete/duplicate workflow is
+  required here.
+- Complete and reopen use `exp complete`/`exp reopen`, `node.complete`/
+  `node.reopen`, or MCP `complete`/`reopen`. Pass an explicit declared `STATE`
+  when the workflow has multiple candidate states; omission refuses with exit
+  code 3 without writing. JSON mutation results include explicit
+  `state`/`previous_state` where applicable and the actor fields above; no
+  assignment or team fields are returned or written to Org.
+- Undo and redo use `exp undo`/`exp redo`. MCP has no undo/redo tool, but named
+  CLI mutations and MCP mutation tools record into the same vault-bound
+  `cli-history.json` in the shared coordination directory, so CLI undo restores
+  exact previous bytes after either adapter. External edits, stale revisions
+  and pending journals refuse undo with exit code 5 and zero writes. Cross-file
+  move undo/redo replays through the move journal and returns
+  `journal_retained: true` until acknowledged. History is device-local
+  convenience, not a vault backup; deleting the coordination directory loses
+  it. MCP retry receipts are separate from undo: replaying an old retry key
+  returns its recorded result without touching files, so use fresh keys after
+  undo.
 
 ## Output formats
 

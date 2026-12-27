@@ -1035,7 +1035,7 @@ Retired: claiming/assignment and review-result parts add team and agent workflow
 :END:
 Depends on: [[id:01a28f40-cd26-7769-b37d-4facea07ac26][CLI-6]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
-** TODO Verify an agent can triage, split, complete and undo work with an attributable diff
+** DONE Verify an agent can triage, split, complete and undo work with an attributable diff
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fd610954e65
 :EXP_KEY: AI-5
@@ -1044,6 +1044,7 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fa9ebe8fcd1][CLI-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd25392c46b][AI-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faba8a92543][CLI-5]]
 Keep adapted: verify through the CLI and local MCP adapter that an agent can triage, split, complete and undo work; 'claim' means setting explicit state/actor attribution, not assignment. Check attributable diffs, conflict refusal and undo restoration on temporary vaults; no hosted agent or team role.
+Verified with `nix develop -c cargo fmt --all -- --check`, `nix develop -c cargo build --workspace --locked`, `nix develop -c cargo clippy --workspace --all-targets --locked -- -D warnings` and `nix develop -c cargo test --workspace --locked`: added temporary-vault integration tests in `crates/cli/tests/agent_workflow.rs` covering CLI batch triage (workflow state, priority, tags, scheduled and deadline), deterministic split through child creation and reparenting plus MCP `create_task`/`refile`, explicit-state completion through CLI `complete`, `apply node.complete` and MCP `complete`, CLI/MCP exact byte parity for completion/refiling, CLI undo restoring exact CRLF/whitespace-preserving bytes after both CLI and MCP mutations, redo restoration, stale-revision refusal without vault or history writes, ambiguous-state refusal, external-edit undo refusal and recovery, and retry receipt replay after undo without reapplication; direct CLI capture, create-task, edit-title, set-rank, complete, reopen, refile and move result JSON now include `actor: "exp-cli"` and `actor_label: null` like `apply`/`batch`/`undo` (MCP replaces these with `mcp-stdio` and its optional self-reported `actor_label`); tests verify explicit `state`/`previous_state` attribution and absence of assignment/owner/team/member/role fields in tool schemas, results and Org bytes; updated the CLI reference and cloud-checkout docs with the workflow and truthful limits: MCP exposes no undo/redo/apply/batch/preview or generic triage field edits (use CLI on the same vault and coordination directory), split leaves the original task and has no delete/duplicate command, cross-file moves retain a move journal requiring CLI acknowledgement, retry receipts persist separately from undo, history is device-local convenience, metadata-safe replacement is macOS-only, and no hosted agent, network listener, assignment or team role exists.
 
 ** DONE Add a local Git link index and copy-branch helper without hosted integration
 :PROPERTIES:
