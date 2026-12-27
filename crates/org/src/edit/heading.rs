@@ -61,6 +61,13 @@ pub(super) fn patch(
                 ));
             }
             match (heading.tags.first(), heading.tags.last()) {
+                (Some(_), Some(last)) if value.is_empty() => Patch::replace(
+                    heading.source.slice(
+                        heading.title.span().end - heading.source.start
+                            ..last.span().end - heading.source.start + 1,
+                    ),
+                    "",
+                ),
                 (Some(first), Some(last)) => Patch::replace(
                     heading.source.slice(
                         first.start - heading.source.start - 1

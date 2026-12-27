@@ -141,9 +141,10 @@ impl std::error::Error for QueryParseError {}
 
 pub fn parse_query(input: &str) -> Result<Query, QueryParseError> {
     if input.len() > MAX_QUERY_BYTES {
+        let start = input.floor_char_boundary(MAX_QUERY_BYTES);
         return Err(QueryParseError {
             span: QuerySpan {
-                start: MAX_QUERY_BYTES,
+                start,
                 end: input.len(),
             },
             kind: QueryParseErrorKind::QueryTooLong {
@@ -1021,6 +1022,24 @@ mod tests {
                 },
             })
         );
+
+        let multibyte_2 = format!("{}é", "a".repeat(MAX_QUERY_BYTES - 1));
+        let err_2 = parse_query(&multibyte_2).unwrap_err();
+        assert_eq!(
+            err_2.kind,
+            QueryParseErrorKind::QueryTooLong {
+                max_bytes: MAX_QUERY_BYTES
+            }
+        );
+        assert_eq!(err_2.span.start, MAX_QUERY_BYTES - 1);
+        assert!(multibyte_2.is_char_boundary(err_2.span.start));
+        assert_eq!(&multibyte_2[err_2.span.start..err_2.span.end], "é");
+
+        let multibyte_4 = format!("{}😀", "a".repeat(MAX_QUERY_BYTES - 2));
+        let err_4 = parse_query(&multibyte_4).unwrap_err();
+        assert_eq!(err_4.span.start, MAX_QUERY_BYTES - 2);
+        assert!(multibyte_4.is_char_boundary(err_4.span.start));
+        assert_eq!(&multibyte_4[err_4.span.start..err_4.span.end], "😀");
 
         let nested = format!(
             "filter:({}state:TODO{})",

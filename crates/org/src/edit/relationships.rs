@@ -1,3 +1,4 @@
+use crate::regions::local_variables_start;
 use crate::{Document, RelationshipKind};
 
 use super::{EditError, Node, Patch};
@@ -33,8 +34,12 @@ pub(super) fn relationship_patch(
             return Ok(Patch::insert(0, String::new()));
         }
         let line = format!("{label}: [[id:{target}]]");
-        let mut at = section.source.span().end;
-        let lines: Vec<_> = section.source.lines().collect();
+        let active_section = match local_variables_start(section.source) {
+            Some(footer_start) => section.source.slice(0..footer_start - section.source.start),
+            None => section.source,
+        };
+        let mut at = active_section.span().end;
+        let lines: Vec<_> = active_section.lines().collect();
         for (full, content) in lines.into_iter().rev() {
             if content.value.trim().is_empty() {
                 at = full.span().start;
