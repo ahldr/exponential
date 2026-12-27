@@ -333,14 +333,19 @@ and verifies removal before auto-connect or any API request, fails closed if
 stripping fails, and the asset responses carry `Referrer-Policy: no-referrer`,
 `Cache-Control: no-store` and the strict CSP. The launch URL is a local secret
 with residual exposure in the initial navigation, browser session/restore
-internals and opener process arguments. Rejected requests drain their bounded
-request body before the connection closes, avoiding reset races on strict TCP
-stacks.
+internals and opener process arguments. Rejected requests drain at most the
+65,536-byte body limit and at most 100 ms before the connection closes,
+avoiding reset races on strict TCP stacks without holding connections for
+unbounded or trickling bodies.
 Registered methods have the same authority as on TCP: only register handlers
 that the browser should be allowed to invoke. The body limit is 65,536 bytes,
-with a ten-second body-read timeout. HTTP headers and connection counts do not
-yet have application-configured limits; do not expose this service through a
-proxy or to untrusted local users.
+with a ten-second body-read timeout. HTTP/1 request headers have a five-second
+read timeout, and the server accepts at most 64 connections by default.
+`WebServerConfig` and `WebServer::bind_with_config` adjust the connection cap,
+header timeout and graceful-shutdown bound; use `WebServer::bind` for the
+defaults. Request dispatch runs off the async runtime so blocking vault I/O
+does not stall static assets, timers or other connections. Do not expose this
+service through a proxy or to untrusted local users.
 
 The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
 return HTTP 204. JSON responses, notifications and error statuses carry
@@ -543,9 +548,11 @@ replaced by `-32008`; it does not skip work to fit the response budget.
 The optional `WebServer` uses the same JSON-RPC validation, ordered batches,
 notifications, and 1,048,576-byte response limit as TCP. Its request body limit
 is fixed at 65,536 bytes; a 65,536-byte body is accepted, an oversized body
-returns HTTP 413, and a body timeout returns HTTP 408, without a JSON-RPC
-envelope. Requests to `/api` with a query string return HTTP 400, malformed
-Content-Type returns HTTP 415, and rejected bodies are drained before closing.
+returns HTTP 413 without waiting for the rest of the upload, and a body timeout
+returns HTTP 408, without a JSON-RPC envelope. Requests to `/api` with a query
+string return HTTP 400, malformed Content-Type returns HTTP 415, and rejected
+bodies are drained only within the bounded rejection limit and timeout before
+closing.
 HTTP uses a per-server bearer token and exact same-origin checks instead of
 `auth.authenticate`; that method returns `-32601` on HTTP requests. Oversized
 JSON-RPC responses use `-32008` with the original request ID, as on TCP.

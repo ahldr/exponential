@@ -1,13 +1,15 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use exponential_core::LocalDate;
-use exponential_daemon::{MethodRegistry, ServerError, VaultViews, WebServer, WebToken};
+use exponential_daemon::{
+    MethodRegistry, ServerError, VaultViews, WebServer, WebServerConfig, WebToken,
+};
 use serde_json::{Value, json};
 
 fn web_server(registry: MethodRegistry) -> (WebServer, String) {
@@ -2055,4 +2057,337 @@ fn web_title_edit_refuses_symlinked_org_target_and_leaves_outside_file() {
         Some(json!({"today": "2026-12-23"})),
     ));
     assert_eq!(snapshot["result"]["files"], json!([]));
+}
+
+#[test]
+fn blocking_rpc_handler_does_not_stall_assets_or_other_requests() {
+    use std::sync::{Condvar, Mutex};
+    use std::thread;
+
+    let entered = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut registry = MethodRegistry::with_builtins();
+    {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        registry
+            .register("test.block", move |_| {
+                let (lock, ready) = &*entered;
+                *lock.lock().unwrap() = true;
+                ready.notify_all();
+                let (lock, resume) = &*release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    let (guard, _) = resume
+                        .wait_timeout(released, Duration::from_secs(5))
+                        .unwrap();
+                    released = guard;
+                }
+                Ok(json!({"released": true}))
+            })
+            .unwrap();
+    }
+    let (server, token) = web_server(registry);
+    let addr = server.local_addr();
+    let blocked_token = token.clone();
+    let blocker = thread::spawn(move || {
+        request(
+            addr,
+            "POST",
+            "/api",
+            &headers(addr, &blocked_token),
+            r#"{"jsonrpc":"2.0","method":"test.block","id":1}"#,
+        )
+    });
+
+    let (lock, ready) = &*entered;
+    let mut started = lock.lock().unwrap();
+    let start = Instant::now();
+    while !*started {
+        let remaining = Duration::from_secs(2).saturating_sub(start.elapsed());
+        assert!(!remaining.is_zero(), "blocking handler never started");
+        let (guard, _) = ready.wait_timeout(started, remaining).unwrap();
+        started = guard;
+    }
+    drop(started);
+
+    let asset_start = Instant::now();
+    let asset = request(addr, "GET", "/app.js", &format!("Host: {addr}\r\n"), "");
+    assert_eq!(status(&asset), 200);
+    assert!(asset.contains("text/javascript"));
+    let ping = request(
+        addr,
+        "POST",
+        "/api",
+        &headers(addr, &token),
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":2}"#,
+    );
+    assert_eq!(status(&ping), 200);
+    assert!(ping.contains(r#""status":"ok""#));
+    assert!(
+        asset_start.elapsed() < Duration::from_secs(2),
+        "static assets or other RPCs stalled behind blocking handler"
+    );
+
+    let (lock, resume) = &*release;
+    *lock.lock().unwrap() = true;
+    resume.notify_all();
+    let response = blocker.join().unwrap();
+    assert_eq!(status(&response), 200);
+    assert!(response.contains(r#""released":true"#));
+}
+
+#[test]
+fn oversized_body_returns_413_without_waiting_for_the_remaining_upload() {
+    let (server, token, calls) = server();
+    let addr = server.local_addr();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /api HTTP/1.1\r\n{}Content-Length: 10000000\r\nConnection: close\r\n\r\n",
+        headers(addr, &token)
+    )
+    .unwrap();
+    stream.write_all(&vec![b' '; 65_537]).unwrap();
+    stream.flush().unwrap();
+
+    let start = Instant::now();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert_eq!(status(&response), 413, "{response}");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "oversized body was drained for {:?}",
+        start.elapsed()
+    );
+    let lowercase = response.to_ascii_lowercase();
+    assert!(lowercase.contains("cache-control: no-store"));
+    assert!(lowercase.contains("x-content-type-options: nosniff"));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn rejected_requests_return_without_draining_unbounded_bodies() {
+    let (server, token, calls) = server();
+    let addr = server.local_addr();
+    let host = format!("Host: {addr}\r\n");
+    let origin = format!("Origin: http://{addr}\r\n");
+    let authorization = format!("Authorization: Bearer {token}\r\n");
+    let content_type = "Content-Type: application/json\r\n";
+    let cases = [
+        (
+            "POST",
+            "/api",
+            format!("{host}{origin}Authorization: Bearer wrong\r\n{content_type}"),
+            401,
+        ),
+        (
+            "POST",
+            "/api",
+            format!("{host}Origin: http://evil.example\r\n{authorization}{content_type}"),
+            403,
+        ),
+        ("GET", "/missing", host.clone(), 404),
+    ];
+    for (method, path, request_headers, expected) in cases {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\n{request_headers}Content-Length: 10000000\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        stream.flush().unwrap();
+        let start = Instant::now();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert_eq!(status(&response), expected, "{response}");
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{method} {path} rejection drained for {:?}",
+            start.elapsed()
+        );
+        let lowercase = response.to_ascii_lowercase();
+        assert!(lowercase.contains("cache-control: no-store"));
+        assert!(lowercase.contains("x-content-type-options: nosniff"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn trickled_http_headers_time_out_and_leave_the_server_healthy() {
+    use std::thread;
+
+    let token = WebToken::generate().unwrap();
+    let mut config = WebServerConfig::new();
+    config.header_read_timeout = Duration::from_millis(150);
+    let server = WebServer::bind_with_config(
+        "127.0.0.1:0".parse().unwrap(),
+        token,
+        MethodRegistry::with_builtins(),
+        config,
+    )
+    .unwrap();
+    let addr = server.local_addr();
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer_stop = Arc::clone(&stop);
+    let mut writer = stream.try_clone().unwrap();
+    write!(writer, "GET / HTTP/1.1\r\nHost: {addr}\r\nX-Pad: ").unwrap();
+    writer.flush().unwrap();
+    let writer = thread::spawn(move || {
+        while !writer_stop.load(Ordering::Relaxed) {
+            if writer.write_all(b"a").is_err() {
+                break;
+            }
+            let _ = writer.flush();
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+
+    let start = Instant::now();
+    let mut buffer = [0u8; 32];
+    let closed = loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break true,
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::ConnectionReset => break true,
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                break false;
+            }
+            Err(error) => panic!("unexpected header timeout read error: {error}"),
+        }
+    };
+    let elapsed = start.elapsed();
+    assert!(closed, "trickling header connection was not closed");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "header timeout took {elapsed:?}"
+    );
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+
+    let response = request(addr, "GET", "/", &format!("Host: {addr}\r\n"), "");
+    assert_eq!(status(&response), 200);
+}
+
+#[test]
+fn connection_cap_queues_new_connections_until_one_closes() {
+    let mut config = WebServerConfig::new();
+    config.max_connections = 2;
+    let server = WebServer::bind_with_config(
+        "127.0.0.1:0".parse().unwrap(),
+        WebToken::generate().unwrap(),
+        MethodRegistry::with_builtins(),
+        config,
+    )
+    .unwrap();
+    let addr = server.local_addr();
+
+    let held = (0..2)
+        .map(|_| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: keep-alive\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = [0u8; 512];
+            let count = stream.read(&mut response).unwrap();
+            assert!(count > 0);
+            assert!(String::from_utf8_lossy(&response[..count]).starts_with("HTTP/1.1 200"));
+            stream
+        })
+        .collect::<Vec<_>>();
+
+    let mut queued = TcpStream::connect(addr).unwrap();
+    queued
+        .set_read_timeout(Some(Duration::from_millis(150)))
+        .unwrap();
+    queued
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    write!(
+        queued,
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    queued.flush().unwrap();
+    let mut buffer = [0u8; 64];
+    match queued.read(&mut buffer) {
+        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+        other => panic!("connection beyond cap was served immediately: {other:?}"),
+    }
+
+    drop(held.into_iter().next().unwrap());
+    queued
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut response = String::new();
+    queued.read_to_string(&mut response).unwrap();
+    assert_eq!(status(&response), 200, "{response}");
+}
+
+#[test]
+fn graceful_shutdown_closes_trickling_header_connection_promptly() {
+    use std::thread;
+
+    let (server, _, _) = server();
+    let addr = server.local_addr();
+    let stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writer_stop = Arc::clone(&stop);
+    let mut writer = stream.try_clone().unwrap();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let writer = thread::spawn(move || {
+        let mut sent = false;
+        let mut bytes = b"GET / HTTP/1.1\r\nHost: ".iter().copied();
+        loop {
+            if writer_stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let byte = bytes.next().unwrap_or(b'a');
+            if writer.write_all(&[byte]).is_err() {
+                break;
+            }
+            let _ = writer.flush();
+            if !sent {
+                sent = true;
+                let _ = started_tx.send(());
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("trickling writer made progress");
+    thread::sleep(Duration::from_millis(40));
+
+    let start = Instant::now();
+    server.shutdown();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "graceful shutdown took {elapsed:?}"
+    );
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    drop(stream);
 }

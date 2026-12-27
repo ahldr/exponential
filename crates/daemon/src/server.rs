@@ -358,13 +358,15 @@ fn serve_connection(stream: TcpStream, state: &SharedState) -> io::Result<()> {
     let mut deadline = Instant::now() + state.read_timeout;
 
     while !state.shutdown.load(Ordering::Acquire) {
-        let frame = match frame_reader.read_frame() {
+        let frame = match frame_reader.read_frame(deadline, &state.shutdown) {
             Ok(frame) => frame,
-            Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                if state.shutdown.load(Ordering::Acquire) || Instant::now() >= deadline {
-                    break;
-                }
-                continue;
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::TimedOut | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                break;
             }
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,

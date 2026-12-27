@@ -25,4 +25,4 @@ pub use protocol::{
 };
 pub use server::{MethodRegistry, RegistryError, RpcServer, ServerConfig, ServerError};
 pub use vault_changes::{VaultChangeError, VaultChanges};
-pub use web::{WebServer, WebToken};
+pub use web::{WebServer, WebServerConfig, WebToken};
