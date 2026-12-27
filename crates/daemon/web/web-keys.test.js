@@ -593,7 +593,7 @@ test("single-key preference and composed input suppress app shortcuts end to end
   for (const [code, extras] of [
     ["KeyJ", { key: "あ" }],
     ["KeyE", { key: "é" }],
-    ["KeyC", { key: "ç", altKey: true }],
+    ["KeyN", { key: "ñ", altKey: true }],
     ["KeyJ", { key: "k" }],
   ]) {
     const event = keydown(doc, view, code, extras);

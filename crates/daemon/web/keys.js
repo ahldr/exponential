@@ -382,6 +382,24 @@
     return false;
   }
 
+  function isModifierKeyEvent(event) {
+    if (!event) return false;
+    if (KEY_MODIFIER_NAMES.has(event.key)) return true;
+    const code = typeof event.code === "string" ? event.code : "";
+    return (
+      code === "CapsLock" ||
+      /^(?:Shift|Control|Alt|Meta|OS|AltGraph)(?:Left|Right)?$/.test(code)
+    );
+  }
+
+  function macOptionLetterChord(event) {
+    if (!event || event.editable) return null;
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+    const code = typeof event.code === "string" ? event.code : "";
+    if (!/^Key[A-Z]$/.test(code)) return null;
+    return `Alt+${code.slice(3)}`;
+  }
+
   function formatSingleToken(token, platform) {
     const isMac = platform === "mac";
     const parts = token.split("+");
@@ -1145,6 +1163,7 @@
       const config = options || {};
       const had = state.pending.tokens.length > 0 || state.pending.count > 0;
       state.pending = { tokens: [], count: 0 };
+      state.deadKeyPending = false;
       clearPendingHint();
       if (had && config.emit !== false) emitIndicator();
       return had;
@@ -1795,6 +1814,20 @@
         state.lastResult = result;
         return result;
       }
+      if (state.deadKeyPending && isModifierKeyEvent(input) && input.key !== "Dead") {
+        state.deadKeyPending = false;
+      }
+      const optionChord = macOptionLetterChord(input);
+      if (optionChord) {
+        const match = matchTokens([optionChord], { allowPrefix: false });
+        const binding = match.exact[0] || null;
+        if (binding) {
+          state.deadKeyPending = false;
+          const result = dispatchBinding(binding, optionChord, null);
+          state.lastResult = result;
+          return result;
+        }
+      }
       if (input.key === "Dead") {
         state.deadKeyPending = true;
         const result = suppress("dead-key");
@@ -2069,6 +2102,24 @@
       return { layer, restored };
     }
 
+    function removeLayersByKind(kind, options) {
+      const config = options || {};
+      let removed = 0;
+      for (let index = layers.length - 1; index >= 0; index -= 1) {
+        if (layers[index].kind === kind) {
+          layers.splice(index, 1);
+          removed += 1;
+        }
+      }
+      if (removed === 0) return 0;
+      clearPending({ emit: false });
+      let restored = null;
+      if (config.restoreFocus) restored = restoreFocus(config.returnTarget || null);
+      onLayerChange(layersSnapshot());
+      emitIndicator();
+      return { removed, restored };
+    }
+
     function updateTopLayerData(partial) {
       const layer = topLayer();
       if (!layer) return null;
@@ -2202,7 +2253,13 @@
 
     function invoke(commandId, options) {
       const config = options || {};
-      if (state.pending.tokens.length > 0 || state.pending.count > 0) clearPending();
+      if (
+        state.deadKeyPending ||
+        state.pending.tokens.length > 0 ||
+        state.pending.count > 0
+      ) {
+        clearPending();
+      }
       const command = registry.get(commandId);
       if (!command) {
         return { found: false, dispatched: false, error: `Unknown command id: ${commandId}` };
@@ -2274,6 +2331,7 @@
       topLayer,
       openLayer,
       closeLayer,
+      removeLayersByKind,
       updateTopLayerData,
       restoreFocus,
       focusHistory,
