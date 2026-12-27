@@ -1,6 +1,8 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
@@ -2870,6 +2872,9 @@ function makePeekFixture(options = {}) {
     details,
   };
   const paths = Array.from(new Set(nodes.map((node) => node.path)));
+  const listGroupOf = (node) => node.peekGroup || "Field notes";
+  const listGroups =
+    options.listGroups || Array.from(new Set(nodes.map((node) => listGroupOf(node))));
   fixture.serverOptions = {
     details,
     viewOverride(params) {
@@ -2889,7 +2894,10 @@ function makePeekFixture(options = {}) {
               nodes: visible.filter((node) => node.is_terminal),
             },
           ]
-        : [{ label: "Field notes", total: visible.length, nodes: visible }];
+        : listGroups.map((label) => {
+            const groupNodes = visible.filter((node) => listGroupOf(node) === label);
+            return { label, total: groupNodes.length, nodes: groupNodes };
+          });
       return response({
         view: params.view,
         label: isBoard ? "Board" : "List",
@@ -3160,6 +3168,20 @@ test("desktop peek scrolls independently and restores board focus and both-axis 
   assert.equal(board.scrollLeft, 90);
   assert.equal(board.scrollTop, 30);
 
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.match(css, /\.exp-main \{[^}]*overflow-y: auto;[^}]*overscroll-behavior: contain;/s);
+  assert.match(css, /\.exp-peek-body \{[^}]*overflow-y: auto;[^}]*overscroll-behavior: contain;/s);
+  assert.match(css, /\.exp-board \{[^}]*overflow-x: auto;[^}]*overscroll-behavior: contain;/s);
+  assert.match(
+    css,
+    /@media \(min-width: 1024px\) \{\s*\.exp-shell\[data-peek="open"\] \.exp-view \{\s*clip-path: inset\(0 calc\(var\(--peek-w\) - var\(--view-pad-x\)\) 0 0\);/s
+  );
+  assert.match(css, /@media \(max-width: 1023px\)[\s\S]*?\.exp-peek-resize \{\s*display: none;/);
+  assert.equal(
+    allElements(desktop.doc.byId("view"), (element) => element === peekPanel(desktop.doc)).length,
+    0
+  );
+
   const compact = await setup({ path: "/tasks", server: fixture.serverOptions, compact: true });
   await rowPeekButton(compact.doc, "task-b").click();
   await flush();
@@ -3169,24 +3191,54 @@ test("desktop peek scrolls independently and restores board focus and both-axis 
   assert.equal(compact.doc.byId("app-shell").getAttribute("data-peek-mode"), "narrow");
   assert.ok(byClass(compact.doc.byId("peek-region"), "exp-peek-layer")[0]);
   assert.equal(byClass(compact.doc.byId("peek-region"), "exp-scrim").length, 1);
-  assert.equal(compact.doc.byId("view").hasAttribute("inert"), true);
-  assert.equal(compact.doc.byId("view").inert, true);
-  const closeButton = byClass(narrowPanel, "exp-peek-close")[0];
+  assert.equal(byClass(narrowPanel, "exp-peek-resize").length, 0, "narrow modal omits resize endpoint");
+  assert.ok(narrowPanel.contains(compact.doc.activeElement), "initial focus is inside dialog");
+  for (const id of ["view", "main-content", "sidebar", "tabs"]) {
+    assert.equal(compact.doc.byId(id).hasAttribute("inert"), true, `${id} inert`);
+    assert.equal(compact.doc.byId(id).inert, true, `${id}.inert`);
+  }
+  // Open a nested frame so the modal trap includes real header Back and Close controls.
+  await rowPeekButton(compact.doc, "task-c").click();
+  await flush();
+  const nestedPanel = peekPanel(compact.doc);
+  assert.equal(compact.app.state.peekStack.length, 1);
+  const backButton = byClass(nestedPanel, "exp-peek-back")[0];
+  const closeButton = byClass(nestedPanel, "exp-peek-close")[0];
+  assert.ok(backButton && closeButton);
+  assert.equal(byClass(nestedPanel, "exp-peek-resize").length, 0);
+  assert.ok(nestedPanel.contains(compact.doc.activeElement));
   closeButton.focus();
   const forward = keydown(compact.doc, closeButton, "Tab", { key: "Tab" });
   assert.equal(forward.defaultPrevented, true);
-  const resizeHandle = byClass(narrowPanel, "exp-peek-resize")[0];
-  assert.ok(compact.doc.activeElement === resizeHandle);
-  const backward = keydown(compact.doc, resizeHandle, "Tab", { key: "Tab", shiftKey: true });
+  assert.equal(compact.doc.activeElement, backButton);
+  backButton.focus();
+  const backward = keydown(compact.doc, backButton, "Tab", { key: "Tab", shiftKey: true });
   assert.equal(backward.defaultPrevented, true);
   assert.equal(compact.doc.activeElement, closeButton);
-  const escape = keydown(compact.doc, compact.doc.activeElement, "Escape", { key: "Escape" });
+
+  const scrim = byClass(compact.doc.byId("peek-region"), "exp-scrim")[0];
+  await scrim.click();
+  await flush();
+  assert.equal(compact.app.state.peekOpen, false);
+  assert.equal(compact.doc.byId("peek-region").children.length, 0);
+  assert.equal(compact.doc.activeElement.parentNode.getAttribute("data-id"), "task-b");
+  for (const id of ["view", "main-content", "sidebar", "tabs"]) {
+    assert.equal(compact.doc.byId(id).hasAttribute("inert"), false, `${id} inert cleared`);
+    assert.equal(compact.doc.byId(id).inert, false, `${id}.inert cleared`);
+  }
+  assert.equal(compact.doc.byId("app-shell").getAttribute("data-peek-mode"), "closed");
+
+  await rowPeekButton(compact.doc, "task-c").click();
+  await flush();
+  const secondPanel = peekPanel(compact.doc);
+  assert.ok(secondPanel.contains(compact.doc.activeElement));
+  const escape = keydown(compact.doc, secondPanel, "Escape", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
   await flush();
   assert.equal(compact.app.state.peekOpen, false);
+  assert.equal(compact.doc.activeElement.parentNode.getAttribute("data-id"), "task-c");
   assert.equal(compact.doc.byId("view").hasAttribute("inert"), false);
-  assert.equal(compact.doc.byId("app-shell").getAttribute("data-peek-mode"), "closed");
-  assert.equal(rowFor(compact.doc, "task-b").getAttribute("data-state"), "peek-current");
+  assert.equal(compact.doc.byId("app-shell").getAttribute("data-peek"), "closed");
 });
 
 test("explicit reload keeps peek, focus and pixel offset by ID, and deletion selects neighbors on list and board", async () => {
@@ -3369,4 +3421,319 @@ test("reload keeps a manually scrolled-offscreen cursor from pulling the viewpor
   assert.equal(app.state.selectedKey, "peek.org\u0000100");
   assert.equal(app.state.peekOpen, false);
   assert.equal(doc.byId("announcer").textContent.includes("Moved out"), false);
+});
+
+
+test("reload reconciles every nested peek frame and folds detail reload failures", async () => {
+  const fixture = makePeekFixture();
+  const { doc, app, server } = await setup({ path: "/tasks", server: fixture.serverOptions });
+  await rowPeekButton(doc, "task-a").click();
+  await flush();
+  await rowPeekButton(doc, "task-b").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-b");
+  assert.equal(app.state.peekStack.length, 1);
+  fixture.removed.add("task-b");
+  fixture.revision = "rev-2";
+  fixture.fileRevision = "file-rev-2";
+  const detailCalls = callsOf(server, "node.detail").length;
+  await app.reloadCurrentRoute();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekCurrentId, "task-a");
+  assert.equal(app.state.peekStack.length, 0);
+  assert.ok(allText(peekPanel(doc)).includes("A-1"));
+  assert.equal(allText(peekPanel(doc)).includes("B-1"), false);
+  assert.equal(app.state.selectedKey, "peek.org\u0000100");
+  assert.equal(doc.byId("announcer").textContent.includes("Moved out"), false);
+  assert.equal(callsOf(server, "node.detail").length, detailCalls + 1);
+  assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-a");
+  assert.equal(app.state.stale, false);
+
+  const missing = makePeekFixture();
+  const missingRun = await setup({ path: "/tasks", server: missing.serverOptions });
+  await rowPeekButton(missingRun.doc, "task-a").click();
+  await flush();
+  missingRun.server.state.detailError = { code: -32009, message: "node id not found: task-a" };
+  await missingRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(missingRun.app.state.stale, true);
+  assert.equal(missingRun.app.state.peekOpen, true);
+  const missingText = allText(peekPanel(missingRun.doc));
+  assert.ok(missingText.includes("no longer present"));
+  assert.equal(missingText.includes("A-1"), false);
+  assert.equal(missingRun.doc.byId("stale").hidden, false);
+
+  const disconnected = makePeekFixture();
+  const disconnectRun = await setup({ path: "/tasks", server: disconnected.serverOptions });
+  await rowPeekButton(disconnectRun.doc, "task-a").click();
+  await flush();
+  disconnectRun.server.state.failures.push({ method: "node.detail", message: "network down" });
+  await disconnectRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(disconnectRun.app.state.connected, false);
+  assert.equal(disconnectRun.app.state.stale, true);
+  const disconnectText = allText(peekPanel(disconnectRun.doc));
+  assert.ok(disconnectText.includes("Disconnected while reading peek detail."));
+  assert.equal(disconnectText.includes("A-1"), false);
+});
+
+test("peek restores the exact invoking control before falling back to the row", async () => {
+  const fixture = makePeekFixture();
+  const { doc, app } = await setup({ path: "/tasks", server: fixture.serverOptions });
+  await byClass(rowFor(doc, "task-a"), "node")[0].click();
+  await flush();
+  const toggle = doc.byId("peek-toggle");
+  toggle.focus();
+  await toggle.click();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekContext.invokingControl.triggerId, "peek-toggle");
+  assert.equal(app.state.peekContext.invokingControl.role, "peek-toggle");
+  keydown(doc, peekPanel(doc), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.ok(doc.activeElement === toggle);
+
+  const checkbox = byClass(rowFor(doc, "task-b"), "exp-row-checkbox")[0];
+  checkbox.focus();
+  await rowPeekButton(doc, "task-b").click();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekContext.invokingControl.role, "row-checkbox");
+  keydown(doc, peekPanel(doc), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.ok(doc.activeElement === checkbox);
+
+  const peekButton = rowPeekButton(doc, "task-c");
+  peekButton.focus();
+  await peekButton.click();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekContext.invokingControl.role, "peek-button");
+  keydown(doc, peekPanel(doc), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.ok(doc.activeElement === peekButton);
+
+  const genericTrigger = doc.byId("view-overflow");
+  genericTrigger.focus();
+  const nodeC = app.state.workspace.nodes.find((node) => node.id === "task-c");
+  const nodeCKey = `${nodeC.path}\u0000${nodeC.byte_start}`;
+  app.executeCommand(
+    "peek.open",
+    { kind: "nodes", ids: ["task-c"], activeId: "task-c", nodeKey: nodeCKey, count: 1 },
+    { source: "key", args: { nodeKey: nodeCKey } }
+  );
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekContext.invokingControl.triggerId, "view-overflow");
+  keydown(doc, peekPanel(doc), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.ok(doc.activeElement === genericTrigger);
+});
+
+test("reload deletion falls back to the group header, board column title or empty-view heading", async () => {
+  const listNodes = [
+    peekTestNode({
+      id: "task-a",
+      exp_key: "A-1",
+      title: "Alpha",
+      byte_start: 100,
+      byte_end: 120,
+      line: 10,
+      peekGroup: "Field notes",
+    }),
+    peekTestNode({
+      id: "task-b",
+      exp_key: "B-1",
+      title: "Beta",
+      byte_start: 200,
+      byte_end: 220,
+      line: 20,
+      peekGroup: "Field notes",
+    }),
+    peekTestNode({
+      id: "task-c",
+      exp_key: "C-1",
+      title: "Gamma",
+      byte_start: 300,
+      byte_end: 320,
+      line: 30,
+      peekGroup: "House repairs",
+    }),
+  ];
+  const grouped = makePeekFixture({
+    nodes: listNodes,
+    listGroups: ["Field notes", "House repairs"],
+  });
+  const groupedRun = await setup({ path: "/tasks", server: grouped.serverOptions });
+  await rowPeekButton(groupedRun.doc, "task-a").click();
+  await flush();
+  grouped.removed.add("task-a");
+  grouped.removed.add("task-b");
+  grouped.revision = "rev-2";
+  grouped.fileRevision = "file-rev-2";
+  await groupedRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(groupedRun.app.state.peekOpen, false);
+  assert.equal(groupedRun.app.state.selectedKey, null);
+  assert.equal(groupedRun.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.ok(groupedRun.doc.activeElement.classList.contains("exp-group-header-title"));
+  assert.ok(allText(groupedRun.doc.activeElement).includes("Field notes"));
+
+  const emptyList = makePeekFixture({ nodes: listNodes.slice(0, 2) });
+  const emptyListRun = await setup({ path: "/tasks", server: emptyList.serverOptions });
+  await rowPeekButton(emptyListRun.doc, "task-a").click();
+  await flush();
+  emptyList.removed.add("task-a");
+  emptyList.removed.add("task-b");
+  emptyList.revision = "rev-2";
+  await emptyListRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(emptyListRun.app.state.peekOpen, false);
+  assert.equal(emptyListRun.app.state.selectedKey, null);
+  assert.equal(emptyListRun.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.ok(emptyListRun.doc.activeElement.classList.contains("exp-state-title"));
+  assert.ok(allText(emptyListRun.doc.activeElement).includes("No tasks in List"));
+
+  const boardNodes = [
+    peekTestNode({
+      id: "task-a",
+      exp_key: "A-1",
+      title: "Alpha",
+      byte_start: 100,
+      byte_end: 120,
+      line: 10,
+    }),
+    peekTestNode({
+      id: "task-b",
+      exp_key: "B-1",
+      title: "Beta",
+      byte_start: 200,
+      byte_end: 220,
+      line: 20,
+    }),
+    peekTestNode({
+      id: "task-d",
+      exp_key: "D-1",
+      title: "Done thing",
+      keyword: "DONE",
+      is_terminal: true,
+      byte_start: 400,
+      byte_end: 420,
+      line: 40,
+    }),
+  ];
+  const boardColumns = makePeekFixture({ nodes: boardNodes });
+  const boardRun = await setup({ path: "/board", server: boardColumns.serverOptions });
+  await cardPeekButton(boardRun.doc, "task-a").click();
+  await flush();
+  boardColumns.removed.add("task-a");
+  boardColumns.removed.add("task-b");
+  boardColumns.revision = "rev-2";
+  await boardRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(boardRun.app.state.peekOpen, false);
+  assert.equal(boardRun.app.state.selectedKey, null);
+  assert.equal(boardRun.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.ok(boardRun.doc.activeElement.classList.contains("exp-board-column-title"));
+  assert.equal(allText(boardRun.doc.activeElement), "TO DO");
+
+  const emptyBoard = makePeekFixture({ nodes: boardNodes.slice(0, 2) });
+  const emptyBoardRun = await setup({ path: "/board", server: emptyBoard.serverOptions });
+  await cardPeekButton(emptyBoardRun.doc, "task-a").click();
+  await flush();
+  emptyBoard.removed.add("task-a");
+  emptyBoard.removed.add("task-b");
+  emptyBoard.revision = "rev-2";
+  await emptyBoardRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(emptyBoardRun.app.state.peekOpen, false);
+  assert.equal(emptyBoardRun.app.state.selectedKey, null);
+  assert.equal(emptyBoardRun.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.ok(emptyBoardRun.doc.activeElement.classList.contains("exp-state-title"));
+  assert.ok(allText(emptyBoardRun.doc.activeElement).includes("No tasks in Board"));
+});
+
+test("unmanaged peek return requires exact revision and span, never title matching", async () => {
+  const makeUnmanaged = () =>
+    peekTestNode({
+      id: null,
+      exp_key: null,
+      title: "Loose captured line",
+      path: "inbox.org",
+      line: 4,
+      byte_start: 40,
+      byte_end: 65,
+    });
+  const managed = peekTestNode({
+    id: "task-m",
+    exp_key: "M-1",
+    title: "Managed task",
+    path: "inbox.org",
+    line: 9,
+    byte_start: 100,
+    byte_end: 120,
+  });
+  const fixture = makePeekFixture({ nodes: [makeUnmanaged(), managed] });
+  const run = await setup({ path: "/tasks", server: fixture.serverOptions });
+  const looseRow = byClass(run.doc.byId("view"), "exp-row")[0];
+  const looseOpen = byClass(looseRow, "node")[0];
+  const peekButton = byClass(looseRow, "exp-row-peek")[0];
+  looseOpen.focus();
+  await peekButton.click();
+  await flush();
+  assert.equal(run.app.state.peekOpen, true);
+  assert.equal(run.app.state.peekContext.selector.id, null);
+  assert.equal(run.app.state.peekContext.selector.path, "inbox.org");
+  assert.equal(run.app.state.peekContext.selector.byteStart, 40);
+  assert.equal(run.app.state.peekContext.selector.byteEnd, 65);
+  assert.equal(run.app.state.peekContext.selector.sourceRevision, "file-rev-1");
+  keydown(run.doc, peekPanel(run.doc), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(run.app.state.peekOpen, false);
+  assert.equal(run.app.state.selectedKey, "inbox.org\u000040");
+  assert.ok(run.doc.activeElement === looseOpen);
+
+  await peekButton.click();
+  await flush();
+  fixture.fileRevision = "file-rev-2";
+  fixture.revision = "rev-2";
+  await run.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(run.app.state.peekOpen, false);
+  assert.equal(run.app.state.selectedKey, null);
+  assert.match(run.doc.byId("announcer").textContent, /reselect/i);
+  assert.notEqual(run.app.state.selectedKey, "inbox.org\u000040");
+  assert.equal(allText(run.doc.byId("view")).includes("Loose captured line"), true);
+
+  const spanManaged = peekTestNode({
+    id: "task-m",
+    exp_key: "M-1",
+    title: "Managed task",
+    path: "inbox.org",
+    line: 9,
+    byte_start: 100,
+    byte_end: 120,
+  });
+  const spanUnmanaged = makeUnmanaged();
+  const spanFixture = makePeekFixture({ nodes: [spanUnmanaged, spanManaged] });
+  const spanRun = await setup({ path: "/tasks", server: spanFixture.serverOptions });
+  const spanRow = byClass(spanRun.doc.byId("view"), "exp-row")[0];
+  const spanPeek = byClass(spanRow, "exp-row-peek")[0];
+  await spanPeek.click();
+  await flush();
+  assert.equal(spanRun.app.state.peekOpen, true);
+  spanUnmanaged.byte_start = 41;
+  spanUnmanaged.byte_end = 66;
+  spanFixture.revision = "rev-2";
+  await spanRun.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(spanRun.app.state.peekOpen, false);
+  assert.equal(spanRun.app.state.selectedKey, null);
+  assert.match(spanRun.doc.byId("announcer").textContent, /reselect/i);
+  assert.notEqual(spanRun.app.state.selectedKey, "inbox.org\u000041");
 });

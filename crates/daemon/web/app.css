@@ -3732,6 +3732,9 @@ svg {
     border-left: 0;
     border-top-left-radius: 0;
   }
+  .exp-peek-resize {
+    display: none;
+  }
   .exp-banner-region {
     padding-inline: 12px;
   }

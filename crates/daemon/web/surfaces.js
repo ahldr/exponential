@@ -93,15 +93,17 @@
       "data-peek-id": options.id,
       "data-peek-state": state.kind,
     });
-    panel.append(
-      h(doc, "div", {
-        class: "exp-peek-resize",
-        role: "separator",
-        "aria-orientation": "vertical",
-        "aria-label": "Resize peek",
-        tabindex: "0",
-      })
-    );
+    if (!modal) {
+      panel.append(
+        h(doc, "div", {
+          class: "exp-peek-resize",
+          role: "separator",
+          "aria-orientation": "vertical",
+          "aria-label": "Resize peek",
+          tabindex: "0",
+        })
+      );
+    }
     const header = h(doc, "header", { class: "exp-peek-header" });
     if (Number(options.stackDepth || 1) > 1) {
       header.append(

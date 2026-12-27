@@ -2199,8 +2199,9 @@ function createApp(options) {
     if (isPaged()) {
       const result = [];
       for (const section of currentSections()) {
+        const group = section.label === undefined ? null : section.label;
         for (const node of section.nodes) {
-          result.push({ key: nodeKey(node), id: itemId(node), node });
+          result.push({ key: nodeKey(node), id: itemId(node), node, group });
         }
       }
       return result;
@@ -2209,10 +2210,11 @@ function createApp(options) {
     if (!active || !state.snapshot) return [];
     const result = [];
     for (const section of active.sections || []) {
+      const group = section.label === undefined ? null : section.label;
       for (const index of section.items || []) {
         const node = state.snapshot.nodes[index];
         if (!node) continue;
-        result.push({ key: nodeKey(node), id: itemId(node), node });
+        result.push({ key: nodeKey(node), id: itemId(node), node, group });
       }
     }
     return result;
@@ -4835,11 +4837,18 @@ function createApp(options) {
     if (!workspace) return result;
     const sections = Array.isArray(workspace.sections) ? workspace.sections : [];
     for (const section of sections) {
+      const group = section.label === undefined ? null : section.label;
       for (const node of Array.isArray(section.nodes) ? section.nodes : []) {
-        result.push({ key: nodeKey(node), id: itemId(node), node });
+        result.push({ key: nodeKey(node), id: itemId(node), node, group });
       }
     }
     return result;
+  }
+
+  function groupOrderedIds(entries, group) {
+    return (Array.isArray(entries) ? entries : [])
+      .filter((entry) => entry && entry.group === group)
+      .map((entry) => itemId(entry.node || entry));
   }
 
   function captureReloadState(existing) {
@@ -4861,16 +4870,23 @@ function createApp(options) {
       else activeRole = "peek-control";
     } else if (activeInView) {
       if (/\bexp-row-peek\b|\bexp-card-peek\b/.test(activeClass)) activeRole = "row-peek";
+      else if (/\bexp-card-checkbox\b/.test(activeClass)) activeRole = "card-checkbox";
       else if (/\bexp-row-checkbox\b/.test(activeClass)) activeRole = "row-checkbox";
       else if (/\bexp-row-open\b|\bexp-board-card\b|\bnode\b/.test(activeClass)) activeRole = "item-control";
       else activeRole = "view-control";
     }
+    const selectedEntry = selected
+      ? entries.find((entry) => entry.key === key) || null
+      : null;
+    const group = selectedEntry ? selectedEntry.group : null;
     return {
       entries,
       selectedNode: selected,
       selector,
       id: selected ? itemId(selected) : null,
       key,
+      group,
+      groupOrderedIds: groupOrderedIds(entries, group),
       scroll: currentScrollSnapshot(element),
       activeInPeek,
       activeInView,
@@ -4885,13 +4901,16 @@ function createApp(options) {
     const entries = entriesFromWorkspace(workspace);
     const files = Array.isArray(workspace.files) ? workspace.files : [];
     let peekReason = null;
+    let peekPopped = false;
     if (before.peekOpen && before.peekContext && before.peekContext.selector) {
       const originSelector = before.peekContext.selector;
       const matched = Modules.workspace.findEntryBySelector(entries, originSelector, files);
       if (!matched) {
         peekReason = originSelector.id ? "moved" : "reselect";
         dismissPeekForReload();
-      } else {
+      } else if (Array.isArray(state.peekFrames) && state.peekFrames.length > 0) {
+        const previousCurrent = currentPeekFrame();
+        const survivingFrames = [];
         for (const frame of state.peekFrames) {
           if (!frame.identity) continue;
           const match = Modules.workspace.findEntryBySelector(entries, frame.identity, files);
@@ -4899,6 +4918,21 @@ function createApp(options) {
           frame.identity = Modules.workspace.nodeSelector(match.node, files);
           frame.nodeKey = match.key;
           frame.node = { ...(frame.node || {}), ...match.node };
+          survivingFrames.push(frame);
+        }
+        if (survivingFrames.length === 0) {
+          peekReason = originSelector.id ? "moved" : "reselect";
+          dismissPeekForReload();
+        } else {
+          const currentSurvived =
+            survivingFrames[survivingFrames.length - 1] === previousCurrent;
+          if (survivingFrames.length !== state.peekFrames.length || !currentSurvived) {
+            peekPopped = true;
+          }
+          state.peekFrames = survivingFrames;
+          syncPeekCompat();
+          const current = currentPeekFrame();
+          if (current) syncPeekSelectFrameDom(current);
         }
       }
     }
@@ -4919,25 +4953,51 @@ function createApp(options) {
       movedOut: false,
       reselect: false,
       peekReason,
+      peekPopped,
       targetEntry: null,
       focusEntry: null,
+      focusGroup: null,
     };
-    let originOverride = false;
-    if (peekReason && before.peekContext) {
-      originOverride = true;
+    if (
+      state.peekOpen &&
+      currentPeekFrame() &&
+      currentPeekFrame().identity
+    ) {
+      const currentEntry = Modules.workspace.findEntryBySelector(
+        entries,
+        currentPeekFrame().identity,
+        files
+      );
+      if (currentEntry) {
+        state.selectedKey = currentEntry.key;
+        outcome.present = true;
+        outcome.targetEntry = currentEntry;
+        outcome.focusGroup = currentEntry.group;
+      }
+    } else if (peekReason && before.peekContext) {
       if (peekReason === "moved") {
         outcome.movedOut = true;
+        const group = before.peekContext.group === undefined ? null : before.peekContext.group;
+        const groupIds =
+          Array.isArray(before.peekContext.groupOrderedIds) && before.peekContext.groupOrderedIds.length > 0
+            ? before.peekContext.groupOrderedIds
+            : Array.isArray(before.peekContext.orderedIds)
+              ? before.peekContext.orderedIds
+              : [];
+        const survivingGroupIds = groupOrderedIds(entries, group);
         const neighborId = Modules.workspace.neighborAfterRemoval(
-          Array.isArray(before.peekContext.orderedIds) ? before.peekContext.orderedIds : [],
-          visibleIds,
+          groupIds,
+          survivingGroupIds,
           before.peekContext.itemId
         );
         outcome.focusEntry = neighborId
           ? entries.find((entry) => itemId(entry.node) === neighborId) || null
           : null;
+        outcome.focusGroup = group;
         state.selectedKey = outcome.focusEntry ? outcome.focusEntry.key : null;
       } else {
         outcome.reselect = true;
+        outcome.focusGroup = before.peekContext.group === undefined ? null : before.peekContext.group;
         state.selectedKey = null;
       }
     } else if (before.selectedNode && before.selector) {
@@ -4946,28 +5006,43 @@ function createApp(options) {
         state.selectedKey = target.key;
         outcome.present = true;
         outcome.targetEntry = target;
+        outcome.focusGroup = target.group;
       } else if (before.selector.id) {
         outcome.movedOut = true;
+        const survivingGroupIds = groupOrderedIds(entries, before.group);
         const neighborId = Modules.workspace.neighborAfterRemoval(
-          before.entries.map((entry) => itemId(entry.node)),
-          visibleIds,
+          before.groupOrderedIds,
+          survivingGroupIds,
           before.id
         );
         outcome.focusEntry = neighborId
           ? entries.find((entry) => itemId(entry.node) === neighborId) || null
           : null;
+        outcome.focusGroup = before.group;
         state.selectedKey = outcome.focusEntry ? outcome.focusEntry.key : null;
       } else {
         outcome.reselect = true;
+        outcome.focusGroup = before.group;
         state.selectedKey = null;
       }
     } else if (state.selectedKey !== null) {
       const still = entries.find((entry) => entry.key === state.selectedKey);
       if (!still) state.selectedKey = entries.length > 0 ? entries[0].key : null;
     }
-    if (!originOverride && peekReason === "moved") outcome.movedOut = true;
-    if (!originOverride && peekReason === "reselect") outcome.reselect = true;
     return outcome;
+  }
+
+  function syncPeekSelectFrameDom(frame) {
+    if (!frame || !frame.identity) return false;
+    const entry = Modules.workspace.findEntryBySelector(
+      visibleEntries(),
+      frame.identity,
+      workspaceFiles()
+    );
+    if (!entry) return false;
+    state.selectedKey = entry.key;
+    if (editTitle) editTitle.value = entry.node.title || "";
+    return true;
   }
 
   function applyViewResponse(spec, response, options) {
@@ -5081,27 +5156,29 @@ function createApp(options) {
         entries.find((entry) => entry.key === state.selectedKey) ||
         null;
       const targetElement = targetEntry ? state.nodeButtons.get(targetEntry.key) : null;
-      applyScrollSnapshot(
-        beforeReload.scroll,
-        targetElement,
-        Boolean(reloadOutcome.present)
-      );
+      const scrollSnapshot =
+        reloadOutcome.peekPopped && beforeReload.peekContext && beforeReload.peekContext.scroll
+          ? beforeReload.peekContext.scroll
+          : beforeReload.scroll;
+      applyScrollSnapshot(scrollSnapshot, targetElement, Boolean(reloadOutcome.present));
       if (!(beforeReload.activeInPeek && state.peekOpen)) {
         if (reloadOutcome.movedOut || reloadOutcome.reselect) {
           if (reloadOutcome.focusEntry) {
             focusEntryControl(reloadOutcome.focusEntry, "item-control");
           } else {
-            focusGroupHeaderOrEmptyHeading();
+            focusGroupHeaderOrEmptyHeading(reloadOutcome.focusGroup);
           }
         } else if (beforeReload.activeInView) {
           if (beforeReload.activeRole === "row-peek") {
             if (targetEntry) focusEntryControl(targetEntry, "peek-button");
           } else if (beforeReload.activeRole === "row-checkbox") {
             if (targetEntry) focusEntryControl(targetEntry, "row-checkbox");
+          } else if (beforeReload.activeRole === "card-checkbox") {
+            if (targetEntry) focusEntryControl(targetEntry, "card-checkbox");
           } else if (targetEntry) {
             focusEntryControl(targetEntry, "item-control");
           } else {
-            focusGroupHeaderOrEmptyHeading();
+            focusGroupHeaderOrEmptyHeading(reloadOutcome.focusGroup);
           }
         }
       }
@@ -6395,6 +6472,8 @@ function createApp(options) {
     let role = "other";
     if (active) {
       if (/\bexp-row-peek\b|\bexp-card-peek\b/.test(activeClass)) role = "peek-button";
+      else if (/\bexp-card-checkbox\b/.test(activeClass)) role = "card-checkbox";
+      else if (/\bexp-row-checkbox\b/.test(activeClass)) role = "row-checkbox";
       else if (/\bexp-row-open\b|\bexp-board-card\b|\bnode\b/.test(activeClass)) role = "item-control";
       else if (active === peekToggleButton || active.id === "peek-toggle") role = "peek-toggle";
     }
@@ -6418,6 +6497,7 @@ function createApp(options) {
       selector,
       layout: currentLayout(),
       orderedIds: entries.map((item) => itemId(item.node)),
+      groupOrderedIds: groupOrderedIds(entries, groupLabelForNode(node)),
       checkedIds: state.selectedKeys.slice(),
       pixelOffset: scroll.position.available ? scroll.position.pixelOffset : null,
       pixelLeft: scroll.position.available ? scroll.position.pixelLeft : null,
@@ -6537,11 +6617,10 @@ function createApp(options) {
       }
       return false;
     }
-    const preserveModel = Boolean(config.preserveModel && frame.model);
-    frame.loading = !preserveModel;
+    frame.loading = true;
     frame.error = null;
-    if (!preserveModel) frame.model = null;
-    if (currentPeekFrame() === frame && !preserveModel) {
+    frame.model = null;
+    if (currentPeekFrame() === frame) {
       syncPeekCompat();
       renderPagedPeek();
     }
@@ -6583,7 +6662,6 @@ function createApp(options) {
         return false;
       }
       frame.loading = false;
-      if (preserveModel) return false;
       if (error instanceof RpcFailure) {
         frame.error =
           error.code === -32010
@@ -6798,26 +6876,159 @@ function createApp(options) {
       const checkbox = findByClass(container, "exp-row-checkbox");
       if (checkbox && focusLiveElement(checkbox, { preventScroll: true })) return true;
     }
+    if (role === "card-checkbox" && container) {
+      const checkbox = findByClass(container, "exp-card-checkbox");
+      if (checkbox && focusLiveElement(checkbox, { preventScroll: true })) return true;
+    }
     return focusLiveElement(openButton, { preventScroll: true });
   }
 
-  function focusGroupHeaderOrEmptyHeading() {
+  function isInvokingControlElement(node) {
+    if (!node || typeof node !== "object") return false;
+    if (node === doc.body || node === doc.documentElement) return false;
+    const tag = String(node.tagName || "").toLowerCase();
+    if (["button", "a", "input", "select", "textarea", "summary"].includes(tag)) return true;
+    if (typeof node.getAttribute === "function") {
+      const role = String(node.getAttribute("role") || "").toLowerCase();
+      if (
+        ["button", "link", "checkbox", "radio", "switch", "menuitem", "tab", "option", "combobox"].includes(
+          role
+        )
+      ) {
+        return true;
+      }
+      const tabindex = node.getAttribute("tabindex");
+      if (tabindex !== null && tabindex !== undefined && Number(tabindex) >= 0) return true;
+    }
+    return false;
+  }
+
+  function findLiveInvokingControl(control) {
+    if (!control) return null;
+    if (control.triggerId) {
+      let byId = null;
+      if (typeof doc.querySelector === "function") {
+        try {
+          byId = doc.querySelector(`#${control.triggerId}`);
+        } catch (error) {
+          byId = null;
+        }
+      }
+      if (!byId && typeof doc.getElementById === "function") byId = doc.getElementById(control.triggerId);
+      if (byId && isInvokingControlElement(byId)) return byId;
+    }
+    if (control.focusKey && typeof doc.querySelectorAll === "function") {
+      const keyed = Array.from(doc.querySelectorAll("[data-focus-key]"));
+      for (const node of keyed) {
+        if (
+          node &&
+          typeof node.getAttribute === "function" &&
+          node.getAttribute("data-focus-key") === control.focusKey &&
+          isInvokingControlElement(node)
+        ) {
+          return node;
+        }
+      }
+    }
+    if (control.className && typeof doc.querySelectorAll === "function") {
+      const tokens = String(control.className).split(/\s+/).filter(Boolean);
+      if (tokens.length > 0) {
+        for (const node of Array.from(doc.querySelectorAll("*"))) {
+          if (!node || node === doc.body || node === doc.documentElement) continue;
+          const className = typeof node.className === "string" ? node.className : "";
+          const classes = className.split(/\s+/).filter(Boolean);
+          if (!tokens.every((token) => classes.includes(token))) continue;
+          if (isInvokingControlElement(node)) return node;
+        }
+      }
+    }
+    return null;
+  }
+
+  function restoreInvokingControl(control, entry) {
+    if (!control) return false;
+    if (
+      control.role === "peek-button" ||
+      control.role === "row-checkbox" ||
+      control.role === "card-checkbox" ||
+      control.role === "item-control"
+    ) {
+      if (!entry) return false;
+      const role =
+        control.role === "row-checkbox"
+          ? "row-checkbox"
+          : control.role === "card-checkbox"
+            ? "card-checkbox"
+            : control.role === "peek-button"
+              ? "peek-button"
+              : "item-control";
+      return focusEntryControl(entry, role);
+    }
+    const live = findLiveInvokingControl(control);
+    if (live && focusLiveElement(live, { preventScroll: true })) return true;
+    return false;
+  }
+
+  function groupMatchesLabel(label, groupLabel) {
+    if (groupLabel === null || groupLabel === undefined) return true;
+    return String(label || "").trim() === String(groupLabel).trim();
+  }
+
+  function focusGroupHeaderOrEmptyHeading(groupLabel) {
     if (!view) return false;
     const emptyHeading = typeof view.querySelector === "function" ? view.querySelector(".exp-state-title") : null;
-    if (emptyHeading) {
+    if (emptyHeading && !groupLabel) {
       if (typeof emptyHeading.getAttribute === "function" && emptyHeading.getAttribute("tabindex") === null) {
         emptyHeading.setAttribute("tabindex", "-1");
       }
       if (focusLiveElement(emptyHeading, { preventScroll: true })) return true;
     }
-    const groupHeader = typeof view.querySelector === "function" ? view.querySelector(".exp-group-header-title") : null;
-    if (groupHeader && focusLiveElement(groupHeader, { preventScroll: true })) return true;
-    const columnTitle = typeof view.querySelector === "function" ? view.querySelector(".exp-board-column-title") : null;
+    const headers =
+      typeof view.querySelectorAll === "function"
+        ? Array.from(view.querySelectorAll(".exp-group-header-title"))
+        : [];
+    const header =
+      headers.find((candidate) => {
+        const labelNode =
+          candidate.querySelector && typeof candidate.querySelector === "function"
+            ? candidate.querySelector(".exp-group-header-label")
+            : null;
+        const label = labelNode ? labelNode.textContent : candidate.textContent;
+        return groupMatchesLabel(label, groupLabel);
+      }) ||
+      headers[0] ||
+      null;
+    if (header && focusLiveElement(header, { preventScroll: true })) return true;
+    const columns =
+      typeof view.querySelectorAll === "function"
+        ? Array.from(view.querySelectorAll(".exp-board-column"))
+        : [];
+    const column =
+      columns.find((candidate) => {
+        const titleNode =
+          candidate.querySelector && typeof candidate.querySelector === "function"
+            ? candidate.querySelector(".exp-board-column-title")
+            : null;
+        const label = titleNode ? titleNode.textContent : candidate.getAttribute("aria-label");
+        return groupMatchesLabel(label, groupLabel);
+      }) ||
+      columns[0] ||
+      null;
+    const columnTitle =
+      column && typeof column.querySelector === "function"
+        ? column.querySelector(".exp-board-column-title")
+        : null;
     if (columnTitle) {
       if (typeof columnTitle.getAttribute === "function" && columnTitle.getAttribute("tabindex") === null) {
         columnTitle.setAttribute("tabindex", "-1");
       }
       if (focusLiveElement(columnTitle, { preventScroll: true })) return true;
+    }
+    if (emptyHeading) {
+      if (typeof emptyHeading.getAttribute === "function" && emptyHeading.getAttribute("tabindex") === null) {
+        emptyHeading.setAttribute("tabindex", "-1");
+      }
+      if (focusLiveElement(emptyHeading, { preventScroll: true })) return true;
     }
     if (viewTitle) {
       if (typeof viewTitle.getAttribute === "function" && viewTitle.getAttribute("tabindex") === null) {
@@ -6859,13 +7070,22 @@ function createApp(options) {
     let focusEntry = null;
     let movedOut = false;
     let reselect = false;
+    let focusGroup = context && context.group !== undefined ? context.group : null;
     if (status === "present") {
       state.selectedKey = targetEntry.key;
+      focusGroup = targetEntry.group;
     } else if (status === "missing") {
       movedOut = true;
+      const groupIds =
+        context && Array.isArray(context.groupOrderedIds) && context.groupOrderedIds.length > 0
+          ? context.groupOrderedIds
+          : context && Array.isArray(context.orderedIds)
+            ? context.orderedIds
+            : [];
+      const survivingGroupIds = groupOrderedIds(entries, focusGroup);
       const neighborId = Modules.workspace.neighborAfterRemoval(
-        context && Array.isArray(context.orderedIds) ? context.orderedIds : [],
-        visibleIds,
+        groupIds,
+        survivingGroupIds,
         context ? context.itemId : null
       );
       focusEntry =
@@ -6888,15 +7108,16 @@ function createApp(options) {
       applyScrollSnapshot(context.scroll, scrollElement, status === "present");
     }
     let focused = false;
-    const role = context && context.invokingControl ? context.invokingControl.role : "other";
+    const control = context ? context.invokingControl : null;
     if (status === "present" && targetEntry) {
-      focused = focusEntryControl(targetEntry, role);
+      focused = restoreInvokingControl(control, targetEntry);
+      if (!focused) focused = focusEntryControl(targetEntry, "item-control");
     } else if (focusEntry) {
       focused = focusEntryControl(focusEntry, "item-control");
     } else {
-      focused = focusGroupHeaderOrEmptyHeading();
+      focused = focusGroupHeaderOrEmptyHeading(focusGroup);
     }
-    if (!focused) focused = focusGroupHeaderOrEmptyHeading();
+    if (!focused) focused = focusGroupHeaderOrEmptyHeading(focusGroup);
     if (config.announce !== false) {
       if (movedOut) announce("Moved out of this view.");
       else if (reselect) announce("The task source changed; reselect the task to continue.");
@@ -9430,7 +9651,8 @@ function createApp(options) {
         if (spec) {
           readOk = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && readOk;
           if (state.peekOpen && currentPeekFrame()) {
-            await loadPeekDetailFrame(currentPeekFrame(), { reload: true, preserveModel: true });
+            const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+            if (!detailReloaded) readOk = false;
           }
         }
       } else if (route.kind === "detail") {
