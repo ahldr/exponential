@@ -16,10 +16,13 @@ capability also advertises its shared RPC method (`node.set_priority`,
 capabilities, file-level nodes, missing Org IDs and unsupported body structures
 render disabled controls with an explicit inline reason. Complete/reopen is
 enabled only when the service also advertises `node.complete` and `node.reopen`
-(see [web complete and reopen](web-completion.md)), and other paged mutations
-stay disabled with a readable reason. A genuinely read-only
-paged service (`editing: false` or missing methods) never calls the dispatcher
-or sends preview/mutation RPCs from rows, board cards, peek or detail.
+(see [web complete and reopen](web-completion.md)); board moves are enabled
+only when the same editing capability and `mutations.retry_scope` advertise
+the shared `node.set_workflow_state` and/or `node.set_rank` methods (single
+card moves, see [web board moves](web-board.md)). Other paged mutations stay
+disabled with a readable reason. A genuinely read-only paged service
+(`editing: false` or missing methods) never calls the dispatcher or sends
+preview/mutation RPCs from rows, board cards, peek or detail.
 
 ## Detail and Peek field editors
 
@@ -316,12 +319,13 @@ vault.
   retry scope, capture and managed create additionally require
   `inbox.capture`/`node.create` (see [web capture](web-capture.md)),
   complete/reopen additionally require `node.complete` and `node.reopen` (see
-  [web complete and reopen](web-completion.md)), and in-file structure edits
-  use their advertised shared commands, and paged selection bulk
-  field/state/archive/delete previews and `batch.apply` use this dispatcher as
-  documented in [web bulk selection](web-bulk.md). Other paged mutations,
-  conflict dialogs and move/complete bulk actions remain disabled/read-only
-  until later tickets. A paged
+  [web complete and reopen](web-completion.md)), board moves require
+  `node.set_workflow_state`/`node.set_rank` (see [web board moves](web-board.md)),
+  in-file structure edits use their advertised shared commands, and paged
+  selection bulk field/state/archive/delete previews and `batch.apply` use this
+  dispatcher as documented in [web bulk selection](web-bulk.md). Other paged
+  mutations, conflict dialogs, multi-card board moves and move/complete bulk
+  actions remain disabled/read-only until later tickets. A paged
   service without editing capabilities and an unmanaged/no-ID target refuse
   without writes. Durable 7-day drafts live in `drafts.js` for paged and
   fallback title editors, paged detail/Peek field editors and the capture

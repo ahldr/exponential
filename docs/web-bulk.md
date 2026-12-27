@@ -64,9 +64,9 @@ applies it.
   bulk actions stay disabled with the named limit reason. Unmanaged items,
   items without Org IDs, file-level rows, missing file revisions, stale views,
   disconnected/read-only services, missing registered methods, missing retry
-  scope, active editors and pending structure, title/field save, capture,
-  lifecycle, history or bulk writes are also disabled with explicit wait
-  reasons.
+  scope, active editors and pending board moves, structure edits, title/field
+  saves, captures, lifecycle, history or bulk writes are also disabled with
+  explicit wait reasons.
 
 ## Exact preview and apply
 

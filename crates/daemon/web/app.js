@@ -291,6 +291,10 @@ function createApp(options) {
     structurePicker: null,
     structurePending: false,
     structureFeedback: null,
+    boardPending: null,
+    boardPendingElements: [],
+    boardWorkflowFiles: [],
+    boardWorkflowVault: null,
     drag: null,
     dragPending: null,
     suppressClickAfterDrag: false,
@@ -666,6 +670,9 @@ function createApp(options) {
       return state.fieldEditor
         ? "Finish or cancel field editing before changing selected items."
         : "Finish or cancel title editing before changing selected items.";
+    }
+    if (state.boardPending) {
+      return "Wait for the active board move to finish before changing selected items.";
     }
     if (state.structurePending) {
       return "Wait for the active structure edit to finish before changing selected items.";
@@ -2460,7 +2467,8 @@ function createApp(options) {
         pagedWritableService() ||
         pagedEditingCapabilityEnabled() ||
         pagedStructureEditingEnabled() ||
-        pagedBulkBaseEnabled()
+        pagedBulkBaseEnabled() ||
+        pagedBoardEditingEnabled()
       );
     }
     return Boolean(state.snapshot && state.snapshot.editing);
@@ -2496,6 +2504,47 @@ function createApp(options) {
     return Boolean(state.snapshot && state.snapshot.editing && state.retryScope);
   }
 
+  function pagedBoardMethodsAvailable() {
+    const methods = capabilityMethods();
+    return (
+      methods.includes("node.set_workflow_state") || methods.includes("node.set_rank")
+    );
+  }
+
+  function pagedBoardEditingEnabled() {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    return (
+      caps.editing === true &&
+      capabilityMethods().includes("mutations.retry_scope") &&
+      pagedBoardMethodsAvailable()
+    );
+  }
+
+  function fallbackBoardEditingEnabled() {
+    if (isConflictsRoute()) return false;
+    if (!state.snapshot || !state.snapshot.editing || !state.retryScope) return false;
+    const methods = capabilityMethods();
+    if (methods.length === 0) return false;
+    return (
+      methods.includes("node.set_workflow_state") || methods.includes("node.set_rank")
+    );
+  }
+
+  function boardEditingEnabled() {
+    return isPaged() ? pagedBoardEditingEnabled() : fallbackBoardEditingEnabled();
+  }
+
+  function boardMethodEnabled(method) {
+    if (isConflictsRoute() || !state.retryScope) return false;
+    const methods = capabilityMethods();
+    if (methods.length === 0) return false;
+    if (isPaged()) {
+      return pagedBoardEditingEnabled() && methods.includes(method);
+    }
+    return fallbackBoardEditingEnabled() && methods.includes(method);
+  }
+
   function structureMethodEnabled(method) {
     if (isConflictsRoute() || !state.retryScope) return false;
     if (isPaged()) {
@@ -2516,6 +2565,7 @@ function createApp(options) {
     if (pagedStructureEditingEnabled()) parts.push("structure edits");
     if (pagedBulkBaseEnabled()) parts.push("bulk actions");
     if (pagedCaptureServiceEnabled()) parts.push("capture/New task");
+    if (pagedBoardEditingEnabled()) parts.push("board moves");
     if (parts.length === 0) return "read-only S1";
     if (parts.length === 1) return parts[0];
     return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
@@ -2727,6 +2777,7 @@ function createApp(options) {
     if (state.historyPending) return `${title} is already in progress.`;
     if (titleSavePending()) return "Wait for the current save before changing history.";
     if (state.structurePending) return "Wait for the current structure edit before changing history.";
+    if (state.boardPending) return "Wait for the current board move before changing history.";
     const pending = commandDispatcher.getState("history");
     if (pending && pending.phase === "uncertain" && !pending.reconciled) {
       return `Reload before retrying the uncertain ${direction}.`;
@@ -2950,6 +3001,8 @@ function createApp(options) {
   function syncHistoryForVault() {
     const key = vaultIdentity();
     if (state.historyVaultKey !== null && state.historyVaultKey !== key) {
+      state.boardWorkflowFiles = [];
+      state.boardWorkflowVault = null;
       historyStore.reset();
       state.historyPending = false;
       state.historyNotice = "";
@@ -5753,6 +5806,9 @@ function createApp(options) {
   }
 
   function setStale(message) {
+    if (message && (state.drag || state.dragPending)) {
+      cancelDrag({ announce: false });
+    }
     if (message) setTitleFeedback("");
     state.stale = Boolean(message);
     state.staleReason = message || "";
@@ -6056,10 +6112,14 @@ function createApp(options) {
       if (node) nodes.push(node);
     }
     if (layout === "board") {
-      return ExpDom.boardColumn(
+      const columnLabel =
+        section.label === null || section.label === undefined
+          ? activeLabel || "Tasks"
+          : String(section.label);
+      const column = ExpDom.boardColumn(
         doc,
         {
-          label: section.label === null || section.label === undefined ? "Tasks" : section.label,
+          label: columnLabel,
           count: nodes.length,
           emptyText: "No tasks",
           renderItem: (model, itemIndex) => {
@@ -6074,7 +6134,12 @@ function createApp(options) {
               const cardButton = findByClass(card, "exp-board-card");
               if (cardButton) {
                 state.nodeButtons.set(nodeKey(node), cardButton);
-                attachNodeDrag(cardButton, node, { handle: cardButton, visual: card });
+                attachBoardDrag(card, node, {
+                  handle: cardButton,
+                  visual: card,
+                  columnLabel,
+                });
+                cardButton.setAttribute("data-draggable", String(boardDragReady(node)));
               }
             }
             return card;
@@ -6087,6 +6152,8 @@ function createApp(options) {
           ),
         }
       );
+      column.setAttribute("data-board-column", columnLabel);
+      return column;
     }
     const wrapper = element("section", "exp-group");
     const label = section.label === null || section.label === undefined ? null : String(section.label);
@@ -6188,6 +6255,7 @@ function createApp(options) {
         board.append(renderSection(section, active.layout, active.label));
       }
       view.append(board);
+      syncBoardPendingDom();
       syncEngineState();
       return;
     }
@@ -6233,6 +6301,9 @@ function createApp(options) {
     }
     if (state.structurePending) {
       return "Wait for the current structure edit to finish before editing.";
+    }
+    if (state.boardPending) {
+      return "Wait for the current board move to finish before editing.";
     }
     if (isPaged() && !pagedTitleEditingEnabled()) {
       if (state.capabilities && state.capabilities.editing === true) {
@@ -7400,7 +7471,7 @@ function createApp(options) {
         (captureCreateAvailable("node.create") || !state.snapshot || !state.snapshot.editing),
       template: false,
       settings: false,
-      workflow: false,
+      workflow: fallbackBoardEditingEnabled() && boardMethodEnabled("node.set_workflow_state"),
       complete: false,
       priority: false,
       scheduled: false,
@@ -7412,7 +7483,7 @@ function createApp(options) {
       links: false,
       relate: false,
       move: structureMethodEnabled("node.set_parent"),
-      rank: false,
+      rank: fallbackBoardEditingEnabled() && boardMethodEnabled("node.set_rank"),
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
@@ -7611,12 +7682,13 @@ function createApp(options) {
       historyPending: state.historyPending,
       viewDirty: dirty,
       filterOpen: Boolean(paged && state.filterText.trim()),
-      frozenTargets: Boolean(state.structurePending || state.bulkPending),
+      frozenTargets: Boolean(
+        state.structurePending || state.boardPending || state.bulkPending
+      ),
       editorPending:
         titleSavePending() ||
         composerPending() ||
-        Boolean(state.structurePending) ||
-        Boolean(state.bulkPending),
+        Boolean(state.structurePending || state.boardPending || state.bulkPending),
       dragging: Boolean(state.drag),
       lifecyclePending: Boolean(state.lifecyclePending),
       bulkPending: Boolean(state.bulkPending),
@@ -7634,10 +7706,21 @@ function createApp(options) {
       targetKind,
       hasView,
     });
+    syncBoardDraggableDom();
     syncInlineTitleEditorDom();
     syncFieldEditorDom();
     updateAllFieldFeedbackDom();
     renderSelectionToolbar();
+  }
+
+  function syncBoardDraggableDom() {
+    if (!isPaged() || currentLayout() !== "board") return;
+    const byKey = new Map(currentNodes().map((node) => [nodeKey(node), node]));
+    for (const [key, button] of state.nodeButtons) {
+      if (!button || !button.classList || !button.classList.contains("exp-board-card")) continue;
+      const node = byKey.get(key);
+      if (node) button.setAttribute("data-draggable", String(boardDragReady(node)));
+    }
   }
 
   function announce(message) {
@@ -8209,6 +8292,7 @@ function createApp(options) {
         container.setAttribute("aria-busy", String(pending));
       }
       if (button.classList.contains("exp-board-card")) {
+        button.setAttribute("data-draggable", String(boardDragReady(node)));
         if (container) {
           container.setAttribute("data-selected", String(checked));
           const checkbox = container.children[0];
@@ -9551,6 +9635,923 @@ function createApp(options) {
     return outcome;
   }
 
+  function boardColumnLabelFor(section) {
+    if (section && section.label !== null && section.label !== undefined) {
+      return String(section.label);
+    }
+    const active = activeViewEntry();
+    return active && active.label ? String(active.label) : "Tasks";
+  }
+
+  function boardMoveColumns() {
+    return currentSections().map((section) => ({
+      label: boardColumnLabelFor(section),
+      nodes: Array.isArray(section.nodes) ? section.nodes.filter(Boolean) : [],
+    }));
+  }
+
+  function mergeBoardWorkflowMetadata(files) {
+    const vault = vaultIdentity();
+    if (state.boardWorkflowVault !== vault) {
+      state.boardWorkflowVault = vault;
+      state.boardWorkflowFiles = [];
+    }
+    const byPath = new Map(
+      (Array.isArray(state.boardWorkflowFiles) ? state.boardWorkflowFiles : [])
+        .filter((file) => file && typeof file.path === "string" && file.path)
+        .map((file) => [file.path, file])
+    );
+    for (const file of Array.isArray(files) ? files : []) {
+      if (!file || typeof file.path !== "string" || !file.path) continue;
+      const existing = byPath.get(file.path) || { path: file.path };
+      const next = { ...existing, ...file };
+      for (const key of ["capture_state", "active_states", "terminal_states", "workflow_supported"]) {
+        if (!Object.prototype.hasOwnProperty.call(file, key) && Object.prototype.hasOwnProperty.call(existing, key)) {
+          next[key] = existing[key];
+        }
+      }
+      byPath.set(file.path, next);
+    }
+    state.boardWorkflowFiles = Array.from(byPath.values()).sort((left, right) =>
+      left.path < right.path ? -1 : left.path > right.path ? 1 : 0
+    );
+    return state.boardWorkflowFiles;
+  }
+
+  function boardFiles() {
+    const raw = isPaged()
+      ? state.workspace && Array.isArray(state.workspace.files)
+        ? state.workspace.files
+        : []
+      : state.snapshot && Array.isArray(state.snapshot.files)
+        ? state.snapshot.files
+        : [];
+    const merged = new Map();
+    for (const file of Array.isArray(state.boardWorkflowFiles) ? state.boardWorkflowFiles : []) {
+      if (file && file.path) merged.set(file.path, { ...file });
+    }
+    for (const file of raw) {
+      if (!file || !file.path) continue;
+      const existing = merged.get(file.path) || { path: file.path };
+      const next = { ...existing, ...file };
+      for (const key of ["capture_state", "active_states", "terminal_states", "workflow_supported"]) {
+        if (!Object.prototype.hasOwnProperty.call(file, key) && Object.prototype.hasOwnProperty.call(existing, key)) {
+          next[key] = existing[key];
+        }
+      }
+      merged.set(file.path, next);
+    }
+    return Array.from(merged.values());
+  }
+
+  function boardViewPartial() {
+    if (state.filterText && state.filterText.trim()) return true;
+    const workspace = state.workspace;
+    if (workspace) {
+      if (workspace.hasMore) return true;
+      if (
+        Number.isFinite(Number(workspace.total)) &&
+        Number.isFinite(Number(workspace.returned)) &&
+        Number(workspace.returned) < Number(workspace.total)
+      ) {
+        return true;
+      }
+    }
+    return currentSections().some((section) => {
+      const total = Number(section.total);
+      return Number.isFinite(total) && total > (Array.isArray(section.nodes) ? section.nodes.length : 0);
+    });
+  }
+
+  function boardOrderingInfo() {
+    const display = state.display || Modules.workspace.defaultDisplay();
+    const explicit = display.sort || (state.workspace && state.workspace.spec && state.workspace.spec.sort) || null;
+    if (!explicit) return { nonManual: false, label: null };
+    const entry = (Modules.workspace.DISPLAY_SORT_OPTIONS || []).find((option) => option.value === explicit);
+    return { nonManual: true, label: entry ? entry.label : String(explicit) };
+  }
+
+  function boardRevisionForPath(path) {
+    const target = String(path || "");
+    if (!target) return null;
+    const files = boardFiles();
+    const file = Array.isArray(files) ? files.find((entry) => entry && entry.path === target) : null;
+    if (file && file.revision) return String(file.revision);
+    return currentRevisionForPath(target);
+  }
+
+  function boardPlanFor(node, options) {
+    const config = options || {};
+    const ordering = boardOrderingInfo();
+    const columns = boardMoveColumns();
+    return Modules.workspace.boardMovePlan({
+      node,
+      columns,
+      destinationLabel: config.destinationLabel,
+      sourceColumnLabel: config.sourceColumnLabel,
+      insertionIndex: config.insertionIndex,
+      explicitState: config.explicitState,
+      files: boardFiles(),
+      viewNodes: currentNodes(),
+      filtered: Boolean(state.filterText && state.filterText.trim()),
+      partial: boardViewPartial(),
+      orderingNonManual: ordering.nonManual,
+      orderingLabel: ordering.label,
+      revisionForPath: boardRevisionForPath,
+    });
+  }
+
+  function boardTargetNode(target) {
+    if (target && typeof target.nodeKey === "string" && target.nodeKey) {
+      const found = currentNodes().find((node) => nodeKey(node) === target.nodeKey);
+      if (found) return found;
+    }
+    if (target && typeof target.node === "object" && target.node) return target.node;
+    const activeId =
+      (target && target.activeId) ||
+      (target && Array.isArray(target.ids) && target.ids.length > 0 ? target.ids[0] : null) ||
+      "";
+    if (activeId) {
+      const found = currentNodes().find((node) => itemId(node) === String(activeId));
+      if (found) return found;
+    }
+    return selectedNode();
+  }
+
+  function boardMethodUnavailableReason(method, node) {
+    if (isConflictsRoute()) return "Read-only conflicts view: board moves are not available.";
+    if (!state.connected) return "Not connected to the local service.";
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      if (caps.editing !== true) return "Vault is read-only.";
+    } else if (!(state.snapshot && state.snapshot.editing)) {
+      return "Vault is read-only.";
+    }
+    if (!boardEditingEnabled()) {
+      return "Board moves are not available from this service yet.";
+    }
+    if (!state.retryScope) {
+      return "Board moves are unavailable: the service did not provide a retry scope.";
+    }
+    if (state.stale) return "The view is stale; reload before moving cards.";
+    if (state.boardPending) return "A board move is already in progress.";
+    if (titleEditorActive()) return "Finish or cancel title editing before moving cards.";
+    if (state.structurePending) return "Wait for the current structure edit to finish before moving cards.";
+    if (state.historyPending) return "Wait for the active undo/redo step to finish before moving cards.";
+    if (!node) return "Select a card before moving it.";
+    if (!node.id || !String(node.id).trim()) {
+      return "This card has no Org ID; board moves are unsupported and no changes were written.";
+    }
+    if (state.selectedKeys.length > 1) {
+      return "Board moves support one card at a time; select one card.";
+    }
+    if (method && !boardMethodEnabled(method)) {
+      if (method === "node.set_workflow_state") {
+        return "Status changes are not available from this service yet.";
+      }
+      if (method === "node.set_rank") {
+        return "Rank changes are not available from this service yet.";
+      }
+      return "This board move is not available from this service yet.";
+    }
+    return null;
+  }
+
+  function boardDragReady(node) {
+    if (!node || currentLayout() !== "board") return false;
+    if (state.drag || state.dragPending) return false;
+    if (state.boardPending || state.structurePending || state.historyPending) return false;
+    return !boardMethodUnavailableReason(null, node);
+  }
+
+  function clearBoardPendingDom() {
+    const tracked = state.boardPendingElements || [];
+    for (const entry of tracked) {
+      if (entry.root && typeof entry.root.setAttribute === "function") {
+        entry.root.setAttribute("data-pending", "false");
+        entry.root.setAttribute("aria-busy", "false");
+      }
+      if (entry.card && typeof entry.card.setAttribute === "function") {
+        entry.card.setAttribute("data-pending", "false");
+        entry.card.setAttribute("aria-busy", "false");
+      }
+      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
+    }
+    state.boardPendingElements = [];
+  }
+
+  function syncBoardPendingDom() {
+    clearBoardPendingDom();
+    const pending = state.boardPending;
+    if (!pending || currentLayout() !== "board") return;
+    const node = currentNodes().find(
+      (candidate) => candidate && candidate.id && String(candidate.id) === String(pending.nodeId || "")
+    );
+    if (!node) return;
+    const card = state.nodeButtons.get(nodeKey(node));
+    if (!card) return;
+    const root = card.parentNode || card;
+    root.setAttribute("data-pending", "true");
+    root.setAttribute("aria-busy", "true");
+    card.setAttribute("data-pending", "true");
+    card.setAttribute("aria-busy", "true");
+    const label = element(
+      "span",
+      "exp-lifecycle-pending exp-board-move-pending",
+      pending.saving ? "Saving…" : "Moving…"
+    );
+    label.setAttribute("role", "status");
+    label.setAttribute("aria-live", "polite");
+    label.setAttribute("data-board-move-pending-id", String(pending.nodeId || ""));
+    root.append(label);
+    state.boardPendingElements.push({ root, card, parent: root, label });
+  }
+
+  function updateBoardPendingDom() {
+    syncBoardPendingDom();
+    syncEngineState();
+  }
+
+  function openBoardPicker(commandId, node, heading, options) {
+    if (!modalRoot || !node) return null;
+    if (!Array.isArray(options) || options.length === 0) {
+      announce("No board move options are available for this card.");
+      return null;
+    }
+    state.structurePicker = {
+      kind: "board",
+      commandId,
+      nodeId: String(node.id || ""),
+      nodeKey: nodeKey(node),
+      title: node.title || "(untitled)",
+      heading,
+      options,
+    };
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: currentReturnTarget(),
+        data: { modalKind: "board-move" },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    const first = findElementByFocusKey(modalRoot, "structure:option-0");
+    if (first && typeof first.focus === "function") first.focus();
+    return state.structurePicker;
+  }
+
+  function boardStateContext(node) {
+    const info = Modules.workspace.boardStateOptions(node, boardFiles(), currentNodes());
+    if (!info.ok) return info;
+    const columns = boardMoveColumns();
+    const categoryBoard = Modules.workspace.isStandardCategoryBoard(columns);
+    return { ...info, columns, categoryBoard };
+  }
+
+  function executeBoardStateChoice(node, chosenState) {
+    if (!node || !chosenState) {
+      return { kind: "disabled", reason: "Choose a status before moving the card." };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Board moves support one card at a time; select one card.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    if (String(chosenState) === String(node.keyword || "")) {
+      announce(`Already in ${chosenState}.`);
+      return { kind: "noop", reason: `Already in ${chosenState}.` };
+    }
+    const context = boardStateContext(node);
+    if (!context.ok) {
+      announce(context.reason);
+      return { kind: "disabled", reason: context.reason };
+    }
+    let destinationLabel;
+    if (context.categoryBoard) {
+      destinationLabel = Modules.workspace.categoryForState(
+        chosenState,
+        context.workflow || {}
+      );
+      if (!context.columns.some((column) => column.label === destinationLabel)) {
+        const reason = `No ${destinationLabel} column is visible in this board.`;
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+    } else {
+      destinationLabel = String(chosenState);
+      if (!context.columns.some((column) => column.label === destinationLabel)) {
+        const reason = `No ${destinationLabel} column is visible in this board.`;
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+    }
+    const sourceColumn = context.columns.find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    let insertionIndex;
+    if (sourceColumn && sourceColumn.label === destinationLabel) {
+      const sourceIndex = sourceColumn.nodes.findIndex(
+        (candidate) => nodeKey(candidate) === nodeKey(node)
+      );
+      insertionIndex = Math.max(0, sourceIndex);
+    } else {
+      const destination = context.columns.find((column) => column.label === destinationLabel);
+      insertionIndex = destination ? destination.nodes.length : 0;
+    }
+    const plan = boardPlanFor(node, {
+      destinationLabel,
+      sourceColumnLabel: sourceColumn ? sourceColumn.label : null,
+      explicitState: String(chosenState),
+      insertionIndex,
+    });
+    return executeBoardMovePlan(plan, { source: "key" });
+  }
+
+  function executeBoardStateCommand(target, config) {
+    if (currentLayout() !== "board") {
+      const reason = "Status changes are available from the Board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = boardTargetNode(target);
+    const args = (config && config.args) || {};
+    const reason = boardMethodUnavailableReason("node.set_workflow_state", node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (typeof args.state === "string" && args.state) {
+      return executeBoardStateChoice(node, args.state);
+    }
+    const context = boardStateContext(node);
+    if (!context.ok) {
+      announce(context.reason);
+      return { kind: "disabled", reason: context.reason };
+    }
+    const heading = `Move “${node.title || "(untitled)"}” to status`;
+    const options = context.states.map((state) => ({
+      id: state,
+      label: state === node.keyword ? `${state} (current)` : state,
+      args: { state },
+    }));
+    return openBoardPicker("node.set_workflow_state", node, heading, options);
+  }
+
+  function executeBoardRankCommand(target, config) {
+    if (currentLayout() !== "board") {
+      const reason = "Rank changes are available from the Board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = boardTargetNode(target);
+    const args = (config && config.args) || {};
+    const reason = boardMethodUnavailableReason("node.set_rank", node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Reorder is disabled for multi-selection; select one card.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const columns = boardMoveColumns();
+    const sourceColumn = columns.find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    if (!sourceColumn) {
+      const message = "This card is not in a visible board column.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const sourceIndex = sourceColumn.nodes.findIndex(
+      (candidate) => nodeKey(candidate) === nodeKey(node)
+    );
+    const remaining = sourceColumn.nodes.filter(
+      (candidate) => nodeKey(candidate) !== nodeKey(node)
+    );
+    const direction = args.direction === "up" ? -1 : args.direction === "down" ? 1 : 0;
+    if (direction === 0 && args.placement !== "top" && args.placement !== "bottom") {
+      const title = node.title || "(untitled)";
+      const options = [
+        {
+          id: "top",
+          label: `Move to top of ${sourceColumn.label}`,
+          args: { placement: "top" },
+        },
+        {
+          id: "bottom",
+          label: `Move to bottom of ${sourceColumn.label}`,
+          args: { placement: "bottom" },
+        },
+      ];
+      return openBoardPicker(
+        "node.set_rank",
+        node,
+        `Reorder “${title}” in ${sourceColumn.label}`,
+        options
+      );
+    }
+    let insertionIndex;
+    if (args.placement === "top") insertionIndex = 0;
+    else if (args.placement === "bottom") insertionIndex = remaining.length;
+    else {
+      const targetIndex = sourceIndex + direction;
+      if (targetIndex < 0 || targetIndex >= sourceColumn.nodes.length) {
+        const message =
+          direction < 0
+            ? "Already first in this column."
+            : "Already last in this column.";
+        announce(message);
+        return { kind: "disabled", reason: message };
+      }
+      insertionIndex = targetIndex;
+    }
+    if (insertionIndex < 0) insertionIndex = 0;
+    if (insertionIndex > remaining.length) insertionIndex = remaining.length;
+    const plan = boardPlanFor(node, {
+      destinationLabel: sourceColumn.label,
+      sourceColumnLabel: sourceColumn.label,
+      insertionIndex,
+    });
+    return executeBoardMovePlan(plan, { source: "key" });
+  }
+
+  function executeBoardColumnMove(delta, target, config) {
+    if (currentLayout() !== "board") {
+      const reason = "Board column moves are available from the Board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = boardTargetNode(target);
+    const reason = boardMethodUnavailableReason("node.set_workflow_state", node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Board moves support one card at a time; select one card.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const columns = boardMoveColumns();
+    const sourceIndex = columns.findIndex((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    if (sourceIndex < 0) {
+      const message = "This card is not in a visible board column.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const destinationIndex = sourceIndex + (delta < 0 ? -1 : 1);
+    if (destinationIndex < 0 || destinationIndex >= columns.length) {
+      const message = delta < 0 ? "No column to the left." : "No column to the right.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const sourceColumn = columns[sourceIndex];
+    const destination = columns[destinationIndex];
+    const insertionIndex = destination.nodes.length;
+    const plan = boardPlanFor(node, {
+      destinationLabel: destination.label,
+      sourceColumnLabel: sourceColumn.label,
+      insertionIndex,
+    });
+    return executeBoardMovePlan(plan, { source: "key" });
+  }
+
+  function boardHistoryFiles(result, preview) {
+    if (result && Array.isArray(result.files) && result.files.length > 0) {
+      return result.files;
+    }
+    const byPath = new Map();
+    const addFile = (file) => {
+      if (!file || typeof file.path !== "string" || !file.path) return;
+      const existing = byPath.get(file.path);
+      const before =
+        file.before_revision !== undefined
+          ? String(file.before_revision)
+          : file.revision !== undefined
+            ? String(file.revision)
+            : "";
+      const after =
+        file.after_revision !== undefined
+          ? String(file.after_revision)
+          : file.revision !== undefined
+            ? String(file.revision)
+            : "";
+      if (!existing) {
+        byPath.set(file.path, {
+          path: file.path,
+          before_revision: before,
+          after_revision: after,
+          changed: file.changed !== false,
+        });
+        return;
+      }
+      if (after) existing.after_revision = after;
+      if (before && !existing.before_revision) existing.before_revision = before;
+      if (file.changed !== false) existing.changed = true;
+    };
+    if (result && Array.isArray(result.results)) {
+      for (const item of result.results) {
+        const itemResult = item && item.result;
+        if (itemResult && Array.isArray(itemResult.files)) {
+          for (const file of itemResult.files) addFile(file);
+        }
+      }
+    }
+    if (byPath.size === 0 && preview) {
+      if (Array.isArray(preview.files)) {
+        for (const file of preview.files) addFile(file);
+      }
+      if (Array.isArray(preview.previews)) {
+        for (const entry of preview.previews) {
+          if (entry && entry.preview && Array.isArray(entry.preview.files)) {
+            for (const file of entry.preview.files) addFile(file);
+          }
+        }
+      }
+    }
+    return Array.from(byPath.values());
+  }
+
+  function boardBatchFailure(result) {
+    if (!result || !Array.isArray(result.results)) return null;
+    for (const item of result.results) {
+      if (item && item.status === "rejected" && item.error) return item.error;
+    }
+    return null;
+  }
+
+  async function refreshBoardAfterMove(nodeId, plan) {
+    const beforeColumns = boardMoveColumns();
+    const sourceColumn = beforeColumns.find((column) =>
+      column.nodes.some((candidate) => String(candidate.id || "") === String(nodeId))
+    );
+    const beforeGroupIds = sourceColumn
+      ? sourceColumn.nodes.map((candidate) => String(candidate.id || nodeKey(candidate)))
+      : [];
+    if (isPaged()) {
+      state.boardMoveRefreshSilent = true;
+      try {
+        await refreshPagedAfterTitleEdit("row", nodeId);
+      } finally {
+        state.boardMoveRefreshSilent = false;
+      }
+      const target = currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
+      );
+      if (target) {
+        restoreSelectionToNodeId(nodeId);
+        if (!focusNodeByKey(nodeKey(target))) focusActiveOrView();
+        syncEngineState();
+        return { ok: true, movedOut: false };
+      }
+      const entries = entriesFromWorkspace(state.workspace);
+      const afterIds = entries.map((entry) => entry.id);
+      const neighborId = Modules.workspace.neighborAfterRemoval(beforeGroupIds, afterIds, String(nodeId));
+      const neighbor = neighborId ? entries.find((entry) => entry.id === neighborId) : null;
+      state.selectedKey = neighbor ? neighbor.key : entries.length > 0 ? entries[0].key : null;
+      refreshPagedSelectionDom();
+      updatePagedControls();
+      if (state.selectedKey && focusNodeByKey(state.selectedKey)) {
+        // Focus moved to the surviving neighbor.
+      } else {
+        focusActiveOrView();
+      }
+      syncEngineState();
+      return { ok: true, movedOut: true };
+    }
+    await refreshSnapshot();
+    const target = currentNodes().find(
+      (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
+    );
+    if (target) {
+      state.selectedKey = nodeKey(target);
+      refreshSelectionSurface();
+      if (!focusNodeByKey(state.selectedKey)) focusActiveOrView();
+      syncEngineState();
+      return { ok: true, movedOut: false };
+    }
+    const entries = visibleEntries();
+    const afterIds = entries.map((entry) => entry.id);
+    const neighborId = Modules.workspace.neighborAfterRemoval(beforeGroupIds, afterIds, String(nodeId));
+    const neighbor = neighborId ? entries.find((entry) => entry.id === neighborId) : null;
+    state.selectedKey = neighbor ? neighbor.key : entries.length > 0 ? entries[0].key : null;
+    refreshSelectionSurface();
+    if (state.selectedKey && focusNodeByKey(state.selectedKey)) {
+      // Focus moved to the surviving neighbor.
+    } else {
+      focusActiveOrView();
+    }
+    syncEngineState();
+    return { ok: true, movedOut: true };
+  }
+
+  async function executeBoardMovePlan(plan, options) {
+    if (!plan) {
+      const reason = "Select a card before moving it.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (plan.kind === "noop") {
+      announce(plan.reason || "No change; the card stays in place.");
+      return plan;
+    }
+    if (plan.kind === "disabled") {
+      const reason = plan.reason || "That board move is not available.";
+      state.editNotice = reason;
+      announce(reason);
+      return plan;
+    }
+    if (state.boardPending) {
+      announce("A board move is already in progress.");
+      return { kind: "suppressed" };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Board moves support one card at a time; select one card.";
+      state.editNotice = message;
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const node = plan.node;
+    const nodeId = String(node.id);
+    for (const command of plan.commands) {
+      const reason = boardMethodUnavailableReason(command.method, node);
+      if (reason) {
+        state.editNotice = reason;
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+    }
+    const label = plan.stateChanged ? "Move task" : "Reorder task";
+    const dispatchKey = `board:${nodeId}`;
+    const pendingRef = {
+      nodeId,
+      key: dispatchKey,
+      label,
+      plan,
+      saving: false,
+      movedOut: false,
+    };
+    state.boardPending = pendingRef;
+    updateBoardPendingDom();
+    clearLifecycleFeedback();
+    dismissLifecycleToast();
+    state.editNotice = "";
+    const finish = () => {
+      updatePagedControls();
+      updateEditPanel();
+      syncEngineState();
+    };
+    const settlePending = () => {
+      if (state.boardPending === pendingRef) state.boardPending = null;
+      syncBoardPendingDom();
+    };
+    const onState = (feedback) => {
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
+        state.boardPending = pendingRef;
+        pendingRef.saving = phase === "saving";
+        if (phase === "acknowledged") {
+          setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+          setStatus("Connected — saving board move");
+        }
+        updateBoardPendingDom();
+        return;
+      }
+      state.boardPending = null;
+      syncBoardPendingDom();
+      if (phase === "confirmed") {
+        const result = feedback.result || {};
+        const failure = boardBatchFailure(result);
+        if (failure) {
+          if (failure.code === -32003) {
+            const message =
+              "Move refused; this file changed. Reload before editing. Nothing was changed.";
+            state.editNotice = message;
+            setLifecycleFeedback(message, "danger");
+            setStale(message);
+            setStatus("Connected — stale board move");
+            announce(message);
+            announceAssertive(message);
+          } else {
+            const detail = failure.message || "unknown error";
+            const message = `${label} refused: ${detail}`;
+            state.editNotice = message;
+            setLifecycleFeedback(message, "danger");
+            if (state.connected) setStatus(`Connected — ${label.toLowerCase()} failed`);
+            announce(message);
+            announceAssertive(message);
+          }
+          finish();
+          return;
+        }
+        if (result.changed === false) {
+          const message = "No change; the card stayed in place.";
+          state.editNotice = message;
+          setLifecycleFeedback(message, "info");
+          announce(message);
+          finish();
+          return;
+        }
+        const baseMessage = plan.stateChanged
+          ? `Moved “${plan.title}” to ${plan.destinationColumnLabel}.`
+          : `Reordered “${plan.title}” in ${plan.destinationColumnLabel}.`;
+        const message = pendingRef.movedOut
+          ? `${baseMessage} Moved out of this view.`
+          : baseMessage;
+        state.editNotice = message;
+        setLifecycleFeedback(message, "success");
+        if (state.connected) setStatus("Connected");
+        announce(message);
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
+        showLifecycleToast({
+          title: plan.stateChanged ? `Moved “${plan.title}”` : `Reordered “${plan.title}”`,
+          body: plan.stateChanged
+            ? `State → ${plan.targetState}`
+            : plan.rank
+              ? `Rank ${plan.rank}`
+              : plan.normalized
+                ? "Ranks recomputed"
+                : "",
+          actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
+        });
+        finish();
+        return;
+      }
+      if (phase === "stale") {
+        const message =
+          "Move refused; this file changed. Reload before editing. Nothing was changed.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — stale board move");
+        announce(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        const message =
+          "Move refused by a retry conflict; reload before trying again. Nothing was changed.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — retry conflict");
+        announce(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "uncertain") {
+        const message = "We couldn’t confirm the move. Check the file before trying again.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during board move; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus("Connected — uncertain move");
+          setStale(
+            `Board move outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        announce(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        const message =
+          "Move completed, but reloading the vault failed. Reconnect and reload before trying again.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        if (transport || !state.connected) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "failed") {
+        const error = feedback.error || {};
+        const detail = error.message || "unknown error";
+        const message = `${label} refused: ${detail}`;
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        if (error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else if (state.connected) {
+          setStatus(`Connected — ${label.toLowerCase()} failed`);
+        }
+        announce(message);
+        announceAssertive(message);
+        finish();
+      }
+    };
+    const intent = {
+      command: plan.commands[0].method,
+      params: plan.commands[0].params,
+      key: dispatchKey,
+      targetId: nodeId,
+      retryScope: state.retryScope,
+      actorLabel: "browser-preview",
+      onApplied: ({ result, preview }) => {
+        const files = boardHistoryFiles(result, preview);
+        recordAppliedMutation(plan.commands[0].method, { ...result, files }, { targetId: nodeId, label });
+      },
+      refresh: async () => {
+        const info = await refreshBoardAfterMove(nodeId, plan);
+        if (info && info.movedOut) pendingRef.movedOut = true;
+        if (!info || info.ok === false) throw new Error("refresh failed");
+        return isPaged() ? state.workspace || true : state.snapshot || true;
+      },
+      onState,
+    };
+    if (plan.commands.length > 1) {
+      intent.command = "batch.apply";
+      intent.params = {
+        items: plan.commands.map((command) => ({
+          method: command.method,
+          params: command.params,
+        })),
+      };
+      intent.previewRequest = async ({ rpc: call }) => {
+        const previews = [];
+        for (const command of plan.commands) {
+          const response = await call("command.preview", {
+            command: command.method,
+            params: command.params,
+          });
+          previews.push({ method: command.method, preview: response });
+        }
+        const changed = previews.some((entry) => !entry.preview || entry.preview.changed !== false);
+        const files = [];
+        for (const entry of previews) {
+          if (entry.preview && Array.isArray(entry.preview.files)) {
+            files.push(...entry.preview.files);
+          }
+        }
+        return { changed, previews, files };
+      };
+    }
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch(intent);
+    } finally {
+      if (state.boardPending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
+        settlePending();
+        finish();
+      }
+    }
+    if (outcome.kind === "blocked") {
+      state.boardPending = null;
+      syncBoardPendingDom();
+      const message = "We couldn’t confirm the previous move. Check the file before trying again.";
+      state.editNotice = message;
+      setLifecycleFeedback(message, "danger");
+      setStale(
+        `Board move outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      finish();
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      if (commandDispatcher.isPending(dispatchKey)) state.boardPending = pendingRef;
+      else state.boardPending = null;
+      syncBoardPendingDom();
+      announce("A board move is already in progress.");
+      finish();
+      return outcome;
+    }
+    state.boardPending = null;
+    syncBoardPendingDom();
+    finish();
+    return outcome;
+  }
+
   function focusGroupHeader(label) {
     if (!view) return false;
     const header = findDescendant(
@@ -9744,6 +10745,437 @@ function createApp(options) {
     });
   }
 
+  function boardCardWrapperFor(node) {
+    const card = state.nodeButtons.get(nodeKey(node));
+    if (!card) return null;
+    const parent = card.parentNode;
+    if (parent && parent.classList && parent.classList.contains("exp-card-wrap")) {
+      return parent;
+    }
+    return card;
+  }
+
+  function boardColumnAncestorForDrag(element) {
+    let current = element;
+    let cardElement = null;
+    let columnElement = null;
+    let guard = 0;
+    while (current && guard < 40) {
+      if (typeof current.getAttribute === "function") {
+        if (!cardElement && current.getAttribute("data-drag-node-key")) {
+          cardElement = current;
+        }
+        if (current.getAttribute("data-board-column") !== null) {
+          columnElement = current;
+          break;
+        }
+      }
+      current = current.parentNode || null;
+      guard += 1;
+    }
+    return { cardElement, columnElement };
+  }
+
+  function boardMoveChild(parent, child, index) {
+    if (!parent || !child) return;
+    if (typeof parent.insertBefore === "function") {
+      const children = parent.children;
+      const reference =
+        children && index >= 0 && index < children.length ? children[index] : null;
+      if (reference !== child) {
+        try {
+          parent.insertBefore(child, reference);
+          return;
+        } catch (error) {
+          // Fall back to direct child-list updates in minimal DOM hosts.
+        }
+      } else {
+        return;
+      }
+    }
+    const list = Array.isArray(parent.children) ? parent.children.slice() : [];
+    const existing = list.indexOf(child);
+    if (existing >= 0) list.splice(existing, 1);
+    const target = Math.max(0, Math.min(list.length, Number(index) || 0));
+    list.splice(target, 0, child);
+    if (Array.isArray(parent.children)) {
+      parent.children.length = 0;
+      for (const item of list) {
+        if (item && typeof item === "object") item.parentNode = parent;
+        parent.children.push(item);
+      }
+    }
+  }
+
+  function setDropIndicatorVisible(indicator, visible) {
+    if (!indicator) return;
+    if (typeof indicator.setAttribute === "function") {
+      if (visible) indicator.removeAttribute("hidden");
+      else indicator.setAttribute("hidden", "");
+    }
+    indicator.hidden = !visible;
+  }
+
+  function clearBoardDragTarget(session) {
+    if (!session) return;
+    const target = session.boardTarget;
+    if (target && target.columnElement) {
+      if (typeof target.columnElement.removeAttribute === "function") {
+        target.columnElement.removeAttribute("data-drop-target");
+        target.columnElement.removeAttribute("data-drop-insertion-index");
+      }
+      if (target.columnElement.classList && typeof target.columnElement.classList.remove === "function") {
+        target.columnElement.classList.remove("is-drop-target");
+      }
+      if (target.indicator) {
+        setDropIndicatorVisible(target.indicator, false);
+        if (typeof target.indicator.removeAttribute === "function") {
+          target.indicator.removeAttribute("data-insertion-index");
+          target.indicator.removeAttribute("data-before-key");
+          target.indicator.removeAttribute("data-after-key");
+          target.indicator.removeAttribute("data-drop-column");
+        }
+      }
+    }
+    session.boardTarget = null;
+    session.boardPlan = null;
+  }
+
+  function positionBoardIndicator(columnElement, columnNodes, sourceKey, insertionIndex) {
+    const cards = findDescendant(
+      columnElement,
+      (node) => node && node.classList && node.classList.contains("exp-board-cards")
+    );
+    const indicator = findDescendant(
+      columnElement,
+      (node) => node && node.classList && node.classList.contains("exp-drop-indicator")
+    );
+    if (!cards || !indicator) return;
+    const remaining = columnNodes.filter((candidate) => nodeKey(candidate) !== sourceKey);
+    const wrappers = remaining
+      .map((candidate) => boardCardWrapperFor(candidate))
+      .filter(Boolean);
+    let childIndex = 0;
+    if (wrappers.length === 0) {
+      childIndex = 0;
+    } else if (insertionIndex < wrappers.length) {
+      const wrapper = wrappers[Math.max(0, insertionIndex)];
+      const list = Array.isArray(cards.children) ? cards.children : Array.from(cards.children || []);
+      const index = list.indexOf(wrapper);
+      childIndex = index >= 0 ? index : 0;
+    } else {
+      const last = wrappers[wrappers.length - 1];
+      const list = Array.isArray(cards.children) ? cards.children : Array.from(cards.children || []);
+      const index = list.indexOf(last);
+      childIndex = index >= 0 ? index + 1 : list.length;
+    }
+    boardMoveChild(cards, indicator, childIndex);
+    const before =
+      insertionIndex < remaining.length ? remaining[insertionIndex] : null;
+    const after = insertionIndex > 0 ? remaining[insertionIndex - 1] : null;
+    indicator.setAttribute("data-insertion-index", String(insertionIndex));
+    if (before && before.id) indicator.setAttribute("data-before-key", String(before.id));
+    else if (before) indicator.setAttribute("data-before-key", nodeKey(before));
+    else indicator.removeAttribute("data-before-key");
+    if (after && after.id) indicator.setAttribute("data-after-key", String(after.id));
+    else if (after) indicator.setAttribute("data-after-key", nodeKey(after));
+    else indicator.removeAttribute("data-after-key");
+    setDropIndicatorVisible(indicator, true);
+  }
+
+  function boardDragTargetForEvent(session, event) {
+    let element = null;
+    if (typeof doc.elementFromPoint === "function") {
+      try {
+        element = doc.elementFromPoint(Number(event.clientX) || 0, Number(event.clientY) || 0);
+      } catch (error) {
+        element = null;
+      }
+    }
+    if (!element && event && event.target && typeof event.target === "object") {
+      element = event.target;
+    }
+    if (!element) return null;
+    const { cardElement, columnElement } = boardColumnAncestorForDrag(element);
+    if (!columnElement) return null;
+    const columnLabel =
+      typeof columnElement.getAttribute === "function"
+        ? columnElement.getAttribute("data-board-column")
+        : null;
+    if (columnLabel === null || columnLabel === undefined) return null;
+    const columns = boardMoveColumns();
+    const column = columns.find((candidate) => candidate.label === String(columnLabel));
+    if (!column) return null;
+    const sourceKey = nodeKey(session.node);
+    const remaining = column.nodes.filter((candidate) => nodeKey(candidate) !== sourceKey);
+    const targetKey =
+      cardElement && typeof cardElement.getAttribute === "function"
+        ? cardElement.getAttribute("data-drag-node-key")
+        : null;
+    const pointerY = Number(event.clientY) || 0;
+    if (targetKey === sourceKey) {
+      const originalIndex = column.nodes.findIndex((candidate) => nodeKey(candidate) === sourceKey);
+      return {
+        columnElement,
+        columnLabel: column.label,
+        columnNodes: column.nodes,
+        targetKey,
+        insertionIndex: Math.max(0, Math.min(remaining.length, originalIndex < 0 ? remaining.length : originalIndex)),
+      };
+    }
+    if (targetKey) {
+      const targetNode = remaining.find((candidate) => nodeKey(candidate) === targetKey);
+      if (targetNode) {
+        const index = remaining.indexOf(targetNode);
+        const wrapper = boardCardWrapperFor(targetNode);
+        const rect =
+          wrapper && typeof wrapper.getBoundingClientRect === "function"
+            ? wrapper.getBoundingClientRect()
+            : null;
+        if (rect && Number.isFinite(Number(rect.top))) {
+          const top = Number(rect.top) || 0;
+          const height =
+            Number.isFinite(Number(rect.height)) && Number(rect.height) > 0
+              ? Number(rect.height)
+              : Number.isFinite(Number(rect.bottom)) && Number(rect.bottom) > top
+                ? Number(rect.bottom) - top
+                : 0;
+          if (height > 0) {
+            return {
+              columnElement,
+              columnLabel: column.label,
+              columnNodes: column.nodes,
+              targetKey,
+              insertionIndex: pointerY > top + height / 2 ? index + 1 : index,
+            };
+          }
+        }
+        return {
+          columnElement,
+          columnLabel: column.label,
+          columnNodes: column.nodes,
+          targetKey,
+          insertionIndex: pointerY > 0 ? index + 1 : index,
+        };
+      }
+    }
+    for (let index = 0; index < remaining.length; index += 1) {
+      const wrapper = boardCardWrapperFor(remaining[index]);
+      const rect =
+        wrapper && typeof wrapper.getBoundingClientRect === "function"
+          ? wrapper.getBoundingClientRect()
+          : null;
+      if (!rect || !Number.isFinite(Number(rect.top))) continue;
+      const top = Number(rect.top) || 0;
+      const height =
+        Number.isFinite(Number(rect.height)) && Number(rect.height) > 0
+          ? Number(rect.height)
+          : Number.isFinite(Number(rect.bottom)) && Number(rect.bottom) > top
+            ? Number(rect.bottom) - top
+            : 0;
+      if (height > 0 && pointerY < top + height / 2) {
+        return {
+          columnElement,
+          columnLabel: column.label,
+          columnNodes: column.nodes,
+          targetKey: nodeKey(remaining[index]),
+          insertionIndex: index,
+        };
+      }
+    }
+    return {
+      columnElement,
+      columnLabel: column.label,
+      columnNodes: column.nodes,
+      targetKey: remaining.length > 0 ? nodeKey(remaining[remaining.length - 1]) : null,
+      insertionIndex: remaining.length,
+    };
+  }
+
+  function updateBoardDragTarget(session, event) {
+    const target = boardDragTargetForEvent(session, event);
+    if (!target) {
+      session.boardNoop = false;
+      clearBoardDragTarget(session);
+      return;
+    }
+    const sourceColumn = boardMoveColumns().find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(session.node))
+    );
+    const plan = boardPlanFor(session.node, {
+      destinationLabel: target.columnLabel,
+      sourceColumnLabel: sourceColumn ? sourceColumn.label : session.sourceColumnLabel,
+      insertionIndex: target.insertionIndex,
+    });
+    if (plan.kind === "disabled") {
+      session.boardNoop = false;
+      clearBoardDragTarget(session);
+      if (session.lastAnnouncement !== plan.reason) {
+        session.lastAnnouncement = plan.reason;
+        announce(plan.reason);
+      }
+      return;
+    }
+    if (plan.kind === "noop") {
+      session.boardNoop = true;
+      clearBoardDragTarget(session);
+      if (session.lastAnnouncement !== plan.reason) {
+        session.lastAnnouncement = plan.reason;
+        announce(plan.reason);
+      }
+      return;
+    }
+    session.boardNoop = false;
+    const previous = session.boardTarget;
+    if (
+      previous &&
+      previous.columnElement === target.columnElement &&
+      previous.insertionIndex === target.insertionIndex &&
+      previous.planKey === plan.summary
+    ) {
+      return;
+    }
+    if (previous && previous.columnElement && previous.columnElement !== target.columnElement) {
+      if (typeof previous.columnElement.removeAttribute === "function") {
+        previous.columnElement.removeAttribute("data-drop-target");
+        previous.columnElement.removeAttribute("data-drop-insertion-index");
+      }
+      if (previous.columnElement.classList && typeof previous.columnElement.classList.remove === "function") {
+        previous.columnElement.classList.remove("is-drop-target");
+      }
+      if (previous.indicator) setDropIndicatorVisible(previous.indicator, false);
+    }
+    const indicator = findDescendant(
+      target.columnElement,
+      (node) => node && node.classList && node.classList.contains("exp-drop-indicator")
+    );
+    target.columnElement.setAttribute("data-drop-target", "true");
+    target.columnElement.setAttribute("data-drop-insertion-index", String(target.insertionIndex));
+    if (target.columnElement.classList && typeof target.columnElement.classList.add === "function") {
+      target.columnElement.classList.add("is-drop-target");
+    }
+    if (indicator) {
+      indicator.setAttribute("data-drop-column", target.columnLabel);
+    }
+    positionBoardIndicator(
+      target.columnElement,
+      target.columnNodes,
+      nodeKey(session.node),
+      target.insertionIndex
+    );
+    session.boardTarget = {
+      columnElement: target.columnElement,
+      columnLabel: target.columnLabel,
+      indicator,
+      insertionIndex: target.insertionIndex,
+      planKey: plan.summary,
+    };
+    session.boardPlan = plan;
+    const message = plan.summary.replace(/^(Move|Reorder)\b/, (match) =>
+      match === "Move" ? "Drop to move" : "Drop to reorder"
+    );
+    if (session.lastAnnouncement !== message) {
+      session.lastAnnouncement = message;
+      announce(message);
+    }
+  }
+
+  function cancelTouchLongPress(session) {
+    if (!session || session.touchTimer === null || session.touchTimer === undefined) return;
+    clearScheduledTimeout(session.touchTimer);
+    session.touchTimer = null;
+  }
+
+  function attachBoardDrag(visual, node, options) {
+    if (!visual || typeof visual.addEventListener !== "function") return;
+    const config = options || {};
+    const handle = config.handle || visual;
+    if (!handle || typeof handle.addEventListener !== "function") return;
+    if (typeof visual.setAttribute === "function") {
+      visual.setAttribute("data-drag-node-key", nodeKey(node));
+    }
+    if (typeof handle.setAttribute === "function") {
+      handle.setAttribute("data-drag-node-key", nodeKey(node));
+    }
+    handle.addEventListener("pointerdown", (event) => {
+      if (!event || (typeof event.button === "number" && event.button !== 0)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!boardDragReady(node)) return;
+      if (state.dragPending || state.drag) return;
+      const sourceColumn = boardMoveColumns().find((column) =>
+        column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+      );
+      const isTouch = event.pointerType === "touch";
+      const session = {
+        kind: "board",
+        node,
+        visual,
+        card: handle,
+        handle,
+        sourceColumnLabel: sourceColumn ? sourceColumn.label : null,
+        startX: Number(event.clientX) || 0,
+        startY: Number(event.clientY) || 0,
+        active: false,
+        pointerId: event.pointerId,
+        isTouch,
+        touchActivated: false,
+        touchTimer: null,
+        boardTarget: null,
+        boardPlan: null,
+        boardNoop: false,
+        lastAnnouncement: "",
+        cleanup: null,
+      };
+      const onMove = (moveEvent) => handleDragMove(session, moveEvent);
+      const onUp = (upEvent) => {
+        teardownDragListeners(session);
+        if (session.active) finishDrag(session, upEvent);
+      };
+      const onCancel = () => {
+        teardownDragListeners(session);
+        if (session.active) cancelDrag({ announce: true });
+        else if (state.dragPending === session) state.dragPending = null;
+      };
+      session.cleanup = () => {
+        cancelTouchLongPress(session);
+        if (typeof doc.removeEventListener === "function") {
+          doc.removeEventListener("pointermove", onMove);
+          doc.removeEventListener("pointerup", onUp);
+          doc.removeEventListener("pointercancel", onCancel);
+        }
+        if (state.dragPending === session) state.dragPending = null;
+        if (typeof handle.releasePointerCapture === "function" && event.pointerId !== undefined) {
+          try {
+            handle.releasePointerCapture(event.pointerId);
+          } catch (error) {
+            // Pointer capture is best effort in minimal DOM hosts.
+          }
+        }
+      };
+      state.dragPending = session;
+      if (typeof doc.addEventListener === "function") {
+        doc.addEventListener("pointermove", onMove);
+        doc.addEventListener("pointerup", onUp);
+        doc.addEventListener("pointercancel", onCancel);
+      }
+      if (typeof handle.setPointerCapture === "function" && event.pointerId !== undefined) {
+        try {
+          handle.setPointerCapture(event.pointerId);
+        } catch (error) {
+          // Pointer capture is best effort in minimal DOM hosts.
+        }
+      }
+      if (isTouch) {
+        session.touchTimer = scheduleTimeout(() => {
+          session.touchTimer = null;
+          if (state.dragPending !== session || session.active) return;
+          session.touchActivated = true;
+          beginDrag(session, event);
+        }, 300);
+      }
+    });
+  }
+
   function teardownDragListeners(session) {
     if (!session) return;
     if (typeof session.cleanup === "function") session.cleanup();
@@ -9753,9 +11185,20 @@ function createApp(options) {
   function teardownDrag(session) {
     if (!session) return;
     teardownDragListeners(session);
+    if (session.kind === "board") clearBoardDragTarget(session);
     if (session.visual && typeof session.visual.removeAttribute === "function") {
       session.visual.removeAttribute("data-dragging");
       session.visual.removeAttribute("data-slot-height");
+      if (session.visual.classList && typeof session.visual.classList.remove === "function") {
+        session.visual.classList.remove("is-dragging");
+      }
+    }
+    if (session.card && session.card !== session.visual && typeof session.card.removeAttribute === "function") {
+      session.card.removeAttribute("data-dragging");
+      session.card.removeAttribute("data-slot-height");
+      if (session.card.classList && typeof session.card.classList.remove === "function") {
+        session.card.classList.remove("is-dragging");
+      }
     }
     if (session.targetVisual && typeof session.targetVisual.removeAttribute === "function") {
       session.targetVisual.removeAttribute("data-drop-target");
@@ -9783,13 +11226,22 @@ function createApp(options) {
         ? Math.round(rect.height)
         : Number(session.visual.clientHeight) || Number(session.visual.offsetHeight) || 0;
       session.visual.setAttribute("data-slot-height", String(height));
+      if (session.card && session.card !== session.visual && typeof session.card.setAttribute === "function") {
+        session.card.setAttribute("data-dragging", "true");
+        session.card.setAttribute("data-slot-height", String(height));
+      }
       if (session.visual.classList && typeof session.visual.classList.add === "function") {
         session.visual.classList.add("is-dragging");
+      }
+      if (session.card && typeof session.card.classList === "object" && typeof session.card.classList.add === "function") {
+        session.card.classList.add("is-dragging");
       }
     }
     if (engine) syncEngineState();
     announce(
-      `Dragging ${session.node.title || "(untitled)"}. Drop on another item in the same file to reorder or move. Esc cancels.`
+      session.kind === "board"
+        ? `Dragging “${session.node.title || "(untitled)"}”. Drop on a column to move. Esc cancels.`
+        : `Dragging ${session.node.title || "(untitled)"}. Drop on another item in the same file to reorder or move. Esc cancels.`
     );
   }
 
@@ -9915,10 +11367,18 @@ function createApp(options) {
     if (!session.active) {
       const dx = (Number(event.clientX) || 0) - session.startX;
       const dy = (Number(event.clientY) || 0) - session.startY;
+      if (session.isTouch) {
+        if (Math.sqrt(dx * dx + dy * dy) >= 4) cancelTouchLongPress(session);
+        return;
+      }
       if (Math.sqrt(dx * dx + dy * dy) < 4) return;
       beginDrag(session, event);
     }
     if (typeof event.preventDefault === "function") event.preventDefault();
+    if (session.kind === "board") {
+      updateBoardDragTarget(session, event);
+      return;
+    }
     const target = dragTargetForEvent(event);
     if (!target || target.node === session.node) {
       clearDragTarget(session);
@@ -9946,6 +11406,24 @@ function createApp(options) {
   }
 
   function finishDrag(session, event) {
+    if (session && session.kind === "board") {
+      const plan = session.boardPlan;
+      const source = session.node;
+      const sourceKey = nodeKey(source);
+      teardownDrag(session);
+      armPostDragClickSuppression();
+      if (plan && plan.kind === "move") {
+        executeBoardMovePlan(plan, { source: "drag" });
+        return;
+      }
+      if (session.boardNoop) {
+        announce("No change; the card stays in place.");
+      } else {
+        announce("Drag cancelled.");
+      }
+      focusNodeByKey(sourceKey);
+      return;
+    }
     const plan = session.plan;
     const source = session.node;
     const sourceKey = nodeKey(source);
@@ -11713,6 +13191,14 @@ function createApp(options) {
       case "task.createSubtask":
       case "task.createSubtaskFromDetail":
         return executeRelativeCreate(commandId, target, config);
+      case "node.set_workflow_state":
+        return executeBoardStateCommand(target, config);
+      case "node.set_rank":
+        return executeBoardRankCommand(target, config);
+      case "node.reorderColumnLeft":
+        return executeBoardColumnMove(-1, target, config);
+      case "node.reorderColumnRight":
+        return executeBoardColumnMove(1, target, config);
       case "node.edit_title":
         return executeEditTitle(target, config);
       case "node.edit_body":
@@ -11820,10 +13306,12 @@ function createApp(options) {
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
     const conflictsRoute = isConflictsRoute();
+    const board = pagedBoardEditingEnabled();
     const limitedWriting =
       pagedTitleEditingEnabled() ||
       pagedFieldEditingEnabled() ||
-      pagedStructureEditingEnabled();
+      pagedStructureEditingEnabled() ||
+      board;
     const captureService = pagedCaptureServiceEnabled();
     return {
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
@@ -11853,7 +13341,7 @@ function createApp(options) {
           state.capabilities.editing !== true),
       template: false,
       settings: true,
-      workflow: !limitedWriting,
+      workflow: board ? boardMethodEnabled("node.set_workflow_state") : !limitedWriting,
       complete:
         !conflictsRoute &&
         (pagedCompleteEnabled() ||
@@ -11869,7 +13357,7 @@ function createApp(options) {
       links: !limitedWriting,
       relate: !limitedWriting,
       move: structureMethodEnabled("node.set_parent"),
-      rank: !limitedWriting,
+      rank: board ? boardMethodEnabled("node.set_rank") : !limitedWriting,
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
@@ -12957,7 +14445,15 @@ function createApp(options) {
     if (reconcile && state.peekOpen) saveCurrentPeekScroll();
     const beforeReload = reconcile ? captureReloadState(existing) : null;
     const nodes = Modules.workspace.responseNodes(response);
+    const responseFiles = Array.isArray(response.files) ? response.files : [];
+    const workflowFiles = mergeBoardWorkflowMetadata(responseFiles);
     let sections = Modules.workspace.responseToSections(response);
+    if (
+      (spec.layout === "board" || response.layout === "board") &&
+      !Array.isArray(response.groups)
+    ) {
+      sections = Modules.workspace.boardSectionsForNodes(nodes, workflowFiles);
+    }
     if (spec.derived === "focus" && state.route && state.route.kind === "my-work") {
       const grouped = Modules.workspace.groupFocusNodes(nodes, response.today || localIsoDate());
       sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
@@ -13107,8 +14603,11 @@ function createApp(options) {
           `${count} selected ${count === 1 ? "item was" : "items were"} no longer in this view and pruned.`
         );
       }
-      if (reloadOutcome.movedOut) announce("Moved out of this view.");
-      else if (reloadOutcome.reselect) announce("The task source changed; reselect the task to continue.");
+      if (reloadOutcome.movedOut && !state.boardMoveRefreshSilent) {
+        announce("Moved out of this view.");
+      } else if (reloadOutcome.reselect) {
+        announce("The task source changed; reselect the task to continue.");
+      }
     } else {
       if (state.pendingFocus) {
         state.pendingFocus = false;
@@ -13425,6 +14924,10 @@ function createApp(options) {
   function renderPagedSection(section, layout, activeLabel) {
     const nodes = Array.isArray(section.nodes) ? section.nodes : [];
     if (layout === "board") {
+      const columnLabel =
+        section.label === null || section.label === undefined
+          ? activeLabel || "Tasks"
+          : String(section.label);
       const models = nodes.map((node) => {
         const key = nodeKey(node);
         const active = key === state.selectedKey;
@@ -13433,8 +14936,8 @@ function createApp(options) {
         model.rowState = active ? "peek-current" : checked ? "checked" : "rest";
         return model;
       });
-      return ExpDom.boardColumn(doc, {
-        label: section.label === null || section.label === undefined ? activeLabel || "Tasks" : String(section.label),
+      const column = ExpDom.boardColumn(doc, {
+        label: columnLabel,
         count: section.total !== undefined ? section.total : nodes.length,
         emptyText: "No tasks",
         items: models,
@@ -13451,12 +14954,19 @@ function createApp(options) {
             const cardButton = findByClass(card, "exp-board-card");
             if (cardButton) {
               state.nodeButtons.set(nodeKey(node), cardButton);
-              attachNodeDrag(cardButton, node, { handle: cardButton, visual: card });
+              attachBoardDrag(card, node, {
+                handle: cardButton,
+                visual: card,
+                columnLabel,
+              });
+              cardButton.setAttribute("data-draggable", String(boardDragReady(node)));
             }
           }
           return card;
         },
       });
+      column.setAttribute("data-board-column", columnLabel);
+      return column;
     }
     const wrapper = element("section", "exp-group");
     const label = section.label === null || section.label === undefined ? null : String(section.label);
@@ -13747,6 +15257,7 @@ function createApp(options) {
       if (more) view.append(more);
     }
     syncLifecyclePendingDom();
+    syncBoardPendingDom();
     syncEngineState();
   }
 

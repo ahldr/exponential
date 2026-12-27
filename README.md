@@ -229,8 +229,16 @@ refusals and session undo; device-local folding persists per view, keyboard,
 palette and drag/drop share the same named commands, and cross-file moves stay
 in VIM-13, as documented in [web structure edits](docs/web-structure.md).
 Paged selection and bulk preview/apply contracts are documented in
-[web bulk selection](docs/web-bulk.md).
-Keyboard shortcuts have a device-local editor with
+[web bulk selection](docs/web-bulk.md). Board cards move between workflow
+columns and manual rank slots through keyboard, palette and cancellable pointer
+drag sharing one previewed target, equal-rank column normalization,
+empty/custom workflow columns, filtered-neighbor constraints,
+stale/read-only/unmanaged refusals, focus-preserving refresh and undoable
+history; VIEW-2 owns advanced column configuration, as documented in
+[web board moves](docs/web-board.md). Detail and Peek field editors cover
+priority, labels, dates, effort, energy, body notes and checklist toggles with
+preview/apply, stale refusal and device-local drafts; see
+[web command feedback](docs/web-feedback.md). Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

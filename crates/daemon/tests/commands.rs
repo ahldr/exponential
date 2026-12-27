@@ -3899,3 +3899,326 @@ fn create_command_refuses_invalid_placement_titles_workflows_ids_and_stale_witho
         "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n"
     );
 }
+
+#[test]
+fn board_moves_preserve_exact_bytes_ranks_empty_columns_fresh_order_and_undo() {
+    const A: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: A\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: A\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: C\r\n:END:\r\n* WORK Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: M\r\n:END:\r\n";
+    const B: &str = "#+TODO: OPEN | SHIPPED\r\n* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:EXP_RANK: Y\r\n:END:\r\n* OPEN Other Ranked\r\n:PROPERTIES:\r\n:ID: other-ranked\r\n:EXP_RANK: Z\r\n:END:\r\n";
+    const A_NORMALIZED: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: 001024\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: 003072\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: 002048\r\n:END:\r\n* WORK Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: M\r\n:END:\r\n";
+    const B_NORMALIZED: &str = "#+TODO: OPEN | SHIPPED\r\n* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:EXP_RANK: 004096\r\n:END:\r\n* OPEN Other Ranked\r\n:PROPERTIES:\r\n:ID: other-ranked\r\n:EXP_RANK: 005120\r\n:END:\r\n";
+    const A_EMPTY_COLUMN: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: A\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: A\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: C\r\n:END:\r\n* SHIPPED Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: V\r\n:END:\r\n";
+    const A_FILTERED: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: A\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: A\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: 5\r\n:END:\r\n* WORK Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: M\r\n:END:\r\n";
+
+    let vault = Vault::new("board-moves");
+    vault.write("a.org", A);
+    vault.write("b.org", B);
+    let feed = ChangeFeed::new("board-moves").unwrap();
+    let mut registry = MethodRegistry::new();
+    VaultViews::open(&vault.vault(), true)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    VaultMutations::open(&vault.vault(), &vault.root.join("state"), feed)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    let server = RpcServer::bind(
+        ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            AuthToken::new("secret").unwrap(),
+        ),
+        registry,
+    )
+    .unwrap();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let board = |client: &mut Client| {
+        client.result(
+            "view.query",
+            json!({"view": "board", "today": "2026-12-23"}),
+        )
+    };
+    let column_titles = |board: &Value, label: &str| -> Vec<String> {
+        board["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["label"] == label)
+            .unwrap_or_else(|| panic!("missing board column {label}: {board}"))["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let initial = board(&mut client);
+    let labels: Vec<&str> = initial["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["OPEN", "WORK", "SHIPPED"]);
+    assert_eq!(
+        column_titles(&initial, "OPEN"),
+        ["Alpha", "Beta", "Gamma", "Other", "Other Ranked"]
+    );
+    assert_eq!(column_titles(&initial, "WORK"), ["Delta"]);
+    assert_eq!(column_titles(&initial, "SHIPPED"), Vec::<String>::new());
+    let file_a = initial["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == "a.org")
+        .unwrap();
+    assert_eq!(file_a["active_states"], json!(["OPEN", "WORK"]));
+    assert_eq!(file_a["terminal_states"], json!(["SHIPPED"]));
+
+    // Equal ranks between stable neighbors normalize only the affected OPEN
+    // column in one previewed multi-file batch, preserving unrelated bytes.
+    let rev_a0 = vault.revision("a.org");
+    let rev_b0 = vault.revision("b.org");
+    let normalized_ranks = [
+        ("alpha", "001024"),
+        ("gamma", "002048"),
+        ("beta", "003072"),
+        ("other", "004096"),
+        ("other-ranked", "005120"),
+    ];
+    let path_for = |id: &str| {
+        if id == "other" || id == "other-ranked" {
+            "b.org"
+        } else {
+            "a.org"
+        }
+    };
+    for (id, rank) in normalized_ranks {
+        let path = path_for(id);
+        let revision = if path == "b.org" {
+            rev_b0.clone()
+        } else {
+            rev_a0.clone()
+        };
+        let preview = client.result(
+            "command.preview",
+            json!({
+                "command": "node.set_rank",
+                "params": {
+                    "id": id,
+                    "rank": rank,
+                    "expected_revisions": { path: revision },
+                }
+            }),
+        );
+        assert_eq!(preview["changed"], true, "{preview}");
+    }
+    let normalize_items: Vec<Value> = normalized_ranks
+        .iter()
+        .map(|(id, rank)| {
+            let path = path_for(id);
+            let revision = if path == "b.org" {
+                rev_b0.clone()
+            } else {
+                rev_a0.clone()
+            };
+            json!({
+                "method": "node.set_rank",
+                "params": {
+                    "id": id,
+                    "rank": rank,
+                    "expected_revisions": { path: revision },
+                }
+            })
+        })
+        .collect();
+    let normalized = client.result(
+        "batch.apply",
+        request(
+            &scope,
+            "board-normalize",
+            "batch.apply",
+            json!({"items": normalize_items}),
+        ),
+    );
+    assert_eq!(normalized["changed"], true, "{normalized}");
+    assert_eq!(normalized["stopped"], false);
+    assert_eq!(vault.read("a.org"), A_NORMALIZED);
+    assert_eq!(vault.read("b.org"), B_NORMALIZED);
+    let reordered = board(&mut client);
+    assert_eq!(
+        column_titles(&reordered, "OPEN"),
+        ["Alpha", "Gamma", "Beta", "Other", "Other Ranked"]
+    );
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "board-undo-normalize", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true, "{undone}");
+    assert_eq!(vault.read("a.org"), A);
+    assert_eq!(vault.read("b.org"), B);
+
+    // Moving into a declared empty column writes keyword + destination rank in
+    // one batch, and undo restores the exact original bytes and column order.
+    let rev_a = vault.revision("a.org");
+    let preview_state = client.result(
+        "command.preview",
+        json!({
+            "command": "node.set_workflow_state",
+            "params": {
+                "id": "delta",
+                "state": "SHIPPED",
+                "expected_revisions": {"a.org": rev_a},
+            }
+        }),
+    );
+    assert_eq!(preview_state["changed"], true);
+    let preview_rank = client.result(
+        "command.preview",
+        json!({
+            "command": "node.set_rank",
+            "params": {
+                "id": "delta",
+                "rank": "V",
+                "expected_revisions": {"a.org": rev_a},
+            }
+        }),
+    );
+    assert_eq!(preview_rank["changed"], true);
+    let moved = client.result(
+        "batch.apply",
+        request(
+            &scope,
+            "board-empty-column",
+            "batch.apply",
+            json!({
+                "items": [
+                    {
+                        "method": "node.set_workflow_state",
+                        "params": {
+                            "id": "delta",
+                            "state": "SHIPPED",
+                            "expected_revisions": {"a.org": rev_a},
+                        },
+                    },
+                    {
+                        "method": "node.set_rank",
+                        "params": {
+                            "id": "delta",
+                            "rank": "V",
+                            "expected_revisions": {"a.org": rev_a},
+                        },
+                    },
+                ]
+            }),
+        ),
+    );
+    assert_eq!(moved["changed"], true, "{moved}");
+    assert_eq!(vault.read("a.org"), A_EMPTY_COLUMN);
+    let moved_board = board(&mut client);
+    assert_eq!(column_titles(&moved_board, "WORK"), Vec::<String>::new());
+    assert_eq!(column_titles(&moved_board, "SHIPPED"), ["Delta"]);
+    let undone_empty = client.result(
+        "history.undo",
+        request(&scope, "board-undo-empty", "history.undo", json!({})),
+    );
+    assert_eq!(undone_empty["changed"], true);
+    assert_eq!(vault.read("a.org"), A);
+    assert_eq!(vault.read("b.org"), B);
+
+    // A filtered-neighbor reorder uses only visible neighbors, leaves hidden
+    // duplicate-ranked cards untouched, and a fresh index reproduces the order.
+    let rev_a_filtered = vault.revision("a.org");
+    let filtered_apply = client.result(
+        "node.set_rank",
+        request(
+            &scope,
+            "board-filtered-neighbor",
+            "node.set_rank",
+            json!({
+                "id": "gamma",
+                "rank": "5",
+                "expected_revisions": {"a.org": rev_a_filtered},
+            }),
+        ),
+    );
+    assert_eq!(filtered_apply["changed"], true, "{filtered_apply}");
+    assert_eq!(vault.read("a.org"), A_FILTERED);
+    assert_eq!(vault.read("b.org"), B);
+    let filtered_board = board(&mut client);
+    assert_eq!(
+        column_titles(&filtered_board, "OPEN"),
+        ["Gamma", "Alpha", "Beta", "Other", "Other Ranked"]
+    );
+    // A fresh VaultViews/index over the same files reports the same board order.
+    let mut fresh_registry = MethodRegistry::new();
+    VaultViews::open(&vault.vault(), false)
+        .unwrap()
+        .register(&mut fresh_registry)
+        .unwrap();
+    let fresh_server = RpcServer::bind(
+        ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            AuthToken::new("secret").unwrap(),
+        ),
+        fresh_registry,
+    )
+    .unwrap();
+    let mut fresh = Client::connect(&fresh_server);
+    let fresh_board = board(&mut fresh);
+    assert_eq!(
+        column_titles(&fresh_board, "OPEN"),
+        ["Gamma", "Alpha", "Beta", "Other", "Other Ranked"]
+    );
+    let undone_filtered = client.result(
+        "history.undo",
+        request(&scope, "board-undo-filtered", "history.undo", json!({})),
+    );
+    assert_eq!(undone_filtered["changed"], true);
+    assert_eq!(vault.read("a.org"), A);
+
+    // A stale revision is refused with zero writes and leaves history intact.
+    let stale_revision = vault.revision("a.org");
+    let external =
+        format!("{A}* OPEN External added after snapshot\n:PROPERTIES:\n:ID: external\n:END:\n");
+    vault.write("a.org", &external);
+    let revision_after_external = vault.revision("a.org");
+    let stale_preview = client.call(
+        "command.preview",
+        json!({
+            "command": "node.set_rank",
+            "params": {
+                "id": "alpha",
+                "rank": "000001",
+                "expected_revisions": {"a.org": stale_revision},
+            }
+        }),
+    );
+    assert_eq!(stale_preview["error"]["code"], REVISION_CONFLICT);
+    let stale_batch = client.result(
+        "batch.apply",
+        request(
+            &scope,
+            "board-stale",
+            "batch.apply",
+            json!({
+                "items": [{
+                    "method": "node.set_rank",
+                    "params": {
+                        "id": "alpha",
+                        "rank": "000001",
+                        "expected_revisions": {"a.org": stale_revision},
+                    },
+                }]
+            }),
+        ),
+    );
+    assert_eq!(stale_batch["changed"], false, "{stale_batch}");
+    assert_eq!(stale_batch["stopped"], true);
+    assert_eq!(stale_batch["results"][0]["status"], "rejected");
+    assert_eq!(
+        stale_batch["results"][0]["error"]["code"],
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("a.org"), external);
+    assert_eq!(vault.revision("a.org"), revision_after_external);
+}

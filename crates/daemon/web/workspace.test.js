@@ -493,3 +493,381 @@ test("collapsed-key toggling retains the newest key at the 200-entry cap", () =>
   const normalized = workspace.normalizeDisplay({ collapsed: initial.slice(0, 200) });
   assert.equal(normalized.collapsed.length, 200);
 });
+
+test("board rank helpers generate bounded ASCII alphanumeric ranks between neighbors", () => {
+  assert.equal(workspace.validRank("A1"), true);
+  assert.equal(workspace.validRank("bad-rank"), false);
+  assert.equal(workspace.validRank(""), false);
+  assert.equal(workspace.validRank("a".repeat(65)), false);
+  assert.equal(workspace.rankBetween(null, null), "V");
+  assert.equal(workspace.rankBetween("A", "C"), "B");
+  assert.equal(workspace.rankBetween("A", "B"), "AV");
+  assert.equal(workspace.rankBetween("A", null), "B");
+  assert.equal(workspace.rankBetween("z", null), "zV");
+  assert.equal(workspace.rankBetween(null, "A"), "5");
+  assert.equal(workspace.rankBetween(null, "00"), "0");
+  assert.equal(workspace.rankBetween(null, "0"), null);
+  assert.equal(workspace.rankBetween("0", "00"), null);
+  assert.equal(workspace.rankBetween("B", "A"), null);
+  const normalized = workspace.normalizeRanks(4);
+  assert.deepEqual(normalized, ["001024", "002048", "003072", "004096"]);
+  for (let index = 1; index < normalized.length; index += 1) {
+    assert.ok(normalized[index - 1] < normalized[index]);
+  }
+  assert.ok(normalized.every((rank) => workspace.validRank(rank)));
+});
+
+test("board move planner maps standard categories, checks custom states and handles filtered normalization", () => {
+  const files = [
+    {
+      path: "a.org",
+      revision: "rev-a",
+      capture_state: "TODO",
+      active_states: ["TODO", "NEXT", "ACTIVE", "WAITING"],
+      terminal_states: ["DONE", "CANCELLED"],
+      workflow_supported: true,
+    },
+    {
+      path: "b.org",
+      revision: "rev-b",
+      active_states: ["OPEN"],
+      terminal_states: ["DONE"],
+      workflow_supported: true,
+    },
+  ];
+  const columns = [
+    {
+      label: "TO DO",
+      nodes: [
+        { id: "a", path: "a.org", title: "Alpha", keyword: "TODO", is_terminal: false, rank: "A", byte_start: 0 },
+        { id: "b", path: "a.org", title: "Beta", keyword: "TODO", is_terminal: false, rank: "C", byte_start: 50 },
+      ],
+    },
+    { label: "IN PROGRESS", nodes: [] },
+    { label: "WAITING", nodes: [] },
+    {
+      label: "COMPLETE",
+      nodes: [
+        { id: "c", path: "a.org", title: "Done", keyword: "DONE", is_terminal: true, rank: "M", byte_start: 100 },
+      ],
+    },
+  ];
+  const revisionForPath = (path) => (path === "a.org" ? "rev-a" : "rev-b");
+  const moved = workspace.boardMovePlan({
+    node: columns[0].nodes[0],
+    columns,
+    destinationLabel: "IN PROGRESS",
+    insertionIndex: 0,
+    files,
+    viewNodes: columns.flatMap((column) => column.nodes),
+    revisionForPath,
+  });
+  assert.equal(moved.kind, "move");
+  assert.equal(moved.targetState, "NEXT");
+  assert.equal(moved.stateChanged, true);
+  assert.deepEqual(
+    moved.commands.map((entry) => [entry.method, entry.params.state || entry.params.rank]),
+    [
+      ["node.set_workflow_state", "NEXT"],
+      ["node.set_rank", "V"],
+    ]
+  );
+  const reordered = workspace.boardMovePlan({
+    node: columns[0].nodes[1],
+    columns,
+    destinationLabel: "TO DO",
+    insertionIndex: 0,
+    files,
+    viewNodes: columns.flatMap((column) => column.nodes),
+    revisionForPath,
+  });
+  assert.equal(reordered.kind, "move");
+  assert.equal(reordered.stateChanged, false);
+  assert.equal(reordered.commands.length, 1);
+  assert.equal(reordered.commands[0].method, "node.set_rank");
+  assert.equal(reordered.commands[0].params.rank, "5");
+  const sameSlot = workspace.boardMovePlan({
+    node: columns[0].nodes[0],
+    columns,
+    destinationLabel: "TO DO",
+    insertionIndex: 0,
+    files,
+    viewNodes: columns.flatMap((column) => column.nodes),
+    revisionForPath,
+  });
+  assert.equal(sameSlot.kind, "noop");
+
+  const customColumns = [
+    {
+      label: "OPEN",
+      nodes: [
+        { id: "x", path: "b.org", title: "Open", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 0 },
+      ],
+    },
+    { label: "WORK", nodes: [] },
+  ];
+  const undeclared = workspace.boardMovePlan({
+    node: customColumns[0].nodes[0],
+    columns: customColumns,
+    destinationLabel: "WORK",
+    insertionIndex: 0,
+    files,
+    viewNodes: customColumns[0].nodes,
+    revisionForPath,
+  });
+  assert.equal(undeclared.kind, "disabled");
+  assert.match(undeclared.reason, /b\.org declares workflow states OPEN, DONE/);
+  const unmanaged = workspace.boardMovePlan({
+    node: { ...customColumns[0].nodes[0], id: null },
+    columns: customColumns,
+    destinationLabel: "OPEN",
+    insertionIndex: 0,
+    files,
+    viewNodes: customColumns[0].nodes,
+    revisionForPath,
+  });
+  assert.equal(unmanaged.kind, "disabled");
+  assert.match(unmanaged.reason, /no Org ID/);
+
+  const duplicateColumns = [
+    {
+      label: "OPEN",
+      nodes: [
+        { id: "x", path: "b.org", title: "Open", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 0 },
+        { id: "y", path: "b.org", title: "Second", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 50 },
+        { id: "z", path: "b.org", title: "Third", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 100 },
+      ],
+    },
+    { label: "WORK", nodes: [] },
+  ];
+  const filteredBlocked = workspace.boardMovePlan({
+    node: duplicateColumns[0].nodes[2],
+    columns: duplicateColumns,
+    destinationLabel: "OPEN",
+    insertionIndex: 1,
+    files,
+    viewNodes: duplicateColumns[0].nodes,
+    filtered: true,
+    revisionForPath,
+  });
+  assert.equal(filteredBlocked.kind, "disabled");
+  assert.match(filteredBlocked.reason, /filtered or incomplete column/);
+  const stateOnlyFiles = [
+    {
+      path: "b.org",
+      revision: "rev-b",
+      capture_state: null,
+      active_states: ["OPEN", "WORK"],
+      terminal_states: ["DONE"],
+      workflow_supported: true,
+    },
+  ];
+  const workNodes = [
+    { id: "w", path: "b.org", title: "Work", keyword: "WORK", is_terminal: false, rank: "M", byte_start: 200 },
+    { id: "v", path: "b.org", title: "Work Two", keyword: "WORK", is_terminal: false, rank: "M", byte_start: 250 },
+  ];
+  const stateOnly = workspace.boardMovePlan({
+    node: duplicateColumns[0].nodes[0],
+    columns: [
+      { label: "OPEN", nodes: [duplicateColumns[0].nodes[0]] },
+      { label: "WORK", nodes: workNodes },
+    ],
+    destinationLabel: "WORK",
+    insertionIndex: 1,
+    files: stateOnlyFiles,
+    viewNodes: [duplicateColumns[0].nodes[0], ...workNodes],
+    filtered: true,
+    revisionForPath,
+  });
+  assert.equal(stateOnly.kind, "move");
+  assert.equal(stateOnly.stateChanged, true);
+  assert.equal(stateOnly.commands.length, 1);
+  assert.equal(stateOnly.commands[0].method, "node.set_workflow_state");
+  assert.match(stateOnly.rankSkippedReason, /only the state changed/);
+  const nonManual = workspace.boardMovePlan({
+    node: columns[0].nodes[1],
+    columns,
+    destinationLabel: "TO DO",
+    insertionIndex: 0,
+    files,
+    viewNodes: columns.flatMap((column) => column.nodes),
+    orderingNonManual: true,
+    orderingLabel: "Priority",
+    revisionForPath,
+  });
+  assert.equal(nonManual.kind, "disabled");
+  assert.match(nonManual.reason, /Ordering is Priority/);
+});
+
+test("filtered flat board responses regroup into declared workflow or category columns", () => {
+  const nodes = [
+    { id: "a", path: "a.org", title: "Alpha", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 0 },
+    { id: "b", path: "a.org", title: "Beta", keyword: "WORK", is_terminal: false, rank: "M", byte_start: 50 },
+  ];
+  const files = [
+    {
+      path: "a.org",
+      revision: "rev-a",
+      active_states: ["OPEN", "WORK"],
+      terminal_states: ["SHIPPED"],
+      workflow_supported: true,
+    },
+  ];
+  const custom = workspace.boardSectionsForNodes([nodes[0]], files);
+  assert.deepEqual(custom.map((section) => section.label), ["OPEN", "WORK", "SHIPPED"]);
+  assert.deepEqual(custom.map((section) => section.nodes.length), [1, 0, 0]);
+  const standardFiles = [
+    {
+      path: "a.org",
+      revision: "rev-a",
+      active_states: ["TODO", "NEXT"],
+      terminal_states: ["DONE"],
+      workflow_supported: true,
+    },
+  ];
+  const standardNodes = [
+    { id: "t", path: "a.org", title: "Todo", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 },
+    { id: "n", path: "a.org", title: "Next", keyword: "NEXT", is_terminal: false, rank: null, byte_start: 50 },
+  ];
+  const standard = workspace.boardSectionsForNodes(standardNodes, standardFiles);
+  assert.deepEqual(
+    standard.map((section) => [section.label, section.nodes.map((node) => node.id)]),
+    [
+      ["TO DO", ["t"]],
+      ["IN PROGRESS", ["n"]],
+      ["WAITING", []],
+      ["COMPLETE", []],
+    ]
+  );
+});
+
+test("filtered board regrouping keeps declared custom and mixed columns for zero results without guessing standard from empty files", () => {
+  const customFiles = [
+    {
+      path: "a.org",
+      revision: "rev-a",
+      active_states: ["OPEN", "WORK"],
+      terminal_states: ["SHIPPED"],
+      workflow_supported: true,
+    },
+    {
+      path: "b.org",
+      revision: "rev-b",
+      active_states: ["OPEN"],
+      terminal_states: ["DONE"],
+      workflow_supported: true,
+    },
+  ];
+  const zeroCustom = workspace.boardSectionsForNodes([], customFiles);
+  assert.deepEqual(
+    zeroCustom.map((section) => [section.label, section.nodes.length]),
+    [
+      ["OPEN", 0],
+      ["WORK", 0],
+      ["SHIPPED", 0],
+      ["DONE", 0],
+    ]
+  );
+  const mixedFiles = [
+    ...customFiles,
+    {
+      path: "c.org",
+      revision: "rev-c",
+      active_states: ["TODO", "NEXT"],
+      terminal_states: ["DONE", "CANCELLED"],
+      workflow_supported: true,
+    },
+  ];
+  const zeroMixed = workspace.boardSectionsForNodes([], mixedFiles);
+  assert.deepEqual(
+    zeroMixed.map((section) => section.label),
+    ["OPEN", "WORK", "SHIPPED", "DONE", "TODO", "NEXT", "CANCELLED"]
+  );
+  const noFiles = workspace.boardSectionsForNodes([], []);
+  assert.deepEqual(noFiles, []);
+  const nodesOnly = workspace.boardSectionsForNodes(
+    [
+      { id: "x", path: "a.org", title: "Loose", keyword: "CUSTOM", rank: "A", byte_start: 0 },
+      { id: "y", path: "a.org", title: "No state", keyword: null, rank: null, byte_start: 50 },
+    ],
+    []
+  );
+  assert.deepEqual(
+    nodesOnly.map((section) => [section.label, section.nodes.map((node) => node.id)]),
+    [
+      ["CUSTOM", ["x"]],
+      ["NO STATE", ["y"]],
+    ]
+  );
+});
+
+test("legacy file metadata without terminal_states infers terminal states from path nodes for board validation", () => {
+  const legacyFile = {
+    path: "legacy.org",
+    revision: "rev-legacy",
+    capture_state: null,
+    active_states: ["OPEN", "WORK"],
+    workflow_supported: true,
+  };
+  const pathNodes = [
+    { id: "open", path: "legacy.org", title: "Open", keyword: "OPEN", is_terminal: false, rank: "A", byte_start: 0 },
+    { id: "done", path: "legacy.org", title: "Done", keyword: "SHIPPED", is_terminal: true, rank: "B", byte_start: 50 },
+  ];
+  const workflow = workspace.workflowStatesForFile(legacyFile, pathNodes);
+  assert.equal(workflow.explicit, true);
+  assert.equal(workflow.terminalKnown, false);
+  assert.deepEqual(workflow.active, ["OPEN", "WORK"]);
+  assert.deepEqual(workflow.terminal, ["SHIPPED"]);
+  assert.deepEqual(workflow.states, ["OPEN", "WORK", "SHIPPED"]);
+  const options = workspace.boardStateOptions(pathNodes[0], [legacyFile], pathNodes);
+  assert.equal(options.ok, true);
+  assert.deepEqual(options.states, ["OPEN", "WORK", "SHIPPED"]);
+  const plan = workspace.boardMovePlan({
+    node: pathNodes[0],
+    columns: [
+      { label: "OPEN", nodes: [pathNodes[0]] },
+      { label: "SHIPPED", nodes: [pathNodes[1]] },
+    ],
+    destinationLabel: "SHIPPED",
+    insertionIndex: 1,
+    files: [legacyFile],
+    viewNodes: pathNodes,
+    revisionForPath: () => "rev-legacy",
+  });
+  assert.equal(plan.kind, "move");
+  assert.equal(plan.targetState, "SHIPPED");
+  assert.equal(plan.commands[0].method, "node.set_workflow_state");
+  const standardLegacy = workspace.workflowStatesForFile(
+    {
+      path: "std.org",
+      revision: "rev-std",
+      active_states: ["TODO", "NEXT"],
+      workflow_supported: true,
+    },
+    [{ id: "todo", path: "std.org", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 }]
+  );
+  assert.deepEqual(standardLegacy.states, ["TODO", "NEXT"]);
+  const standardPlan = workspace.boardMovePlan({
+    node: { id: "todo", path: "std.org", title: "Todo", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 },
+    columns: [
+      { label: "TO DO", nodes: [{ id: "todo", path: "std.org", title: "Todo", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 }] },
+      { label: "IN PROGRESS", nodes: [] },
+      { label: "WAITING", nodes: [] },
+      { label: "COMPLETE", nodes: [] },
+    ],
+    destinationLabel: "IN PROGRESS",
+    insertionIndex: 0,
+    files: [
+      {
+        path: "std.org",
+        revision: "rev-std",
+        active_states: ["TODO", "NEXT"],
+        workflow_supported: true,
+      },
+    ],
+    viewNodes: [{ id: "todo", path: "std.org", keyword: "TODO", is_terminal: false, rank: null, byte_start: 0 }],
+    revisionForPath: () => "rev-std",
+  });
+  assert.equal(standardPlan.kind, "move");
+  assert.equal(standardPlan.targetState, "NEXT");
+});

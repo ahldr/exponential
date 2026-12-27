@@ -2445,6 +2445,14 @@ svg {
   cursor: grabbing;
 }
 
+.exp-board-card[data-draggable="true"] {
+  cursor: grab;
+}
+
+.exp-board-card[data-draggable="true"][data-dragging="true"] {
+  cursor: grabbing;
+}
+
 .exp-card-meta,
 .exp-card-footer {
   display: flex;
@@ -2511,6 +2519,10 @@ svg {
   border-radius: var(--radius-full);
   background: var(--accent);
   position: relative;
+}
+
+.exp-drop-indicator[hidden] {
+  display: none;
 }
 
 .exp-drop-indicator::before,
@@ -5484,4 +5496,16 @@ svg {
 .exp-bulk-pending {
   color: var(--text-accent);
   font-weight: var(--fw-medium);
+}
+
+.exp-card-wrap .exp-board-move-pending {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+  margin: 0;
+  padding: 0 4px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-surface-2);
+  pointer-events: none;
 }
