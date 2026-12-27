@@ -1,6 +1,6 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run and the WEB-14 S2 editing/command run.
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run, the WEB-14 S2 editing/command run and the WEB-22 `node.detail` read-cache restoration.
 
 **Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
 baseline was based on master `130895f`; WEB-9 follow-up runs were based on
@@ -437,7 +437,7 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
 | `node.edit_title` apply including atomic write/fsync p95 | 84.89 ms | ≤ 150 ms | PASS; 20 samples, 77.93–88.78 ms |
 | `node.set_priority` apply including atomic write/fsync p95 | 190.58 ms | ≤ 150 ms | **FAIL**; 20 samples, 183.38–200.94 ms; shared command planning path differs from the specialized title edit path |
 | `history.undo` after fresh title edit p95 | 68.91 ms | ≤ 150 ms | PASS; 20 samples, 63.96–75.77 ms; exact restored bytes verified after every sample |
-| `node.detail` p95 | 36.97 ms | ≤ 20 ms | **FAIL**; 20 samples, 36.16–37.31 ms; current merged detail path parses the file/child metadata and is slower than the historical WEB-13 reading; not optimized in WEB-14 |
+| `node.detail` p95 | 36.97 ms | ≤ 20 ms | **FAIL** (historical WEB-14 run; resolved by WEB-22 below); 20 samples, 36.16–37.31 ms; merged detail path parsed the file/child metadata and was slower than the historical WEB-13 reading |
 | `view.query` page 50 p95 | 38.77 ms | ≤ 100 ms | PASS; 20 samples, 38.06–41.33 ms |
 | `search.query` page 50 p95 | 38.22 ms | ≤ 150 ms | PASS; 20 samples, 37.76–38.54 ms |
 | Cold index one file p95 | 113.81 ms | ≤ 250 ms | PASS |
@@ -459,11 +459,11 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   path. Previews on the same shared command path likewise exceed 100 ms for the
   same per-request index build. These are recorded as real failures rather
   than relaxed; optimizing shared command snapshot reuse is tracked as WEB-21.
-- `node.detail` currently measures about 37 ms against the 20 ms budget on the
-  merged tree (the detail path parses the file and computes child metadata per
-  request); this is pre-existing S1/S2 read-path performance debt surfaced by
-  rerunning the harness, tracked as WEB-22, and not hidden by the WEB-14
-  changes.
+- `node.detail` measured about 37 ms against the 20 ms budget on the merged
+  tree (the detail path parsed the file and computed child metadata per
+  request); this pre-existing S1/S2 read-path performance debt surfaced by
+  rerunning the harness was tracked as WEB-22 and is resolved in the WEB-22
+  section below.
 - The shell transfer budget remains failed due to the accumulated bundled
   JavaScript payload (including fonts); WEB-14 did not add a served asset, but
   the final review tree is over the unchanged 500 KB limit (675.52 KB,
@@ -473,3 +473,65 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   cross-browser keys, board drag) remain separate platform verification for
   WEB-4/VIM-6/VIEW-7/WEB-19 and the browser probe run is explicitly skipped
   with `--no-browser` here.
+
+
+## WEB-22 `node.detail` read-cache restoration
+
+**Run:** 2026-12-27, release build on the same Apple M1 reference host,
+`--no-browser --json`, against the generated 10,000-task single-file fixture
+and a private temporary coordination directory; fixtures were removed
+afterwards. The shared host carried load averages 12.78 / 8.67 / 5.52 at the
+start and 9.30 / 8.29 / 5.51 at the end of the recorded run because parallel
+worktrees were active. Command:
+
+```sh
+nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
+```
+
+The detail path now reuses the WEB-9 derived read snapshot instead of parsing
+the file and computing capture/child metadata on every request. `ReadVault`
+caches successful detail responses per resolved `(path, byte_start)` inside the
+snapshot `Arc`, bounded to 64 entries, 8 MiB encoded bytes and 1 MiB per entry;
+oversized entries are not cached. A new snapshot (content edit detected by
+content-hash revision, add, rename, delete or separate vault) creates a fresh
+`ReadVault`, and `invalidate_read_cache()` drops the old snapshot and its detail
+entries, so responses cannot outlive the bytes they were derived from. Detail
+file metadata reuses the snapshot `FileRecord` computed from the same source
+bytes, and `read_vault` compares disk path/revision against cached records
+before parsing capture metadata, reusing metadata for unchanged files. Reads
+still enumerate/read/hash vault files on every request and write nothing.
+The first request for a node after a snapshot change still pays the parse cost;
+repeated detail reads for the same node reuse the cached response.
+
+Added tests cover exact warm/cold detail parity for metadata, properties,
+planning, editable body, checklists, children, limits/truncation and workflow
+metadata; invalidation after same-size/same-mtime content edits, file adds,
+renames, deletes and vault isolation; zero writes; and bounded cache
+eviction/oversize skipping (`node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_changes`,
+`node_detail_cache_preserves_children_checklist_and_limit_parity`,
+`detail_cache_bounds_entries_bytes_and_isolates_keys`).
+
+### WEB-22 measured rows
+
+| Check | Value | Budget | Status / notes |
+| --- | ---: | ---: | --- |
+| `node.detail` p95 | 6.28 ms | ≤ 20 ms | **PASS**; 20 samples, 4.27–7.03 ms. An earlier run on the same tree under heavier host load also passed at 19.16 ms (20 samples, 5.54–28.44 ms). |
+| `view.query` page 50 p95 | 55.45 ms | ≤ 100 ms | **PASS**; 20 samples, 34.92–56.53 ms (earlier loaded run 73.23 ms, also pass). |
+| `search.query` page 50 p95 | 42.04 ms | ≤ 150 ms | **PASS**; 20 samples, 32.33–44.97 ms (earlier loaded run 43.37 ms, also pass). |
+| Cold index one file p95 | 142.02 ms | ≤ 250 ms | **PASS**; 10,000 nodes, 3 runs. |
+| Cold index 1,000 files p95 | 867.44 ms | ≤ 1,000 ms | **PASS**; 10,000 nodes, 3 runs. |
+| `shell_transfer_compressed` | 675.52 KB | ≤ 500 KB | **FAIL**; unchanged 44-asset shell measurement, tracked as WEB-20; budget not raised. |
+| `command.preview` `node.edit_title` p95 | 161.47 ms | ≤ 100 ms | **FAIL**; read-only preview, zero vault bytes changed, tracked as WEB-21. |
+| `command.preview` `node.set_priority` p95 | 160.81 ms | ≤ 100 ms | **FAIL**; read-only field preview, tracked as WEB-21. |
+| `node.edit_title` apply p95 | 268.69 ms | ≤ 150 ms | **FAIL** in this loaded run; range 86.97–298.26 ms, previously 84.89 ms pass in WEB-14; shared-host contention affected the upper samples. |
+| `node.set_priority` apply p95 | 430.87 ms | ≤ 150 ms | **FAIL**; range 192.05–442.53 ms, tracked as WEB-21. |
+| `history.undo` fresh p95 | 288.10 ms | ≤ 150 ms | **FAIL** in this loaded run; range 59.99–303.13 ms, previously 68.91 ms pass in WEB-14; shared-host contention affected the upper samples. |
+| Service idle CPU | 0.00% | < 1% | **PASS**; 3.01 s window. |
+
+The recorded `--no-browser` run exited non-zero because six measured budgets
+failed: shell transfer (WEB-20), both previews, priority apply, and the
+transient loaded title-apply/undo rows; 7 checks passed, 6 failed, 19 browser
+rows were `SKIP`/unavailable with `--no-browser`, and 14 measurements were
+informational. The unchanged `node.detail` 20 ms budget now passes with wide
+margin in both release runs alongside the view/search read budgets; no budget
+was raised, skipped or proxied.

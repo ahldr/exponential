@@ -339,9 +339,39 @@ impl VaultViews {
         today: Option<LocalDate>,
     ) -> Result<(Arc<ReadVault>, Option<String>), RpcError> {
         let (disk, source_bytes) = self.load_disk_files()?;
+        let root = self.vault.root().to_path_buf();
+        let (previous, cached_records) = match self.read_cache.lock() {
+            Ok(mut cache) => {
+                if let Some(cached) = cache.as_mut()
+                    && cached.root == root
+                    && cached.source_bytes == source_bytes
+                    && same_disk_files(&cached.files, &disk)
+                {
+                    let revision = today.map(|today| cached.revision_for(today));
+                    return Ok((Arc::clone(&cached.vault), revision));
+                }
+                let previous = cache.as_ref().map(|cached| {
+                    (
+                        cached.root.clone(),
+                        cached.source_bytes,
+                        cached.files.clone(),
+                    )
+                });
+                let cached_records = cache.as_ref().map(|cached| cached.files.clone());
+                (previous, cached_records)
+            }
+            Err(_) => (None, None),
+        };
         let records: Vec<FileRecord> = disk
             .iter()
             .map(|file| {
+                if let Some(record) = cached_records.as_ref().and_then(|records| {
+                    records
+                        .iter()
+                        .find(|record| record.path == file.path && record.revision == file.revision)
+                }) {
+                    return record.clone();
+                }
                 let (capture_state, active_states, terminal_states, workflow_supported) =
                     capture_metadata(&file.source);
                 FileRecord {
@@ -354,27 +384,6 @@ impl VaultViews {
                 }
             })
             .collect();
-        let root = self.vault.root().to_path_buf();
-        let previous = match self.read_cache.lock() {
-            Ok(mut cache) => {
-                if let Some(cached) = cache.as_mut()
-                    && cached.root == root
-                    && cached.source_bytes == source_bytes
-                    && same_files(&cached.files, &records)
-                {
-                    let revision = today.map(|today| cached.revision_for(today));
-                    return Ok((Arc::clone(&cached.vault), revision));
-                }
-                cache.as_ref().map(|cached| {
-                    (
-                        cached.root.clone(),
-                        cached.source_bytes,
-                        cached.files.clone(),
-                    )
-                })
-            }
-            Err(_) => None,
-        };
         let files: Vec<(String, String)> = disk
             .into_iter()
             .map(|file| (file.path, file.source))
@@ -508,6 +517,14 @@ fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
             .iter()
             .zip(right)
             .all(|(left, right)| left.path == right.path && left.revision == right.revision)
+}
+
+fn same_disk_files(records: &[FileRecord], disk: &[DiskFile]) -> bool {
+    records.len() == disk.len()
+        && records
+            .iter()
+            .zip(disk)
+            .all(|(record, file)| record.path == file.path && record.revision == file.revision)
 }
 
 fn cacheable_read(file_count: usize, source_bytes: usize) -> bool {

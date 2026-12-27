@@ -1616,7 +1616,7 @@ The final WEB-14 review tree measures 44 served shell assets at 675.52 KB compre
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81abc978b83][WEB-8]]
 WEB-14 release `web_perf --no-browser --json` measured `command.preview` `node.edit_title` at 132.07 ms and `command.preview` `node.set_priority` at 131.50 ms against 100 ms budgets, and `node.set_priority` apply including atomic write/fsync at 190.58 ms against the 150 ms budget on the 10k one-file fixture because the shared command planning path rebuilds snapshot/FTS state per request. Reuse or bound planning/read state across previews and applies with correct invalidation, preserving exact diff/revision parity, zero-write previews, atomic writes, retry envelopes and stale refusal; rerun the release harness to prove both previews <= 100 ms and field mutation apply <= 150 ms p95 while keeping existing title/undo rows passing, and update docs/web-performance.md.
-** TODO Restore node.detail web read latency within the 20 ms budget
+** DONE Restore node.detail web read latency within the 20 ms budget
 :PROPERTIES:
 :ID: 01a2b98d-2381-717a-bd77-ac6c83f4156a
 :EXP_KEY: WEB-22
