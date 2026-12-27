@@ -4970,6 +4970,134 @@ svg {
   color: inherit;
 }
 
+.exp-field-control {
+  align-items: flex-start;
+}
+
+.exp-field-trigger {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.exp-field-editor {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) 0;
+}
+
+.exp-field-input,
+.exp-field-textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+.exp-field-textarea {
+  min-height: 96px;
+  resize: vertical;
+  font-family: inherit;
+}
+
+.exp-field-hint,
+.exp-field-reason,
+.exp-field-status {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-tertiary);
+}
+
+.exp-field-status[role="alert"],
+.exp-field-error {
+  color: var(--danger-text);
+}
+
+.exp-field-error {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+}
+
+.exp-field-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.exp-field-actions .exp-btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.exp-field-control[data-pending="true"] .exp-field-input,
+.exp-field-control[data-pending="true"] .exp-field-textarea {
+  border-color: var(--border-strong);
+}
+
+.exp-prose-plain {
+  white-space: pre-wrap;
+}
+
+.exp-inherited-tags,
+.exp-field-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.exp-inherited-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.exp-label-origin {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-tertiary);
+}
+
+.exp-checklist-toggle {
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-1);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.exp-checklist-toggle[aria-checked="true"] {
+  background: var(--bg-selected);
+  border-color: var(--accent);
+}
+
+.exp-checklist-toggle[aria-disabled="true"],
+.exp-checklist-toggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.exp-checklist-toggle[data-pending="true"] {
+  border-color: var(--accent);
+}
+
+.exp-checklist-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+
+.exp-checklist-item .exp-field-status {
+  flex-basis: 100%;
+}
+
 /* Capture / new task composer */
 .exp-composer-feedback {
   display: flex;

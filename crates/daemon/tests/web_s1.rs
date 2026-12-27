@@ -455,10 +455,19 @@ fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
         detail["relations"]["incoming"][0]["relationship"],
         "depends_on"
     );
-    assert!(!detail.to_string().contains("BODY_SECRET"));
+    assert_eq!(detail["body"]["editable"], true);
+    assert!(
+        detail["body"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("BODY_SECRET_MAIL")
+    );
     let by_key = server.ok("node.detail", Some(json!({"key": "PLAN-1"})));
     assert_eq!(by_key["node"]["id"], "task-plan");
     assert_eq!(by_key["relations"]["outgoing"][0]["target_id"], "task-mail");
+    assert_eq!(by_key["body"]["editable"], false);
+    assert!(by_key["body"]["text"].is_null());
+    assert!(!by_key.to_string().contains("BODY_SECRET"));
     let ambiguous = server.error("node.detail", Some(json!({"id": "dup-id"})), -32010);
     let matches = ambiguous["error"]["data"]["matches"].as_array().unwrap();
     assert_eq!(matches.len(), 2);

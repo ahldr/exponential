@@ -1,5 +1,5 @@
 use exponential_org::{
-    CheckboxState, Edit, EditError, EditTarget, LogEntry, PlanningKind, Priority, edit,
+    CheckboxState, Edit, EditError, EditTarget, LogEntry, PlanningKind, Priority, body_text, edit,
 };
 
 const FIRST: EditTarget<'_> = EditTarget::HeadlineAt(0);
@@ -789,5 +789,62 @@ fn relationship_edits_insert_before_local_variables_footer_and_round_trip() {
     assert_eq!(
         after_src,
         format!("{in_src_block}Depends on: [[id:beta]]\n")
+    );
+}
+
+#[test]
+fn body_text_reports_the_editable_region_without_metadata_or_trailing_blank_lines() {
+    let lf = "* TODO Node\nSCHEDULED: <2026-12-20 Sun 09:30> DEADLINE: <2026-12-24 Thu>\n:PROPERTIES:\n:ID: node\n:EFFORT: 0:45\n:END:\nLine one\nLine two\n\n\n";
+    let text = body_text(lf, EditTarget::Id("node")).unwrap();
+    assert_eq!(text, "Line one\nLine two\n");
+    assert!(!text.contains("SCHEDULED"));
+    assert!(!text.contains("DEADLINE"));
+    assert!(!text.contains(":PROPERTIES:"));
+    assert!(!text.contains(":EFFORT:"));
+
+    let crlf = "* TODO Node\r\n:PROPERTIES:\r\n:ID: node\r\n:END:\r\nLine one\r\nLine two\r\n\r\n";
+    let text = body_text(crlf, EditTarget::Id("node")).unwrap();
+    assert_eq!(text, "Line one\r\nLine two\r\n");
+    assert!(text.contains("\r\n"));
+    assert!(!text.replace("\r\n", "").contains('\n'));
+
+    let empty = "* TODO Node\n:PROPERTIES:\n:ID: node\n:END:\n";
+    assert_eq!(body_text(empty, EditTarget::Id("node")).unwrap(), "");
+
+    let no_final_newline = "* TODO Node\n:PROPERTIES:\n:ID: node\n:END:\nOnly line";
+    assert_eq!(
+        body_text(no_final_newline, EditTarget::Id("node")).unwrap(),
+        "Only line"
+    );
+}
+
+#[test]
+fn body_text_refuses_unsupported_body_structures_and_file_level_targets() {
+    let task = |body: &str| format!("* TODO Node\n:PROPERTIES:\n:ID: node\n:END:\n{body}");
+    for body in [
+        "# comment\n",
+        "#+BEGIN_SRC sh\necho x\n#+END_SRC\n",
+        "Body\n:LOGBOOK:\n- State \"DONE\"\n:END:\n",
+        "Body\n:NOTES:\nnote\n:END:\n",
+        "[[id:other][link]]\n",
+        "Depends on: [[id:other]]\n",
+        "[[attachment:file.txt]]\n",
+    ] {
+        let source = task(body);
+        let result = body_text(&source, EditTarget::Id("node"));
+        assert!(
+            matches!(result, Err(EditError::Unsupported(_))),
+            "body {body:?} should be refused: {result:?}"
+        );
+    }
+    let file_level = ":PROPERTIES:\n:ID: node\n:END:\nBody\n";
+    assert!(matches!(
+        body_text(file_level, EditTarget::File),
+        Err(EditError::Unsupported(_))
+    ));
+    let by_file_id = body_text(file_level, EditTarget::Id("node"));
+    assert!(
+        matches!(&by_file_id, Err(EditError::Unsupported(message)) if message.contains("headline")),
+        "{by_file_id:?}"
     );
 }

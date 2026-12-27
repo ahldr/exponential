@@ -933,7 +933,7 @@
       makeCommand("node.set_deadline", "Set deadline", "Dates", {
         bindings: bothViewTask("Shift+D"),
         aliases: ["due date", "deadline"],
-        capability: "dates",
+        capability: "deadline",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Actions",
@@ -942,7 +942,7 @@
       makeCommand("node.schedule", "Set scheduled date", "Dates", {
         bindings: bothViewTask("Shift+S"),
         aliases: ["scheduled", "start date", "dates"],
-        capability: "dates",
+        capability: "scheduled",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Actions",
@@ -972,6 +972,15 @@
         bindings: bothViewTask("Shift+E"),
         aliases: ["effort", "estimate"],
         capability: "effort",
+        mutation: true,
+        requiresTarget: true,
+        paletteSection: "Actions",
+        ...proposed,
+      }),
+      makeCommand("node.set_energy", "Set energy", "Priority", {
+        bindings: [],
+        aliases: ["energy", "capacity"],
+        capability: "energy",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Actions",

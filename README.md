@@ -21,12 +21,13 @@ stdio (`mcp`). The bundled browser frontend implements the S1 daily workspace
 over paged RPCs: deep-link routes for tasks by ID or unique key, the five
 built-in views, detail and peek, global search, in-view filters, device-local
 display overrides and saved views, diagnostics, explicit
-stale/disconnect/reload states, revision-checked inline title editing,
-capture/New task with managed and unmanaged paths, and session undo/redo when
-the service advertises those capabilities. A snapshot
-fallback remains when a service does not advertise the paged reads. `RPC-6`
-and the shared key engine in `VIM-12` are complete; other S2 mutation editing
-is tracked by `WEB-14`.
+stale/disconnect/reload states, revision-checked inline title editing, detail
+and Peek field editing (priority, tags, scheduled/deadline dates, effort,
+energy, body notes and checklist toggles), capture/New task with managed and
+unmanaged paths, and session undo/redo when the service advertises those
+capabilities. A snapshot fallback remains when a service does not advertise the
+paged reads. `RPC-6` and the shared key engine in `VIM-12` are complete; other
+S2 mutation editing is tracked by `WEB-14`.
 
 ## Roadmap
 
@@ -136,12 +137,12 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` rather than full snapshots; it fails closed to a labelled
 snapshot fallback with a named message when a service lacks those reads.
 Navigation, search, filtering, saved views, theme/density changes and
-diagnostics send no mutation RPCs and write no vault bytes; paged title editing,
-capture/New task, task complete/reopen, in-file structure edits (promote/demote
-depth, sibling reorder and same-file subtree moves) and their session undo/redo
-are the vault writes, enabled only when the service advertises editing and the
-corresponding methods (plus lifecycle methods for complete/reopen and history
-for undo/redo).
+diagnostics send no mutation RPCs and write no vault bytes; paged title/field
+editing, capture/New task, task complete/reopen, in-file structure edits
+(promote/demote depth, sibling reorder and same-file subtree moves) and their
+session undo/redo are the vault writes, enabled only when the service
+advertises editing and the corresponding methods (plus lifecycle methods for
+complete/reopen and history for undo/redo).
 The paged workspace and legacy snapshot fallback
 provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
@@ -161,9 +162,22 @@ write, stale edits keep text and offer
 Reload latest and Copy mine, and stale or lost-reply outcomes preserve the
 draft without automatic replay or a second vault state. Read-only services
 (`editing: false`), read-only snapshots and unmanaged nodes without an Org ID
-refuse title edits without preview/mutation RPCs or writes; other field
-mutations remain disabled.
-Drafts are device-local per vault in both paged and fallback title editors,
+refuse title and field edits without preview/mutation RPCs or writes; other
+paged mutations remain disabled unless their advertised capability is enabled.
+Detail and Peek also expose editable controls for priority, local tags (with
+inherited tags locked and their origin shown), scheduled/deadline dates,
+effort, energy, body notes and checklist toggles, each wired to its shared
+RPC-6 command (`node.set_priority`, `node.set_tags`, `node.set_scheduled`,
+`node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.edit_body`,
+`node.toggle_checklist`) through the same revision-checked preview/apply
+dispatcher. Unsupported values, missing command capabilities, file-level
+nodes and unsupported body structures stay disabled with explicit reasons;
+stale/uncertain drafts are retained with explicit Reload and no automatic
+replay; confirmed edits refresh detail/Peek/list while preserving focus,
+selection and scroll and record session history. See
+[web command feedback](docs/web-feedback.md).
+Drafts are device-local per vault in paged and fallback title editors and for
+paged detail/Peek field editors,
 stored in versioned browser storage with required base revisions, a default
 seven-day expiry and a 300 ms debounce; the sidebar
 **Drafts** section appears only when non-empty, recovers current-revision edits
@@ -209,8 +223,8 @@ shared validated commands for promote/demote depth, sibling reorder and
 same-file subtree moves with preview, exact byte preservation, stale/read-only
 refusals and session undo; device-local folding persists per view, keyboard,
 palette and drag/drop share the same named commands, and cross-file moves stay
-in VIM-13, as documented in [web structure edits](docs/web-structure.md). Other
-field UI remains separate tickets. Keyboard shortcuts have a device-local editor with
+in VIM-13, as documented in [web structure edits](docs/web-structure.md).
+Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use exponential_org::{
     CheckboxState, Document, PlanningKind, RelationshipKind, Section, Workflow, parse,
@@ -182,6 +183,7 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
             "state": checkbox_state(checkbox.state),
             "text": text,
             "line": vault.line_of(&indexed.path, checkbox.source.span().start),
+            "offset": checkbox.source.span().start,
             "byte_start": checkbox.source.span().start,
             "byte_end": checkbox.source.span().end,
             "marker_byte_start": checkbox.marker.span().start,
@@ -229,6 +231,34 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
     }
 
     let effective_tags = summary.tags.clone();
+    let mut body_editable = false;
+    let mut body_reason = None;
+    let mut body_text_value = None;
+    match summary.id.as_deref() {
+        Some(id) => {
+            match exponential_org::body_text(source_text, exponential_org::EditTarget::Id(id)) {
+                Ok(text) => {
+                    if text.len() > exponential_commands::MAX_BODY_BYTES {
+                        body_reason = Some(format!(
+                            "body exceeds the {} byte shared command limit",
+                            exponential_commands::MAX_BODY_BYTES
+                        ));
+                    } else if text.contains('\0') {
+                        body_reason = Some("body contains a NUL byte".to_owned());
+                    } else {
+                        body_editable = true;
+                        body_text_value = Some(text.replace("\r\n", "\n"));
+                    }
+                }
+                Err(error) => body_reason = Some(error.to_string()),
+            }
+        }
+        None => {
+            body_reason =
+                Some("this node has no Org ID; body editing requires a managed ID".to_owned())
+        }
+    }
+    let inherited_tags = inherited_tag_sources(&document, headline, &local_tags, &effective_tags);
     let vault_name = cap_text(&views.name, &mut truncated);
     let output_path = cap_text(&indexed.path, &mut truncated);
     let (capture_state, active_states, workflow_supported) = super::capture_metadata(source_text);
@@ -261,9 +291,13 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
             "line_start": body_line_start,
             "line_end": body_line_end,
             "length_bytes": body_span.end.saturating_sub(body_span.start),
+            "text": body_text_value,
+            "editable": body_editable,
+            "reason": body_reason,
         },
         "tags": effective_tags,
         "local_tags": local_tags,
+        "inherited_tags": inherited_tags,
         "properties": properties,
         "planning": planning,
         "checklists": checklists,
@@ -280,6 +314,68 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
         "diagnostics": diagnostics,
         "truncated": truncated,
     }))
+}
+
+fn inherited_tag_sources(
+    document: &exponential_org::Document<'_>,
+    headline: Option<&exponential_org::Headline<'_>>,
+    local_tags: &[String],
+    effective_tags: &[String],
+) -> Vec<Value> {
+    let mut sources: Vec<(String, String)> = Vec::new();
+    let add_source = |tag: &str, source: String, sources: &mut Vec<(String, String)>| {
+        if !sources.iter().any(|(existing, _)| existing == tag) {
+            sources.push((tag.to_owned(), source));
+        }
+    };
+    for tag in &document.file_tags {
+        add_source(
+            tag.as_str(),
+            "file tags (#+FILETAGS)".to_owned(),
+            &mut sources,
+        );
+    }
+    if let Some(headline) = headline {
+        let parent = headline.parent;
+        let mut chain = Vec::new();
+        let mut cursor = headline.parent;
+        while let Some(index) = cursor {
+            chain.push(index);
+            cursor = document.headlines[index].parent;
+        }
+        chain.reverse();
+        for index in chain {
+            let ancestor = &document.headlines[index];
+            let label = if Some(index) == parent {
+                "parent"
+            } else {
+                "ancestor"
+            };
+            let (title, _) = bounded_text(ancestor.title.as_str(), DETAIL_TEXT_CHARS);
+            for tag in &ancestor.tags {
+                add_source(
+                    tag.as_str(),
+                    format!("{label} task \"{title}\""),
+                    &mut sources,
+                );
+            }
+        }
+    }
+    let local: HashSet<&str> = local_tags.iter().map(String::as_str).collect();
+    let mut seen = HashSet::new();
+    let mut inherited = Vec::new();
+    for tag in effective_tags {
+        if local.contains(tag.as_str()) || !seen.insert(tag.as_str()) {
+            continue;
+        }
+        let source = sources
+            .iter()
+            .find(|(candidate, _)| candidate == tag)
+            .map(|(_, source)| source.clone())
+            .unwrap_or_else(|| "inherited tag".to_owned());
+        inherited.push(json!({ "tag": tag, "source": source }));
+    }
+    inherited
 }
 
 fn workflow_value(workflow: &Workflow<'_>, truncated: &mut bool) -> Value {
