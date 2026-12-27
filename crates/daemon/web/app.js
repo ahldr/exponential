@@ -17,6 +17,7 @@ const Modules =
         exportModule: require("./export.js"),
         conflicts: require("./conflicts.js"),
         workspace: require("./workspace.js"),
+        dispatcher: require("./dispatcher.js"),
       }
     : {
         commands: globalThis.ExponentialCommands,
@@ -27,6 +28,7 @@ const Modules =
         exportModule: globalThis.ExponentialExport,
         conflicts: globalThis.ExponentialConflicts,
         workspace: globalThis.ExponentialWorkspace,
+        dispatcher: globalThis.ExponentialDispatcher,
       };
 
 function createApp(options) {
@@ -45,6 +47,10 @@ function createApp(options) {
           typeof Modules.exportModule.downloadTextFile === "function" &&
           Modules.exportModule.downloadTextFile(payload, { window: win, document: doc })
       ));
+  const scheduleTimeout =
+    options.setTimeout || ((callback, milliseconds) => setTimeout(callback, milliseconds));
+  const clearScheduledTimeout =
+    options.clearTimeout || ((timer) => clearTimeout(timer));
 
   const tokenInput = doc.querySelector("#token");
   const connectButton = doc.querySelector("#connect");
@@ -138,6 +144,7 @@ function createApp(options) {
     checking: false,
     retryScope: null,
     editNotice: "",
+    commandFeedback: null,
     nextId: 1,
     compact: false,
     drawerOpen: false,
@@ -239,6 +246,13 @@ function createApp(options) {
       this.data = data || null;
     }
   }
+
+  const commandDispatcher = Modules.dispatcher.createCommandDispatcher({
+    rpc: (method, params) => rpc(method, params),
+    setTimeout: scheduleTimeout,
+    clearTimeout: clearScheduledTimeout,
+    createRetryKey: () => newRetryKey(),
+  });
 
   function element(tag, className, text) {
     const node = doc.createElement(tag);
@@ -1620,6 +1634,7 @@ function createApp(options) {
       editPanel.hidden = true;
       editTitle.disabled = true;
       saveButton.disabled = true;
+      clearPendingAttributes();
       syncEngineState();
       return;
     }
@@ -1634,19 +1649,34 @@ function createApp(options) {
       editPanel.hidden = true;
       editTitle.disabled = true;
       saveButton.disabled = true;
+      clearPendingAttributes();
       syncEngineState();
       return;
     }
+    const feedback = state.commandFeedback;
+    const pending = Boolean(
+      state.saving ||
+        (feedback &&
+          (feedback.phase === "pending" ||
+            feedback.phase === "saving" ||
+            feedback.phase === "acknowledged"))
+    );
+    const awaitingRefresh = Boolean(feedback && feedback.phase === "acknowledged");
+    const savingVisible = Boolean(feedback && feedback.phase === "saving" && feedback.savingVisible);
     editPanel.hidden = false;
     selectionLabel.textContent = `${node.title || "(untitled)"} — ${node.path}:${node.line}`;
-    const disabled = !state.connected || state.stale || state.saving;
+    const disabled =
+      !state.connected || state.stale || pending || awaitingRefresh || state.saving;
     editTitle.disabled = disabled;
     saveButton.disabled = disabled;
+    setPendingAttributes(pending || awaitingRefresh, editPanel, editTitle, saveButton);
     if (!state.connected) {
       editStatus.textContent = "Disconnected; reconnect and reload before saving.";
     } else if (state.stale) {
       editStatus.textContent = "Reload the current vault before saving; this view is stale.";
-    } else if (state.saving) {
+    } else if (awaitingRefresh) {
+      editStatus.textContent = "Save confirmed; refreshing the current vault…";
+    } else if (savingVisible) {
       editStatus.textContent = "Saving…";
     } else {
       editStatus.textContent =
@@ -1654,6 +1684,18 @@ function createApp(options) {
     }
     if (state.editNotice) editStatus.textContent = state.editNotice;
     syncEngineState();
+  }
+
+  function setPendingAttributes(pending, ...controls) {
+    for (const control of controls) {
+      if (!control || typeof control.setAttribute !== "function") continue;
+      control.setAttribute("data-pending", String(Boolean(pending)));
+      control.setAttribute("aria-busy", String(Boolean(pending)));
+    }
+  }
+
+  function clearPendingAttributes() {
+    setPendingAttributes(false, editPanel, editTitle, saveButton);
   }
 
   async function fetchRetryScope() {
@@ -1670,6 +1712,10 @@ function createApp(options) {
   }
 
   function applySnapshot(snapshot) {
+    const previousNode = selectedNode();
+    const previousDraft = editTitle ? editTitle.value : "";
+    const previousDirty =
+      Boolean(previousNode) && previousDraft !== "" && previousDraft !== previousNode.title;
     state.snapshot = snapshot;
     state.editNotice = "";
     if (!snapshot.views.some((entry) => entry.id === state.activeView)) {
@@ -1680,7 +1726,23 @@ function createApp(options) {
       editTitle.value = "";
     }
     const node = selectedNode();
-    if (node) editTitle.value = node.title;
+    if (node) {
+      const id = itemId(node);
+      const storedDraft = state.localDrafts.get(id);
+      const sameNode = previousNode && itemId(previousNode) === id;
+      const preservedDraft =
+        sameNode && previousDirty
+          ? previousDraft
+          : storedDraft !== undefined && storedDraft !== node.title
+            ? storedDraft
+            : null;
+      if (preservedDraft !== null && preservedDraft !== node.title) {
+        state.localDrafts.set(id, preservedDraft);
+        editTitle.value = preservedDraft;
+      } else {
+        editTitle.value = node.title;
+      }
+    }
     vaultLabel.textContent = `Vault: ${snapshot.vault} · today ${snapshot.today}${
       snapshot.editing ? "" : " · read-only"
     }`;
@@ -1792,6 +1854,7 @@ function createApp(options) {
     try {
       await rpc("system.ping");
       await refreshSnapshot();
+      commandDispatcher.reconcile();
     } catch (error) {
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
@@ -1800,6 +1863,88 @@ function createApp(options) {
     } finally {
       reloadButton.disabled = !state.snapshot;
     }
+  }
+
+  function handleTitleFeedback(nodeId, title) {
+    return (feedback) => {
+      state.commandFeedback = feedback;
+      state.saving = Boolean(feedback.pending || feedback.phase === "acknowledged");
+      if (feedback.phase === "pending" || feedback.phase === "saving") {
+        state.editNotice = "";
+      } else if (feedback.phase === "acknowledged") {
+        state.editNotice = "Save confirmed; refreshing the current vault…";
+      } else if (feedback.phase === "confirmed") {
+        state.saving = false;
+        state.localDrafts.delete(nodeId);
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        state.editNotice = unchanged
+          ? "No change; reloaded current vault."
+          : "Saved and reloaded current vault.";
+        announce(unchanged ? "No change." : "Saved.");
+      } else if (feedback.phase === "stale") {
+        state.saving = false;
+        state.localDrafts.set(nodeId, title);
+        setStale(
+          "Stale edit conflict: This file changed. Your draft is here. The save was refused; reload before editing again."
+        );
+        state.editNotice = "This file changed. Your draft is here.";
+        setStatus("Connected — stale edit conflict");
+        announceAssertive("This file changed. Your draft is here.");
+      } else if (feedback.phase === "retry-conflict") {
+        state.saving = false;
+        state.localDrafts.set(nodeId, title);
+        setStale(
+          "Retry conflict: this retry key cannot be reused for this request. Reload before starting a new edit."
+        );
+        state.editNotice = "Save refused by a retry conflict; reload before starting a new edit.";
+        setStatus("Connected — retry conflict");
+        announceAssertive("Save refused by a retry conflict.");
+      } else if (feedback.phase === "uncertain") {
+        state.saving = false;
+        state.localDrafts.set(nodeId, title);
+        state.editNotice = "We couldn’t confirm the save. Check the file before trying again.";
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStale(
+            "Disconnected during save; the outcome is uncertain. Reconnect and reload before retrying. We couldn’t confirm the save. Check the file before trying again."
+          );
+          setStatus("Disconnected: network error");
+        } else {
+          setStale(
+            "Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. We couldn’t confirm the save. Check the file before trying again."
+          );
+          setStatus("Connected — uncertain save");
+        }
+        announceAssertive(state.editNotice);
+      } else if (feedback.phase === "refresh-failed") {
+        state.saving = false;
+        state.localDrafts.set(nodeId, title);
+        state.connected = false;
+        const reason = feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        setStale(
+          "Save completed, but reloading the vault failed. Reconnect and reload before editing."
+        );
+        state.editNotice = "Save completed, but reloading failed; reconnect and reload.";
+        setStatus(`Disconnected: ${reason}`);
+        announceAssertive("Save completed, but reloading the vault failed.");
+      } else if (feedback.phase === "failed") {
+        state.saving = false;
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          state.editNotice = `Save could not start: ${feedback.error.message}`;
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+          setStatus(`Disconnected: ${feedback.error.message}`);
+        } else {
+          state.editNotice = `Save refused: ${
+            feedback.error && feedback.error.message ? feedback.error.message : "unknown error"
+          }`;
+        }
+        announceAssertive(state.editNotice);
+      }
+      updateEditPanel();
+    };
   }
 
   async function saveTitle() {
@@ -1823,72 +1968,33 @@ function createApp(options) {
       updateEditPanel();
       return;
     }
-    state.saving = true;
-    state.editNotice = "";
-    updateEditPanel();
-    let result;
-    try {
-      result = await rpc("node.edit_title", {
-        retry_scope: state.retryScope,
-        retry_key: newRetryKey(),
+    const nodeId = itemId(node);
+    if (title !== node.title) state.localDrafts.set(nodeId, title);
+    const outcome = await commandDispatcher.dispatch({
+      command: "node.edit_title",
+      targetId: nodeId,
+      retryScope: state.retryScope,
+      params: {
         id: node.id,
         expected_revision: revision,
         title,
-        actor_label: "browser-preview",
-      });
-    } catch (error) {
-      state.saving = false;
-      if (error instanceof RpcFailure) {
-        if (error.code === -32003) {
-          setStale(
-            "Stale edit conflict: the file changed on disk or the target is no longer unique. The save was refused; reload before editing again."
-          );
-          state.editNotice = "Save refused by a stale edit conflict; reload before editing again.";
-          setStatus("Connected — stale edit conflict");
-        } else if (error.code === -32004) {
-          setStale(
-            "Retry conflict: this retry key cannot be reused for this request. Reload before starting a new edit."
-          );
-          state.editNotice = "Save refused by a retry conflict; reload before starting a new edit.";
-          setStatus("Connected — retry conflict");
-        } else if (error.code === -32007) {
-          setStale(
-            "Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly."
-          );
-          state.editNotice = "Save outcome uncertain; reload and inspect before retrying.";
-          setStatus("Connected — uncertain save");
-        } else {
-          state.editNotice = `Save refused: ${error.message}`;
-        }
-      } else {
-        state.connected = false;
-        setStale(
-          "Disconnected during save; the outcome is uncertain. Reconnect and reload before retrying."
-        );
-        state.editNotice = "Save outcome uncertain after disconnect; reconnect and reload.";
-        setStatus("Disconnected: network error");
-      }
-      updateEditPanel();
-      return;
+      },
+      actorLabel: "browser-preview",
+      refresh: async () => {
+        await refreshSnapshot();
+        return state.snapshot;
+      },
+      onState: handleTitleFeedback(nodeId, title),
+    });
+    if (
+      outcome.kind === "confirmed" &&
+      engine &&
+      engine.topLayer() &&
+      engine.topLayer().kind === "editor"
+    ) {
+      engine.closeLayer({ restoreFocus: true });
     }
-    state.saving = false;
-    try {
-      await refreshSnapshot();
-      state.localDrafts.delete(itemId(node));
-      state.editNotice = result.changed
-        ? "Saved and reloaded current vault."
-        : "No change; reloaded current vault.";
-      updateEditPanel();
-      if (engine && engine.topLayer() && engine.topLayer().kind === "editor") {
-        engine.closeLayer({ restoreFocus: true });
-      }
-    } catch (error) {
-      state.connected = false;
-      setStatus(`Disconnected: ${error.message}`);
-      setStale("Save completed, but reloading the vault failed. Reconnect and reload before editing.");
-      state.editNotice = "Save completed, but reloading failed; reconnect and reload.";
-      updateEditPanel();
-    }
+    return outcome;
   }
 
   async function checkPagedConnection() {

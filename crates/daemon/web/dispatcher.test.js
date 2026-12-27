@@ -1,0 +1,236 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+
+const { createCommandDispatcher } = require("./dispatcher.js");
+
+function createClock() {
+  let now = 0;
+  let next = 1;
+  const tasks = new Map();
+  return {
+    setTimeout(callback, milliseconds) {
+      const id = next;
+      next += 1;
+      tasks.set(id, { callback, at: now + milliseconds });
+      return id;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    advance(milliseconds) {
+      now += milliseconds;
+      for (const [id, task] of Array.from(tasks.entries())) {
+        if (task.at <= now) {
+          tasks.delete(id);
+          task.callback();
+        }
+      }
+    },
+  };
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function settle() {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+}
+
+test("dispatcher previews, delays Saving, awaits refresh and suppresses duplicate dispatch", async () => {
+  const clock = createClock();
+  const calls = [];
+  const refreshGate = deferred();
+  const previewGate = deferred();
+  let retryCounter = 0;
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "command.preview") {
+        await previewGate.promise;
+        return { command: "node.complete", changed: true };
+      }
+      if (method === "node.complete") return { changed: true, revision: "rev-2" };
+      throw new Error(`unexpected ${method}`);
+    },
+    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
+    clearTimeout: (id) => clock.clearTimeout(id),
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+  });
+  const states = [];
+  const intent = {
+    command: "node.complete",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revisions: { "tasks.org": "rev-1" } },
+    actorLabel: "tester",
+    refresh: async () => {
+      await refreshGate.promise;
+      return true;
+    },
+    onState: (state) => states.push(state.phase),
+  };
+
+  const first = dispatcher.dispatch(intent);
+  assert.deepEqual(states, ["pending"]);
+  assert.equal(dispatcher.isPending("node.complete:task-1"), true);
+  const duplicate = await dispatcher.dispatch(intent);
+  assert.equal(duplicate.kind, "suppressed");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0], {
+    method: "command.preview",
+    params: {
+      command: "node.complete",
+      params: { id: "task-1", expected_revisions: { "tasks.org": "rev-1" } },
+    },
+  });
+
+  clock.advance(299);
+  assert.equal(states.includes("saving"), false);
+  clock.advance(1);
+  assert.equal(states.includes("saving"), true);
+
+  previewGate.resolve();
+  await settle();
+  assert.equal(calls[1].method, "node.complete");
+  assert.deepEqual(calls[1].params, {
+    retry_scope: "scope-1",
+    retry_key: "key-1",
+    id: "task-1",
+    expected_revisions: { "tasks.org": "rev-1" },
+    actor_label: "tester",
+  });
+  assert.equal(dispatcher.getState("node.complete:task-1").phase, "acknowledged");
+  assert.equal(states.includes("confirmed"), false);
+
+  refreshGate.resolve();
+  const outcome = await first;
+  assert.equal(outcome.kind, "confirmed");
+  assert.equal(outcome.state.phase, "confirmed");
+  assert.equal(dispatcher.getState("node.complete:task-1").pending, false);
+  assert.deepEqual(states, ["pending", "saving", "acknowledged", "confirmed"]);
+});
+
+test("dispatcher treats an unchanged preview as confirmed after refresh without applying", async () => {
+  const calls = [];
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method) => {
+      calls.push(method);
+      if (method === "command.preview") {
+        return { command: "node.edit_title", changed: false };
+      }
+      throw new Error("apply must not run for an unchanged preview");
+    },
+    refresh: null,
+  });
+  const outcome = await dispatcher.dispatch({
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Same" },
+    refresh: async () => true,
+  });
+  assert.equal(outcome.kind, "confirmed");
+  assert.equal(outcome.result.changed, false);
+  assert.deepEqual(calls, ["command.preview"]);
+});
+
+test("dispatcher locks uncertain outcomes until reconcile and reuses the retry key only for the same intent", async () => {
+  const calls = [];
+  let failures = 1;
+  let retryCounter = 0;
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "command.preview") {
+        return { command: "node.edit_title", changed: true };
+      }
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("connection reset");
+      }
+      return { changed: true, revision: "rev-2" };
+    },
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+  });
+  const base = {
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+    refresh: async () => true,
+  };
+
+  const lost = await dispatcher.dispatch(base);
+  assert.equal(lost.kind, "uncertain");
+  assert.equal(lost.state.phase, "uncertain");
+  const blocked = await dispatcher.dispatch(base);
+  assert.equal(blocked.kind, "blocked");
+  const applyCalls = () => calls.filter((call) => call.method === "node.edit_title");
+  assert.equal(applyCalls().length, 1);
+
+  assert.equal(dispatcher.reconcile(), 1);
+  const retried = await dispatcher.dispatch(base);
+  assert.equal(retried.kind, "confirmed");
+  assert.equal(applyCalls().length, 2);
+  assert.equal(applyCalls()[0].params.retry_key, "key-1");
+  assert.equal(applyCalls()[1].params.retry_key, "key-1");
+
+  failures = 1;
+  const lostDifferent = await dispatcher.dispatch({
+    ...base,
+    params: { id: "task-1", expected_revision: "rev-2", title: "Next" },
+  });
+  assert.equal(lostDifferent.kind, "uncertain");
+  dispatcher.reconcile();
+  const next = await dispatcher.dispatch({
+    ...base,
+    params: { id: "task-1", expected_revision: "rev-2", title: "Next" },
+  });
+  assert.equal(next.kind, "confirmed");
+  const allApplies = applyCalls();
+  assert.equal(allApplies[allApplies.length - 2].params.retry_key, "key-2");
+  assert.equal(allApplies[allApplies.length - 1].params.retry_key, "key-2");
+});
+
+test("dispatcher falls back to direct apply once when command.preview is not registered", async () => {
+  const calls = [];
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "command.preview") {
+        const error = new Error("method not found");
+        error.code = -32601;
+        throw error;
+      }
+      return { changed: true, revision: "rev-2" };
+    },
+    createRetryKey: () => "key-1",
+  });
+  const base = {
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+    refresh: async () => true,
+  };
+  const first = await dispatcher.dispatch(base);
+  assert.equal(first.kind, "confirmed");
+  assert.deepEqual(calls.map((call) => call.method), ["command.preview", "node.edit_title"]);
+  calls.length = 0;
+  const second = await dispatcher.dispatch({
+    ...base,
+    params: { id: "task-1", expected_revision: "rev-2", title: "Next" },
+  });
+  assert.equal(second.kind, "confirmed");
+  assert.deepEqual(calls.map((call) => call.method), ["node.edit_title"]);
+  assert.equal(dispatcher.hasPreviewSupport(), false);
+});

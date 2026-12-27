@@ -699,7 +699,7 @@ test("uncertain save outcomes stay stale, preserve drafts and are never replayed
   }
 });
 
-test("stale edit conflict is refused, marks stale, and preserves the old view until reload", async () => {
+test("stale edit conflict is refused, marks stale, and preserves the draft across reload", async () => {
   const harness = setup(makeSnapshot({ editing: true }));
   await connect(harness);
   await selectView(harness.doc, "Outline");
@@ -724,7 +724,8 @@ test("stale edit conflict is refused, marks stale, and preserves the old view un
   assert.equal(harness.doc.byId("status").textContent, "Connected");
   assert.equal(harness.doc.byId("stale").hidden, true);
   assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
-  assert.equal(harness.doc.byId("edit-title").value, "Beta");
+  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.byId("edit-title").disabled, false);
 });
 
 test("failed reload re-enables Reload and keeps stale data and draft", async () => {
@@ -749,7 +750,7 @@ test("failed reload re-enables Reload and keeps stale data and draft", async () 
   assert.equal(harness.doc.byId("status").textContent, "Connected");
   assert.equal(harness.doc.byId("stale").hidden, true);
   assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
-  assert.equal(harness.doc.byId("edit-title").value, "Beta");
+  assert.equal(harness.doc.byId("edit-title").value, "Unsaved draft");
   assert.equal(harness.doc.byId("reload").disabled, false);
 });
 
@@ -785,7 +786,7 @@ test("disconnect probing updates connection state without replacing stale data",
   assert.equal(harness.doc.byId("status").textContent, "Connected");
   assert.equal(harness.doc.byId("stale").hidden, true);
   assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
-  assert.equal(harness.doc.byId("edit-title").value, "Beta");
+  assert.equal(harness.doc.byId("edit-title").value, "Unsaved draft");
 });
 
 test("stale polling marks external changes without applying them", async () => {

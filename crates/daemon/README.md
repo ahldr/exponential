@@ -37,7 +37,12 @@ primitives split by responsibility (`safe-dom`, `dates`, `signals`, `controls`,
 `views`, `surfaces`, with `/dom.js` as the combined facade) for task rows, board
 columns, detail/peek, pickers, command palette, toasts, banners and state
 surfaces. `workspace.js` holds the pure route, query-parameter, filter, display,
-focus-grouping, detail/peek, snippet-range and saved-view helpers. Row selection
+focus-grouping, detail/peek, snippet-range and saved-view helpers.
+`dispatcher.js` is the shared revision-checked command dispatcher: it previews
+before applying, suppresses duplicate sends, delays the `Saving…` label by
+300 ms, confirms only after a successful snapshot refresh, and keeps the draft
+for stale or uncertain outcomes without automatic replay or optimistic vault
+state. Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -166,20 +171,27 @@ mutations, refuses new view/search reads until an explicit Reload, and labels
 the last data as stale; palette, help and selection remain usable. Automatic
 reconnect attempts only probe `system.ping` and report reachability; they never
 replace stale data or clear the stale marker. A failed Reload retains the last
-data and re-enables Reload. In the legacy snapshot fallback, a stale title edit
-returns conflict `-32003` without overwriting the file and a disconnected save
-is reported as uncertain without auto-retry.
+data and re-enables Reload. In the legacy snapshot fallback, title submission
+goes through `dispatcher.js`: `command.preview` runs before `node.edit_title`
+(falling back to direct apply once when preview is not registered), a stale
+revision returns `-32003` without overwriting the file while keeping the draft
+across explicit Reload, and a disconnected or uncertain save reports the lost
+reply, keeps the draft and snapshot unchanged, sends no replay on reconnect and
+requires explicit Reload and resubmit. See
+[`docs/web-feedback.md`](../../docs/web-feedback.md).
 
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
 `signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
-`workspace.js`, `dom.js`, `export.js`, `remap.js`, `pwa-policy.js`, `pwa.js`,
-`sw.js`) and
+`workspace.js`, `dispatcher.js`, `dom.js`, `export.js`, `remap.js`,
+`pwa-policy.js`, `pwa.js`, `sw.js`) and
 `node --test` on `crates/daemon/web/app.test.js`,
 `crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
 `crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
-`crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`
-and `crates/daemon/web/visual.test.js`. The export tests cover strict CSV
+`crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`,
+`crates/daemon/web/dispatcher.test.js`,
+`crates/daemon/web/web-feedback.test.js` and
+`crates/daemon/web/visual.test.js`. The export tests cover strict CSV
 round-trips, formula-injection payloads, Markdown escaping/inert bodies, limits,
 displayed/selection ordering and the explicit download adapter; see
 [`docs/web-export.md`](../../docs/web-export.md). The conflict-centre tests
@@ -211,6 +223,13 @@ Key-engine checks also run with `node --check` on
 `crates/daemon/web/commands.js`, `keys.js`, `palette.js`, `help.js` and
 `remap.js`, and `node --test` on `crates/daemon/web/vim.test.js`,
 `crates/daemon/web/web-keys.test.js` and `crates/daemon/web/remap.test.js`.
+Shared command feedback checks run with `node --check` on
+`crates/daemon/web/dispatcher.js` and `node --test` on
+`crates/daemon/web/dispatcher.test.js` and `crates/daemon/web/web-feedback.test.js`;
+they cover preview-first title submit, delayed pending/`Saving…` feedback,
+duplicate-submit suppression, refresh-gated confirmation, two-tab stale
+conflicts and lost-reply uncertainty without automatic replay; see
+[`docs/web-feedback.md`](../../docs/web-feedback.md).
 Those tests cover key modes, sequences, counts, remap conflicts, IME
 suppression, palette, help, disabled reasons and focus restoration with a
 minimal DOM/fetch harness. The shortcut editor adds device-local vault-keyed
@@ -247,10 +266,11 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/export.js`, `/conflicts.js` and the shell modules, `/commands.js`, `/keys.js`,
-`/palette.js`, `/help.js`, `/remap.js`, `/pwa-policy.js`, `/pwa.js`, `/sw.js`,
-`/asset-version.json`, `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and
-the local fonts) are bundled in the daemon binary. The egui preview is not bundled or served by this initial
+`/dispatcher.js`, `/export.js`, `/conflicts.js` and the shell modules,
+`/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
+`/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
+`/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
+bundled in the daemon binary. The egui preview is not bundled or served by this initial
 service.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded

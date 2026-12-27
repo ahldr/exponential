@@ -117,7 +117,14 @@ read-only conflict centre from `view.query`, `node.detail`, `search.query` and
 snapshot fallback with a named message when a service lacks those reads.
 Static mode is always read-only: no mutation RPCs are sent and no vault bytes
 are written by navigation, search, filtering, saved views, theme/density
-changes or diagnostics. Keyboard shortcuts have a device-local editor with
+changes or diagnostics. The legacy snapshot fallback keeps its title editor
+and now routes submission through the shared command dispatcher
+(`/dispatcher.js`): `command.preview` runs before `node.edit_title`, pending
+state suppresses duplicate sends with a delayed `Saving…` label, success is
+announced only after the snapshot refresh confirms it, and stale or lost-reply
+outcomes preserve the draft without automatic replay or a second vault state.
+Field UI, durable drafts and undo history remain separate tickets; see
+[web command feedback](docs/web-feedback.md). Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only
 confirmation/preview dialogs; saved remaps live in vault-keyed browser storage

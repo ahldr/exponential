@@ -912,6 +912,7 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
         );
     }
     for (path, needle) in [
+        ("/dispatcher.js", "createCommandDispatcher"),
         ("/commands.js", "SHARED_DOMAIN_COMMANDS"),
         ("/keys.js", "createKeyEngine"),
         ("/palette.js", "createPaletteModel"),

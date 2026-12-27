@@ -130,6 +130,7 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/remap.js\"",
         "src=\"/dom.js\"",
         "src=\"/workspace.js\"",
+        "src=\"/dispatcher.js\"",
         "href=\"/favicon.ico\"",
         "src=\"/pwa-policy.js\"",
         "src=\"/pwa.js\"",
@@ -166,6 +167,11 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         html.matches("src=\"/remap.js\"").count(),
         1,
         "remap script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/dispatcher.js\"").count(),
+        1,
+        "dispatcher script tag must appear once"
     );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
@@ -331,6 +337,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/remap.js", "text/javascript"),
         ("/dom.js", "text/javascript"),
         ("/workspace.js", "text/javascript"),
+        ("/dispatcher.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
         ("/pwa.js", "text/javascript"),
         ("/export.js", "text/javascript"),

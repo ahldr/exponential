@@ -24,6 +24,7 @@
     "/surfaces.js",
     "/conflicts.js",
     "/workspace.js",
+    "/dispatcher.js",
     "/dom.js",
     "/export.js",
     "/commands.js",
