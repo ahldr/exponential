@@ -192,6 +192,15 @@ impl PlanningConstraints {
     }
 }
 
+impl PlanningTime {
+    pub(crate) const fn date(self) -> LocalDate {
+        match self {
+            Self::Date(date) => date,
+            Self::DateTime(at) => at.date,
+        }
+    }
+}
+
 fn has_started(time: PlanningTime, now: LocalDateTime) -> bool {
     match time {
         PlanningTime::Date(date) => now.date >= date,
@@ -207,10 +216,7 @@ fn has_ended(time: PlanningTime, now: LocalDateTime) -> bool {
 }
 
 fn same_day(time: PlanningTime, now: LocalDateTime) -> bool {
-    match time {
-        PlanningTime::Date(date) => date == now.date,
-        PlanningTime::DateTime(at) => at.date == now.date,
-    }
+    time.date() == now.date
 }
 
 #[cfg(test)]

@@ -1,7 +1,9 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -9,6 +11,7 @@ use serde::de::DeserializeOwned;
 
 const LEDGER_NAME: &str = "rpc-retries.sqlite";
 const SQLITE_SIDECAR_SUFFIXES: [&str; 3] = ["-journal", "-wal", "-shm"];
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Durable retry state. `T` is the adapter's recorded outcome type.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,11 +48,8 @@ impl RetryLedger {
                 directory.display()
             ))
         })?;
-        let new = prepare_database(path, directory)?;
+        prepare_database(path, directory, vault)?;
         let connection = open_configured_connection(path)?;
-        if new {
-            initialize(&connection, vault)?;
-        }
         let (version, stored_vault, scope): (i64, String, String) = connection.query_row(
             "SELECT version, vault, scope FROM server WHERE singleton = 1",
             [],
@@ -117,23 +117,72 @@ impl RetryLedger {
     }
 }
 
-fn prepare_database(path: &Path, directory: &Path) -> io::Result<bool> {
+struct TempLedgerGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempLedgerGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        remove_sidecars(&self.path);
+    }
+}
+
+fn remove_sidecars(path: &Path) {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    for suffix in SQLITE_SIDECAR_SUFFIXES {
+        let _ = fs::remove_file(parent.join(format!("{name}{suffix}")));
+    }
+}
+
+fn prepare_database(
+    path: &Path,
+    directory: &Path,
+    vault: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
             ensure_private_regular_file(&metadata, "retry ledger")?;
-            Ok(false)
+            Ok(())
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {
             refuse_orphan_sidecars(directory)?;
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)?;
-            Ok(true)
+            create_initialized_database(path, directory, vault, initialize)
         }
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
+}
+
+type InitFn = fn(&Connection, &str) -> Result<(), Box<dyn std::error::Error>>;
+
+fn create_initialized_database(
+    path: &Path,
+    directory: &Path,
+    vault: &str,
+    init_fn: InitFn,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_path = directory.join(format!(".{LEDGER_NAME}.init.{}.{id}.tmp", process::id()));
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp_path)?;
+    let _guard = TempLedgerGuard {
+        path: temp_path.clone(),
+    };
+    {
+        let connection = open_configured_connection(&temp_path)?;
+        init_fn(&connection, vault)?;
+    }
+    File::open(&temp_path)?.sync_all()?;
+    fs::hard_link(&temp_path, path)?;
+    Ok(())
 }
 
 fn refuse_orphan_sidecars(directory: &Path) -> io::Result<()> {
@@ -189,12 +238,34 @@ fn is_hex_scope(scope: &str) -> bool {
 }
 
 fn sync_ancestors(directory: &Path) -> io::Result<()> {
-    for ancestor in directory.ancestors() {
-        File::open(ancestor)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|error| {
-                io::Error::other(format!("sync directory {}: {error}", ancestor.display()))
-            })?;
+    let target = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    File::open(target)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| {
+            io::Error::other(format!("sync directory {}: {error}", target.display()))
+        })?;
+    for ancestor in target.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match File::open(ancestor).and_then(|dir| dir.sync_all()) {
+            Ok(()) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+                ) => {}
+            Err(error) => {
+                return Err(io::Error::other(format!(
+                    "sync directory {}: {error}",
+                    ancestor.display()
+                )));
+            }
+        }
     }
     Ok(())
 }

@@ -639,6 +639,9 @@ impl WriteCoordinator {
             Err(error) => return Err(error.into()),
         };
         let journal = MoveJournal::decode(&snapshot.bytes)?;
+        for target in [&journal.source, &journal.destination] {
+            self.ensure_within_vault_root(target)?;
+        }
         sync_directory_ancestors(self.move_sync_dir())?;
         let format = MoveFormat::from_bytes(&snapshot.bytes)?;
         match format {
@@ -2214,5 +2217,93 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f99acb7a9d1][ORG-4]]\n";
             fs::read(&fixture.journal.destination).unwrap(),
             format!("* Destination\n{subtree}").as_bytes()
         );
+    }
+
+    #[test]
+    fn recover_move_refuses_journal_escaping_configured_vault_root() {
+        let fixture = Fixture::new();
+        let vault = fixture.root.join("vault");
+        let outside_dir = fixture.root.join("outside");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let outside = outside_dir.join("escape.org");
+        fs::write(&outside, DEST_OLD).unwrap();
+        let coordinator = fixture.coordinator.clone().with_vault_root(&vault);
+        let journal_path = fixture.root.join("state/move.journal");
+
+        // 1. Direct outside destination path.
+        let escaped = MoveJournal {
+            source: fixture.journal.source.clone(),
+            destination: outside.clone(),
+            source_before: SOURCE_OLD.to_vec(),
+            source_after: SOURCE_NEW.to_vec(),
+            destination_before: DEST_OLD.to_vec(),
+            destination_after: DEST_NEW.to_vec(),
+        };
+        persist_journal(&journal_path, &escaped).unwrap();
+        let raw_journal = fs::read(&journal_path).unwrap();
+        let error = coordinator.recover_move_status().unwrap_err();
+        assert!(matches!(
+            error,
+            MoveError::Write(WriteError::InvalidPath { .. })
+        ));
+        assert_eq!(fs::read(&fixture.journal.source).unwrap(), SOURCE_OLD);
+        assert_eq!(fs::read(&outside).unwrap(), DEST_OLD);
+        assert_eq!(fs::read(&journal_path).unwrap(), raw_journal);
+
+        // 2. Symlinked directory inside vault pointing outside.
+        #[cfg(unix)]
+        {
+            let link_dir = vault.join("escape-dir");
+            std::os::unix::fs::symlink(&outside_dir, &link_dir).unwrap();
+            let linked_outside = link_dir.join("escape.org");
+            let via_symlink_dir = MoveJournal {
+                source: fixture.journal.source.clone(),
+                destination: linked_outside,
+                source_before: SOURCE_OLD.to_vec(),
+                source_after: SOURCE_NEW.to_vec(),
+                destination_before: DEST_OLD.to_vec(),
+                destination_after: DEST_NEW.to_vec(),
+            };
+            persist_journal(&journal_path, &via_symlink_dir).unwrap();
+            let error = coordinator.recover_move_status().unwrap_err();
+            assert!(matches!(
+                error,
+                MoveError::Write(WriteError::InvalidPath { .. })
+            ));
+            assert_eq!(fs::read(&outside).unwrap(), DEST_OLD);
+
+            // 3. Leaf symlink inside vault pointing outside.
+            let leaf_link = vault.join("leaf-escape.org");
+            std::os::unix::fs::symlink(&outside, &leaf_link).unwrap();
+            let via_leaf_symlink = MoveJournal {
+                source: fixture.journal.source.clone(),
+                destination: leaf_link,
+                source_before: SOURCE_OLD.to_vec(),
+                source_after: SOURCE_NEW.to_vec(),
+                destination_before: DEST_OLD.to_vec(),
+                destination_after: DEST_NEW.to_vec(),
+            };
+            persist_journal(&journal_path, &via_leaf_symlink).unwrap();
+            let error = coordinator.recover_move_status().unwrap_err();
+            assert!(matches!(
+                error,
+                MoveError::Write(WriteError::SymlinkRefused { .. })
+            ));
+            assert_eq!(fs::read(&outside).unwrap(), DEST_OLD);
+        }
+    }
+
+    #[test]
+    fn recover_move_replays_valid_in_vault_journal_with_configured_vault_root() {
+        let fixture = Fixture::new();
+        let vault = fixture.root.join("vault");
+        let coordinator = fixture.coordinator.clone().with_vault_root(&vault);
+        let journal_path = fixture.root.join("state/move.journal");
+        persist_journal(&journal_path, &fixture.journal).unwrap();
+        assert_eq!(
+            coordinator.recover_move_status().unwrap(),
+            MoveRecovery::JournalReplayed
+        );
+        fixture.assert_moved();
     }
 }

@@ -94,59 +94,102 @@ impl fmt::Display for SavedViewQueryError {
 
 impl std::error::Error for SavedViewQueryError {}
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SavedViewScope {
-    Tasks,
-    Projects,
-}
-
-impl SavedViewScope {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Tasks => "tasks",
-            Self::Projects => "projects",
+macro_rules! string_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident,
+        field = $field:ident,
+        error = |$val:ident| $err:expr,
+        {
+            $(
+                $(#[$vmeta:meta])*
+                $variant:ident => $canonical:literal $(| $alias:literal)*
+            ),+ $(,)?
         }
-    }
-}
-
-impl fmt::Display for SavedViewScope {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for SavedViewScope {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "tasks" => Ok(Self::Tasks),
-            "projects" => Ok(Self::Projects),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Scope,
-                value,
-                "tasks or projects",
-            )),
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum $name {
+            $(
+                $(#[$vmeta])*
+                $variant,
+            )+
         }
+
+        impl $name {
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $canonical,)+
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = SavedViewError;
+
+            fn from_str($val: &str) -> Result<Self, Self::Err> {
+                match $val {
+                    $($canonical $(| $alias)* => Ok(Self::$variant),)+
+                    _ => Err($err),
+                }
+            }
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident,
+        field = $field:ident,
+        expected = $expected:literal,
+        {
+            $(
+                $(#[$vmeta:meta])*
+                $variant:ident => $canonical:literal $(| $alias:literal)*
+            ),+ $(,)?
+        }
+    ) => {
+        string_enum! {
+            $(#[$meta])*
+            pub enum $name,
+            field = $field,
+            error = |value| SavedViewError::invalid_value(SavedViewField::$field, value, $expected),
+            {
+                $(
+                    $(#[$vmeta])*
+                    $variant => $canonical $(| $alias)*
+                ),+
+            }
+        }
+    };
+}
+
+string_enum! {
+    pub enum SavedViewScope,
+    field = Scope,
+    expected = "tasks or projects",
+    {
+        Tasks => "tasks",
+        Projects => "projects",
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SavedViewLayout {
-    List,
-    Board,
-    Timeline,
+string_enum! {
+    pub enum SavedViewLayout,
+    field = Layout,
+    expected = "list, board or timeline",
+    {
+        List => "list",
+        Board => "board",
+        Timeline => "timeline",
+    }
 }
 
 impl SavedViewLayout {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::List => "list",
-            Self::Board => "board",
-            Self::Timeline => "timeline",
-        }
-    }
-
     pub const fn supported_for(self, scope: SavedViewScope) -> bool {
         matches!(
             (scope, self),
@@ -156,57 +199,24 @@ impl SavedViewLayout {
     }
 }
 
-impl fmt::Display for SavedViewLayout {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+string_enum! {
+    pub enum SavedViewGrouping,
+    field = Grouping,
+    expected = "none, kind, state, priority, project, label, milestone, cycle or goal",
+    {
+        None => "none",
+        Kind => "kind",
+        State => "state",
+        Priority => "priority",
+        Project => "project",
+        Label => "label",
+        Milestone => "milestone",
+        Cycle => "cycle",
+        Goal => "goal",
     }
-}
-
-impl FromStr for SavedViewLayout {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "list" => Ok(Self::List),
-            "board" => Ok(Self::Board),
-            "timeline" => Ok(Self::Timeline),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Layout,
-                value,
-                "list, board or timeline",
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SavedViewGrouping {
-    None,
-    Kind,
-    State,
-    Priority,
-    Project,
-    Label,
-    Milestone,
-    Cycle,
-    Goal,
 }
 
 impl SavedViewGrouping {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Kind => "kind",
-            Self::State => "state",
-            Self::Priority => "priority",
-            Self::Project => "project",
-            Self::Label => "label",
-            Self::Milestone => "milestone",
-            Self::Cycle => "cycle",
-            Self::Goal => "goal",
-        }
-    }
-
     const fn query_group(self) -> Option<QueryGroup> {
         match self {
             Self::Kind => Some(QueryGroup::Kind),
@@ -222,99 +232,35 @@ impl SavedViewGrouping {
     }
 }
 
-impl fmt::Display for SavedViewGrouping {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+string_enum! {
+    #[derive(Default)]
+    pub enum SavedViewSubgrouping,
+    field = Subgrouping,
+    expected = "none or priority",
+    {
+        #[default]
+        None => "none",
+        Priority => "priority",
     }
 }
 
-impl FromStr for SavedViewGrouping {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "none" => Ok(Self::None),
-            "kind" => Ok(Self::Kind),
-            "state" => Ok(Self::State),
-            "priority" => Ok(Self::Priority),
-            "project" => Ok(Self::Project),
-            "label" => Ok(Self::Label),
-            "milestone" => Ok(Self::Milestone),
-            "cycle" => Ok(Self::Cycle),
-            "goal" => Ok(Self::Goal),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Grouping,
-                value,
-                "none, kind, state, priority, project, label, milestone, cycle or goal",
-            )),
-        }
+string_enum! {
+    pub enum SavedViewOrdering,
+    field = Ordering,
+    expected = "manual, title, state, priority, deadline, scheduled, created or updated",
+    {
+        Manual => "manual",
+        Title => "title",
+        State => "state",
+        Priority => "priority",
+        Deadline => "deadline",
+        Scheduled => "scheduled",
+        Created => "created",
+        Updated => "updated",
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum SavedViewSubgrouping {
-    #[default]
-    None,
-    Priority,
-}
-
-impl SavedViewSubgrouping {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Priority => "priority",
-        }
-    }
-}
-
-impl fmt::Display for SavedViewSubgrouping {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for SavedViewSubgrouping {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "none" => Ok(Self::None),
-            "priority" => Ok(Self::Priority),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Subgrouping,
-                value,
-                "none or priority",
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SavedViewOrdering {
-    Manual,
-    Title,
-    State,
-    Priority,
-    Deadline,
-    Scheduled,
-    Created,
-    Updated,
 }
 
 impl SavedViewOrdering {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Manual => "manual",
-            Self::Title => "title",
-            Self::State => "state",
-            Self::Priority => "priority",
-            Self::Deadline => "deadline",
-            Self::Scheduled => "scheduled",
-            Self::Created => "created",
-            Self::Updated => "updated",
-        }
-    }
-
     const fn query_sort(self) -> Option<QuerySort> {
         match self {
             Self::Title => Some(QuerySort::Title),
@@ -326,48 +272,17 @@ impl SavedViewOrdering {
     }
 }
 
-impl fmt::Display for SavedViewOrdering {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+string_enum! {
+    pub enum SavedViewDirection,
+    field = Direction,
+    expected = "asc or desc",
+    {
+        Ascending => "asc" | "ascending",
+        Descending => "desc" | "descending",
     }
-}
-
-impl FromStr for SavedViewOrdering {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "manual" => Ok(Self::Manual),
-            "title" => Ok(Self::Title),
-            "state" => Ok(Self::State),
-            "priority" => Ok(Self::Priority),
-            "deadline" => Ok(Self::Deadline),
-            "scheduled" => Ok(Self::Scheduled),
-            "created" => Ok(Self::Created),
-            "updated" => Ok(Self::Updated),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Ordering,
-                value,
-                "manual, title, state, priority, deadline, scheduled, created or updated",
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SavedViewDirection {
-    Ascending,
-    Descending,
 }
 
 impl SavedViewDirection {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Ascending => "asc",
-            Self::Descending => "desc",
-        }
-    }
-
     pub const fn sort_direction(self) -> SortDirection {
         match self {
             Self::Ascending => SortDirection::Ascending,
@@ -376,223 +291,66 @@ impl SavedViewDirection {
     }
 }
 
-impl fmt::Display for SavedViewDirection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+string_enum! {
+    pub enum DisplayProperty,
+    field = Display,
+    error = |value| SavedViewError::new(
+        SavedViewField::Display,
+        format!(
+            "invalid EXP_VIEW_DISPLAY value {value:?}: expected id, priority, labels, project, milestone, cycle, scheduled, deadline, effort, energy, created or updated"
+        ),
+    ),
+    {
+        Id => "id",
+        Priority => "priority",
+        Labels => "labels",
+        Project => "project",
+        Milestone => "milestone",
+        Cycle => "cycle",
+        Scheduled => "scheduled",
+        Deadline => "deadline",
+        Effort => "effort",
+        Energy => "energy",
+        Created => "created",
+        Updated => "updated",
     }
 }
 
-impl FromStr for SavedViewDirection {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "asc" | "ascending" => Ok(Self::Ascending),
-            "desc" | "descending" => Ok(Self::Descending),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Direction,
-                value,
-                "asc or desc",
-            )),
-        }
+string_enum! {
+    #[derive(Default)]
+    pub enum CompletedWindow,
+    field = CompletedWindow,
+    expected = "all, 7d, 30d, 90d or none",
+    {
+        #[default]
+        All => "all",
+        Last7Days => "7d",
+        Last30Days => "30d",
+        Last90Days => "90d",
+        None => "none",
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DisplayProperty {
-    Id,
-    Priority,
-    Labels,
-    Project,
-    Milestone,
-    Cycle,
-    Scheduled,
-    Deadline,
-    Effort,
-    Energy,
-    Created,
-    Updated,
-}
-
-impl DisplayProperty {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Id => "id",
-            Self::Priority => "priority",
-            Self::Labels => "labels",
-            Self::Project => "project",
-            Self::Milestone => "milestone",
-            Self::Cycle => "cycle",
-            Self::Scheduled => "scheduled",
-            Self::Deadline => "deadline",
-            Self::Effort => "effort",
-            Self::Energy => "energy",
-            Self::Created => "created",
-            Self::Updated => "updated",
-        }
+string_enum! {
+    pub enum TimelineZoom,
+    field = Zoom,
+    expected = "week, month, quarter or year",
+    {
+        Week => "week",
+        Month => "month",
+        Quarter => "quarter",
+        Year => "year",
     }
 }
 
-impl fmt::Display for DisplayProperty {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for DisplayProperty {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "id" => Ok(Self::Id),
-            "priority" => Ok(Self::Priority),
-            "labels" => Ok(Self::Labels),
-            "project" => Ok(Self::Project),
-            "milestone" => Ok(Self::Milestone),
-            "cycle" => Ok(Self::Cycle),
-            "scheduled" => Ok(Self::Scheduled),
-            "deadline" => Ok(Self::Deadline),
-            "effort" => Ok(Self::Effort),
-            "energy" => Ok(Self::Energy),
-            "created" => Ok(Self::Created),
-            "updated" => Ok(Self::Updated),
-            _ => Err(SavedViewError::new(
-                SavedViewField::Display,
-                format!(
-                    "invalid EXP_VIEW_DISPLAY value {value:?}: expected id, priority, labels, project, milestone, cycle, scheduled, deadline, effort, energy, created or updated"
-                ),
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum CompletedWindow {
-    #[default]
-    All,
-    Last7Days,
-    Last30Days,
-    Last90Days,
-    None,
-}
-
-impl CompletedWindow {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::All => "all",
-            Self::Last7Days => "7d",
-            Self::Last30Days => "30d",
-            Self::Last90Days => "90d",
-            Self::None => "none",
-        }
-    }
-}
-
-impl fmt::Display for CompletedWindow {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for CompletedWindow {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "all" => Ok(Self::All),
-            "7d" => Ok(Self::Last7Days),
-            "30d" => Ok(Self::Last30Days),
-            "90d" => Ok(Self::Last90Days),
-            "none" => Ok(Self::None),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::CompletedWindow,
-                value,
-                "all, 7d, 30d, 90d or none",
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TimelineZoom {
-    Week,
-    Month,
-    Quarter,
-    Year,
-}
-
-impl TimelineZoom {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Week => "week",
-            Self::Month => "month",
-            Self::Quarter => "quarter",
-            Self::Year => "year",
-        }
-    }
-}
-
-impl fmt::Display for TimelineZoom {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for TimelineZoom {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "week" => Ok(Self::Week),
-            "month" => Ok(Self::Month),
-            "quarter" => Ok(Self::Quarter),
-            "year" => Ok(Self::Year),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Zoom,
-                value,
-                "week, month, quarter or year",
-            )),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CalendarMode {
-    Month,
-    Week,
-    Agenda,
-}
-
-impl CalendarMode {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Month => "month",
-            Self::Week => "week",
-            Self::Agenda => "agenda",
-        }
-    }
-}
-
-impl fmt::Display for CalendarMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl FromStr for CalendarMode {
-    type Err = SavedViewError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value {
-            "month" => Ok(Self::Month),
-            "week" => Ok(Self::Week),
-            "agenda" => Ok(Self::Agenda),
-            _ => Err(SavedViewError::invalid_value(
-                SavedViewField::Mode,
-                value,
-                "month, week or agenda",
-            )),
-        }
+string_enum! {
+    pub enum CalendarMode,
+    field = Mode,
+    expected = "month, week or agenda",
+    {
+        Month => "month",
+        Week => "week",
+        Agenda => "agenda",
     }
 }
 
@@ -917,11 +675,23 @@ mod tests {
     #[test]
     fn enums_parse_canonical_values_and_aliases() {
         assert_eq!("tasks".parse(), Ok(SavedViewScope::Tasks));
+        assert_eq!("projects".parse(), Ok(SavedViewScope::Projects));
         assert_eq!("board".parse(), Ok(SavedViewLayout::Board));
         assert_eq!("state".parse(), Ok(SavedViewGrouping::State));
+        assert_eq!(SavedViewSubgrouping::default(), SavedViewSubgrouping::None);
+        assert_eq!("priority".parse(), Ok(SavedViewSubgrouping::Priority));
+        assert_eq!("manual".parse(), Ok(SavedViewOrdering::Manual));
         assert_eq!("ascending".parse(), Ok(SavedViewDirection::Ascending));
         assert_eq!("descending".parse(), Ok(SavedViewDirection::Descending));
         assert_eq!(SavedViewDirection::Descending.to_string(), "desc");
+        assert_eq!(CompletedWindow::default(), CompletedWindow::All);
+        assert_eq!("30d".parse(), Ok(CompletedWindow::Last30Days));
+        assert_eq!("quarter".parse(), Ok(TimelineZoom::Quarter));
+        assert_eq!("agenda".parse(), Ok(CalendarMode::Agenda));
+        assert_eq!(
+            "bad".parse::<DisplayProperty>().unwrap_err().message,
+            "invalid EXP_VIEW_DISPLAY value \"bad\": expected id, priority, labels, project, milestone, cycle, scheduled, deadline, effort, energy, created or updated"
+        );
         assert!("sideways".parse::<SavedViewDirection>().is_err());
         assert!("not-a-layout".parse::<SavedViewLayout>().is_err());
     }

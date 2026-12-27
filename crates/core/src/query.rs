@@ -58,15 +58,15 @@ impl QueryFilter {
             Self::Priority(priority) => item.priority == Some(*priority),
             Self::Scheduled(range) => item
                 .scheduled
-                .map(planning_date)
+                .map(PlanningTime::date)
                 .is_some_and(|date| range.matches(date, today)),
             Self::Deadline(range) => item
                 .deadline
-                .map(planning_date)
+                .map(PlanningTime::date)
                 .is_some_and(|date| range.matches(date, today)),
             Self::Closed(range) => item
                 .closed
-                .map(planning_date)
+                .map(PlanningTime::date)
                 .is_some_and(|date| range.matches(date, today)),
             Self::Archived(value) => archived == *value,
             Self::Terminal(value) => item.terminal == *value,
@@ -216,13 +216,6 @@ fn has_sort_value(item: &QueryItem, sort: QuerySort) -> bool {
     }
 }
 
-fn planning_date(time: PlanningTime) -> LocalDate {
-    match time {
-        PlanningTime::Date(date) => date,
-        PlanningTime::DateTime(datetime) => datetime.date,
-    }
-}
-
 fn compare_items(left: &QueryItem, right: &QueryItem, sort: QuerySort) -> std::cmp::Ordering {
     match sort {
         QuerySort::Title => left.title.cmp(&right.title),
@@ -232,8 +225,8 @@ fn compare_items(left: &QueryItem, right: &QueryItem, sort: QuerySort) -> std::c
         ),
         QuerySort::Priority => compare_optional(left.priority, right.priority),
         QuerySort::Deadline => compare_optional(
-            left.deadline.map(planning_date),
-            right.deadline.map(planning_date),
+            left.deadline.map(PlanningTime::date),
+            right.deadline.map(PlanningTime::date),
         ),
     }
 }
