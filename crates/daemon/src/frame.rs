@@ -1,4 +1,6 @@
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -40,13 +42,27 @@ impl<R: Read> FrameReader<R> {
         }
     }
 
-    pub(crate) fn read_frame(&mut self) -> io::Result<ReadFrame> {
+    pub(crate) fn read_frame(
+        &mut self,
+        deadline: Instant,
+        shutdown: &AtomicBool,
+    ) -> io::Result<ReadFrame> {
         loop {
+            check_shutdown(shutdown)?;
+            if self.reader.buffer().is_empty() {
+                check_deadline(deadline)?;
+            }
             let available = match self.reader.fill_buf() {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+                {
+                    continue;
+                }
                 Err(error) => return Err(error),
             };
+            check_shutdown(shutdown)?;
             if available.is_empty() {
                 self.buf.clear();
                 return Ok(ReadFrame::Eof);
@@ -116,6 +132,23 @@ pub(crate) fn write_encoded(writer: &mut impl Write, encoded: &[u8]) -> io::Resu
     writer.flush()
 }
 
+fn check_shutdown(shutdown: &AtomicBool) -> io::Result<()> {
+    if shutdown.load(Ordering::Acquire) {
+        return Err(io::Error::new(
+            ErrorKind::ConnectionAborted,
+            "server shutting down",
+        ));
+    }
+    Ok(())
+}
+
+fn check_deadline(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(ErrorKind::TimedOut, "frame read timed out"));
+    }
+    Ok(())
+}
+
 fn starts_with_http_method(buffered: &[u8], incoming: &[u8]) -> bool {
     let mut head = [0_u8; 8];
     let mut len = 0;
@@ -149,28 +182,35 @@ mod tests {
         }
     }
 
+    fn read(reader: &mut FrameReader<impl Read>) -> ReadFrame {
+        let shutdown = AtomicBool::new(false);
+        reader
+            .read_frame(
+                Instant::now() + std::time::Duration::from_secs(1),
+                &shutdown,
+            )
+            .unwrap()
+    }
+
     #[test]
     fn enforces_max_frame_bytes_across_crlf_chunk_boundary() {
         let mut reader = FrameReader::new(
             ChunkedReader(VecDeque::from([&b"0123456789"[..], b"\r\n"])),
             10,
         );
-        assert_eq!(
-            reader.read_frame().unwrap(),
-            ReadFrame::Line("0123456789".into())
-        );
+        assert_eq!(read(&mut reader), ReadFrame::Line("0123456789".into()));
 
         let mut reader = FrameReader::new(
             ChunkedReader(VecDeque::from([&b"0123456789"[..], b"X\n"])),
             10,
         );
-        assert_eq!(reader.read_frame().unwrap(), ReadFrame::TooLarge);
+        assert_eq!(read(&mut reader), ReadFrame::TooLarge);
 
         let mut reader = FrameReader::new(
             ChunkedReader(VecDeque::from([&b"0123456789\r"[..], b"X\n"])),
             10,
         );
-        assert_eq!(reader.read_frame().unwrap(), ReadFrame::TooLarge);
+        assert_eq!(read(&mut reader), ReadFrame::TooLarge);
     }
 
     #[test]
@@ -179,15 +219,44 @@ mod tests {
             ChunkedReader(VecDeque::from([&b"PO"[..], b"ST / HTTP/1.1\r\n"])),
             8,
         );
-        assert_eq!(reader.read_frame().unwrap(), ReadFrame::HttpProbe);
+        assert_eq!(read(&mut reader), ReadFrame::HttpProbe);
     }
 
     #[test]
     fn reports_invalid_utf8_and_resumes_at_next_line() {
         let input: &[u8] = b"\xff\xfe\nok\n";
         let mut reader = FrameReader::new(input, 16);
-        assert_eq!(reader.read_frame().unwrap(), ReadFrame::InvalidUtf8);
-        assert_eq!(reader.read_frame().unwrap(), ReadFrame::Line("ok".into()));
-        assert_eq!(reader.read_frame().unwrap(), ReadFrame::Eof);
+        assert_eq!(read(&mut reader), ReadFrame::InvalidUtf8);
+        assert_eq!(read(&mut reader), ReadFrame::Line("ok".into()));
+        assert_eq!(read(&mut reader), ReadFrame::Eof);
+    }
+
+    #[test]
+    fn stops_on_shutdown_and_deadline_between_reads() {
+        let shutdown = AtomicBool::new(true);
+        let mut reader = FrameReader::new(ChunkedReader(VecDeque::new()), 16);
+        let error = reader
+            .read_frame(
+                Instant::now() + std::time::Duration::from_secs(1),
+                &shutdown,
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ConnectionAborted);
+
+        let shutdown = AtomicBool::new(false);
+        let mut reader = FrameReader::new(ChunkedReader(VecDeque::new()), 16);
+        let error = reader.read_frame(Instant::now(), &shutdown).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn consumes_buffered_frame_even_when_deadline_passed() {
+        let shutdown = AtomicBool::new(false);
+        let mut reader = FrameReader::new(ChunkedReader(VecDeque::from([&b"one\ntwo\n"[..]])), 16);
+        assert_eq!(read(&mut reader), ReadFrame::Line("one".into()));
+        assert_eq!(
+            reader.read_frame(Instant::now(), &shutdown).unwrap(),
+            ReadFrame::Line("two".into())
+        );
     }
 }
