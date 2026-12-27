@@ -36,5 +36,10 @@ lint:
 test *args:
     nix develop -c cargo test --workspace --locked "$@"
 
+# Check browser scripts and run deterministic web tests (Chrome visual tests skip if unavailable).
+web-check:
+    nix develop -c sh -c 'find crates/daemon/web -type f \( -name "*.js" -o -name "*.mjs" \) -print0 | xargs -0 -n1 node --check'
+    nix develop -c sh -c 'node --test crates/daemon/web/*.test.js crates/daemon/web/*.test.mjs'
+
 # Run the workspace checks without modifying source files.
-check: fmt-check build lint test
+check: fmt-check build lint test web-check

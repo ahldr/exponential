@@ -45,6 +45,7 @@ pub(crate) fn move_error(error: MoveError) -> CliError {
         | MoveError::Write(WriteError::StaleRevision { .. })
         | MoveError::Write(WriteError::PendingMove { .. })
         | MoveError::Write(WriteError::PendingTransaction { .. })
+        | MoveError::Write(WriteError::InvalidJournal { .. })
         | MoveError::Write(WriteError::UnsafeLockFile { .. }) => CliError::conflict(message),
         MoveError::Edit(_) | MoveError::InvalidInput(_) | MoveError::InvalidJournal => {
             CliError::validation(message)
@@ -223,6 +224,13 @@ mod tests {
         }));
         assert_eq!(pending.status(), crate::exit::ExitStatus::Conflict);
         assert!(!pending.outcome_uncertain());
+
+        let invalid_journal = move_error(MoveError::Write(WriteError::InvalidJournal {
+            path: std::path::PathBuf::from("vault.org"),
+            reason: "image exceeds 64 MiB limit",
+        }));
+        assert_eq!(invalid_journal.status(), crate::exit::ExitStatus::Conflict);
+        assert!(!invalid_journal.outcome_uncertain());
     }
 
     #[test]

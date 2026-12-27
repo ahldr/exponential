@@ -248,23 +248,12 @@ reply, keeps the draft and last readable state unchanged, sends no replay on
 reconnect and requires explicit Reload and resubmit. See
 [`docs/web-feedback.md`](../../docs/web-feedback.md).
 
-Browser asset checks can be run with `node --check` on each script under
-`crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
-`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
-`workspace.js`, `dispatcher.js`, `drafts.js`, `history.js`, `dom.js`,
-`export.js`, `remap.js`, `pwa-policy.js`, `pwa.js`, `sw.js`) and
-`node --test` on `crates/daemon/web/app.test.js`,
-`crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
-`crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
-`crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`,
-`crates/daemon/web/dispatcher.test.js`,
-`crates/daemon/web/web-feedback.test.js`,
-`crates/daemon/web/drafts.test.js`,
-`crates/daemon/web/web-drafts.test.js`,
-`crates/daemon/web/history.test.js`,
-`crates/daemon/web/web-history.test.js`,
-`crates/daemon/web/web-title-editor.test.js` and
-`crates/daemon/web/visual.test.js`. Inline title-editor tests cover IME/dead-key/
+Browser asset checks can be run with `just web-check` (or
+`nix develop -c just web-check`), which runs `node --check` on every JavaScript
+and MJS file and fixture under `crates/daemon/web/` and `node --test` on every
+`*.test.js` and `*.test.mjs` suite there, including the asset-parity test that
+keeps `web.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
+Inline title-editor tests cover IME/dead-key/
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
 fresh retry keys, delayed pending and duplicate suppression, refresh-gated
 confirmation and revision feedback, Esc draft restore, stale Reload latest/
@@ -298,10 +287,12 @@ navigation requests, cache rotation, asset-version update prompts,
 waiting-worker activation and the offline "local service unavailable" Retry
 flow. The visual suite requires a
 local Chrome/Chromium binary (set `CHROME_PATH` if it is not in a standard
-location); it uses headless Chrome DevTools Protocol and a local fixture server
-to capture deterministic screenshots and measure geometry at desktop, dense,
-light, compact, mobile, 2x DPR and §2.9 reading fixtures (hover/focus geometry,
-menu placement and 200% zoom). `cargo test -p exponential-daemon
+location); when no browser is found those tests report an explicit skip reason
+instead of failing the normal `node --test` run. It uses headless Chrome
+DevTools Protocol and a local fixture server to capture deterministic
+screenshots and measure geometry at desktop, dense, light, compact, mobile, 2x
+DPR and §2.9 reading fixtures (hover/focus geometry, menu placement and 200%
+zoom). `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
 fonts/license/notice and route boundaries. `cargo test -p exponential-daemon
 --test web_s1 --locked` drives the S1 shell routes, assets and paged RPC

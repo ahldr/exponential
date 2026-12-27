@@ -105,6 +105,7 @@ pub fn write_error(error: WriteError) -> ApplyError {
         WriteError::SymlinkRefused { .. }
         | WriteError::NotRegularFile { .. }
         | WriteError::InvalidPath { .. }
+        | WriteError::InvalidJournal { .. }
         | WriteError::UnsupportedMetadata { .. } => {
             ApplyError::Rejected(CommandError::io(error.to_string()))
         }
@@ -133,4 +134,25 @@ pub fn is_full_revision(value: &str) -> bool {
             .parse::<u64>()
             .is_ok_and(|parsed| parsed.to_string() == bytes);
     valid_hex && valid_len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_journal_is_rejected_not_uncertain() {
+        let error = write_error(WriteError::InvalidJournal {
+            path: std::path::PathBuf::from("vault.org"),
+            reason: "image exceeds 64 MiB limit",
+        });
+        match error {
+            ApplyError::Rejected(CommandError::Io(message)) => {
+                assert!(message.contains("invalid write journal"));
+                assert!(message.contains("image exceeds 64 MiB limit"));
+            }
+            ApplyError::Rejected(other) => panic!("unexpected rejection: {}", other.message()),
+            ApplyError::Uncertain => panic!("invalid journal encoding must not be uncertain"),
+        }
+    }
 }
