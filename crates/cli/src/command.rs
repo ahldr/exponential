@@ -571,7 +571,7 @@ fn open_regular_batch_file(path: &str) -> Result<fs::File, CliError> {
     let eloop = {
         use std::os::unix::fs::OpenOptionsExt;
         const O_NONBLOCK: i32 = 0x0000_0800;
-        const O_NOFOLLOW: i32 = 0x0001_0000;
+        const O_NOFOLLOW: i32 = 0x0000_8000;
         options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
         Some(40)
     };
