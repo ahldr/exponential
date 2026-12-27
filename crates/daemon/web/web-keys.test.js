@@ -686,6 +686,64 @@ test("context wiring reports Triage task-Inbox, Backlog counts, outline h/l and 
   assert.equal(app.state.activeView, "board");
 });
 
+test("focused board cards dispatch shortcuts while list rows and native controls keep their boundaries", async () => {
+  const byClass = (root, className) =>
+    allElements(root, (node) => node.classList && node.classList.contains(className))[0];
+
+  const boardCases = [
+    ["KeyJ", { key: "j" }, "motion.next"],
+    ["KeyK", { key: "k" }, "motion.previous"],
+    ["KeyH", { key: "h" }, "task.reminder"],
+    ["KeyL", { key: "l" }, "motion.right"],
+    ["KeyE", { key: "e" }, "node.edit_title"],
+    ["Space", { key: " " }, "peek.toggle"],
+    ["Enter", { key: "Enter" }, "detail.open"],
+    ["KeyX", { key: "x" }, "selection.toggle"],
+    ["KeyV", { key: "v" }, "selection.visual"],
+    ["Semicolon", { key: ":", shiftKey: true }, "commandLine.open"],
+    ["Slash", { key: "/" }, "search.open"],
+    ["Slash", { key: "?", shiftKey: true }, "help.open"],
+  ];
+  for (const [code, extras, commandId] of boardCases) {
+    const { doc, app } = await setup();
+    await tabByName(doc, "Board").click();
+    const card = byClass(doc.byId("view"), "exp-board-card");
+    assert.ok(card, `board card missing for ${code}`);
+    await card.click();
+    await flush();
+    const focusedCard = byClass(doc.byId("view"), "exp-board-card");
+    focusedCard.focus();
+    assert.equal(doc.activeElement, focusedCard);
+    const event = keydown(doc, focusedCard, code, extras);
+    const result = app.engine.getLastResult();
+    assert.equal(event.defaultPrevented, true, `${code} should dispatch from a focused board card`);
+    assert.notEqual(result.nativeControl, true, `${code} must not be treated as a native control`);
+    assert.equal(result.commandId, commandId, code);
+  }
+
+  const list = await setup();
+  await tabByName(list.doc, "Outline").click();
+  const row = byClass(list.doc.byId("view"), "node");
+  assert.ok(row);
+  row.focus();
+  const rowNext = keydown(list.doc, row, "KeyJ", { key: "j" });
+  assert.equal(rowNext.defaultPrevented, true);
+  assert.equal(list.app.engine.getLastResult().commandId, "motion.next");
+
+  const controls = await setup();
+  await tabByName(controls.doc, "Board").click();
+  for (const control of [
+    byClass(controls.doc.byId("view"), "exp-card-checkbox"),
+    controls.doc.byId("reload"),
+  ]) {
+    assert.ok(control);
+    control.focus();
+    const event = keydown(controls.doc, control, "KeyJ", { key: "j" });
+    assert.equal(event.defaultPrevented, false);
+    assert.equal(controls.app.engine.getLastResult().nativeControl, true);
+  }
+});
+
 test("palette and help trap focus, make the background inert and restore focus after commands and selections", async () => {
   const { doc, app } = await setup();
   const view = doc.byId("view");

@@ -11926,7 +11926,9 @@ function createApp(options) {
         if (node === paletteFooter) return true;
         if (node.classList && typeof node.classList.contains === "function") {
           if (node.classList.contains("tab")) return true;
-          if (node.classList.contains("node")) return false;
+          if (node.classList.contains("node") || node.classList.contains("exp-board-card")) {
+            return false;
+          }
         }
         return Modules.keys.defaultIsNativeControl(node);
       },
