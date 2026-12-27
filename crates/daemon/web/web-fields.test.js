@@ -2082,3 +2082,85 @@ test("title retry-scope refusal names retry_scope and combined editing labels in
   assert.equal(missingRetry.app.state.inlineEditor, null);
   assert.equal(countSent(missingRetry.client, "node.edit_title"), 0);
 });
+
+test("pending writes block field, checklist and title edits with named reasons and zero RPCs", async () => {
+  const harness = await setupFields();
+  const { doc, app, client } = harness;
+  const view = doc.byId("view");
+  const target = {
+    kind: "nodes",
+    ids: ["task-paged"],
+    activeId: "task-paged",
+    count: 1,
+  };
+  const flags = [
+    ["boardPending", { id: "other", method: "node.set_workflow_state" }, /board move/, true],
+    ["structurePending", true, /structure edit/, true],
+    ["treePending", { id: "other" }, /subtree edit/, true],
+    ["bulkPending", { ids: ["task-paged"] }, /active bulk action/, true],
+    ["composer", { open: true, pending: true }, /active capture/, true],
+    ["composer", { open: true }, /active capture/, true],
+    ["commandFeedback", { phase: "pending" }, /current save/, false],
+  ];
+  for (const [key, value, pattern, checkTitle] of flags) {
+    const previous = app.state[key];
+    app.state[key] = value;
+    const previews = countSent(client, "command.preview");
+    const applies =
+      countSent(client, "node.set_priority") +
+      countSent(client, "node.toggle_checklist") +
+      countSent(client, "node.edit_title");
+
+    app.executeCommand("node.set_priority", target, { source: "key", args: {} });
+    await settle();
+    assert.match(doc.byId("announcer").textContent, pattern, `field ${key}`);
+    assert.equal(app.state.fieldEditor, null, `field ${key}`);
+
+    const check = checklistButton(doc, "detail", 120);
+    assert.ok(check, `checklist ${key}`);
+    await check.click();
+    await settle();
+    assert.match(doc.byId("announcer").textContent, pattern, `checklist ${key}`);
+
+    if (checkTitle) {
+      app.executeCommand("node.edit_title", target, { source: "key", args: {} });
+      await settle();
+      assert.match(doc.byId("announcer").textContent, pattern, `title ${key}`);
+      assert.equal(app.state.inlineEditor, null, `title ${key}`);
+    }
+    assert.equal(countSent(client, "command.preview"), previews, `${key} preview`);
+    assert.equal(
+      countSent(client, "node.set_priority") +
+        countSent(client, "node.toggle_checklist") +
+        countSent(client, "node.edit_title"),
+      applies,
+      `${key} apply`
+    );
+    app.state[key] = previous;
+  }
+
+  app.state.fieldFeedback.set("probe", { pending: true });
+  app.executeCommand("node.set_priority", target, { source: "key", args: {} });
+  await settle();
+  assert.match(doc.byId("announcer").textContent, /Wait for the current field save to finish/);
+  const fieldSaveCheck = checklistButton(doc, "detail", 120);
+  await fieldSaveCheck.click();
+  await settle();
+  assert.match(doc.byId("announcer").textContent, /Save in progress; wait for the result before saving\./);
+  app.state.fieldFeedback.clear();
+
+  const bulkPrevious = app.state.bulkPending;
+  app.state.bulkPending = { ids: ["task-paged"] };
+  await app.reloadCurrentRoute();
+  await settle();
+  const blockedField = fieldControl(doc, "detail", "priority");
+  assert.ok(blockedField);
+  assert.equal(blockedField.disabled, true);
+  const blockedCheck = checklistButton(doc, "detail", 120);
+  assert.ok(blockedCheck);
+  assert.equal(blockedCheck.disabled, true);
+  assert.match(allText(view), /Wait for the active bulk action to finish before editing/);
+  app.state.bulkPending = bulkPrevious;
+  assert.equal(countSent(client, "command.preview"), 0);
+  assert.equal(harness.server.state.writes, 0);
+});

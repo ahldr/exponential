@@ -679,10 +679,13 @@ function createApp(options) {
     if (state.structurePending) {
       return "Wait for the active structure edit to finish before changing selected items.";
     }
+    if (state.treePending) {
+      return "Wait for the active subtree edit to finish before changing selected items.";
+    }
     if (titleSavePending()) {
       return "Wait for the current save to finish before changing selected items.";
     }
-    if (composerPending() || composerMutationPending()) {
+    if (composerPending() || composerMutationPending() || composerOpen()) {
       return "Wait for the active capture to finish before changing selected items.";
     }
     if (state.historyPending) {
@@ -2388,6 +2391,11 @@ function createApp(options) {
   }
 
   function contextNode() {
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      if (frame.model && frame.model.node) return frame.model.node;
+      if (frame.node) return frame.node;
+    }
     const node = selectedNode();
     if (node) return node;
     if (
@@ -5346,7 +5354,8 @@ function createApp(options) {
       return;
     }
     if (data.type === "vault-changed") {
-      if (typeof data.vault === "string" && data.vault && data.vault !== vaultIdentity()) return;
+      if (typeof data.vault !== "string" || !data.vault) return;
+      if (data.vault !== vaultIdentity()) return;
       markStaleFromAnotherTab();
     }
   }
@@ -6434,6 +6443,12 @@ function createApp(options) {
     }
     if (state.lifecyclePending) {
       return "Wait for the active status change to finish before editing.";
+    }
+    if (state.bulkPending) {
+      return "Wait for the active bulk action to finish before editing.";
+    }
+    if (composerPending()) {
+      return "Wait for the active capture to finish before editing.";
     }
     if (state.composer && state.composer.open !== false) {
       return "Finish or cancel the active capture before editing.";
@@ -8084,14 +8099,52 @@ function createApp(options) {
         updateEditPanel();
         return focusNodeByKey(entry.key);
       }
-      if (locator.fallback === "heading" && viewTitle) {
-        if (
-          typeof viewTitle.getAttribute === "function" &&
-          viewTitle.getAttribute("tabindex") === null
-        ) {
-          viewTitle.setAttribute("tabindex", "-1");
+      if (locator.fallback === "heading") {
+        if (locator.surface === "detail" && view) {
+          const detailHeading = findDescendant(
+            view,
+            (node) => node.classList && node.classList.contains("exp-detail-title")
+          );
+          if (detailHeading) {
+            if (
+              typeof detailHeading.getAttribute === "function" &&
+              detailHeading.getAttribute("tabindex") === null
+            ) {
+              detailHeading.setAttribute("tabindex", "-1");
+            }
+            if (focusLiveElement(detailHeading)) return true;
+          }
+        } else if (locator.surface === "peek" && peekRegion) {
+          const panel = findDescendant(
+            peekRegion,
+            (node) => node.classList && node.classList.contains("exp-peek")
+          );
+          const peekHeading = panel
+            ? findDescendant(
+                panel,
+                (node) => node.classList && node.classList.contains("exp-peek-title")
+              )
+            : null;
+          const target = peekHeading || panel;
+          if (target) {
+            if (
+              typeof target.getAttribute === "function" &&
+              target.getAttribute("tabindex") === null
+            ) {
+              target.setAttribute("tabindex", "-1");
+            }
+            if (focusLiveElement(target)) return true;
+          }
         }
-        if (focusLiveElement(viewTitle)) return true;
+        if (viewTitle) {
+          if (
+            typeof viewTitle.getAttribute === "function" &&
+            viewTitle.getAttribute("tabindex") === null
+          ) {
+            viewTitle.setAttribute("tabindex", "-1");
+          }
+          if (focusLiveElement(viewTitle)) return true;
+        }
       }
       if (locator.fallback === "primaryAction" && connectButton) {
         if (focusLiveElement(connectButton)) return true;
@@ -9328,7 +9381,7 @@ function createApp(options) {
       const found = findNodeById(String(activeId));
       if (found) return found;
     }
-    return selectedNode() || contextNode();
+    return contextNode() || selectedNode();
   }
 
   function structureCommandLabel(commandId) {
@@ -9423,6 +9476,11 @@ function createApp(options) {
       return null;
     }
     const title = node.title || "(untitled)";
+    const surface = isPaged() ? workflowTargetSurface(node) : "view";
+    const returnTarget =
+      surface === "detail" || surface === "peek"
+        ? workflowSurfaceReturnTarget(node, surface)
+        : currentReturnTarget();
     state.structurePicker = {
       commandId,
       nodeId: String(node.id),
@@ -9433,12 +9491,13 @@ function createApp(options) {
           ? `Move “${title}” under`
           : `Reorder “${title}” in ${node.path}`,
       options,
+      returnTarget,
     };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({
         kind: "modal",
         scope: "modal",
-        returnTarget: currentReturnTarget(),
+        returnTarget,
         data: { modalKind: "structure" },
       });
     }
@@ -9462,8 +9521,15 @@ function createApp(options) {
       selectedIds: state.selectedKeys.slice(),
       count: 1,
     };
+    const returnTarget = picker.returnTarget || null;
+    const returnSurface = returnTarget ? returnTarget.surface : null;
+    const surfacePicker = returnSurface === "detail" || returnSurface === "peek";
     closeModal({ restoreFocus: true, closeLayer: true });
-    focusNodeByKey(picker.nodeKey);
+    if (surfacePicker) {
+      restoreWorkflowSurfaceFocus(returnSurface, picker.nodeId);
+    } else {
+      focusNodeByKey(picker.nodeKey);
+    }
     return dispatchPointerCommand(picker.commandId, target, option.args);
   }
 
@@ -10011,25 +10077,31 @@ function createApp(options) {
       const returnView = state.returnView || null;
       const targetUrl = returnView && returnView.url ? returnView.url : "/tasks";
       const selectedId = returnView && returnView.selectedId ? returnView.selectedId : null;
+      const beforeIds = entriesFromWorkspace(state.workspace).map((entry) => entry.id);
+      const removedId = String(pending.nodeId || selectedId || "");
       state.returnView = null;
       if (selectedId) state.pendingSelectId = selectedId;
       await navigate(targetUrl, { replace: true });
+      const entries = visibleEntries();
       const restored = selectedId
-        ? visibleEntries().find((entry) => entry.id === selectedId)
+        ? entries.find((entry) => entry.id === selectedId)
         : null;
-      if (!restored) {
-        const entry = visibleEntries()[0];
-        if (entry) {
-          state.selectedKey = entry.key;
-          if (editTitle && !titleEditorActive()) editTitle.value = entry.node.title || "";
-          refreshSelectionSurface();
-          focusNodeByKey(entry.key);
-        }
-      } else {
-        state.selectedKey = restored.key;
-        if (editTitle && !titleEditorActive()) editTitle.value = restored.node.title || "";
+      let entry = restored || null;
+      if (!entry) {
+        const survivingIds = entries.map((candidate) => candidate.id);
+        const neighborId = removedId
+          ? Modules.workspace.neighborAfterRemoval(beforeIds, survivingIds, removedId)
+          : null;
+        entry =
+          (neighborId && entries.find((candidate) => candidate.id === neighborId)) ||
+          entries[0] ||
+          null;
+      }
+      if (entry) {
+        state.selectedKey = entry.key;
+        if (editTitle && !titleEditorActive()) editTitle.value = entry.node.title || "";
         refreshSelectionSurface();
-        focusNodeByKey(restored.key);
+        focusNodeByKey(entry.key);
       }
       syncEngineState();
       return state.workspace || true;
@@ -10430,6 +10502,16 @@ function createApp(options) {
       announce(reason);
       return { kind: "disabled", reason };
     }
+    if (titleSavePending() || fieldSavePending()) {
+      const reason = "Wait for the current save before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (composerPending() || composerOpen()) {
+      const reason = "Wait for the active capture to finish before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
     if (state.connected === false) {
       announce("Not connected to the local service.");
       return { kind: "disabled", reason: "Not connected to the local service." };
@@ -10609,6 +10691,14 @@ function createApp(options) {
         announceAssertive(message);
       }
       finish();
+      if (phase !== "pending" && phase !== "saving" && phase !== "acknowledged" && phase !== "confirmed") {
+        if (isPaged()) {
+          const surface = workflowTargetSurface(node);
+          if (surface === "detail" || surface === "peek") {
+            restoreWorkflowSurfaceFocus(surface, nodeId);
+          }
+        }
+      }
     };
     const outcome = await commandDispatcher.dispatch({
       command: commandId,
@@ -10647,6 +10737,12 @@ function createApp(options) {
       );
       announceAssertive(message);
       finish();
+      if (isPaged()) {
+        const surface = workflowTargetSurface(node);
+        if (surface === "detail" || surface === "peek") {
+          restoreWorkflowSurfaceFocus(surface, nodeId);
+        }
+      }
       return outcome;
     }
     if (outcome.kind === "suppressed") {
@@ -10906,6 +11002,7 @@ function createApp(options) {
       announce("No board move options are available for this card.");
       return null;
     }
+    const resolvedReturnTarget = returnTarget || currentReturnTarget();
     state.structurePicker = {
       kind: "board",
       commandId,
@@ -10914,12 +11011,13 @@ function createApp(options) {
       title: node.title || "(untitled)",
       heading,
       options,
+      returnTarget: resolvedReturnTarget,
     };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({
         kind: "modal",
         scope: "modal",
-        returnTarget: returnTarget || currentReturnTarget(),
+        returnTarget: resolvedReturnTarget,
         data: { modalKind: "board-move" },
       });
     }
@@ -12496,6 +12594,7 @@ function createApp(options) {
   async function executeHistoryStep(direction) {
     dismissLifecycleToast();
     clearLifecycleFeedback();
+    clearComposerFeedback();
     const reason = historyDisabledReason(direction);
     if (reason) {
       announce(reason);
@@ -12756,6 +12855,15 @@ function createApp(options) {
     if (titleEditorActive()) return "Finish or cancel the active edit before changing status.";
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.boardPending) return "Wait for the active board move to finish before changing status.";
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing status.";
+    }
+    if (state.treePending) return "Wait for the active subtree edit to finish before changing status.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before changing status.";
+    if (composerPending() || composerOpen()) {
+      return "Wait for the active capture to finish before changing status.";
     }
     if (titleSavePending()) return "Wait for the current save before changing status.";
     if (!String(targetId || "").trim()) {
@@ -13426,6 +13534,16 @@ function createApp(options) {
     return Boolean(state.snapshot && state.snapshot.editing);
   }
 
+  function workflowSurfaceReturnTarget(node, surface) {
+    return {
+      surface,
+      viewId: (activeViewEntry() && activeViewEntry().id) || null,
+      triggerId: `${surface}-state-trigger`,
+      fieldId: null,
+      fallbackOrder: ["heading", "next", "previous", "first", "primaryAction"],
+    };
+  }
+
   function workflowTargetSurface(node) {
     if (!isPaged()) return "view";
     if (state.peekOpen && currentPeekFrame()) {
@@ -13459,6 +13577,55 @@ function createApp(options) {
   }
 
   function workflowTargetNode(target) {
+    const explicitKey =
+      target && typeof target.nodeKey === "string" && target.nodeKey
+        ? target.nodeKey
+        : null;
+    const explicitId =
+      target &&
+      (typeof target.activeId === "string" && target.activeId
+        ? target.activeId
+        : Array.isArray(target.ids) && target.ids[0]
+          ? String(target.ids[0])
+          : "");
+    if (explicitKey || explicitId) {
+      const candidates = [];
+      if (isPaged()) {
+        if (state.peekOpen && currentPeekFrame()) {
+          const frame = currentPeekFrame();
+          if (frame.model && frame.model.node) candidates.push(frame.model.node);
+          if (frame.node) candidates.push(frame.node);
+        }
+        const route = state.route || {};
+        if (
+          (route.kind === "detail" || route.kind === "key") &&
+          state.detail &&
+          state.detail.model &&
+          state.detail.model.node
+        ) {
+          candidates.push(state.detail.model.node);
+        }
+      }
+      for (const node of currentNodes()) candidates.push(node);
+      for (let index = pagedFrames().length - 1; index >= 0; index -= 1) {
+        const frame = pagedFrames()[index];
+        if (frame && frame.model && frame.model.node) candidates.push(frame.model.node);
+        if (frame && frame.node) candidates.push(frame.node);
+      }
+      if (state.detail && state.detail.model && state.detail.model.node) {
+        candidates.push(state.detail.model.node);
+      }
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        if (explicitKey && nodeKey(candidate) === explicitKey) return candidate;
+        if (explicitId && String(candidate.id || "") === explicitId) return candidate;
+      }
+      const byKey = explicitKey ? treeNodeByKey(explicitKey) : null;
+      if (byKey) return byKey;
+      const byId = explicitId ? findNodeById(explicitId) : null;
+      if (byId) return byId;
+      return null;
+    }
     if (isPaged()) {
       if (state.peekOpen && currentPeekFrame()) {
         const frame = currentPeekFrame();
@@ -13472,28 +13639,8 @@ function createApp(options) {
         state.detail.model &&
         state.detail.model.node
       ) {
-        const detailNode = state.detail.model.node;
-        const explicitId =
-          target && (target.activeId || (Array.isArray(target.ids) ? target.ids[0] : null));
-        const explicitKey = target && target.nodeKey ? target.nodeKey : null;
-        if (
-          (!explicitId && !explicitKey) ||
-          (explicitId && String(explicitId) === String(detailNode.id || "")) ||
-          (explicitKey && explicitKey === nodeKey(detailNode))
-        ) {
-          return detailNode;
-        }
+        return state.detail.model.node;
       }
-    }
-    if (target && target.nodeKey) {
-      const found = treeNodeByKey(target.nodeKey);
-      if (found) return found;
-    }
-    const explicitId =
-      target && (target.activeId || (Array.isArray(target.ids) ? target.ids[0] : null));
-    if (explicitId) {
-      const found = findNodeById(String(explicitId));
-      if (found) return found;
     }
     return contextNode() || selectedNode();
   }
@@ -13617,6 +13764,9 @@ function createApp(options) {
     }
     if (state.treePending) return "Wait for the active subtree edit to finish before changing status.";
     if (state.bulkPending) return "Wait for the active bulk action to finish before changing status.";
+    if (composerPending() || composerOpen()) {
+      return "Wait for the active capture to finish before changing status.";
+    }
     if (titleSavePending()) return "Wait for the current save before changing status.";
     if (state.lifecyclePending) {
       return "Wait for the active status change to finish before changing status.";
@@ -13629,6 +13779,15 @@ function createApp(options) {
     const kind = String(node.kind || "").toLowerCase();
     if (kind === "note" || !String(node.keyword || "").trim()) {
       return "Only tasks with a workflow state can change status.";
+    }
+    const stateInfo = workflowStateInfoFor(node);
+    if (!stateInfo.ok) return stateInfo.reason;
+    if (
+      !stateInfo.states.some(
+        (candidate) => String(candidate || "") !== String(node.keyword || "")
+      )
+    ) {
+      return "No other workflow states are available for this item.";
     }
     if (state.selectedKeys.length > 1) {
       return "Status changes support one task at a time; select one task.";
@@ -13650,12 +13809,28 @@ function createApp(options) {
         candidate.getAttribute("data-workflow-trigger") === "true" &&
         candidate.getAttribute("data-field-surface") === surface
     );
-    if (trigger && focusLiveElement(trigger, { preventScroll: true })) return true;
-    if (trigger && typeof trigger.focus === "function") {
-      trigger.focus();
-      return true;
+    return Boolean(trigger && focusLiveElement(trigger, { preventScroll: true }));
+  }
+
+  function restoreWorkflowSurfaceFocus(surface, nodeId) {
+    if (surface === "detail") {
+      if (focusWorkflowTrigger("detail")) return;
+      if (!view) return;
+      const heading = findDescendant(
+        view,
+        (node) => node.classList && node.classList.contains("exp-detail-title")
+      );
+      if (heading) {
+        if (typeof heading.setAttribute === "function") heading.setAttribute("tabindex", "-1");
+        if (focusLiveElement(heading, { preventScroll: true })) return;
+      }
+      if (!state.peekOpen) restoreLifecycleFocus({ surface: "detail", nodeId: String(nodeId || "") });
+      return;
     }
-    return false;
+    if (surface === "peek") {
+      if (focusWorkflowTrigger("peek")) return;
+      restoreLifecycleFocus({ surface: "peek", nodeId: String(nodeId || "") });
+    }
   }
 
   async function refreshAfterWorkflowState(node, surface) {
@@ -13689,14 +13864,8 @@ function createApp(options) {
       state.connected = true;
       setStatus("Connected");
       if (!state.stale) setStale(null);
-      if (surface === "detail") {
-        if (!focusWorkflowTrigger("detail")) {
-          restoreLifecycleFocus({ surface: "detail", nodeId });
-        }
-      } else if (surface === "peek") {
-        if (!focusWorkflowTrigger("peek")) {
-          restoreLifecycleFocus({ surface: "peek", nodeId });
-        }
+      if (surface === "detail" || surface === "peek") {
+        restoreWorkflowSurfaceFocus(surface, nodeId);
       } else {
         const stillVisible = currentNodes().some(
           (candidate) => candidate && String(candidate.id || "") === nodeId
@@ -13809,6 +13978,7 @@ function createApp(options) {
         setStatus("Connected — stale status change");
         announce(message);
         announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
         syncEngineState();
         return;
       }
@@ -13820,6 +13990,7 @@ function createApp(options) {
         setStatus("Connected — status retry conflict");
         announce(message);
         announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
         syncEngineState();
         return;
       }
@@ -13842,6 +14013,7 @@ function createApp(options) {
         }
         announce(message);
         announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
         syncEngineState();
         return;
       }
@@ -13865,6 +14037,7 @@ function createApp(options) {
         }
         setStale(message);
         announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
         syncEngineState();
         return;
       }
@@ -13885,6 +14058,7 @@ function createApp(options) {
         } else {
           setStatus("Connected — status change failed");
         }
+        restoreWorkflowSurfaceFocus(surface, nodeId);
         syncEngineState();
       }
     };
@@ -13924,6 +14098,7 @@ function createApp(options) {
       const message =
         "We couldn’t confirm the previous status change. Check the file before trying again.";
       reportLifecycleError(message);
+      restoreWorkflowSurfaceFocus(surface, nodeId);
       return outcome;
     }
     if (outcome.kind === "suppressed") {
@@ -13961,14 +14136,7 @@ function createApp(options) {
     const surface = workflowTargetSurface(node);
     const returnTarget =
       surface === "detail" || surface === "peek"
-        ? {
-            surface,
-            viewId: (activeViewEntry() && activeViewEntry().id) || null,
-            itemId: String(node.id || ""),
-            triggerId: `${surface}-state-trigger`,
-            fieldId: null,
-            fallbackOrder: ["next", "previous", "first", "heading", "primaryAction"],
-          }
+        ? workflowSurfaceReturnTarget(node, surface)
         : currentReturnTarget();
     return openBoardPicker(
       "node.set_workflow_state",
@@ -17366,6 +17534,15 @@ function createApp(options) {
     if (state.lifecyclePending) {
       return "Wait for the active status change to finish before editing.";
     }
+    if (!ignorePending && state.bulkPending) {
+      return "Wait for the active bulk action to finish before editing.";
+    }
+    if (!ignorePending && (composerPending() || composerOpen())) {
+      return "Wait for the active capture to finish before editing.";
+    }
+    if (!ignorePending && titleSavePending() && !fieldSavePending()) {
+      return "Wait for the current save before editing.";
+    }
     if (!node) {
       return "No managed task is selected.";
     }
@@ -18766,6 +18943,13 @@ function createApp(options) {
     if (state.structurePending) return "Wait for the active structure edit to finish before editing.";
     if (state.treePending) return "Wait for the active subtree edit to finish before editing.";
     if (state.lifecyclePending) return "Wait for the active status change to finish before editing.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before editing.";
+    if (composerPending() || composerOpen()) {
+      return "Wait for the active capture to finish before editing.";
+    }
+    if (titleSavePending() && !fieldSavePending()) {
+      return "Wait for the current save before editing.";
+    }
     if (!state.connected) return "Not connected to the local service.";
     if (!node) return "No managed task is selected.";
     if (!managedNodeId(node)) {
@@ -19086,7 +19270,9 @@ function createApp(options) {
       refreshPagedDrafts();
       cleanupMatchingStoredDrafts();
       syncInlineEditorAuthoritativeState();
-      state.selectedKey = model.node ? nodeKey(model.node) : state.selectedKey;
+      if (!state.peekOpen || !currentPeekFrame()) {
+        state.selectedKey = model.node ? nodeKey(model.node) : state.selectedKey;
+      }
       state.detailLoading = false;
       if (target.key !== undefined && model.node && model.node.id) {
         const path = Modules.workspace.idPath(model.node.id);
@@ -25640,6 +25826,7 @@ function createApp(options) {
     if (!isPaged()) return reloadVault();
     setTitleFeedback("");
     clearLifecycleFeedback();
+    clearComposerFeedback();
     dismissLifecycleToast();
     const route = currentLocationRoute();
     state.route = route;

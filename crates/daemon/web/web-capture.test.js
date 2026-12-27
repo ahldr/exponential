@@ -1316,6 +1316,19 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   assert.equal(server.state.contents["inbox.org"], before);
   assert.equal(harness.doc.byId("history-feedback").textContent, "Undid Capture task.");
   assert.equal(harness.app.state.history.canUndo(), false);
+  assert.equal(harness.doc.byId("composer-feedback").hidden, true);
+  assert.equal(allText(harness.doc.byId("composer-feedback")), "");
+
+  assert.equal(harness.app.state.history.canRedo(), true);
+  await harness.doc.byId("history-redo").click();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "history.redo"), 1);
+  assert.equal(harness.doc.byId("history-feedback").textContent, "Redid Capture task.");
+  assert.equal(harness.app.state.history.canUndo(), true);
+  assert.equal(harness.doc.byId("composer-feedback").hidden, true);
+  assert.equal(allText(harness.doc.byId("composer-feedback")), "");
 });
 
 test("managed property path allocates a fresh UUIDv7 ID and sends state and priority through node.create", async () => {
@@ -1406,6 +1419,13 @@ test("paged editing services capture through bounded vault.files destination met
   assert.ok(server.state.calls.some((call) => call.method === "view.query"));
   assert.equal(harness.app.engine.topLayer(), null);
   assert.ok(allText(harness.doc.byId("view")).includes("Paged capture"));
+  assert.equal(harness.doc.byId("composer-feedback").hidden, false);
+  assert.match(allText(harness.doc.byId("composer-feedback")), /Paged capture/);
+  await harness.doc.byId("reload").click();
+  await settle();
+  await settle();
+  assert.equal(harness.doc.byId("composer-feedback").hidden, true);
+  assert.equal(allText(harness.doc.byId("composer-feedback")), "");
 });
 
 test("empty titles and empty/invalid destinations never send preview or mutation RPCs", async () => {

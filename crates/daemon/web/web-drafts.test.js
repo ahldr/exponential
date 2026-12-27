@@ -1357,3 +1357,64 @@ test("unavailable or throwing localStorage falls back to session drafts, surface
   assert.equal(countCalls(server, "command.preview"), 0);
   assert.equal(countCalls(server, "node.edit_title"), 0);
 });
+
+test("BroadcastChannel vault markers require exact identity, carry no vault content and preserve drafts", async () => {
+  const storage = memoryStorage();
+  const bus = createChannelBus();
+  const server = createServer(makeSnapshot());
+  const tabA = setup(server, { storage, bus, retryPrefix: "retry-A" });
+  await connect(tabA);
+  await selectTask(tabA);
+  await openEditor(tabA);
+  typeTitle(tabA, "Local draft");
+  tabA.clock.advance(300);
+  assert.equal(storedEnvelope(storage).drafts[0].content, "Local draft");
+  const sender = new bus.Channel();
+  const callsBefore = server.state.calls.length;
+  const malformed = [
+    { type: "vault-changed" },
+    { type: "vault-changed", vault: "" },
+    { type: "vault-changed", vault: null },
+    { type: "vault-changed", vault: 42 },
+    { type: "vault-changed", vault: "other-vault" },
+  ];
+  for (const message of malformed) {
+    sender.postMessage(message);
+    await settle();
+    assert.equal(tabA.app.state.stale, false, JSON.stringify(message));
+    assert.equal(tabA.doc.byId("edit-title").value, "Local draft", JSON.stringify(message));
+    assert.equal(tabA.app.state.localDrafts.get("task-1"), "Local draft", JSON.stringify(message));
+    assert.equal(storedEnvelope(storage).drafts[0].content, "Local draft", JSON.stringify(message));
+    assert.equal(server.state.calls.length, callsBefore, JSON.stringify(message));
+  }
+
+  const received = [];
+  sender.addEventListener("message", (event) => received.push(event.data));
+  const tabB = setup(server, { storage, bus, retryPrefix: "retry-B" });
+  await connect(tabB);
+  await selectTask(tabB);
+  await openEditor(tabB);
+  typeTitle(tabB, "From B");
+  await tabB.doc.byId("save-title").click();
+  await settle();
+  await settle();
+  const markers = received.filter((message) => message && message.type === "vault-changed");
+  assert.ok(markers.length >= 1);
+  for (const marker of markers) {
+    assert.deepEqual(Object.keys(marker).sort(), ["type", "vault"]);
+    assert.equal(typeof marker.vault, "string");
+    assert.ok(marker.vault.length > 0);
+    const serialized = JSON.stringify(marker);
+    assert.equal(serialized.includes("secret-token"), false);
+    assert.equal(serialized.includes("Local draft"), false);
+    assert.equal(serialized.includes("From B"), false);
+    assert.equal(serialized.includes("TestVault"), false);
+  }
+  assert.equal(tabA.app.state.stale, true);
+  assert.match(tabA.doc.byId("stale").textContent, /changed in another tab/);
+  assert.equal(tabA.doc.byId("edit-title").value, "Local draft");
+  assert.equal(tabA.app.state.localDrafts.get("task-1"), "Local draft");
+  assert.equal(storedEnvelope(storage).drafts[0].content, "Local draft");
+  assert.equal(server.state.writes, 1);
+  assert.ok(allText(tabA.doc.byId("view")).includes("From B") === false);
+});

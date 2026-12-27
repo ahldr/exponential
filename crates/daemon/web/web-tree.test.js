@@ -1739,3 +1739,39 @@ test("legacy node.delete-only and partial duplicate-only capabilities stay expli
   assert.equal(sentOf(dup.client, "node.duplicate_subtree").length, 1);
   assert.equal(dupServer.state.writes, 1);
 });
+
+test("deleting from detail returns to the invoking view and selects the nearest neighbor instead of the first row", async () => {
+  const server = createTreeServer();
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  await selectRowByTitle(doc, "Sibling task").click();
+  await settle();
+  await app.executeCommand(
+    "detail.open",
+    { kind: "nodes", ids: ["sibling"], activeId: "sibling", count: 1 },
+    { source: "key", args: {} }
+  );
+  await settle();
+  await settle();
+  assert.equal(app.state.route.kind, "detail");
+  assert.equal(app.state.route.orgId, "sibling");
+  const view = doc.byId("view");
+  keydown(doc, view, "KeyD", { key: "d" });
+  keydown(doc, view, "KeyD", { key: "d" });
+  await settle();
+  await settle();
+  const dialog = byClass(doc.byId("modal-root"), "exp-delete-confirm")[0];
+  assert.ok(dialog);
+  await doc.byId("delete-confirm-accept").click();
+  await settle();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(countSent(client, "node.delete_subtree"), 1);
+  assert.equal(server.state.nodes.some((node) => node.id === "sibling"), false);
+  assert.equal(app.state.route.kind, "view");
+  assert.equal(selectedNodeId(app), "child");
+  assert.equal(doc.activeElement && doc.activeElement.classList.contains("node"), true);
+  assert.equal(selectedNodeId(app) === "parent", false);
+});

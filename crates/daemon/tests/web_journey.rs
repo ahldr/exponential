@@ -1,13 +1,21 @@
 #![cfg(target_os = "macos")]
 
+use std::fs;
 use std::io::Read;
-use std::process::{Command, Stdio};
-use std::thread;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use exponential_daemon::{ChangeFeed, VaultMutations, VaultViews, WebServer, WebToken};
+use exponential_daemon::{
+    ChangeFeed, MethodRegistry, VaultMutations, VaultViews, WebServer, WebToken,
+};
 use exponential_org::FileRevision;
 use serde_json::Value;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const INITIAL_INBOX: &str = concat!(
     "#+TODO: INBOX TODO NEXT ACTIVE WAITING | DONE CANCELLED\r\n",
@@ -78,79 +86,220 @@ fn assert_stage(stages: &Value, name: &str, inbox: &str, work: &str) {
     }
 }
 
-#[test]
-fn web_journey_end_to_end_against_http_vault_preserves_exact_bytes_and_diffs() {
-    use std::fs;
-    use std::os::unix::fs::DirBuilderExt;
+struct TestWorkspace {
+    root: PathBuf,
+    vault: PathBuf,
+    state: Option<PathBuf>,
+}
 
-    let id = std::process::id();
-    let root = std::env::temp_dir().join(format!("exp-web-journey-{id}"));
-    let _ = fs::remove_dir_all(&root);
-    let vault = root.join("org");
-    let state = root.join("state");
-    fs::create_dir_all(&vault).unwrap();
-    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
-    fs::write(vault.join("inbox.org"), INITIAL_INBOX).unwrap();
-    fs::write(vault.join("work.org"), INITIAL_WORK).unwrap();
+impl TestWorkspace {
+    fn new(label: &str, with_state: bool) -> Self {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("exp-web-{label}-{}-{id}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let vault = root.join("org");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(vault.join("inbox.org"), INITIAL_INBOX).unwrap();
+        fs::write(vault.join("work.org"), INITIAL_WORK).unwrap();
+        let state = if with_state {
+            let state = root.join("state");
+            fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+            Some(state)
+        } else {
+            None
+        };
+        Self { root, vault, state }
+    }
 
-    let mut registry = exponential_daemon::MethodRegistry::with_builtins();
+    fn vault(&self) -> &Path {
+        &self.vault
+    }
+
+    fn state(&self) -> &Path {
+        self.state.as_deref().expect("workspace has a state dir")
+    }
+}
+
+impl Drop for TestWorkspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct RunningServer {
+    server: Option<WebServer>,
+    base_url: String,
+    token: String,
+}
+
+impl RunningServer {
+    fn start(registry: MethodRegistry) -> Self {
+        let token = WebToken::generate().unwrap();
+        let secret = token.expose().to_owned();
+        let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
+        let base_url = format!("http://{}", server.local_addr());
+        Self {
+            server: Some(server),
+            base_url,
+            token: secret,
+        }
+    }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        if let Some(server) = self.server.take() {
+            server.shutdown();
+        }
+    }
+}
+
+fn mutation_server(vault: &Path, state: &Path) -> RunningServer {
+    let mut registry = MethodRegistry::with_builtins();
     let feed = ChangeFeed::new("web-journey").unwrap();
-    VaultMutations::open(&vault, &state, feed)
+    VaultMutations::open(vault, state, feed)
         .unwrap()
         .register(&mut registry)
         .unwrap();
-    VaultViews::open(&vault, true)
+    VaultViews::open(vault, true)
         .unwrap()
         .register(&mut registry)
         .unwrap();
-    let token = WebToken::generate().unwrap();
-    let secret = token.expose().to_owned();
-    let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
-    let base_url = format!("http://{}", server.local_addr());
-    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/web/web_journey_driver.js");
+    RunningServer::start(registry)
+}
 
-    let mut child = Command::new("node")
-        .arg(driver)
-        .arg(&base_url)
-        .arg(&secret)
-        .arg(&vault)
+fn read_only_server(vault: &Path) -> RunningServer {
+    let mut registry = MethodRegistry::with_builtins();
+    VaultViews::open(vault, false)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    RunningServer::start(registry)
+}
+
+struct DriverOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct DriverProcess {
+    child: Option<Child>,
+    stdout: Option<JoinHandle<Vec<u8>>>,
+    stderr: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl DriverProcess {
+    fn wait(mut self, timeout: Duration) -> Result<DriverOutput, String> {
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match self
+                .child
+                .as_mut()
+                .expect("driver child is present")
+                .try_wait()
+                .map_err(|error| format!("cannot poll web journey driver: {error}"))?
+            {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    return Err("web journey driver timed out".to_owned());
+                }
+                None => thread::sleep(Duration::from_millis(25)),
+            }
+        };
+        self.child.take();
+        let stdout = self
+            .stdout
+            .take()
+            .expect("stdout reader is present")
+            .join()
+            .map_err(|_| "web journey driver stdout reader panicked".to_owned())?;
+        let stderr = self
+            .stderr
+            .take()
+            .expect("stderr reader is present")
+            .join()
+            .map_err(|_| "web journey driver stderr reader panicked".to_owned())?;
+        Ok(DriverOutput {
+            status,
+            stdout,
+            stderr,
+        })
+    }
+}
+
+impl Drop for DriverProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(reader) = self.stdout.take() {
+            let _ = reader.join();
+        }
+        if let Some(reader) = self.stderr.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+fn run_driver(args: &[&str], timeout: Duration) -> Result<DriverOutput, String> {
+    let mut command = Command::new("node");
+    command
+        .args(args)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command
         .spawn()
-        .expect("node is required for the web journey harness");
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let stdout_thread = thread::spawn(move || {
+        .map_err(|error| format!("cannot start node web journey driver: {error}"))?;
+    let mut stdout = child.stdout.take().ok_or("driver has no stdout")?;
+    let mut stderr = child.stderr.take().ok_or("driver has no stderr")?;
+    let stdout_reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).unwrap();
         bytes
     });
-    let stderr_thread = thread::spawn(move || {
+    let stderr_reader = thread::spawn(move || {
         let mut bytes = Vec::new();
         stderr.read_to_end(&mut bytes).unwrap();
         bytes
     });
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("web journey driver timed out");
-        }
-        thread::sleep(Duration::from_millis(25));
+    let process = DriverProcess {
+        child: Some(child),
+        stdout: Some(stdout_reader),
+        stderr: Some(stderr_reader),
     };
-    let stdout = stdout_thread.join().unwrap();
-    let stderr = stderr_thread.join().unwrap();
-    server.shutdown();
+    process.wait(timeout)
+}
+
+fn successful_result(output: DriverOutput, label: &str) -> Value {
     assert!(
-        status.success(),
-        "web journey driver failed: {}",
-        String::from_utf8_lossy(&stderr)
+        output.status.success(),
+        "{label} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    let result: Value = serde_json::from_slice(&stdout).unwrap();
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{label} returned invalid JSON: {error}"))
+}
+
+#[test]
+fn web_journey_end_to_end_against_http_vault_preserves_exact_bytes_and_diffs() {
+    let workspace = TestWorkspace::new("web-journey", true);
+    let vault = workspace.vault();
+    let server = mutation_server(vault, workspace.state());
+    let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/web/web_journey_driver.js");
+    let output = run_driver(
+        &[
+            driver,
+            &server.base_url,
+            &server.token,
+            vault.to_str().unwrap(),
+        ],
+        Duration::from_secs(90),
+    )
+    .expect("web journey driver should finish before timeout");
+    let result = successful_result(output, "web journey driver");
     let captured_id = result["capturedId"].as_str().unwrap().to_owned();
     let duplicate_id = result["duplicateId"].as_str().unwrap().to_owned();
     assert!(uuid_v7(&captured_id), "captured id: {captured_id}");
@@ -262,75 +411,26 @@ fn web_journey_end_to_end_against_http_vault_preserves_exact_bytes_and_diffs() {
     assert_eq!(final_inbox, raw_external);
     let final_work = fs::read(vault.join("work.org")).unwrap();
     assert_eq!(final_work, INITIAL_WORK.as_bytes());
-    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
 fn snapshot_fallback_against_http_vault_stays_read_only_with_zero_writes() {
-    use std::fs;
-
-    let id = std::process::id();
-    let root = std::env::temp_dir().join(format!("exp-web-journey-fallback-{id}"));
-    let _ = fs::remove_dir_all(&root);
-    let vault = root.join("org");
-    fs::create_dir_all(&vault).unwrap();
-    fs::write(vault.join("inbox.org"), INITIAL_INBOX).unwrap();
-    fs::write(vault.join("work.org"), INITIAL_WORK).unwrap();
-
-    let mut registry = exponential_daemon::MethodRegistry::with_builtins();
-    VaultViews::open(&vault, false)
-        .unwrap()
-        .register(&mut registry)
-        .unwrap();
-    let token = WebToken::generate().unwrap();
-    let secret = token.expose().to_owned();
-    let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
-    let base_url = format!("http://{}", server.local_addr());
+    let workspace = TestWorkspace::new("web-journey-fallback", false);
+    let vault = workspace.vault();
+    let server = read_only_server(vault);
     let driver = concat!(env!("CARGO_MANIFEST_DIR"), "/web/web_journey_driver.js");
-
-    let mut child = Command::new("node")
-        .arg(driver)
-        .arg(&base_url)
-        .arg(&secret)
-        .arg(&vault)
-        .arg("fallback")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("node is required for the web journey harness");
-    let mut stdout = child.stdout.take().unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let stdout_thread = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).unwrap();
-        bytes
-    });
-    let stderr_thread = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr.read_to_end(&mut bytes).unwrap();
-        bytes
-    });
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("fallback journey driver timed out");
-        }
-        thread::sleep(Duration::from_millis(25));
-    };
-    let stdout = stdout_thread.join().unwrap();
-    let stderr = stderr_thread.join().unwrap();
-    server.shutdown();
-    assert!(
-        status.success(),
-        "fallback driver failed: {}",
-        String::from_utf8_lossy(&stderr)
-    );
-    let result: Value = serde_json::from_slice(&stdout).unwrap();
+    let output = run_driver(
+        &[
+            driver,
+            &server.base_url,
+            &server.token,
+            vault.to_str().unwrap(),
+            "fallback",
+        ],
+        Duration::from_secs(60),
+    )
+    .expect("fallback driver should finish before timeout");
+    let result = successful_result(output, "fallback driver");
     assert_eq!(result["mode"], "fallback");
     assert_eq!(result["newTaskDisabled"], true);
     assert_eq!(result["mutationRequests"], serde_json::json!([]));
@@ -345,11 +445,10 @@ fn snapshot_fallback_against_http_vault_stays_read_only_with_zero_writes() {
         fs::read(vault.join("work.org")).unwrap(),
         INITIAL_WORK.as_bytes()
     );
-    let mut entries: Vec<String> = fs::read_dir(&vault)
+    let mut entries: Vec<String> = fs::read_dir(vault)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     entries.sort();
     assert_eq!(entries, vec!["inbox.org".to_owned(), "work.org".to_owned()]);
-    let _ = fs::remove_dir_all(&root);
 }

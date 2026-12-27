@@ -61,11 +61,15 @@ energy through its palette command) invoke the same preview/apply dispatcher
 path. The `s` status shortcut and the detail/Peek State trigger use the same
 preview/apply dispatcher, retry envelope, pending/stale/uncertain handling,
 refresh-gated confirmation, history label (`Set status`) and focus/scroll
-restoration on list/detail/Peek as well as board columns; missing, read-only,
-archived, note, unmanaged, multi-selection and pending-edit states refuse with
-explicit reasons and zero RPCs. Pending structure, subtree, board, lifecycle,
-history, composer and bulk writes block overlapping title/field/status/capture
-actions with named wait reasons, and applying any mutation clears stale
+restoration on list/detail/Peek as well as board columns; explicit targets win
+over another open Peek frame, unsupported/no-alternative workflow declarations
+disable the trigger with a reason, missing, read-only, archived, note,
+unmanaged, multi-selection and pending-edit states refuse with explicit
+reasons and zero RPCs. Detail/Peek picker cancellation and stale/error paths
+restore focus to the surface trigger or heading rather than an underlying row.
+Pending structure, subtree, board, lifecycle, history, composer and bulk
+writes block overlapping title/field/status/capture actions with named wait
+reasons, and applying any mutation, undo/redo or paged reload clears stale
 title/composer status banners while preserving persistent history eviction
 warnings. Scheduled and deadline commands are gated independently by their
 advertised `node.set_scheduled` and `node.set_deadline` methods. Every mutation captures the task ID and current `node.detail` file

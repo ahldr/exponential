@@ -725,6 +725,33 @@ function createBoardServer(options = {}) {
         },
       };
     }
+    if (method === "node.set_parent") {
+      const parent = nodeById(params.parent);
+      if (!parent) return { error: { code: -32602, message: `unknown parent id ${params.parent}` } };
+      if (parent.id === item.id) {
+        return { error: { code: -32602, message: "node cannot be its own parent" } };
+      }
+      if (parent.path !== item.path) {
+        return { error: { code: -32602, message: "parent must be in the same file" } };
+      }
+      const changed = item.parent_id !== parent.id;
+      const beforeRevision = revisionOf(item.path);
+      if (changed) item.parent_id = parent.id;
+      const afterRevision = changed ? bumpRevision(item.path) : beforeRevision;
+      return {
+        changed,
+        result: {
+          changed,
+          id: item.id,
+          path: item.path,
+          parent: parent.id,
+          revision: afterRevision,
+          files: [{ path: item.path, before_revision: beforeRevision, after_revision: afterRevision, changed }],
+          actor: "shared-rpc-credential",
+          actor_label: params.actor_label || null,
+        },
+      };
+    }
     if (method === "node.set_workflow_state") {
       const invalid = validateState(item, params.state);
       if (invalid) return { error: { code: -32602, message: invalid } };
@@ -831,6 +858,9 @@ function createBoardServer(options = {}) {
                   "node.edit_title",
                   "node.set_workflow_state",
                   "node.set_rank",
+                  "node.set_parent",
+                  "node.complete",
+                  "node.reopen",
                   "command.preview",
                   "batch.apply",
                   "history.undo",
@@ -847,6 +877,84 @@ function createBoardServer(options = {}) {
         return rpcResponse({ vault: "BoardVault", coordination_checked: true, count: 0, diagnostics: [] });
       case "changes.poll":
         return rpcResponse({ events: [], cursor: "cursor-1", resync_required: false });
+      case "node.detail": {
+        const item = nodeById(params.id || params.key);
+        if (!item) return rpcError(-32009, `node id not found: ${params.id || params.key}`);
+        const file = fileForPath(item.path) || {
+          path: item.path,
+          revision: revisionOf(item.path),
+          capture_state: null,
+          active_states: [],
+          terminal_states: [],
+          workflow_supported: false,
+        };
+        return rpcResponse({
+          vault: "BoardVault",
+          node: clone(item),
+          file: {
+            path: file.path,
+            revision: revisionOf(item.path),
+            capture_state: file.capture_state,
+            active_states: file.active_states.slice(),
+            terminal_states: file.terminal_states.slice(),
+            workflow_supported: file.workflow_supported,
+          },
+          location: {
+            path: item.path,
+            line: item.line,
+            byte_start: item.byte_start,
+            byte_end: item.byte_end,
+            level: item.level,
+          },
+          span: {
+            byte_start: item.byte_start,
+            byte_end: item.byte_end,
+            subtree_byte_start: item.byte_start,
+            subtree_byte_end: item.byte_end,
+          },
+          body: {
+            byte_start: item.byte_start,
+            byte_end: item.byte_end,
+            line_start: item.line,
+            line_end: item.line,
+            length_bytes: 0,
+            text: "Body text",
+            editable: true,
+            reason: null,
+          },
+          tags: Array.isArray(item.tags) ? item.tags.slice() : [],
+          local_tags: Array.isArray(item.tags) ? item.tags.slice() : [],
+          inherited_tags: [],
+          properties: [],
+          planning: [],
+          checklists: [
+            {
+              state: "unchecked",
+              text: "Checklist item",
+              line: item.line + 1,
+              offset: 0,
+              byte_start: 0,
+              byte_end: 10,
+              marker_byte_start: 0,
+              marker_byte_end: 3,
+            },
+          ],
+          relations: { outgoing: [], incoming: [] },
+          activity: [],
+          activity_recorded: false,
+          workflow: {
+            supported: file.workflow_supported,
+            declaration: "#+TODO: OPEN WORK | SHIPPED",
+            active: file.workflow_supported ? file.active_states.slice() : [],
+            terminal: file.workflow_supported ? file.terminal_states.slice() : [],
+          },
+          lifecycle: { habit: false, repeating: false },
+          children: [],
+          open_subtasks: 0,
+          diagnostics: [],
+          truncated: false,
+        });
+      }
       case "view.query": {
         let nodes = clone(state.nodes);
         const query = params.query || "kind:task archived:false";
@@ -920,7 +1028,7 @@ function createBoardServer(options = {}) {
       case "command.preview": {
         const command = params.command;
         const body = params.params || {};
-        if (!["node.set_workflow_state", "node.set_rank"].includes(command)) {
+        if (!["node.set_workflow_state", "node.set_rank", "node.set_parent"].includes(command)) {
           return rpcError(-32602, "unregistered command method");
         }
         if ("retry_scope" in body || "retry_key" in body) {
@@ -932,6 +1040,28 @@ function createBoardServer(options = {}) {
         const expected = body.expected_revisions || {};
         if (expected[item.path] !== revisionOf(item.path)) {
           return rpcError(-32003, `files changed externally: ${item.path}`, { paths: [item.path] });
+        }
+        if (command === "node.set_parent") {
+          const parent = nodeById(body.parent);
+          if (!parent) return rpcError(-32602, `unknown parent id ${body.parent}`);
+          if (parent.id === item.id) return rpcError(-32602, "node cannot be its own parent");
+          if (parent.path !== item.path) return rpcError(-32602, "parent must be in the same file");
+          const changed = item.parent_id !== parent.id;
+          return rpcResponse({
+            command,
+            changed,
+            id: item.id,
+            parent: parent.id,
+            files: [
+              {
+                path: item.path,
+                revision: revisionOf(item.path),
+                after_revision: changed ? `preview-after-${item.path}-${state.files.find((f) => f.path === item.path).rev + 1}` : revisionOf(item.path),
+                changed,
+                hunks: [],
+              },
+            ],
+          });
         }
         if (command === "node.set_workflow_state") {
           const invalid = validateState(item, body.state);
@@ -972,7 +1102,8 @@ function createBoardServer(options = {}) {
         });
       }
       case "node.set_workflow_state":
-      case "node.set_rank": {
+      case "node.set_rank":
+      case "node.set_parent": {
         if (!state.editing) return rpcError(-32011, "read-only vault");
         const invalidEnvelope = validateEnvelope(params);
         if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);

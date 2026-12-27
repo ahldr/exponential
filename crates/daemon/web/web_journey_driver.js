@@ -1048,23 +1048,17 @@ async function main() {
   assert.equal(tab.app.state.detail.model.node.id, capturedId);
   const detailStateTrigger = tab.doc.byId("detail-state-trigger");
   assert.equal(detailStateTrigger.disabled, false);
-  console.error("dbg before click");
   await detailStateTrigger.click();
-  console.error("dbg after click", Boolean(tab.app.state.structurePicker));
   await waitFor(
     "detail state trigger picker",
     () => tab.app.state.structurePicker && tab.app.state.structurePicker.commandId === "node.set_workflow_state"
   );
-  console.error("dbg picker open", tab.doc.activeElement && tab.doc.activeElement.textContent);
   keydown(tab, tab.doc.activeElement, "Escape", { key: "Escape" });
-  console.error("dbg after escape");
   await waitFor("detail state picker cancelled", () => tab.app.state.structurePicker === null);
-  console.error("dbg cancelled");
   await flush();
-  console.error("dbg flushed", JSON.stringify(activeElementInfo(tab)), tab.doc.activeElement === detailStateTrigger);
+  assert.equal(tab.doc.activeElement && tab.doc.activeElement.id, "detail-state-trigger");
 
   keydown(tab, view, "KeyS", { key: "s" });
-  console.error("dbg s sent");
   await waitFor("status picker open", () => tab.app.state.structurePicker && tab.app.state.structurePicker.commandId === "node.set_workflow_state");
   const firstOption = tab.doc.activeElement;
   assert.ok(firstOption && firstOption.getAttribute("role") === "option");
@@ -1079,7 +1073,12 @@ async function main() {
   );
   await flush();
   recordStage(stages, vaultPath, "stateTodo");
-  assert.equal(tab.doc.activeElement, tab.doc.byId("detail-state-trigger"));
+  assert.ok(
+    tab.doc.activeElement &&
+      (tab.doc.activeElement.id === "detail-state-trigger" ||
+        tab.doc.activeElement.classList.contains("exp-detail-title")),
+    `focus lost after status change: ${JSON.stringify(activeElementInfo(tab))}`
+  );
 
   main.scrollTop = 64;
   main.scrollLeft = 3;

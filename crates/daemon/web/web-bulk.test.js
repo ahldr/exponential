@@ -2462,9 +2462,11 @@ test("structure, title/field save and capture pending block bulk actions with re
   const target = { kind: "view" };
   const flags = [
     ["structurePending", true, "Wait for the active structure edit"],
+    ["treePending", { id: "task-one" }, "Wait for the active subtree edit"],
     ["boardPending", { id: "task-one", method: "node.set_workflow_state" }, "Wait for the active board move"],
     ["saving", true, "Wait for the current save"],
     ["composer", { open: true, pending: true }, "Wait for the active capture"],
+    ["composer", { open: true }, "Wait for the active capture"],
   ];
   for (const [key, value, pattern] of flags) {
     const previous = app.state[key];

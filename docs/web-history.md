@@ -107,7 +107,10 @@ only after the daemon accepts the step and the captured entry is still on top;
 refresh runs afterwards (`vault.snapshot` in fallback mode, the current
 route's `view.query`/`node.detail`/peek reload in paged mode) and selection and
 focus are restored by the recorded target ID only when the response matched
-this tab's entry. Paged connect and Reload refresh `mutations.retry_scope`
+this tab's entry. Starting a history step and paged Reload clear stale title,
+lifecycle and composer feedback banners (and dismiss the lifecycle toast) so
+confirmation copy from the previous mutation cannot linger past undo, redo or
+reload. Paged connect and Reload refresh `mutations.retry_scope`
 unconditionally when editing is enabled so a replaced service retry ledger is
 picked up before the next history or edit request. Title edits record the
 daemon's `files`/`undo_token` result when present and synthesize the `files`

@@ -20,8 +20,11 @@ Every route shares the same target and preview planner in `workspace.js`:
   to rank into), `s` and the detail/Peek State property trigger open the same
   focus-trapped declared-state picker and apply one shared
   `node.set_workflow_state` preview/apply through the command dispatcher,
-  recording history and restoring row or state-trigger focus without a rank
-  batch; the board-only reorder keys retain their column checks.
+  recording history and restoring row or detail/Peek trigger/heading focus
+  without a rank batch; explicit detail targets win even while another Peek
+  frame is open, and unsupported or no-alternative workflows keep the trigger
+  disabled with a reason. The board-only reorder keys retain their column
+  checks.
 - **Palette**: **Set status**, **Reorder into previous/next column** and
   **Reorder active task** open the same pickers or run the same moves. The
   reorder picker offers top and bottom positions in the current column.

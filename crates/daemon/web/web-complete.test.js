@@ -8,6 +8,7 @@ const { test } = require("node:test");
 const { createApp } = require("./app.js");
 const Surfaces = require("./surfaces.js");
 
+
 class FakeElement {
   constructor(tagName, id = "") {
     this.tagName = tagName.toUpperCase();
@@ -27,6 +28,8 @@ class FakeElement {
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.selectionDirection = "none";
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
     const element = this;
     this.classList = {
       add(...classes) {
@@ -65,6 +68,27 @@ class FakeElement {
 
   focus() {
     if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
+
+  querySelector(selector) {
+    const id = selector.startsWith("#") ? selector.slice(1) : null;
+    const className = selector.startsWith(".") ? selector.slice(1) : null;
+    const stack = (this.children || []).slice();
+    while (stack.length > 0) {
+      const node = stack.shift();
+      if (!node || typeof node !== "object") continue;
+      if (id && node.id === id) return node;
+      if (
+        className &&
+        node.classList &&
+        typeof node.classList.contains === "function" &&
+        node.classList.contains(className)
+      ) {
+        return node;
+      }
+      if (Array.isArray(node.children)) stack.push(...node.children);
+    }
+    return null;
   }
 
   setSelectionRange(start, end, direction) {
@@ -402,6 +426,8 @@ function createServer(options = {}) {
     scope: options.scope || "scope-1",
     editing: options.editing !== false,
     completeMethods: options.completeMethods !== false,
+    workflowMethods: Boolean(options.workflowMethods),
+    structureMethods: Boolean(options.structureMethods),
     retryScopeError: options.retryScopeError || null,
     viewFilter: options.viewFilter || null,
     viewNodes: options.viewNodes || null,
@@ -576,6 +602,206 @@ function createServer(options = {}) {
       revision,
       path: node.path,
     };
+  }
+  function validateWorkflowState(body) {
+    const node = state.nodes.get(body.id);
+    if (!node) return { error: rpcError(-32009, `node id not found: ${body.id}`) };
+    const revision = fileRevision(node.path);
+    const expected = body.expected_revisions && body.expected_revisions[node.path];
+    if (!expected || expected !== revision) {
+      return {
+        error: rpcError(-32003, "source revision changed; inspect the source again", {
+          files: [node.path],
+        }),
+      };
+    }
+    const workflow = node.workflow;
+    if (!workflow || workflow.supported === false) {
+      return { error: rpcError(-32602, "file has an unsupported workflow declaration") };
+    }
+    const declared = [...(workflow.active || []), ...(workflow.terminal || [])];
+    const requested = String(body.state || "");
+    if (!requested || !declared.includes(requested)) {
+      return {
+        error: rpcError(
+          -32602,
+          `unknown workflow state "${requested}"; declared workflow states: ${declared.join(", ")}`
+        ),
+      };
+    }
+    return {
+      ok: true,
+      node,
+      path: node.path,
+      revision,
+      targetState: requested,
+      changed: node.keyword !== requested,
+    };
+  }
+  function validateSetParent(body) {
+    const node = state.nodes.get(body.id);
+    const parent = state.nodes.get(body.parent);
+    if (!node) return { error: rpcError(-32009, `node id not found: ${body.id}`) };
+    if (!parent) return { error: rpcError(-32009, `parent id not found: ${body.parent}`) };
+    if (parent.id === node.id) {
+      return { error: rpcError(-32602, "node cannot be its own parent") };
+    }
+    if (parent.path !== node.path) {
+      return { error: rpcError(-32602, "parent must be in the same file") };
+    }
+    const revision = fileRevision(node.path);
+    const expected = body.expected_revisions && body.expected_revisions[node.path];
+    if (!expected || expected !== revision) {
+      return {
+        error: rpcError(-32003, "source revision changed; inspect the source again", {
+          files: [node.path],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      node,
+      parent,
+      path: node.path,
+      revision,
+      changed: node.parent_id !== parent.id,
+    };
+  }
+  function mutationPreview(command, body) {
+    const checked =
+      command === "node.set_workflow_state"
+        ? validateWorkflowState(body)
+        : validateSetParent(body);
+    if (checked.error) return checked.error;
+    const after = checked.changed
+      ? fullRevision(state.revisionCounter + 1, 140)
+      : checked.revision;
+    return {
+      command,
+      changed: checked.changed,
+      id: checked.node.id,
+      ...(command === "node.set_parent" ? { parent: checked.parent.id } : {}),
+      files: [
+        {
+          path: checked.path,
+          revision: checked.revision,
+          after_revision: after,
+          changed: checked.changed,
+          hunks: [],
+        },
+      ],
+    };
+  }
+  function applyMutationCommand(command, params) {
+    if (params.retry_scope !== state.scope) {
+      return rpcError(-32004, "retry scope does not match");
+    }
+    if (typeof params.retry_key !== "string" || !params.retry_key) {
+      return rpcError(-32602, "retry_key is required");
+    }
+    const body = { ...params };
+    delete body.retry_scope;
+    delete body.retry_key;
+    delete body.actor_label;
+    const fingerprint = JSON.stringify({ command, body });
+    const prior = state.ledger.get(params.retry_key);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) {
+        return rpcError(-32004, "retry key already used for a different request");
+      }
+      if (prior.error) return prior.error;
+      return rpcResponse(prior.result);
+    }
+    const checked =
+      command === "node.set_workflow_state"
+        ? validateWorkflowState(body)
+        : validateSetParent(body);
+    if (checked.error) {
+      state.ledger.set(params.retry_key, { fingerprint, error: checked.error });
+      return checked.error;
+    }
+    const node = checked.node;
+    const beforeRevision = checked.revision;
+    let afterRevision = beforeRevision;
+    if (command === "node.set_workflow_state") {
+      const previous = node.keyword;
+      let afterKeyword = previous;
+      let beforeTerminal = node.is_terminal;
+      let afterTerminal = node.is_terminal;
+      if (checked.changed) {
+        afterRevision = applyBump(checked.path);
+        afterKeyword = checked.targetState;
+        beforeTerminal = (node.workflow.terminal || []).includes(previous);
+        afterTerminal = (node.workflow.terminal || []).includes(afterKeyword);
+        node.keyword = afterKeyword;
+        node.is_terminal = afterTerminal;
+        state.writes += 1;
+        state.undo.push({
+          id: node.id,
+          command,
+          path: checked.path,
+          beforeRevision,
+          afterRevision,
+          before: { keyword: previous, is_terminal: beforeTerminal },
+          after: { keyword: afterKeyword, is_terminal: afterTerminal },
+          files: [
+            {
+              path: checked.path,
+              before_revision: beforeRevision,
+              after_revision: afterRevision,
+              changed: true,
+            },
+          ],
+        });
+        state.redo.length = 0;
+      }
+      const result = {
+        changed: checked.changed,
+        id: node.id,
+        path: checked.path,
+        previous_state: previous,
+        state: afterKeyword,
+        revision: afterRevision,
+        files: [
+          {
+            path: checked.path,
+            before_revision: beforeRevision,
+            after_revision: afterRevision,
+            changed: checked.changed,
+          },
+        ],
+        actor: "shared-rpc-credential",
+        actor_label: params.actor_label || null,
+      };
+      if (checked.changed) result.undo_token = `undo-${state.writes}`;
+      state.ledger.set(params.retry_key, { fingerprint, result });
+      return rpcResponse(result);
+    }
+    if (checked.changed) {
+      afterRevision = applyBump(checked.path);
+      node.parent_id = checked.parent.id;
+      node.level = Number(checked.parent.level || 1) + 1;
+      state.writes += 1;
+    }
+    const result = {
+      changed: checked.changed,
+      id: node.id,
+      path: checked.path,
+      parent: checked.parent.id,
+      revision: afterRevision,
+      files: [
+        {
+          path: checked.path,
+          before_revision: beforeRevision,
+          after_revision: afterRevision,
+          changed: checked.changed,
+        },
+      ],
+      actor: "shared-rpc-credential",
+      actor_label: params.actor_label || null,
+    };
+    state.ledger.set(params.retry_key, { fingerprint, result });
+    return rpcResponse(result);
   }
   function previewResult(command, body) {
     const checked = validateTransition(command, body);
@@ -773,6 +999,8 @@ function createServer(options = {}) {
         if (state.editing) {
           methods.push("mutations.retry_scope", "node.edit_title", "command.preview", "history.undo", "history.redo");
           if (state.completeMethods) methods.push("node.complete", "node.reopen");
+          if (state.workflowMethods) methods.push("node.set_workflow_state");
+          if (state.structureMethods) methods.push("node.set_parent");
         }
         return rpcResponse({
           protocol_version: 1,
@@ -846,7 +1074,18 @@ function createServer(options = {}) {
       case "command.preview": {
         const params = request.params || {};
         if (!state.editing) return rpcError(-32601, "method not found");
-        if (params.command !== "node.complete" && params.command !== "node.reopen") {
+        if (
+          params.command !== "node.complete" &&
+          params.command !== "node.reopen" &&
+          params.command !== "node.set_workflow_state" &&
+          params.command !== "node.set_parent"
+        ) {
+          return rpcError(-32602, "unregistered command method");
+        }
+        if (params.command === "node.set_workflow_state" && !state.workflowMethods) {
+          return rpcError(-32602, "unregistered command method");
+        }
+        if (params.command === "node.set_parent" && !state.structureMethods) {
           return rpcError(-32602, "unregistered command method");
         }
         state.previews.push(clone(params));
@@ -857,7 +1096,16 @@ function createServer(options = {}) {
         ) {
           return rpcError(-32602, "preview must not contain a retry envelope");
         }
+        if (params.command === "node.set_workflow_state" || params.command === "node.set_parent") {
+          const previewed = mutationPreview(params.command, body);
+          return typeof previewed.json === "function" ? previewed : rpcResponse(previewed);
+        }
         return previewResult(params.command, body);
+      }
+      case "node.set_workflow_state":
+      case "node.set_parent": {
+        state.mutations.push({ method: request.method, params: clone(request.params || {}) });
+        return applyMutationCommand(request.method, request.params || {});
       }
       case "node.complete":
       case "node.reopen": {
@@ -902,6 +1150,10 @@ function createClient(server, options = {}) {
       const failure = failures.find((entry) => entry.method === request.method && !entry.used);
       if (failure) {
         failure.used = true;
+        if (failure.afterWrite) {
+          await server.handle(request);
+          throw new Error(failure.message || "network error");
+        }
         if (failure.status) {
           return {
             ok: false,
@@ -2341,5 +2593,598 @@ test("lifecycle pending feedback renders Updating and Saving labels on detail, P
     assert.equal(settledRoot.getAttribute("data-pending"), "false", surface);
     assert.equal(app.state.lifecyclePending, null, surface);
     assert.equal(app.engine.getContext().lifecyclePending, false, surface);
+  }
+});
+
+function customWorkflow() {
+  return {
+    supported: true,
+    declaration: "#+TODO: TODO WORK | DONE",
+    active: ["TODO", "WORK"],
+    terminal: ["DONE"],
+  };
+}
+
+function structureOptions(doc) {
+  return byClass(doc.byId("modal-root"), "exp-structure-option");
+}
+
+test("detail State trigger and s picker preview/apply workflow state with pending, scroll and focus preserved", async () => {
+  const server = createServer({
+    nodes: [makeNode({ id: "task-1", title: "Detail task", keyword: "TODO", workflow: customWorkflow() })],
+    workflowMethods: true,
+  });
+  const gate = createGate("node.set_workflow_state", "before");
+  const harness = setup(server, { pathname: "/tasks/task-1", gates: [gate] });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.byId("view");
+  const main = doc.byId("main-content");
+  main.scrollTop = 44;
+  let trigger = findById(view, "detail-state-trigger");
+  assert.ok(trigger);
+  assert.equal(trigger.disabled, false);
+  assert.match(allText(trigger), /TODO/);
+
+  await trigger.click();
+  await settle();
+  assert.ok(app.state.structurePicker);
+  assert.equal(app.state.structurePicker.commandId, "node.set_workflow_state");
+  assert.equal(app.state.structurePicker.returnTarget.surface, "detail");
+  assert.ok(structureOptions(doc).some((option) => /TODO \(current\)/.test(allText(option))));
+  keydown(doc, structureOptions(doc)[0], "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(app.state.structurePicker, null);
+  assert.ok(
+    doc.activeElement.id === "detail-state-trigger" ||
+      doc.activeElement.classList.contains("exp-detail-title")
+  );
+
+  keydown(doc, view, "KeyS", { key: "s" });
+  await settle();
+  assert.ok(app.state.structurePicker);
+  const work = structureOptions(doc).find((option) => allText(option) === "WORK");
+  assert.ok(work);
+  const choice = work.click();
+  await gate.entered;
+  assert.equal(countSent(client, "command.preview"), 1);
+  assert.equal(countSent(client, "node.set_workflow_state"), 1);
+  assert.equal(server.state.writes, 0);
+  assert.equal(app.state.lifecyclePending && app.state.lifecyclePending.id, "task-1");
+  const detailRoot = byClass(view, "exp-detail")[0];
+  assert.equal(detailRoot.getAttribute("data-pending"), "true");
+  assert.equal(detailRoot.getAttribute("aria-busy"), "true");
+  assert.ok(byClass(detailRoot, "exp-lifecycle-pending").length >= 1);
+  gate.release();
+  await choice;
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.writes, 1);
+  assert.equal(server.state.nodes.get("task-1").keyword, "WORK");
+  assert.equal(app.state.lifecyclePending, null);
+  assert.equal(app.state.detail.model.node.keyword, "WORK");
+  assert.equal(main.scrollTop, 44);
+  trigger = findById(view, "detail-state-trigger");
+  assert.ok(trigger);
+  assert.ok(
+    doc.activeElement.id === "detail-state-trigger" ||
+      doc.activeElement.classList.contains("exp-detail-title")
+  );
+  assert.equal(app.state.history.canUndo(), true);
+});
+
+test("Peek State trigger and s picker target the peeked task and preserve selection, scroll and focus", async () => {
+  const workflow = customWorkflow();
+  const server = createServer({
+    nodes: [
+      makeNode({ id: "task-1", title: "Peek task", keyword: "TODO", workflow, line: 2, byte_start: 10 }),
+      makeNode({ id: "task-2", title: "Other task", keyword: "TODO", workflow, line: 6, byte_start: 80 }),
+    ],
+    workflowMethods: true,
+  });
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.byId("view");
+  const rows = byClass(view, "node");
+  const peekRow = rows.find((row) => /Peek task/.test(row.getAttribute("aria-label") || ""));
+  assert.ok(peekRow);
+  await peekRow.click();
+  await settle();
+  const selectedKey = app.state.selectedKey;
+  keydown(doc, view, "Space", { key: " " });
+  await settle();
+  await settle();
+  assert.equal(app.state.peekOpen, true);
+  const peekRegion = doc.byId("peek-region");
+  let body = byClass(peekRegion, "exp-peek-body")[0];
+  body.scrollTop = 23;
+  let trigger = findById(peekRegion, "peek-state-trigger");
+  assert.ok(trigger);
+  assert.equal(trigger.disabled, false);
+  await trigger.click();
+  await settle();
+  assert.ok(app.state.structurePicker);
+  assert.equal(app.state.structurePicker.returnTarget.surface, "peek");
+  const closePicker = byClass(doc.byId("modal-root"), "exp-modal-close")[0];
+  assert.ok(closePicker);
+  await closePicker.click();
+  await settle();
+  assert.equal(app.state.structurePicker, null);
+  assert.ok(
+    doc.activeElement.id === "peek-state-trigger" ||
+      doc.activeElement.classList.contains("exp-peek-title") ||
+      doc.activeElement.classList.contains("exp-peek"),
+    `peek cancel active=${doc.activeElement && (doc.activeElement.id || doc.activeElement.className || doc.activeElement.tagName)}`
+  );
+
+  const peekPanel = byClass(peekRegion, "exp-peek")[0];
+  keydown(doc, peekPanel, "KeyS", { key: "s" });
+  await settle();
+  assert.ok(app.state.structurePicker);
+  const work = structureOptions(doc).find((option) => allText(option) === "WORK");
+  assert.ok(work);
+  await work.click();
+  await settle();
+  await settle();
+  await settle();
+  await settle();
+  const preview = sentOf(client, "command.preview").at(-1);
+  assert.equal(preview.params.command, "node.set_workflow_state");
+  assert.equal(preview.params.params.id, "task-1");
+  assert.equal(preview.params.params.state, "WORK");
+  assert.equal(server.state.nodes.get("task-1").keyword, "WORK");
+  assert.equal(server.state.nodes.get("task-2").keyword, "TODO");
+  assert.equal(countSent(client, "node.set_workflow_state"), 1);
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekCurrentId, "task-1");
+  assert.equal(app.state.selectedKey, selectedKey);
+  assert.match(allText(peekRegion), /WORK/);
+  body = byClass(peekRegion, "exp-peek-body")[0];
+  assert.equal(body.scrollTop, 23);
+  trigger = findById(peekRegion, "peek-state-trigger");
+  assert.ok(trigger);
+  assert.equal(
+    doc.activeElement === trigger ||
+      doc.activeElement === byClass(peekRegion, "exp-peek-title")[0] ||
+      doc.activeElement === byClass(peekRegion, "exp-peek")[0],
+    true
+  );
+});
+
+test("detail State trigger with another Peek open mutates the explicit detail target and restores detail focus", async () => {
+  const workflow = customWorkflow();
+  const server = createServer({
+    nodes: [
+      makeNode({ id: "task-a", title: "Detail task", keyword: "TODO", workflow, line: 2, byte_start: 10 }),
+      makeNode({ id: "task-b", title: "Peek task", keyword: "TODO", workflow, line: 6, byte_start: 80 }),
+    ],
+    workflowMethods: true,
+  });
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.byId("view");
+  const rowA = byClass(view, "node").find((row) =>
+    /Detail task/.test(row.getAttribute("aria-label") || "")
+  );
+  assert.ok(rowA);
+  await rowA.click();
+  await settle();
+  await app.executeCommand(
+    "detail.open",
+    { kind: "nodes", ids: ["task-a"], activeId: "task-a", count: 1 },
+    { source: "key", args: {} }
+  );
+  await settle();
+  await settle();
+  assert.equal(app.state.route.kind, "detail");
+  assert.equal(app.state.route.orgId, "task-a");
+  app.dispatchCommand("peek.open", null, { nodeKey: "task-b" });
+  await settle();
+  await settle();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekCurrentId, "task-b");
+  const trigger = findById(view, "detail-state-trigger");
+  assert.ok(trigger);
+  await trigger.click();
+  await settle();
+  assert.ok(app.state.structurePicker);
+  assert.equal(app.state.structurePicker.nodeId, "task-a");
+  const work = structureOptions(doc).find((option) => allText(option) === "WORK");
+  assert.ok(work);
+  await work.click();
+  await settle();
+  await settle();
+  await settle();
+  await settle();
+  const preview = sentOf(client, "command.preview").at(-1);
+  assert.equal(preview.params.params.id, "task-a");
+  assert.equal(server.state.nodes.get("task-a").keyword, "WORK");
+  assert.equal(server.state.nodes.get("task-b").keyword, "TODO");
+  assert.equal(app.state.detail.model.node.keyword, "WORK");
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekCurrentId, "task-b");
+  assert.equal(app.state.peekFrames[0].model.node.keyword, "TODO");
+  assert.ok(
+    doc.activeElement.id === "detail-state-trigger" ||
+      doc.activeElement.classList.contains("exp-detail-title")
+  );
+});
+
+test("workflow triggers disable with reasons for read-only, pending writes and unsupported or single-state workflows", async () => {
+  const workflow = customWorkflow();
+  const readOnlyServer = createServer({
+    nodes: [makeNode({ id: "task-1", title: "Read-only task", keyword: "TODO", workflow })],
+    editing: false,
+  });
+  const readOnly = setup(readOnlyServer, { pathname: "/tasks/task-1" });
+  await connect(readOnly);
+  const roTrigger = findById(readOnly.doc.byId("view"), "detail-state-trigger");
+  assert.ok(roTrigger);
+  assert.equal(roTrigger.disabled, true);
+  assert.match(roTrigger.getAttribute("aria-label"), /read-only/i);
+  await roTrigger.click();
+  await settle();
+  assert.match(readOnly.doc.byId("announcer").textContent, /read-only/i);
+  assert.equal(countSent(readOnly.client, "command.preview"), 0);
+
+  const pendingServer = createServer({
+    nodes: [makeNode({ id: "task-1", title: "Pending task", keyword: "TODO", workflow })],
+    workflowMethods: true,
+  });
+  const pending = setup(pendingServer, { pathname: "/tasks/task-1" });
+  const { doc, app, client } = pending;
+  await connect(pending);
+  const view = doc.byId("view");
+  const flags = [
+    ["boardPending", { id: "other", method: "node.set_workflow_state" }, /active board move/],
+    ["structurePending", true, /active structure edit/],
+    ["treePending", { id: "other" }, /active subtree edit/],
+    ["bulkPending", { ids: ["task-1"] }, /active bulk action/],
+    ["commandFeedback", { phase: "pending" }, /current save/],
+    ["historyPending", "undo", /undo\/redo/],
+    ["lifecyclePending", { id: "other", method: "node.set_workflow_state" }, /active status change/],
+  ];
+  for (const [key, value, pattern] of flags) {
+    const previous = app.state[key];
+    app.state[key] = value;
+    await app.reloadCurrentRoute();
+    await settle();
+    const trigger = findById(view, "detail-state-trigger");
+    assert.ok(trigger, key);
+    assert.equal(trigger.disabled, true, key);
+    assert.match(trigger.getAttribute("aria-label"), pattern, key);
+    app.state[key] = previous;
+  }
+  for (const composer of [
+    { open: true, pending: true },
+    { open: true },
+  ]) {
+    const previous = app.state.composer;
+    app.state.composer = composer;
+    const outcome = await app.executeCommand(
+      "node.set_workflow_state",
+      { kind: "nodes", ids: ["task-1"], activeId: "task-1", count: 1 },
+      { source: "key", args: {} }
+    );
+    assert.equal(outcome && outcome.kind, "disabled");
+    assert.match(outcome.reason, /active capture/);
+    app.state.composer = previous;
+  }
+  assert.equal(countSent(client, "command.preview"), 0);
+  assert.equal(pendingServer.state.writes, 0);
+
+  for (const [node, expected] of [
+    [
+      makeNode({
+        id: "unsupported",
+        title: "Unsupported",
+        keyword: "TODO",
+        workflow: { supported: false, declaration: "#+TODO: bad", active: [], terminal: [] },
+      }),
+      /unsupported workflow declaration/i,
+    ],
+    [
+      makeNode({
+        id: "single",
+        title: "Single state",
+        keyword: "TODO",
+        workflow: { supported: true, declaration: "#+TODO: TODO", active: ["TODO"], terminal: [] },
+      }),
+      /No other workflow states/,
+    ],
+    [
+      {
+        ...makeNode({
+          id: "no-state",
+          title: "No state",
+          keyword: "TODO",
+          workflow: { supported: true, declaration: "#+TODO:", active: [], terminal: [] },
+        }),
+        keyword: "",
+      },
+      /Only tasks with a workflow state/,
+    ],
+  ]) {
+    const server = createServer({ nodes: [node], workflowMethods: true });
+    const harness = setup(server, { pathname: `/tasks/${node.id}` });
+    await connect(harness);
+    const trigger = findById(harness.doc.byId("view"), "detail-state-trigger");
+    assert.ok(trigger, node.id);
+    assert.equal(trigger.disabled, true, node.id);
+    assert.match(trigger.getAttribute("aria-label"), expected, node.id);
+    await trigger.click();
+    await settle();
+    assert.match(harness.doc.byId("announcer").textContent, expected, node.id);
+    assert.equal(countSent(harness.client, "command.preview"), 0, node.id);
+    assert.equal(countSent(harness.client, "node.set_workflow_state"), 0, node.id);
+  }
+});
+
+test("stale and uncertain workflow state changes keep state, restore detail focus and require explicit reload", async () => {
+  for (const mode of ["stale", "uncertain"]) {
+    const server = createServer({
+      nodes: [makeNode({ id: "task-1", title: "Conflict task", keyword: "TODO", workflow: customWorkflow() })],
+      workflowMethods: true,
+    });
+    const harness = setup(server, {
+      pathname: "/tasks/task-1",
+      failures:
+        mode === "uncertain"
+          ? [{ method: "node.set_workflow_state", afterWrite: true, message: "socket closed" }]
+          : [],
+    });
+    const { doc, app, client } = harness;
+    await connect(harness);
+    const view = doc.byId("view");
+    const main = doc.byId("main-content");
+    main.scrollTop = 44;
+    if (mode === "stale") server.bumpRevision();
+    let trigger = findById(view, "detail-state-trigger");
+    assert.ok(trigger);
+    await trigger.click();
+    await settle();
+    const work = structureOptions(doc).find((option) => allText(option) === "WORK");
+    assert.ok(work);
+    await work.click();
+    await settle();
+    await settle();
+    await settle();
+    await settle();
+    const expectedApply = mode === "stale" ? 0 : 1;
+    assert.equal(countSent(client, "command.preview"), 1, mode);
+    assert.equal(countSent(client, "node.set_workflow_state"), expectedApply, mode);
+    assert.equal(server.state.nodes.get("task-1").keyword, mode === "stale" ? "TODO" : "WORK", mode);
+    assert.equal(doc.byId("stale").hidden, false, mode);
+    assert.equal(app.state.stale, true, mode);
+    assert.equal(main.scrollTop, 44, mode);
+    assert.ok(
+      doc.activeElement &&
+        (doc.activeElement.classList.contains("exp-detail-title") ||
+          doc.activeElement.id === "detail-state-trigger"),
+      `${mode} active=${doc.activeElement && (doc.activeElement.id || doc.activeElement.className || doc.activeElement.tagName)}`
+    );
+    assert.equal(countSent(client, "node.set_workflow_state"), expectedApply, `${mode} no automatic retry`);
+    await doc.byId("reload").click();
+    await settle();
+    await settle();
+    await settle();
+    assert.equal(app.state.stale, false, mode);
+    assert.equal(countSent(client, "node.set_workflow_state"), expectedApply, `${mode} reload no replay`);
+    assert.equal(app.state.detail.model.node.keyword, mode === "stale" ? "TODO" : "WORK", mode);
+    trigger = findById(view, "detail-state-trigger");
+    assert.ok(trigger, mode);
+  }
+});
+
+test("pending writes block lifecycle and workflow status changes with named reasons and zero RPCs", async () => {
+  const server = createServer({
+    nodes: [makeNode({ id: "task-1", title: "Pending gates", keyword: "TODO", workflow: customWorkflow() })],
+    workflowMethods: true,
+  });
+  const harness = setup(server, { pathname: "/tasks/task-1" });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const target = { kind: "nodes", ids: ["task-1"], activeId: "task-1", count: 1 };
+  const flags = [
+    ["boardPending", { id: "other", method: "node.set_workflow_state" }, /active board move/],
+    ["structurePending", true, /active structure edit/],
+    ["treePending", { id: "other" }, /active subtree edit/],
+    ["bulkPending", { ids: ["task-1"] }, /active bulk action/],
+    ["composer", { open: true, pending: true }, /active capture/],
+    ["composer", { open: true }, /active capture/],
+    ["commandFeedback", { phase: "pending" }, /current save/],
+  ];
+  for (const [key, value, pattern] of flags) {
+    const previous = app.state[key];
+    app.state[key] = value;
+    for (const command of ["node.complete", "node.set_workflow_state"]) {
+      const previews = countSent(client, "command.preview");
+      const applies = countSent(client, "node.complete") + countSent(client, "node.set_workflow_state");
+      const outcome = await app.executeCommand(command, target, { source: "key", args: {} });
+      assert.equal(outcome && outcome.kind, "disabled", `${command} ${key}`);
+      assert.match(outcome.reason, pattern, `${command} ${key}`);
+      assert.match(doc.byId("announcer").textContent, pattern, `${command} ${key}`);
+      assert.equal(countSent(client, "command.preview"), previews, `${command} ${key}`);
+      assert.equal(
+        countSent(client, "node.complete") + countSent(client, "node.set_workflow_state"),
+        applies,
+        `${command} ${key}`
+      );
+    }
+    app.state[key] = previous;
+  }
+  assert.equal(server.state.writes, 0);
+});
+
+test("command status gates workflow lifecyclePending like Complete and Reopen", () => {
+  const registry = Commands.createRegistry();
+  const context = {
+    connected: true,
+    stale: false,
+    readOnly: false,
+    conflict: false,
+    capabilities: { complete: true, workflow: true, palette: true, commandLine: true, help: true },
+    layout: "list",
+    surface: "detail",
+    viewId: "view-1",
+    ids: ["task-1"],
+    activeId: "task-1",
+    selectedIds: [],
+    anchorId: null,
+    hasSelection: false,
+    hasSelectionAnchor: false,
+    hasTarget: true,
+    targetIds: ["task-1"],
+    hasView: true,
+    undoAvailable: true,
+    redoAvailable: true,
+    viewDirty: false,
+    editorActive: false,
+    editorPending: false,
+    lifecyclePending: true,
+    historyPending: false,
+    dragging: false,
+    filterOpen: false,
+    frozenTargets: false,
+  };
+  for (const id of ["node.complete", "node.reopen", "node.set_workflow_state"]) {
+    const status = Commands.commandStatus(registry.get(id), context);
+    assert.equal(status.enabled, false, id);
+    assert.match(status.reason, /Wait for the active status change to finish before changing status/, id);
+  }
+});
+
+test("m p from Peek moves the peeked task under the chosen parent and keeps Peek focus", async () => {
+  const server = createServer({
+    nodes: [
+      makeNode({ id: "task-1", title: "Peek child", keyword: "TODO", line: 2, byte_start: 10 }),
+      makeNode({ id: "project", title: "Project launch", keyword: "TODO", line: 6, byte_start: 80 }),
+    ],
+    structureMethods: true,
+  });
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.byId("view");
+  const row = byClass(view, "node").find((candidate) =>
+    /Peek child/.test(candidate.getAttribute("aria-label") || "")
+  );
+  assert.ok(row);
+  await row.click();
+  await settle();
+  await app.dispatchCommand("peek.open", null, { nodeKey: "task-1" });
+  await settle();
+  await settle();
+  assert.equal(app.state.peekOpen, true);
+  const peekRegion = doc.byId("peek-region");
+  const peekPanel = byClass(peekRegion, "exp-peek")[0];
+  keydown(doc, peekPanel, "KeyM", { key: "m" });
+  keydown(doc, peekPanel, "KeyP", { key: "p" });
+  await settle();
+  assert.ok(app.state.structurePicker);
+  assert.equal(app.state.structurePicker.commandId, "node.set_parent");
+  assert.equal(app.state.structurePicker.returnTarget.surface, "peek");
+  const option = structureOptions(doc).find((candidate) =>
+    /Move under Project launch/.test(allText(candidate))
+  );
+  assert.ok(option);
+  await option.click();
+  await settle();
+  await settle();
+  await settle();
+  await settle();
+  const preview = sentOf(client, "command.preview").at(-1);
+  assert.equal(preview.params.command, "node.set_parent");
+  assert.equal(preview.params.params.id, "task-1");
+  assert.equal(preview.params.params.parent, "project");
+  assert.equal(server.state.nodes.get("task-1").parent_id, "project");
+  assert.equal(countSent(client, "node.set_parent"), 1);
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekCurrentId, "task-1");
+  assert.ok(
+    doc.activeElement.id === "peek-state-trigger" ||
+      doc.activeElement.classList.contains("exp-peek-title") ||
+      doc.activeElement.classList.contains("exp-peek") ||
+      allElements(peekRegion, (node) => node === doc.activeElement).length > 0,
+    "peek focus preserved after structure move"
+  );
+});
+
+test("structure picker stale refusal keeps focus on detail heading and Peek title instead of the row", async () => {
+  for (const surface of ["detail", "peek"]) {
+    const server = createServer({
+      nodes: [
+        makeNode({ id: "task-1", title: "Stale child", keyword: "TODO", line: 2, byte_start: 10 }),
+        makeNode({ id: "project", title: "Project launch", keyword: "TODO", line: 6, byte_start: 80 }),
+      ],
+      structureMethods: true,
+    });
+    const harness = setup(server, { pathname: "/tasks" });
+    const { doc, app, client } = harness;
+    await connect(harness);
+    const view = doc.byId("view");
+    const row = byClass(view, "node").find((candidate) =>
+      /Stale child/.test(candidate.getAttribute("aria-label") || "")
+    );
+    assert.ok(row);
+    await row.click();
+    await settle();
+    if (surface === "detail") {
+      await app.executeCommand(
+        "detail.open",
+        { kind: "nodes", ids: ["task-1"], activeId: "task-1", count: 1 },
+        { source: "key", args: {} }
+      );
+      await settle();
+      await settle();
+      assert.equal(app.state.route.kind, "detail");
+    } else {
+      await app.dispatchCommand("peek.open", null, { nodeKey: "task-1" });
+      await settle();
+      await settle();
+      assert.equal(app.state.peekOpen, true);
+    }
+    const targetRoot =
+      surface === "peek" ? byClass(doc.byId("peek-region"), "exp-peek")[0] : view;
+    keydown(doc, targetRoot, "KeyM", { key: "m" });
+    keydown(doc, targetRoot, "KeyP", { key: "p" });
+    await settle();
+    assert.ok(app.state.structurePicker, surface);
+    assert.equal(app.state.structurePicker.returnTarget.surface, surface);
+    server.bumpRevision();
+    const option = structureOptions(doc).find((candidate) =>
+      /Move under Project launch/.test(allText(candidate))
+    );
+    assert.ok(option, surface);
+    await option.click();
+    await settle();
+    await settle();
+    await settle();
+    assert.equal(countSent(client, "node.set_parent"), 0, surface);
+    assert.equal(countSent(client, "command.preview"), 1, surface);
+    assert.equal(server.state.nodes.get("task-1").parent_id, null, surface);
+    assert.equal(app.state.stale, true, surface);
+    assert.equal(app.state.structurePicker, null, surface);
+    const active = doc.activeElement;
+    if (surface === "detail") {
+      assert.ok(
+        active &&
+          (active.classList.contains("exp-detail-title") ||
+            active.id === "detail-state-trigger"),
+        `detail stale focus ${active && (active.id || active.className || active.tagName)}`
+      );
+    } else {
+      assert.ok(
+        active &&
+          (active.classList.contains("exp-peek-title") ||
+            active.classList.contains("exp-peek") ||
+            active.id === "peek-state-trigger" ||
+            allElements(doc.byId("peek-region"), (node) => node === active).length > 0),
+        `peek stale focus ${active && (active.id || active.className || active.tagName)}`
+      );
+    }
   }
 });

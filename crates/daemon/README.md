@@ -259,9 +259,16 @@ retry and history paths. Archive/unarchive, saved-view vault writes and
 conflict-resolution dialogs remain disabled with readable read-only or
 unavailable reasons; pending title, field, structure, subtree, lifecycle,
 history, capture and bulk writes block overlapping mutations with explicit
-wait reasons. Applied, undone and redone mutations broadcast a same-vault
-`vault-changed` marker over the draft BroadcastChannel so other tabs mark
-their retained views stale without auto-reloading or dropping dirty drafts. Complete and reopen require an
+wait reasons. Detail/Peek state triggers resolve explicit targets even with a
+different Peek frame open, disable unsupported/single-state workflows, and
+return focus to the surface trigger or heading after cancellation and
+stale/error picker paths; structure pickers on detail/Peek share that focus
+restoration. Applied, undone and redone mutations broadcast a minimal
+`{ type: "vault-changed", vault }` marker over the draft BroadcastChannel;
+receivers require an exact non-empty matching vault identity before marking
+their retained views stale without auto-reloading or dropping dirty drafts. Undo,
+redo and paged reload clear the composer feedback banner, and deleting from
+detail selects the nearest surviving neighbor by removal order. Complete and reopen require an
 explicit `completed_at` local wall-clock time, write the resolved workflow
 keyword plus `CLOSED` and one `LOGBOOK` state entry for ordinary tasks (reopen
 removes `CLOSED` and prepends its state entry), and keep unrelated
@@ -396,7 +403,16 @@ fields, edit title, same-file move to project, complete, reopen, duplicate,
 delete confirmation, delete undo/redo, full chain undo/redo, stale second tab
 via BroadcastChannel with preserved draft and explicit Reload/reapply, raw
 stale revision preview refusal and fallback snapshot read-only zero-write
-checks, asserting exact bytes and revisions at every stage. `cargo test -p exponential-daemon
+checks, asserting exact bytes and revisions at every stage. Node coverage in
+`web-complete.test.js` also exercises detail/Peek state triggers and `s`
+pickers, pending/stale/uncertain/disabled workflow changes, wrong-target
+Peek/detail isolation, detail/Peek structure-picker stale focus and `m p` from
+Peek; `web-drafts.test.js` covers malformed/missing/other-vault
+BroadcastChannel markers and marker contents, `web-fields.test.js`/
+`web-bulk.test.js`/`web-structure.test.js` cover the expanded pending-write
+gates, `web-capture.test.js` covers composer banner clearing on undo/redo/
+reload, and `web-tree.test.js` covers nearest-neighbor selection after detail
+deletion. `cargo test -p exponential-daemon
 --test web_s1 --locked` drives the S1 shell routes, assets and paged RPC
 sequence (capabilities, built-in/custom-workflow views, pagination, detail/key
 ambiguity, search, diagnostics, stale cursor) against a temporary vault and

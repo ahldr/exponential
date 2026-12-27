@@ -1569,7 +1569,10 @@
           reason: "Wait for the current save before changing status.",
         };
       }
-      if (command.capability === "complete" && ctx.lifecyclePending) {
+      if (
+        (command.capability === "complete" || command.capability === "workflow") &&
+        ctx.lifecyclePending
+      ) {
         return {
           applicable: true,
           enabled: false,

@@ -323,14 +323,15 @@ the 10k S1 connection status. The workspace itself serves
 The historical WEB-13 run measured every served shell asset and all six WOFF2
 fonts as 37 resources (including `/conflicts.js` from WEB-10): 1,097,887 bytes
 raw and 502,864 bytes gzip (491.08 KB, including 336,335 bytes of
-already-compressed fonts), within the 500 KB budget. On the current merged tree
-the same measurement covers 41 served shell assets, now including
-`/remap.js`, `/dispatcher.js`, `/drafts.js` and `/history.js`: 1,430,227 bytes
-raw and 570,182 bytes gzip (556.82 KB), which **exceeds the 500 KB budget by
-56.82 KB** (`shell_transfer_compressed` is `FAIL` and the harness exits
-non-zero). The budget remains 500 KB and payload reduction is a known
-optimization follow-up. The original fresh reruns after the WEB-13 reviewer
-fixes recorded:
+already-compressed fonts), within the 500 KB budget. A later pre-VIEW-4/WEB-14
+historical snapshot of that same measurement covered 41 served shell assets
+including `/remap.js`, `/dispatcher.js`, `/drafts.js` and `/history.js`:
+1,430,227 bytes raw and 570,182 bytes gzip (556.82 KB), which exceeded the
+500 KB budget by 56.82 KB. That pre-VIEW-4 snapshot is retained only as history;
+the current 44-asset WEB-14 shell measurement is 674.26 KB and is reported in
+the S2 section below and at the top of this document. The budget remains
+500 KB and payload reduction is tracked as WEB-20. The original fresh reruns
+after the WEB-13 reviewer fixes recorded:
 
 - Full browser run exited zero: **15 pass, 0 fail, 15 unavailable, 21 info**.
 - `--no-browser` exited zero: **9 pass, 0 fail, 21 unavailable, 14 info**.
@@ -339,7 +340,7 @@ fixes recorded:
 
 | Check | Value | Budget | Notes |
 | --- | ---: | ---: | --- |
-| Shell transfer compressed (current) | 556.82 KB (FAIL) | ≤ 500 KB | 41 served shell assets including `/history.js` and 6 WOFF2 fonts; raw 1,430,227 B, gzip 570,182 B, fonts 336,335 B gzip; 0 remote references; exceeds budget by 56.82 KB, optimization follow-up |
+| Shell transfer compressed (historical pre-VIEW-4 snapshot) | 556.82 KB (historical FAIL) | ≤ 500 KB | 41 served shell assets including `/history.js` and 6 WOFF2 fonts; raw 1,430,227 B, gzip 570,182 B, fonts 336,335 B gzip; 0 remote references; retained as history only; current 44-asset WEB-14 shell is 674.26 KB FAIL below |
 | Shell transfer compressed (historical WEB-13 run) | 491.08 KB | ≤ 500 KB | 37 served shell assets at base `b8aac71` including `/conflicts.js` and 6 WOFF2 fonts; raw 1,097,887 B, gzip 502,864 B, fonts 336,335 B gzip; 0 remote references |
 | Browser FCP p95 | 56.00 ms | ≤ 300 ms | 5 warm loopback shell loads (24–56 ms), HTTP cache disabled |
 | Browser shell interactive p95 | 85.10 ms | ≤ 1,000 ms | token input focus and frame after load |
@@ -451,14 +452,16 @@ relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   index before the atomic write, while `node.edit_title` has a specialized
   path. Previews on the same shared command path likewise exceed 100 ms for the
   same per-request index build. These are recorded as real failures rather
-  than relaxed; optimizing shared command snapshot reuse is a follow-up.
+  than relaxed; optimizing shared command snapshot reuse is tracked as WEB-21.
 - `node.detail` currently measures about 37 ms against the 20 ms budget on the
   merged tree (the detail path parses the file and computes child metadata per
   request); this is pre-existing S1/S2 read-path performance debt surfaced by
-  rerunning the harness, not hidden by the WEB-14 changes.
+  rerunning the harness, tracked as WEB-22, and not hidden by the WEB-14
+  changes.
 - The shell transfer budget remains failed due to the accumulated bundled
   JavaScript payload (including fonts); WEB-14 did not add a served asset, but
-  the integrated tree is over the unchanged 500 KB limit as recorded above.
+  the integrated tree is over the unchanged 500 KB limit as recorded above and
+  is tracked as WEB-20.
 - Browser-only checks (real paint/input pending latency, IME, screen reader,
   cross-browser keys, board drag) remain separate platform verification for
   WEB-4/VIM-6/VIEW-7/WEB-19 and the browser probe run is explicitly skipped
