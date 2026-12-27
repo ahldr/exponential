@@ -2778,6 +2778,9 @@ function createApp(options) {
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before creating tasks.";
     }
+    if (state.boardPending || state.structurePending || state.treePending || state.lifecyclePending || state.bulkPending) {
+      return "Wait for the active edit to finish before creating tasks.";
+    }
     if (!state.retryScope) {
       return "Task creation is unavailable: the service did not provide a retry scope.";
     }
@@ -2813,6 +2816,9 @@ function createApp(options) {
     }
     if (titleEditorActive()) {
       return "Finish or cancel title editing before creating a task.";
+    }
+    if (state.boardPending || state.structurePending || state.treePending || state.lifecyclePending || state.bulkPending) {
+      return "Wait for the active edit to finish before creating a task.";
     }
     if (!state.retryScope) {
       return "Task creation is unavailable: the service did not provide a retry scope.";
@@ -2862,6 +2868,8 @@ function createApp(options) {
     if (state.structurePending) return "Wait for the current structure edit before changing history.";
     if (state.treePending) return "Wait for the current subtree edit before changing history.";
     if (state.boardPending) return "Wait for the current board move before changing history.";
+    if (state.lifecyclePending) return "Wait for the active status change before changing history.";
+    if (state.bulkPending) return "Wait for the active bulk action before changing history.";
     const pending = commandDispatcher.getState("history");
     if (pending && pending.phase === "uncertain" && !pending.reconciled) {
       return `Reload before retrying the uncertain ${direction}.`;
@@ -3068,6 +3076,8 @@ function createApp(options) {
     clearLifecycleFeedback();
     dismissLifecycleToast();
     commandDispatcher.forgetRetry("history");
+    if (isPaged()) setTitleFeedback("");
+    clearComposerFeedback();
     const outcome = historyStore.record({
       command: commandId,
       label,
@@ -3078,6 +3088,7 @@ function createApp(options) {
       delete: commandId === "node.delete" || commandId === "node.delete_subtree" || Boolean(config.delete),
     });
     handleHistoryEviction(outcome);
+    broadcastVaultChanged();
     syncEngineState();
     return outcome;
   }
@@ -4376,6 +4387,28 @@ function createApp(options) {
     }
   }
 
+  function broadcastVaultChanged() {
+    if (!draftChannel || typeof vaultIdentity !== "function") return;
+    try {
+      draftChannel.postMessage({ type: "vault-changed", vault: vaultIdentity() });
+    } catch (error) {
+      // Cross-tab stale hints are best effort; revision-checked writes remain authoritative.
+    }
+  }
+
+  function markStaleFromAnotherTab() {
+    if (!state.attempted || state.stale) return;
+    state.editNotice = "";
+    preserveEditorDraftOnExternalChange();
+    setStale(
+      "The vault changed in another tab. Reload to show current data; the views below may be stale."
+    );
+    if (state.connected) setStatus("Connected — vault changed");
+    updatePagedControls();
+    updateEditPanel();
+    syncEngineState();
+  }
+
   function sameBaseRevisions(left, right) {
     const leftEntries = Object.entries(left || {}).sort(([a], [b]) => a.localeCompare(b));
     const rightEntries = Object.entries(right || {}).sort(([a], [b]) => a.localeCompare(b));
@@ -5307,8 +5340,15 @@ function createApp(options) {
 
   function handleDraftBroadcast(event) {
     const data = event && event.data;
-    if (!data || data.type !== "drafts-changed") return;
-    refreshDraftsAfterExternalChange();
+    if (!data) return;
+    if (data.type === "drafts-changed") {
+      refreshDraftsAfterExternalChange();
+      return;
+    }
+    if (data.type === "vault-changed") {
+      if (typeof data.vault === "string" && data.vault && data.vault !== vaultIdentity()) return;
+      markStaleFromAnotherTab();
+    }
   }
 
   function sidebarStorageKey(vault) {
@@ -6388,6 +6428,15 @@ function createApp(options) {
     }
     if (state.boardPending) {
       return "Wait for the current board move to finish before editing.";
+    }
+    if (state.treePending) {
+      return "Wait for the current subtree edit to finish before editing.";
+    }
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before editing.";
+    }
+    if (state.composer && state.composer.open !== false) {
+      return "Finish or cancel the active capture before editing.";
     }
     if (isPaged() && !pagedTitleEditingEnabled()) {
       if (state.capabilities && state.capabilities.editing === true) {
@@ -7555,7 +7604,7 @@ function createApp(options) {
         (captureCreateAvailable("node.create") || !state.snapshot || !state.snapshot.editing),
       template: false,
       settings: false,
-      workflow: fallbackBoardEditingEnabled() && boardMethodEnabled("node.set_workflow_state"),
+      workflow: !conflictsRoute && workflowEditingEnabled(),
       complete: false,
       priority: false,
       scheduled: false,
@@ -9270,15 +9319,16 @@ function createApp(options) {
 
   function structureTargetNode(target) {
     if (target && target.nodeKey) {
-      const found = currentNodes().find((node) => nodeKey(node) === target.nodeKey);
+      const found = treeNodeByKey(target.nodeKey);
       if (found) return found;
     }
-    const activeId = target && target.activeId ? String(target.activeId) : "";
+    const activeId =
+      target && (target.activeId || (Array.isArray(target.ids) ? target.ids[0] : null));
     if (activeId) {
-      const found = currentNodes().find((node) => itemId(node) === activeId);
+      const found = findNodeById(String(activeId));
       if (found) return found;
     }
-    return selectedNode();
+    return selectedNode() || contextNode();
   }
 
   function structureCommandLabel(commandId) {
@@ -9648,6 +9698,9 @@ function createApp(options) {
       return "Wait for the active undo/redo step to finish before changing the vault.";
     }
     if (state.treePending) return "A subtree edit is already in progress.";
+    if (state.boardPending) return "Wait for the active board move to finish before changing the vault.";
+    if (state.structurePending) return "Wait for the active structure edit to finish before changing the vault.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before changing the vault.";
     if (titleSavePending() || fieldSavePending() || composerPending()) {
       return "Wait for the current save before changing the vault.";
     }
@@ -9959,16 +10012,26 @@ function createApp(options) {
       const targetUrl = returnView && returnView.url ? returnView.url : "/tasks";
       const selectedId = returnView && returnView.selectedId ? returnView.selectedId : null;
       state.returnView = null;
-      state.pendingSelectId = selectedId;
+      if (selectedId) state.pendingSelectId = selectedId;
       await navigate(targetUrl, { replace: true });
-      if (!state.pendingSelectId) {
+      const restored = selectedId
+        ? visibleEntries().find((entry) => entry.id === selectedId)
+        : null;
+      if (!restored) {
         const entry = visibleEntries()[0];
         if (entry) {
           state.selectedKey = entry.key;
+          if (editTitle && !titleEditorActive()) editTitle.value = entry.node.title || "";
           refreshSelectionSurface();
           focusNodeByKey(entry.key);
         }
+      } else {
+        state.selectedKey = restored.key;
+        if (editTitle && !titleEditorActive()) editTitle.value = restored.node.title || "";
+        refreshSelectionSurface();
+        focusNodeByKey(restored.key);
       }
+      syncEngineState();
       return state.workspace || true;
     }
     const ok = await reloadCurrentRoute();
@@ -10362,6 +10425,11 @@ function createApp(options) {
       announce(reason);
       return { kind: "disabled", reason };
     }
+    if (state.boardPending || state.treePending || state.lifecyclePending || state.bulkPending) {
+      const reason = "Wait for the active edit to finish before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
     if (state.connected === false) {
       announce("Not connected to the local service.");
       return { kind: "disabled", reason: "Not connected to the local service." };
@@ -10553,9 +10621,16 @@ function createApp(options) {
       },
       refresh: async () => {
         if (isPaged()) {
-          await refreshPagedAfterTitleEdit("row", nodeId);
-          restoreSelectionToNodeId(nodeId);
-          return state.workspace || true;
+          const surface = workflowTargetSurface(node);
+          await refreshPagedAfterTitleEdit(surface === "view" ? "row" : surface, nodeId);
+          if (surface === "detail") {
+            restoreLifecycleFocus({ surface: "detail", nodeId });
+          } else if (surface === "peek") {
+            restoreLifecycleFocus({ surface: "peek", nodeId });
+          } else {
+            restoreSelectionToNodeId(nodeId);
+          }
+          return state.workspace || state.detail || true;
         }
         await refreshSnapshot();
         restoreSelectionToNodeId(nodeId);
@@ -10747,6 +10822,9 @@ function createApp(options) {
     if (state.boardPending) return "A board move is already in progress.";
     if (titleEditorActive()) return "Finish or cancel title editing before moving cards.";
     if (state.structurePending) return "Wait for the current structure edit to finish before moving cards.";
+    if (state.treePending) return "Wait for the current subtree edit to finish before moving cards.";
+    if (state.lifecyclePending) return "Wait for the active status change to finish before moving cards.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before moving cards.";
     if (state.historyPending) return "Wait for the active undo/redo step to finish before moving cards.";
     if (!node) return "Select a card before moving it.";
     if (!node.id || !String(node.id).trim()) {
@@ -10822,7 +10900,7 @@ function createApp(options) {
     syncEngineState();
   }
 
-  function openBoardPicker(commandId, node, heading, options) {
+  function openBoardPicker(commandId, node, heading, options, returnTarget) {
     if (!modalRoot || !node) return null;
     if (!Array.isArray(options) || options.length === 0) {
       announce("No board move options are available for this card.");
@@ -10841,7 +10919,7 @@ function createApp(options) {
       engine.openLayer({
         kind: "modal",
         scope: "modal",
-        returnTarget: currentReturnTarget(),
+        returnTarget: returnTarget || currentReturnTarget(),
         data: { modalKind: "board-move" },
       });
     }
@@ -12566,6 +12644,7 @@ function createApp(options) {
       params: {},
       actorLabel: "browser-preview",
       onApplied: ({ result }) => {
+        if (!result || result.changed !== false) broadcastVaultChanged();
         const matches = Boolean(
           HistoryApi && HistoryApi.matchesHistoryResponse(entry, result, direction)
         );
@@ -13334,6 +13413,619 @@ function createApp(options) {
     }
     state.lifecycleNotice = "";
     return performLifecycle(effectiveIntent, target, resolution, {});
+  }
+
+  function workflowEditingEnabled() {
+    if (isConflictsRoute()) return false;
+    const methods = capabilityMethods();
+    if (!methods.includes("node.set_workflow_state")) return false;
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      return caps.editing === true && methods.includes("mutations.retry_scope");
+    }
+    return Boolean(state.snapshot && state.snapshot.editing);
+  }
+
+  function workflowTargetSurface(node) {
+    if (!isPaged()) return "view";
+    if (state.peekOpen && currentPeekFrame()) {
+      const frameNode = currentPeekFrame().model && currentPeekFrame().model.node;
+      if (
+        frameNode &&
+        node &&
+        (String(frameNode.id || "") === String(node.id || "") ||
+          nodeKey(frameNode) === nodeKey(node))
+      ) {
+        return "peek";
+      }
+    }
+    const route = state.route || {};
+    if (
+      (route.kind === "detail" || route.kind === "key") &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node
+    ) {
+      const detailNode = state.detail.model.node;
+      if (
+        node &&
+        (String(detailNode.id || "") === String(node.id || "") ||
+          nodeKey(detailNode) === nodeKey(node))
+      ) {
+        return "detail";
+      }
+    }
+    return "view";
+  }
+
+  function workflowTargetNode(target) {
+    if (isPaged()) {
+      if (state.peekOpen && currentPeekFrame()) {
+        const frame = currentPeekFrame();
+        if (frame.model && frame.model.node) return frame.model.node;
+        if (frame.node) return frame.node;
+      }
+      const route = state.route || {};
+      if (
+        (route.kind === "detail" || route.kind === "key") &&
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node
+      ) {
+        const detailNode = state.detail.model.node;
+        const explicitId =
+          target && (target.activeId || (Array.isArray(target.ids) ? target.ids[0] : null));
+        const explicitKey = target && target.nodeKey ? target.nodeKey : null;
+        if (
+          (!explicitId && !explicitKey) ||
+          (explicitId && String(explicitId) === String(detailNode.id || "")) ||
+          (explicitKey && explicitKey === nodeKey(detailNode))
+        ) {
+          return detailNode;
+        }
+      }
+    }
+    if (target && target.nodeKey) {
+      const found = treeNodeByKey(target.nodeKey);
+      if (found) return found;
+    }
+    const explicitId =
+      target && (target.activeId || (Array.isArray(target.ids) ? target.ids[0] : null));
+    if (explicitId) {
+      const found = findNodeById(String(explicitId));
+      if (found) return found;
+    }
+    return contextNode() || selectedNode();
+  }
+
+  function workflowModelForNode(node) {
+    if (!isPaged() || !node) return null;
+    return fieldSurfaceModel("peek", node) || fieldSurfaceModel("detail", node);
+  }
+
+  function workflowStateInfoFor(node) {
+    if (!node) {
+      return { ok: false, reason: "Select a task before changing status.", states: [] };
+    }
+    const model = workflowModelForNode(node);
+    if (model && model.workflow) {
+      const workflow = model.workflow;
+      const source = model.sourceText || node.path || "this file";
+      if (!workflow.supported) {
+        return {
+          ok: false,
+          reason: `Cannot change state: ${source} has an unsupported workflow declaration.`,
+          states: [],
+          workflow,
+        };
+      }
+      let states = [];
+      for (const value of [...(workflow.active || []), ...(workflow.terminal || [])]) {
+        const text = String(value || "");
+        if (text && !states.includes(text)) states.push(text);
+      }
+      if (states.length === 0 && node.keyword) states = [String(node.keyword)];
+      if (states.length === 0) {
+        return {
+          ok: false,
+          reason: `Cannot change state: ${source} declares no workflow states.`,
+          states: [],
+          workflow,
+        };
+      }
+      return { ok: true, states, workflow };
+    }
+    const viewNodes = currentNodes().slice();
+    if (!viewNodes.some((candidate) => candidate && nodeKey(candidate) === nodeKey(node))) {
+      viewNodes.push(node);
+    }
+    const files = boardFiles().slice();
+    const addFile = (entry) => {
+      if (!entry || !entry.path) return;
+      if (files.some((candidate) => candidate && candidate.path === entry.path)) return;
+      files.push(entry);
+    };
+    if (model && model.file) {
+      addFile({
+        ...model.file,
+        active_states: (model.workflow && model.workflow.active) || model.file.active_states,
+        terminal_states: (model.workflow && model.workflow.terminal) || model.file.terminal_states,
+        workflow_supported:
+          model.workflow && typeof model.workflow.supported === "boolean"
+            ? model.workflow.supported
+            : model.file.workflow_supported,
+      });
+    }
+    if (!isPaged() && state.snapshot && Array.isArray(state.snapshot.files)) {
+      for (const entry of state.snapshot.files) addFile(entry);
+    }
+    const info = Modules.workspace.boardStateOptions(node, files, viewNodes);
+    if (!info.ok) {
+      return {
+        ok: false,
+        reason: info.reason || "Cannot change status for this item.",
+        states: [],
+        workflow: info.workflow || null,
+      };
+    }
+    let states = Array.isArray(info.states) ? info.states.slice() : [];
+    if (states.length === 0 && node.keyword) states = [String(node.keyword)];
+    if (states.length === 0) {
+      return {
+        ok: false,
+        reason: `Cannot change state: ${node.path || "this file"} declares no workflow states.`,
+        states: [],
+        workflow: info.workflow || null,
+      };
+    }
+    return { ok: true, states, workflow: info.workflow || null };
+  }
+
+  function workflowStateUnavailableReason(node) {
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: changing status is not available.";
+    }
+    if (!state.connected) return "Not connected to the local service.";
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      const methods = capabilityMethods();
+      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+        return "Vault is read-only; changing status is disabled.";
+      }
+      if (!methods.includes("node.set_workflow_state")) {
+        return "Status changes are not available: this service does not provide node.set_workflow_state.";
+      }
+    } else {
+      if (!(state.snapshot && state.snapshot.editing)) {
+        return "Vault is read-only; changing status is disabled.";
+      }
+      if (!capabilityMethods().includes("node.set_workflow_state")) {
+        return "Status changes are not available: this service does not provide node.set_workflow_state.";
+      }
+    }
+    if (!state.retryScope) {
+      return "Status changes are unavailable: the service did not provide a retry scope.";
+    }
+    if (state.stale) return "The view is stale; reload before changing the vault.";
+    if (titleEditorActive()) return "Finish or cancel the active edit before changing status.";
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.boardPending) return "Wait for the active board move to finish before changing status.";
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing status.";
+    }
+    if (state.treePending) return "Wait for the active subtree edit to finish before changing status.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before changing status.";
+    if (titleSavePending()) return "Wait for the current save before changing status.";
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before changing status.";
+    }
+    if (!node) return "Select a task before changing status.";
+    if (!String(node.id || "").trim()) {
+      return "This item has no Org ID, so it cannot change status.";
+    }
+    if (node.archived) return "Cannot change status of an archived task.";
+    const kind = String(node.kind || "").toLowerCase();
+    if (kind === "note" || !String(node.keyword || "").trim()) {
+      return "Only tasks with a workflow state can change status.";
+    }
+    if (state.selectedKeys.length > 1) {
+      return "Status changes support one task at a time; select one task.";
+    }
+    if (!revisionForNode(node, workflowTargetSurface(node))) {
+      return "Cannot find the file revision for this item.";
+    }
+    return null;
+  }
+
+  function focusWorkflowTrigger(surface) {
+    if (surface !== "detail" && surface !== "peek") return false;
+    const root = surface === "peek" ? peekRegion : view;
+    const trigger = findDescendant(
+      root,
+      (candidate) =>
+        candidate &&
+        typeof candidate.getAttribute === "function" &&
+        candidate.getAttribute("data-workflow-trigger") === "true" &&
+        candidate.getAttribute("data-field-surface") === surface
+    );
+    if (trigger && focusLiveElement(trigger, { preventScroll: true })) return true;
+    if (trigger && typeof trigger.focus === "function") {
+      trigger.focus();
+      return true;
+    }
+    return false;
+  }
+
+  async function refreshAfterWorkflowState(node, surface) {
+    const route = state.route || {};
+    state.lastRefreshFailure = null;
+    let ok = true;
+    const nodeId = String(node.id || "");
+    if (isPaged()) {
+      const viewRoute =
+        route.kind === "view" ||
+        route.kind === "query" ||
+        route.kind === "tag" ||
+        (route.kind === "my-work" && route.tab !== "activity") ||
+        route.kind === "saved-view";
+      if (viewRoute) {
+        const spec =
+          Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+          (state.workspace && state.workspace.spec) ||
+          null;
+        if (spec) {
+          ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        }
+      } else if (route.kind === "detail" || route.kind === "key") {
+        const target = route.kind === "key" ? { key: route.key } : { id: nodeId };
+        ok = (await loadDetailTarget(target, { reload: true })) && ok;
+      }
+      if (state.peekOpen && currentPeekFrame()) {
+        ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      }
+      if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+      state.connected = true;
+      setStatus("Connected");
+      if (!state.stale) setStale(null);
+      if (surface === "detail") {
+        if (!focusWorkflowTrigger("detail")) {
+          restoreLifecycleFocus({ surface: "detail", nodeId });
+        }
+      } else if (surface === "peek") {
+        if (!focusWorkflowTrigger("peek")) {
+          restoreLifecycleFocus({ surface: "peek", nodeId });
+        }
+      } else {
+        const stillVisible = currentNodes().some(
+          (candidate) => candidate && String(candidate.id || "") === nodeId
+        );
+        if (stillVisible) restoreSelectionToNodeId(nodeId);
+      }
+      const stillVisible = currentNodes().some(
+        (candidate) => candidate && String(candidate.id || "") === nodeId
+      );
+      return { ok: true, movedOut: surface === "view" && !stillVisible };
+    }
+    await refreshSnapshot();
+    if (surface === "view") restoreSelectionToNodeId(nodeId);
+    return { ok: true, movedOut: false };
+  }
+
+  async function executeWorkflowStateChange(node, chosenState, options) {
+    const stateValue = String(chosenState || "").trim();
+    if (!stateValue) {
+      const reason = "Choose a workflow state before changing status.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (String(node.keyword || "") === stateValue) {
+      announce(`Already in ${stateValue}.`);
+      return { kind: "noop", reason: `Already in ${stateValue}.` };
+    }
+    const method = "node.set_workflow_state";
+    const reason = workflowStateUnavailableReason(node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const surface = workflowTargetSurface(node);
+    const nodeId = String(node.id || "");
+    const path = String(node.path || "");
+    const revision = revisionForNode(node, surface);
+    if (!path || !revision) {
+      const message = "Cannot find the file revision for this item.";
+      announce(message);
+      return { kind: "failed", reason: message };
+    }
+    const title = node.title || "(untitled)";
+    const params = {
+      id: nodeId,
+      state: stateValue,
+      expected_revisions: { [path]: revision },
+    };
+    const dispatchKey = `${method}:${nodeId}`;
+    const label = "Set status";
+    const pendingRef = {
+      method,
+      id: nodeId,
+      key: dispatchKey,
+      saving: false,
+      target: { surface, nodeId, node },
+    };
+    state.lifecyclePending = pendingRef;
+    updateLifecyclePendingDom(true, pendingRef.target);
+    clearLifecycleFeedback();
+    const settlePending = () => {
+      if (state.lifecyclePending === pendingRef) state.lifecyclePending = null;
+      updateLifecyclePendingDom(false, pendingRef.target);
+    };
+    let movedOut = false;
+    const onState = (feedback) => {
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving") {
+        state.lifecyclePending = pendingRef;
+        pendingRef.saving = phase === "saving";
+        updateLifecyclePendingDom(true, pendingRef.target);
+        if (phase === "saving") setLifecycleFeedback("Saving…", "info");
+        return;
+      }
+      if (phase === "acknowledged") {
+        state.lifecyclePending = pendingRef;
+        pendingRef.saving = false;
+        updateLifecyclePendingDom(true, pendingRef.target);
+        setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+        return;
+      }
+      if (phase === "confirmed") {
+        settlePending();
+        const result = feedback.result || {};
+        if (result.changed === false) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const previous = result.previous_state || node.keyword || "";
+        const nextState = result.state || stateValue;
+        const message = `Moved “${title}” to ${nextState}.${movedOut ? " Moved out of this view." : ""}`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
+        showLifecycleToast({
+          title: `Moved “${title}”`,
+          body: previous && nextState ? `State ${previous} → ${nextState}` : "",
+          actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
+        });
+        return;
+      }
+      if (phase === "stale") {
+        settlePending();
+        const message =
+          "This file changed since this snapshot. Nothing was saved. Reload to continue.";
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — stale status change");
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        settlePending();
+        const message = `${label} was refused by a retry conflict; reload before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — status retry conflict");
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "uncertain") {
+        settlePending();
+        const message =
+          "We couldn’t confirm the status change. Check the file before trying again.";
+        setLifecycleFeedback(message, "danger");
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during status change; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus("Connected — uncertain status change");
+          setStale(
+            `${label} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        settlePending();
+        const message =
+          "Status changed, but reloading the vault failed. Reconnect and reload before trying again.";
+        setLifecycleFeedback(message, "danger");
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        if (transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+        } else if (!state.connected) {
+          setStatus(`Disconnected: ${detail}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "failed") {
+        settlePending();
+        const error = feedback.error || {};
+        const detail = error.message || "unknown error";
+        const message = `${label} failed: ${detail}`;
+        setLifecycleFeedback(message, "danger");
+        announce(message);
+        announceAssertive(message);
+        if (error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else {
+          setStatus("Connected — status change failed");
+        }
+        syncEngineState();
+      }
+    };
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch({
+        command: method,
+        key: dispatchKey,
+        targetId: nodeId,
+        retryScope: state.retryScope,
+        params,
+        actorLabel: "browser-preview",
+        onApplied: ({ result }) => {
+          recordAppliedMutation(
+            method,
+            {
+              ...result,
+              files: normalizeFieldResultFiles(result, path, revision),
+            },
+            { targetId: nodeId, label }
+          );
+        },
+        refresh: async () => {
+          const info = await refreshAfterWorkflowState(node, surface);
+          if (info && info.movedOut) movedOut = true;
+          return info && info.ok === false ? false : isPaged() ? state.workspace || state.detail || true : state.snapshot || true;
+        },
+        onState,
+      });
+    } finally {
+      if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
+        settlePending();
+      }
+    }
+    if (outcome.kind === "blocked") {
+      settlePending();
+      const message =
+        "We couldn’t confirm the previous status change. Check the file before trying again.";
+      reportLifecycleError(message);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      announce("A status change is already in progress.");
+      return outcome;
+    }
+    settlePending();
+    return outcome;
+  }
+
+  function executeWorkflowStateCommand(target, config) {
+    const node = workflowTargetNode(target);
+    const reason = workflowStateUnavailableReason(node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const args = (config && config.args) || {};
+    if (typeof args.state === "string" && args.state) {
+      return executeWorkflowStateChange(node, args.state, {
+        source: (config && config.source) || "key",
+      });
+    }
+    const info = workflowStateInfoFor(node);
+    if (!info.ok) {
+      announce(info.reason);
+      return { kind: "disabled", reason: info.reason };
+    }
+    const current = String(node.keyword || "");
+    const options = info.states.map((state) => ({
+      id: state,
+      label: state === current ? `${state} (current)` : state,
+      args: { state },
+    }));
+    const surface = workflowTargetSurface(node);
+    const returnTarget =
+      surface === "detail" || surface === "peek"
+        ? {
+            surface,
+            viewId: (activeViewEntry() && activeViewEntry().id) || null,
+            itemId: String(node.id || ""),
+            triggerId: `${surface}-state-trigger`,
+            fieldId: null,
+            fallbackOrder: ["next", "previous", "first", "heading", "primaryAction"],
+          }
+        : currentReturnTarget();
+    return openBoardPicker(
+      "node.set_workflow_state",
+      node,
+      `Move “${node.title || "(untitled)"}” to status`,
+      options,
+      returnTarget
+    );
+  }
+
+  function buildWorkflowControl(node, surface, model) {
+    const reason = isPaged()
+      ? workflowStateUnavailableReason(node)
+      : state.snapshot && state.snapshot.editing
+        ? workflowStateUnavailableReason(node)
+        : "Vault is read-only; changing status is disabled.";
+    const labelText = Modules.workspace.stateLabel(node);
+    const label = "State";
+    const id = `${surface}-state-trigger`;
+    const trigger = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-property-trigger exp-workflow-trigger",
+      id,
+      "data-field-trigger": "state",
+      "data-workflow-trigger": "true",
+      "data-field-surface": surface,
+      "aria-label": reason
+        ? `${label}: ${labelText}. ${reason}`
+        : `Change state: ${labelText}`,
+      title: reason || "Change state (s)",
+      disabled: reason ? true : undefined,
+      on: {
+        click: (event) => {
+          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+          if (reason) {
+            announce(reason);
+            return;
+          }
+          dispatchPointerCommand(
+            "node.set_workflow_state",
+            {
+              kind: "nodes",
+              ids: [String(node.id || "")],
+              activeId: String(node.id || ""),
+              nodeKey: nodeKey(node),
+              selectedIds: state.selectedKeys.slice(),
+              count: 1,
+              surface,
+            },
+            {}
+          );
+        },
+      },
+    });
+    trigger.append(ExpDom.statusGlyph(doc, node, { size: 14 }));
+    trigger.append(ExpDom.h(doc, "span", { class: "exp-btn-label", text: labelText }));
+    return trigger;
   }
 
   function relativeCreateTargetNode(target, commandId) {
@@ -14151,8 +14843,17 @@ function createApp(options) {
       case "task.createSubtask":
       case "task.createSubtaskFromDetail":
         return executeRelativeCreate(commandId, target, config);
-      case "node.set_workflow_state":
+      case "node.set_workflow_state": {
+        const onTaskSurface =
+          isPaged() &&
+          (state.peekOpen ||
+            (state.route &&
+              (state.route.kind === "detail" || state.route.kind === "key")));
+        if (onTaskSurface || currentLayout() !== "board") {
+          return executeWorkflowStateCommand(target, config);
+        }
         return executeBoardStateCommand(target, config);
+      }
       case "node.set_rank":
         return executeBoardRankCommand(target, config);
       case "node.reorderColumnLeft":
@@ -14301,7 +15002,7 @@ function createApp(options) {
           state.capabilities.editing !== true),
       template: false,
       settings: true,
-      workflow: board ? boardMethodEnabled("node.set_workflow_state") : !limitedWriting,
+      workflow: !conflictsRoute && workflowEditingEnabled(),
       complete:
         !conflictsRoute &&
         (pagedCompleteEnabled() ||
@@ -16657,6 +17358,14 @@ function createApp(options) {
     if (!state.connected) {
       return "Not connected to the local service.";
     }
+    if (state.boardPending) return "Wait for the active board move to finish before editing.";
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before editing.";
+    }
+    if (state.treePending) return "Wait for the active subtree edit to finish before editing.";
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before editing.";
+    }
     if (!node) {
       return "No managed task is selected.";
     }
@@ -18053,6 +18762,10 @@ function createApp(options) {
     if (!isPaged()) return "Checklist toggling is available on paged task detail and Peek.";
     if (isConflictsRoute()) return "Read-only conflicts view: checklist toggling is unavailable.";
     if (state.historyPending) return "Wait for the active undo/redo step to finish before editing.";
+    if (state.boardPending) return "Wait for the active board move to finish before editing.";
+    if (state.structurePending) return "Wait for the active structure edit to finish before editing.";
+    if (state.treePending) return "Wait for the active subtree edit to finish before editing.";
+    if (state.lifecyclePending) return "Wait for the active status change to finish before editing.";
     if (!state.connected) return "Not connected to the local service.";
     if (!node) return "No managed task is selected.";
     if (!managedNodeId(node)) {
@@ -18164,6 +18877,7 @@ function createApp(options) {
 
   function fieldPropertiesList(model, node, surface) {
     const fieldsByLabel = {
+      State: "state",
       Priority: "priority",
       Labels: "tags",
       Scheduled: "scheduled",
@@ -18175,6 +18889,12 @@ function createApp(options) {
     return list.map((row) => {
       const field = fieldsByLabel[row && row.label];
       if (!field) return row;
+      if (field === "state") {
+        return {
+          label: row.label,
+          control: buildWorkflowControl(node, surface, model),
+        };
+      }
       return {
         label: row.label,
         control: buildFieldControl(field, node, surface, model),
@@ -19081,7 +19801,9 @@ function createApp(options) {
       const peek = Modules.workspace.peekModel(model);
       const descriptionSection = fieldDescriptionSection(model, model.node, "peek");
       const checklistReason = checklistUnavailableReason(model.node, "peek", model);
-      const peekProperties = (peek.properties || []).map((row) => {
+      const peekProperties = [
+        { label: "State", control: buildWorkflowControl(model.node, "peek", model) },
+        ...(peek.properties || []).map((row) => {
         if (!row || !row.label) return row;
         if (row.label === "Priority") {
           return { label: row.label, control: buildFieldControl("priority", model.node, "peek", model) };
@@ -19102,7 +19824,8 @@ function createApp(options) {
           return { label: row.label, control: buildFieldControl("energy", model.node, "peek", model) };
         }
         return row;
-      });
+        }),
+      ];
       panel = ExpDom.peekPanel(doc, {
         id: frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek",
         title: model.title,

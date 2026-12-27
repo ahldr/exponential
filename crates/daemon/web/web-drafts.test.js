@@ -1058,7 +1058,8 @@ test("multi-tab save events re-persist a dirty draft before reload without polli
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
   assert.equal(countCalls(server, "node.edit_title"), 1);
-  assert.equal(tabA.app.state.stale, false);
+  assert.equal(tabA.app.state.stale, true);
+  assert.match(tabA.doc.byId("stale").textContent, /changed in another tab/);
   assert.equal(tabA.doc.byId("edit-title").value, "From A");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "From A");
   const afterEvents = storedEnvelope(storage);

@@ -16,7 +16,12 @@ Every route shares the same target and preview planner in `workspace.js`:
   next visible column and append it at the bottom of that column; `Shift+J` /
   `Shift+K` reorder within the manual column; `s` opens a focus-trapped status
   picker of declared workflow states. `j/k` and `h/l` still only move
-  selection.
+  selection. On list, detail and Peek surfaces (where there is no board column
+  to rank into), `s` and the detail/Peek State property trigger open the same
+  focus-trapped declared-state picker and apply one shared
+  `node.set_workflow_state` preview/apply through the command dispatcher,
+  recording history and restoring row or state-trigger focus without a rank
+  batch; the board-only reorder keys retain their column checks.
 - **Palette**: **Set status**, **Reorder into previous/next column** and
   **Reorder active task** open the same pickers or run the same moves. The
   reorder picker offers top and bottom positions in the current column.
@@ -124,6 +129,12 @@ empty columns, filtered-neighbor rank placement without rewriting hidden
 duplicates, stale refusal, fresh index/board order and undo; `web_read` covers
 `terminal_states` in snapshot/detail metadata and board-layout queries with
 vault-wide metadata for filtered, mixed and zero-result views.
+
+`web_journey.rs` also exercises the real Rust HTTP temp vault journey including
+list/detail state picker, move, complete, reopen, duplicate, delete, undo/redo
+and a stale second tab with exact bytes. Non-board state changes share the
+same validated workflow command and capability gating as board state moves;
+cross-file moves still remain VIM-13.
 
 ## Limitations
 

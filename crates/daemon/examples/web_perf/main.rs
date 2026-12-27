@@ -517,40 +517,10 @@ fn measure_rpc_surfaces(
             report.unavailable("rpc_search_first_result_ms", "ms", reason);
         }
     }
-    for (method, name, label) in [
-        ("command.preview", "preview_round_trip_p95_ms", "preview"),
-        ("history.undo", "undo_fresh_p95_ms", "fresh undo"),
-    ] {
-        match probe_method(service, method, &json!({}))? {
-            MethodProbe::Missing(error) => report.unavailable(
-                name,
-                "ms",
-                format!(
-                    "{method} is not registered ({}); preview/undo RPCs are pending RPC-6",
-                    error.code
-                ),
-            ),
-            MethodProbe::Rejected(error) => report.unavailable(
-                name,
-                "ms",
-                format!(
-                    "{method} rejected the harness probe parameters ({}: {}); update the scenario when the RPC contract lands",
-                    error.code, error.message
-                ),
-            ),
-            MethodProbe::Available => report.unavailable(
-                name,
-                "ms",
-                format!(
-                    "{method} is registered but the harness has no contract-valid {label} scenario yet"
-                ),
-            ),
-        }
-    }
     report.unavailable(
         "mutation_pending_ui_ms",
         "ms",
-        "pending-indicator timing belongs to the S2 editing workspace (WEB-14); the current preview has no optimistic/pending task UI",
+        "pending control timing (immediate data-pending/aria-busy and 300 ms Saving label) is exercised by the deterministic DOM tests; this loopback harness does not capture browser paint/input latency",
     );
     Ok(())
 }
@@ -664,6 +634,163 @@ fn measure_mutation(
         };
         let path = vault.join("file-0.org");
         let mut revision = exponential_org::FileRevision::from_bytes(&fs::read(&path)?).to_string();
+        let before_preview = fs::read(&path)?;
+        match http::rpc(
+            service.addr,
+            &service.token,
+            "command.preview",
+            Some(json!({
+                "command": "node.edit_title",
+                "params": {
+                    "id": "task-0",
+                    "expected_revision": revision,
+                    "title": "Task 0 preview",
+                },
+            })),
+        )? {
+            RpcReply::Ok(_) => {
+                let mut preview_samples = Vec::with_capacity(MUTATION_SAMPLES);
+                for index in 0..MUTATION_SAMPLES {
+                    let started = Instant::now();
+                    let reply = http::rpc(
+                        service.addr,
+                        &service.token,
+                        "command.preview",
+                        Some(json!({
+                            "command": "node.edit_title",
+                            "params": {
+                                "id": "task-0",
+                                "expected_revision": revision,
+                                "title": format!("Task 0 preview {index}"),
+                            },
+                        })),
+                    )?;
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    match reply {
+                        RpcReply::Ok(value) if value["changed"] == true => {
+                            preview_samples.push(elapsed);
+                        }
+                        RpcReply::Ok(value) => {
+                            return Err(
+                                format!("preview {index} unexpected result: {value}").into()
+                            );
+                        }
+                        RpcReply::Error(error) => {
+                            return Err(format!(
+                                "command.preview failed: {} {}",
+                                error.code, error.message
+                            )
+                            .into());
+                        }
+                    }
+                }
+                if fs::read(&path)? != before_preview {
+                    return Err("command.preview mutated the vault file".into());
+                }
+                report.at_most(
+                    "preview_round_trip_p95_ms",
+                    p95_or_err(&preview_samples, "preview timing")?,
+                    100.0,
+                    "ms",
+                    format!(
+                        "command.preview node.edit_title over loopback on 10k single-file fixture, {} samples, {}; read-only exact diff, zero vault bytes written",
+                        preview_samples.len(),
+                        range_text(&preview_samples)
+                    ),
+                );
+            }
+            RpcReply::Error(error) => {
+                report.unavailable(
+                    "preview_round_trip_p95_ms",
+                    "ms",
+                    format!(
+                        "command.preview rejected the contract-valid probe ({}: {}); no preview latency recorded",
+                        error.code, error.message
+                    ),
+                );
+            }
+        }
+        match http::rpc(
+            service.addr,
+            &service.token,
+            "command.preview",
+            Some(json!({
+                "command": "node.set_priority",
+                "params": {
+                    "id": "task-0",
+                    "priority": "high",
+                    "expected_revisions": {"file-0.org": revision},
+                },
+            })),
+        )? {
+            RpcReply::Ok(_) => {
+                let mut preview_samples = Vec::with_capacity(MUTATION_SAMPLES);
+                for index in 0..MUTATION_SAMPLES {
+                    let priority = if index.is_multiple_of(2) {
+                        "high"
+                    } else {
+                        "medium"
+                    };
+                    let started = Instant::now();
+                    let reply = http::rpc(
+                        service.addr,
+                        &service.token,
+                        "command.preview",
+                        Some(json!({
+                            "command": "node.set_priority",
+                            "params": {
+                                "id": "task-0",
+                                "priority": priority,
+                                "expected_revisions": {"file-0.org": revision},
+                            },
+                        })),
+                    )?;
+                    let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+                    match reply {
+                        RpcReply::Ok(value) if value["changed"] == true => {
+                            preview_samples.push(elapsed);
+                        }
+                        RpcReply::Ok(value) => {
+                            return Err(format!(
+                                "field preview {index} unexpected result: {value}"
+                            )
+                            .into());
+                        }
+                        RpcReply::Error(error) => {
+                            return Err(format!(
+                                "command.preview node.set_priority failed: {} {}",
+                                error.code, error.message
+                            )
+                            .into());
+                        }
+                    }
+                }
+                if fs::read(&path)? != before_preview {
+                    return Err("field command.preview mutated the vault file".into());
+                }
+                report.at_most(
+                    "preview_field_round_trip_p95_ms",
+                    p95_or_err(&preview_samples, "field preview timing")?,
+                    100.0,
+                    "ms",
+                    format!(
+                        "command.preview node.set_priority over loopback on 10k single-file fixture, {} samples, {}; read-only exact diff",
+                        preview_samples.len(),
+                        range_text(&preview_samples)
+                    ),
+                );
+            }
+            RpcReply::Error(error) => {
+                report.unavailable(
+                    "preview_field_round_trip_p95_ms",
+                    "ms",
+                    format!(
+                        "command.preview node.set_priority rejected the contract-valid probe ({}: {}); no field preview latency recorded",
+                        error.code, error.message
+                    ),
+                );
+            }
+        }
         let mut samples = Vec::with_capacity(MUTATION_SAMPLES);
         for index in 0..MUTATION_SAMPLES {
             let title = format!("Task 0 updated {index}");
@@ -714,6 +841,119 @@ fn measure_mutation(
                 range_text(&samples)
             ),
         );
+
+        let mut field_samples = Vec::with_capacity(MUTATION_SAMPLES);
+        for index in 0..MUTATION_SAMPLES {
+            let priority = if index.is_multiple_of(2) {
+                "high"
+            } else {
+                "medium"
+            };
+            let params = json!({
+                "retry_scope": scope,
+                "retry_key": format!("web-perf-priority-{index}-{}", std::process::id()),
+                "id": "task-0",
+                "priority": priority,
+                "expected_revisions": {"file-0.org": revision},
+                "actor_label": "web-perf",
+            });
+            let started = Instant::now();
+            let reply = http::rpc(
+                service.addr,
+                &service.token,
+                "node.set_priority",
+                Some(params),
+            )?;
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            match reply {
+                RpcReply::Ok(value) => {
+                    if value["changed"] != true {
+                        return Err(format!("field mutation {index} reported no change").into());
+                    }
+                    revision = value["revision"]
+                        .as_str()
+                        .ok_or("field mutation response missing revision")?
+                        .to_owned();
+                    field_samples.push(elapsed);
+                }
+                RpcReply::Error(error) => {
+                    return Err(format!(
+                        "node.set_priority failed: {} {}",
+                        error.code, error.message
+                    )
+                    .into());
+                }
+            }
+        }
+        report.at_most(
+            "mutation_priority_including_write_p95_ms",
+            p95_or_err(&field_samples, "field mutation timing")?,
+            150.0,
+            "ms",
+            format!(
+                "node.set_priority over loopback on 10k single-file fixture, {} samples, {}; includes HTTP, validation, atomic write and fsync",
+                field_samples.len(),
+                range_text(&field_samples)
+            ),
+        );
+
+        let mut undo_samples = Vec::with_capacity(MUTATION_SAMPLES);
+        for index in 0..MUTATION_SAMPLES {
+            let expected_before_bytes = fs::read(&path)?;
+            let expected_before_revision =
+                exponential_org::FileRevision::from_bytes(&expected_before_bytes).to_string();
+            let apply = http::rpc(
+                service.addr,
+                &service.token,
+                "node.edit_title",
+                Some(json!({
+                    "retry_scope": scope,
+                    "retry_key": format!("web-perf-undo-setup-{index}-{}", std::process::id()),
+                    "id": "task-0",
+                    "expected_revision": expected_before_revision,
+                    "title": format!("Task 0 undo sample {index}"),
+                    "actor_label": "web-perf",
+                })),
+            )?;
+            if !matches!(apply, RpcReply::Ok(ref value) if value["changed"] == true) {
+                return Err(format!("undo setup mutation {index} did not change the task").into());
+            }
+            let params = json!({
+                "retry_scope": scope,
+                "retry_key": format!("web-perf-undo-{index}-{}", std::process::id()),
+                "actor_label": "web-perf",
+            });
+            let started = Instant::now();
+            let reply = http::rpc(service.addr, &service.token, "history.undo", Some(params))?;
+            let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+            match reply {
+                RpcReply::Ok(value) => {
+                    if value["changed"] != true {
+                        return Err(format!("undo {index} reported no change").into());
+                    }
+                    if fs::read(&path)? != expected_before_bytes {
+                        return Err(format!("undo {index} did not restore exact bytes").into());
+                    }
+                    undo_samples.push(elapsed);
+                }
+                RpcReply::Error(error) => {
+                    return Err(
+                        format!("history.undo failed: {} {}", error.code, error.message).into(),
+                    );
+                }
+            }
+        }
+        report.at_most(
+            "undo_fresh_p95_ms",
+            p95_or_err(&undo_samples, "undo timing")?,
+            150.0,
+            "ms",
+            format!(
+                "history.undo over loopback after a fresh title edit on 10k single-file fixture, {} samples, {}; includes HTTP, revision check, atomic restore and fsync, verifies exact restored bytes",
+                undo_samples.len(),
+                range_text(&undo_samples)
+            ),
+        );
         report.unavailable(
             "mutation_excluding_fsync_ms",
             "ms",
@@ -723,16 +963,16 @@ fn measure_mutation(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (service, vault);
-        report.unavailable(
+        for name in [
+            "preview_round_trip_p95_ms",
+            "preview_field_round_trip_p95_ms",
             "mutation_title_including_write_p95_ms",
-            "ms",
-            "VaultMutations is compiled only on macOS",
-        );
-        report.unavailable(
+            "mutation_priority_including_write_p95_ms",
+            "undo_fresh_p95_ms",
             "mutation_excluding_fsync_ms",
-            "ms",
-            "VaultMutations is compiled only on macOS",
-        );
+        ] {
+            report.unavailable(name, "ms", "VaultMutations is compiled only on macOS");
+        }
     }
     Ok(())
 }

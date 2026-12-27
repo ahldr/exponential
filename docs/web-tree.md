@@ -56,7 +56,9 @@ when revisions match.
   subtree count, titles, risky/large warnings and exact removed-byte hunks.
   Cancel writes nothing and restores row focus; Confirm applies with the shared
   retry envelope, refreshes the view/detail/Peek and selects the nearest
-  surviving row (or returns to the previous view from a deleted detail page).
+  surviving row. Deleting from a detail page returns to the recorded invoking
+  view and restores its selected task by ID (falling back to the first visible
+  row only when that task was itself deleted).
   Deletion records undoable history with the delete flag so eviction/oversize
   warnings stay truthful.
 - `node.duplicate_subtree` is **Duplicate task below**, bound to `Alt+P`

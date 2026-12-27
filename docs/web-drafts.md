@@ -89,15 +89,22 @@ read; a new explicit draft save replaces the unreadable envelope.
   shows the authoritative title already equals a stored draft, the ghost draft
   is removed.
 - `storage` events and the optional `BroadcastChannel` notification refresh
-  the drafts list in other tabs. Broadcast messages carry only a change marker,
-  no draft text or token. Before reloading the list, a tab with dirty session
-  or editor drafts re-persists them with their original base revisions so a
-  confirmation or clear in another tab cannot hide or erase its dirty draft;
-  reassertion bypasses broadcast and uses a per-draft signature guard to avoid
-  event loops. Because one draft key exists per target/field, simultaneous
-  different dirty texts in two tabs still share that key; each tab keeps its
-  editor text and the last reassertion owns storage. External vault changes
-  preserve the dirty editor and re-persist it with its original base revision.
+  the drafts list in other tabs. Broadcast messages carry only a change marker
+  (the vault-change marker carries only the vault identity, never draft text,
+  vault content or a token). Applying or undoing/redoing a vault mutation
+  broadcasts `vault-changed` to same-vault tabs through the same channel; those
+  tabs mark their retained view stale with `The vault changed in another tab.`
+  without reloading, preserve dirty title/field drafts and associations, and
+  require an explicit Reload before reapply (the stale write refusal and draft
+  retention remain revision-checked by the daemon). Before reloading the list,
+  a tab with dirty session or editor drafts re-persists them with their
+  original base revisions so a confirmation or clear in another tab cannot
+  hide or erase its dirty draft; reassertion bypasses broadcast and uses a
+  per-draft signature guard to avoid event loops. Because one draft key exists
+  per target/field, simultaneous different dirty texts in two tabs still share
+  that key; each tab keeps its editor text and the last reassertion owns
+  storage. External vault changes preserve the dirty editor and re-persist it
+  with its original base revision.
 
 ## Stale drafts and explicit reapply
 

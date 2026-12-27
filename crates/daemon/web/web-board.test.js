@@ -1974,3 +1974,71 @@ test("pending board overlay is absolutely positioned and data-draggable targets 
   await settle();
   assert.equal(byClass(wrapper, "exp-board-move-pending").length, 0);
 });
+
+test("non-board row state picker uses shared workflow command with focus, status and undo", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/tasks" });
+  await connect(harness);
+  await settle();
+  await settle();
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  assert.equal(harness.app.state.route.kind, "view");
+  assert.equal(harness.app.state.workspace.layout, "list");
+  const row = allElements(
+    view,
+    (element) => element.classList && element.classList.contains("node") && /Alpha/.test(element.getAttribute("aria-label") || "")
+  )[0];
+  assert.ok(row, "missing row for w1");
+  await row.click();
+  await settle();
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  const revision = server.revisionOf("a.org");
+
+  keydown(doc, view, "KeyS", { key: "s" });
+  await settle();
+  assert.ok(harness.app.state.structurePicker);
+  assert.equal(harness.app.state.structurePicker.commandId, "node.set_workflow_state");
+  const options = byClass(doc.byId("modal-root"), "exp-structure-option");
+  assert.ok(options.some((option) => /OPEN \(current\)/.test(allText(option))));
+  const work = options.find((option) => allText(option) === "WORK");
+  assert.ok(work, "missing WORK option");
+  await work.click();
+  await settle();
+  await settle();
+  await settle();
+
+  const preview = server.state.calls.filter((call) => call.method === "command.preview");
+  assert.equal(preview.length, 1);
+  assert.deepEqual(preview[0].params, {
+    command: "node.set_workflow_state",
+    params: {
+      id: "w1",
+      state: "WORK",
+      expected_revisions: { "a.org": revision },
+    },
+  });
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_workflow_state").length, 1);
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 0);
+  assert.equal(server.state.calls.filter((call) => call.method === "batch.apply").length, 0);
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+  assert.match(doc.activeElement.getAttribute("aria-label") || "", /Alpha/);
+  assert.match(allText(doc.byId("toast-viewport")), /Undo/);
+  assert.equal(harness.app.state.history.canUndo(), true);
+  const feedback = doc.byId("lifecycle-feedback") || allElements(
+    doc.byId("banner-region"),
+    (element) => element.getAttribute && element.getAttribute("id") === "lifecycle-feedback"
+  )[0];
+  assert.ok(feedback);
+  assert.match(allText(feedback), /Moved “Alpha” to WORK\./);
+
+  keydown(doc, view, "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  assert.match(doc.byId("history-feedback").textContent, /Undid Set status\./);
+});

@@ -250,9 +250,18 @@ advertises `editing: true` with `node.edit_title` and
 `inbox.capture`/`node.create` are advertised, complete/reopen when
 `node.complete` and `node.reopen` are advertised, in-file structure commands
 per advertised method, and session undo/redo when it also advertises
-`undo: true` with `history.undo` and `history.redo`. Other edit, archive,
-delete, drag, batch and saved-view vault writes remain disabled with a
-readable read-only or unavailable reason. Complete and reopen require an
+`undo: true` with `history.undo` and `history.redo`. Status changes use the
+shared `node.set_workflow_state` picker on board columns, list rows and task
+detail/Peek (including the detail/Peek State property trigger) with
+refresh-gated confirmation, focus restoration and history; subtree
+delete/duplicate, board moves and paged bulk actions share the dispatcher,
+retry and history paths. Archive/unarchive, saved-view vault writes and
+conflict-resolution dialogs remain disabled with readable read-only or
+unavailable reasons; pending title, field, structure, subtree, lifecycle,
+history, capture and bulk writes block overlapping mutations with explicit
+wait reasons. Applied, undone and redone mutations broadcast a same-vault
+`vault-changed` marker over the draft BroadcastChannel so other tabs mark
+their retained views stale without auto-reloading or dropping dirty drafts. Complete and reopen require an
 explicit `completed_at` local wall-clock time, write the resolved workflow
 keyword plus `CLOSED` and one `LOGBOOK` state entry for ordinary tasks (reopen
 removes `CLOSED` and prepends its state entry), and keep unrelated
@@ -272,8 +281,10 @@ file-level nodes or unsupported bodies; edits preview/apply through the shared
 dispatcher, preserve exact CRLF/drawers through the shared commands, retain
 stale/uncertain drafts without auto-replay, refresh current surfaces preserving
 focus/scroll and record session history. The ledger and pending move journals
-still apply as described below. Other mutations, batch apply and conflict
-dialogs are not available from the bundled workspace yet (WEB-14).
+still apply as described below. Cross-file refile, archive/unarchive,
+relations editing and conflict-resolution dialogs remain later-ticket
+surfaces; available write surfaces share the dispatcher, retry and history
+paths.
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -377,7 +388,15 @@ screenshots and measure geometry at desktop, dense, light, compact, mobile, 2x
 DPR and §2.9 reading fixtures (hover/focus geometry, menu placement and 200%
 zoom). `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
-fonts/license/notice and route boundaries. `cargo test -p exponential-daemon
+fonts/license/notice and route boundaries. `crates/daemon/tests/web_journey.rs`
+(DOM driver `crates/daemon/web/web_journey_driver.js`) runs the keyboard-only
+S2 journey against a real Rust HTTP temporary vault: managed capture, state
+picker (list/detail trigger and keyboard), priority/scheduled/deadline/effort
+fields, edit title, same-file move to project, complete, reopen, duplicate,
+delete confirmation, delete undo/redo, full chain undo/redo, stale second tab
+via BroadcastChannel with preserved draft and explicit Reload/reapply, raw
+stale revision preview refusal and fallback snapshot read-only zero-write
+checks, asserting exact bytes and revisions at every stage. `cargo test -p exponential-daemon
 --test web_s1 --locked` drives the S1 shell routes, assets and paged RPC
 sequence (capabilities, built-in/custom-workflow views, pagination, detail/key
 ambiguity, search, diagnostics, stale cursor) against a temporary vault and

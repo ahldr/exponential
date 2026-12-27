@@ -1,6 +1,6 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8 baseline, updated with WEB-9 read-cache results and the WEB-13 S1 read-only workspace run.
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run and the WEB-14 S2 editing/command run.
 
 **Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
 baseline was based on master `130895f`; WEB-9 follow-up runs were based on
@@ -31,19 +31,18 @@ reported as `SKIP` with the concrete reason instead of being approximated or
 passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
-**Current shell budget status (2026-12-27):** the complete served shell is
-currently 41 assets, 1,430,227 bytes raw and 570,182 bytes gzip (556.82 KB).
-That **exceeds the unchanged 500 KB `SHELL_BUDGET_KB` budget by 56.82 KB**;
-the harness reports `shell_transfer_compressed` as `FAIL` and exits non-zero
-for that measured failure. The overshoot comes from added or expanded bundled
-browser modules (including `/remap.js`, `/dispatcher.js`, `/drafts.js` and
-`/history.js`). The budget is not raised or disabled here; reducing the shell
-payload remains a known optimization follow-up. **VIEW-4 note:** those
-2026-12-26 baseline counts and byte sizes predate the added `/bulk.js` module
-and its shell script entry (the current `SHELL_ASSET_PATHS` list has 44
-entries: `/`, `/sw.js`, `/asset-version.json` and 41 served static assets);
-the measured payload figures above are pre-VIEW-4 baseline values and have not
-been silently rewritten as current measurements.
+**Current shell budget status (2026-12-27, updated for WEB-14):** the complete
+served shell is 44 assets, **2,069,437 bytes raw and 690,442 bytes gzip
+(674.26 KB)** on the current integrated tree (including `/bulk.js` from
+VIEW-4 and the WEB-14 app.js state-picker/status changes; the 336,335 bytes of
+already-compressed WOFF2 fonts are included). That **exceeds the unchanged
+500 KB `SHELL_BUDGET_KB` budget by 174.26 KB**; the harness reports
+`shell_transfer_compressed` as `FAIL` and exits non-zero for that measured
+failure. The budget is not raised or disabled here; reducing the shell payload
+remains a known optimization follow-up. The earlier 2026-12-26/2026-12-27
+counts (41 assets, 1,430,227 bytes raw, 570,182 bytes gzip, 556.82 KB) predate
+VIEW-4 and the WEB-14 changes and are kept only as history rather than
+reported as current measurements.
 
 ## Fixtures
 
@@ -133,10 +132,15 @@ Measurement definitions:
   `node.detail` (`id: task-0`) and `search.query` (`query: "Task 123"`,
   limit 50). Missing methods are probed directly; error `-32601` records
   `SKIP`.
-- **Mutation:** `node.edit_title` over the 10k one-file fixture with a private
-  temporary coordination directory, 20 samples. The measured round trip
-  includes HTTP, validation, ledger handling, atomic write and fsync. The
-  non-fsync budget cannot be separated through the current write API.
+- **Preview/mutation/undo:** `command.preview` for `node.edit_title` and
+  `node.set_priority` over the 10k one-file fixture (20 samples each, verifying
+  zero file bytes changed); `node.edit_title` and `node.set_priority` applies
+  with a private temporary coordination directory (20 samples each, including
+  HTTP, validation, ledger handling, atomic write and fsync);
+  `history.undo` after a fresh title edit (20 samples, verifying exact restored
+  file bytes). The non-fsync budget cannot be separated through the current
+  write API. Pending-control UI timing is covered by deterministic DOM tests
+  rather than this loopback harness.
 - **Cold index:** in-memory `Index::from_files` over generated fixture files
   with source strings already resident, three runs; p95 with three runs is the
   worst run. This matches the scope of the IDX-6 measurement.
@@ -383,10 +387,11 @@ fixes recorded:
 - **Search first-result RPC latency:** the single-paged `search.query` response
   returns the complete page; first-result timing cannot be separated without
   streaming.
-- **Preview/undo:** `command.preview` and `history.undo`/`history.redo` are now
-  registered, but the harness still has no contract-valid preview or fresh-undo
-  scenario (empty-parameter probes return `-32602`) and records both
-  unavailable; the S1 read-only benchmark sends no mutations.
+- **Preview/undo (historical WEB-13 run):** at that S1 run the harness had no
+  contract-valid preview or fresh-undo scenario (empty-parameter probes
+  returned `-32602`) and recorded both unavailable; the S1 read-only benchmark
+  sent no mutations. The WEB-14 harness now measures contract-valid previews,
+  title/priority mutations and fresh undo in the S2 section below.
 - **Resident service RSS for a dedicated 10k view:** the harness records RSS
   after the failed full-snapshot request (137.56 MB) and after the mixed
   snapshot (13.20 MB), but does not sample a separate resident 10k paged view.
@@ -397,3 +402,64 @@ fixes recorded:
 The historical WEB-8/WEB-9 results above remain as recorded for those base
 commits; the read-cache RPC values in the WEB-13 section above are from that
 release run.
+
+
+## S2 editing and command latency results (WEB-14)
+
+**Run:** 2026-12-27, release build on the same Apple M1 reference host, shared
+host load averages approximately 2.1, against a temporary 10,000-task
+single-file fixture and a private temporary coordination directory; every
+fixture was removed afterwards. Source base: `master` `3f19b4a` plus the WEB-14
+worktree changes. Command:
+
+```sh
+nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
+```
+
+The run **exited non-zero because five measured budgets failed**: the unchanged
+shell transfer budget and four S2 command/read rows below. No budget was
+relaxed, skipped, or proxied; unavailable browser rows remain recorded as
+`SKIP` because `--no-browser` was used.
+
+### Measured S2 writing/read rows
+
+| Check | Value | Budget | Status / notes |
+| --- | ---: | ---: | --- |
+| `command.preview` `node.edit_title` p95 | 132.07 ms | ≤ 100 ms | **FAIL**; 20 samples, range 130.32–132.41 ms; read-only exact diff verified zero vault bytes changed |
+| `command.preview` `node.set_priority` p95 | 131.50 ms | ≤ 100 ms | **FAIL**; 20 samples, range 130.74–132.95 ms; read-only field command preview, zero vault bytes changed |
+| `node.edit_title` apply including atomic write/fsync p95 | 84.89 ms | ≤ 150 ms | PASS; 20 samples, 77.93–88.78 ms |
+| `node.set_priority` apply including atomic write/fsync p95 | 190.58 ms | ≤ 150 ms | **FAIL**; 20 samples, 183.38–200.94 ms; shared command planning path differs from the specialized title edit path |
+| `history.undo` after fresh title edit p95 | 68.91 ms | ≤ 150 ms | PASS; 20 samples, 63.96–75.77 ms; exact restored bytes verified after every sample |
+| `node.detail` p95 | 36.97 ms | ≤ 20 ms | **FAIL**; 20 samples, 36.16–37.31 ms; current merged detail path parses the file/child metadata and is slower than the historical WEB-13 reading; not optimized in WEB-14 |
+| `view.query` page 50 p95 | 38.77 ms | ≤ 100 ms | PASS; 20 samples, 38.06–41.33 ms |
+| `search.query` page 50 p95 | 38.22 ms | ≤ 150 ms | PASS; 20 samples, 37.76–38.54 ms |
+| Cold index one file p95 | 113.81 ms | ≤ 250 ms | PASS |
+| Cold index 1,000 files p95 | 757.49 ms | ≤ 1,000 ms | PASS |
+| Shell transfer compressed | 674.26 KB | ≤ 500 KB | **FAIL**; 44 served shell assets, raw 2,069,437 B, gzip 690,442 B, fonts 336,335 B already compressed, 0 remote references |
+| Service idle CPU | 0.00% | < 1% | PASS; 3.01 s window |
+| Mutation pending UI | unavailable | ≤ 16 ms | `mutation_pending_ui_ms` remains an explicit unavailable check: immediate `data-pending`/`aria-busy` and the 300 ms `Saving…` label are deterministic DOM tests, not a browser paint/input measurement |
+
+### What the S2 measurements show
+
+- Every S2 apply and undo measured on the loopback service preserved exact
+  bytes: title edits, field edits and fresh undo round-trips; the harness
+  asserts that preview commands write zero bytes and that undo restores the
+  exact pre-edit file.
+- Title mutation and undo fit the §3.6 budgets. The shared command path for
+  field mutations is over the 150 ms including-fsync budget on the 10k
+  single-file fixture because each request rebuilds the planning snapshot/FTS
+  index before the atomic write, while `node.edit_title` has a specialized
+  path. Previews on the same shared command path likewise exceed 100 ms for the
+  same per-request index build. These are recorded as real failures rather
+  than relaxed; optimizing shared command snapshot reuse is a follow-up.
+- `node.detail` currently measures about 37 ms against the 20 ms budget on the
+  merged tree (the detail path parses the file and computes child metadata per
+  request); this is pre-existing S1/S2 read-path performance debt surfaced by
+  rerunning the harness, not hidden by the WEB-14 changes.
+- The shell transfer budget remains failed due to the accumulated bundled
+  JavaScript payload (including fonts); WEB-14 did not add a served asset, but
+  the integrated tree is over the unchanged 500 KB limit as recorded above.
+- Browser-only checks (real paint/input pending latency, IME, screen reader,
+  cross-browser keys, board drag) remain separate platform verification for
+  WEB-4/VIM-6/VIEW-7/WEB-19 and the browser probe run is explicitly skipped
+  with `--no-browser` here.

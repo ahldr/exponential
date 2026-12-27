@@ -85,7 +85,11 @@ preview never writes bytes or consumes a retry key. Apply uses
 `retry_scope`/fresh `retry_key`/`actor_label: "browser-preview"`, and only the
 authoritative `view.query`, `node.detail`/peek or snapshot refresh confirms the
 edit. Confirmed edits announce the result and preserve selection/focus by node
-ID. Pending edits block overlapping mutations/history and suppress duplicates.
+ID; moves invoked from detail or Peek resolve the visible detail/Peek node,
+refresh that surface and restore focus to its detail heading or state trigger
+instead of falling back to the body. Pending structure, board, subtree,
+lifecycle, history, composer and bulk edits block overlapping mutations and
+suppress duplicates.
 
 A stale preview/apply (`-32003`) or retry conflict marks the view stale,
 announces refusal assertively and sends zero apply/stale-subset RPCs; explicit

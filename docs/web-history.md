@@ -187,8 +187,9 @@ history.undo/redo byte restoration.
 
 ## Limitations
 
-Title editing, detail/Peek field edits (priority, labels, scheduled,
-deadline, effort, energy, body and checklist toggles), capture/new task
+Title editing, list/detail/Peek status changes (`node.set_workflow_state`
+through the non-board state picker), detail/Peek field edits (priority, labels,
+scheduled, deadline, effort, energy, body and checklist toggles), capture/new task
 (`inbox.capture` and `node.create` including relative sibling/sub-task
 placement), task Complete/Reopen, in-file structure edits and paged bulk
 field/state/archive/delete batches (one combined entry per `batch.apply`,
