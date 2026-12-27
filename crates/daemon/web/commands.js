@@ -1314,6 +1314,12 @@
     }
     if (
       (command.requiresUndo === "undo" || command.requiresUndo === "redo") &&
+      ctx.connected === false
+    ) {
+      return { applicable: true, enabled: false, reason: "Not connected to the local service." };
+    }
+    if (
+      (command.requiresUndo === "undo" || command.requiresUndo === "redo") &&
       ctx.readOnly
     ) {
       return { applicable: true, enabled: false, reason: "Vault is read-only." };
@@ -1354,7 +1360,7 @@
     if (command.requiresSelection && !ctx.hasSelection) {
       return { applicable: false, enabled: false, reason: "No items are selected." };
     }
-    if (command.mutation) {
+    if (command.mutation && !command.requiresUndo) {
       if (ctx.readOnly) {
         return { applicable: true, enabled: false, reason: "Vault is read-only." };
       }
@@ -1375,6 +1381,13 @@
           reason: "Resolve or reload the conflict before changing the vault.",
         };
       }
+      if (ctx.historyPending) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Wait for the active undo/redo step to finish before changing the vault.",
+        };
+      }
       if (ctx.frozenTargets && ctx.hasTarget) {
         return {
           applicable: true,
@@ -1384,18 +1397,19 @@
       }
     }
     if (command.requiresUndo === "undo" || command.requiresUndo === "redo") {
+      if (ctx.editorActive) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Finish or cancel the active edit before changing history.",
+        };
+      }
       if (ctx.stale) {
         return {
           applicable: true,
           enabled: false,
           reason: `Cannot ${command.requiresUndo} while the vault is stale; reload first.`,
         };
-      }
-      if (ctx.readOnly) {
-        return { applicable: true, enabled: false, reason: "Vault is read-only." };
-      }
-      if (ctx.connected === false) {
-        return { applicable: true, enabled: false, reason: "Not connected to the local service." };
       }
       if (ctx.conflict) {
         return {
@@ -1404,12 +1418,32 @@
           reason: `Cannot ${command.requiresUndo} while a conflict is unresolved.`,
         };
       }
-      if (command.requiresUndo === "undo" && !ctx.undoAvailable) {
+      if (ctx.historyPending) {
         return {
           applicable: true,
           enabled: false,
-          reason: ctx.undoEvictedDelete
-            ? "Nothing to undo; a deleted item can no longer be undone because history was evicted."
+          reason: `${command.title} is already in progress.`,
+        };
+      }
+      if (ctx.editorPending) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Wait for the current save before changing history.",
+        };
+      }
+      if (command.requiresUndo === "undo" && !ctx.undoAvailable) {
+        const warning =
+          typeof ctx.undoDeleteWarning === "string" && ctx.undoDeleteWarning
+            ? ctx.undoDeleteWarning
+            : ctx.undoDeleteWarning
+              ? "A deleted item can no longer be undone because history was evicted."
+              : "";
+        return {
+          applicable: true,
+          enabled: false,
+          reason: warning
+            ? `Nothing to undo; ${warning.charAt(0).toLowerCase()}${warning.slice(1)}`
             : "Nothing to undo.",
         };
       }

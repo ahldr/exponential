@@ -11,8 +11,13 @@
   const PREVIEW_METHOD = "command.preview";
   const DEFAULT_SAVING_DELAY_MS = 300;
 
-  function fingerprint(command, params, retryScope) {
-    return JSON.stringify([command, params, retryScope]);
+  function fingerprint(command, params, retryScope, fingerprintKey) {
+    return JSON.stringify([
+      command,
+      params,
+      retryScope,
+      fingerprintKey === undefined || fingerprintKey === null ? null : String(fingerprintKey),
+    ]);
   }
 
   function classifyFailure(error) {
@@ -102,7 +107,12 @@
     }
 
     function retryKeyFor(intent, key) {
-      const currentFingerprint = fingerprint(intent.command, intent.params, intent.retryScope);
+      const currentFingerprint = fingerprint(
+        intent.command,
+        intent.params,
+        intent.retryScope,
+        intent.fingerprintKey
+      );
       const prior = retryAttempts.get(key);
       if (prior && prior.fingerprint === currentFingerprint) {
         return { retryKey: prior.retryKey, reused: true, fingerprint: currentFingerprint };
@@ -119,6 +129,10 @@
         retryKey,
         fingerprint: currentFingerprint,
       });
+    }
+
+    function forgetRetry(key) {
+      return retryAttempts.delete(key);
     }
 
     function finish(intent, state, patch, outcome) {
@@ -427,6 +441,7 @@
     return {
       dispatch,
       reconcile,
+      forgetRetry,
       getState,
       isPending,
       dispose,

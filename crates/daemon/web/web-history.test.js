@@ -203,8 +203,10 @@ class FakeDocument {
       ["banner-region", "div", {}],
       ["title-feedback", "p", { hidden: true }],
       ["history-feedback", "p", { hidden: true }],
-      ["history-undo", "button", { disabled: true }],
-      ["history-redo", "button", { disabled: true }],
+      ["history-undo", "button", {}],
+      ["history-redo", "button", {}],
+      ["history-undo-reason", "span", {}],
+      ["history-redo-reason", "span", {}],
       ["connection-gate", "section", { hidden: false }],
       ["sidebar", "nav", {}],
       ["sidebar-toggle", "button", {}],
@@ -377,6 +379,16 @@ function makeFallbackSnapshot(options = {}) {
         layout: "list",
         sections: [{ label: null, items: [0] }],
       },
+      {
+        id: "board",
+        label: "Board",
+        query: "kind:task archived:false",
+        layout: "board",
+        sections: [
+          { label: "TO DO", items: [0] },
+          { label: "DONE", items: [] },
+        ],
+      },
     ],
   };
 }
@@ -426,9 +438,12 @@ function createServer(options = {}) {
     ledger: new Map(),
     undo: [],
     redo: [],
+    historyErrors: [],
     writes: 0,
     nextToken: 1,
     limits: options.limits || {},
+    retryScope: "scope-1",
+    minimalTitleResponse: Boolean(options.minimalTitleResponse),
   };
 
   function currentRevision() {
@@ -585,7 +600,7 @@ function createServer(options = {}) {
       }
       case "mutations.retry_scope":
         if (!editing) return rpcError(-32601, "method not found");
-        return rpcResponse({ retry_scope: "scope-1" });
+        return rpcResponse({ retry_scope: state.retryScope });
       case "diagnostics.list":
         return rpcResponse({
           vault: "TestVault",
@@ -694,7 +709,7 @@ function createServer(options = {}) {
       case "node.edit_title": {
         if (!editing) return rpcError(-32601, "method not found");
         const params = request.params || {};
-        if (params.retry_scope !== "scope-1") {
+        if (params.retry_scope !== state.retryScope) {
           return rpcError(-32004, "retry scope does not match");
         }
         if (typeof params.retry_key !== "string" || !params.retry_key) {
@@ -720,36 +735,49 @@ function createServer(options = {}) {
         let result;
         if (changed) {
           const applied = applyEdit(params.title);
-          result = {
-            changed: true,
-            id: params.id,
-            path,
-            revision: applied.afterRevision,
-            files: [
-              {
-                path,
-                before_revision: applied.beforeRevision,
-                after_revision: applied.afterRevision,
+          result = state.minimalTitleResponse
+            ? {
                 changed: true,
-              },
-            ],
-            undo_token: `undo-${state.nextToken}`,
-          };
-          state.nextToken += 1;
+                id: params.id,
+                path,
+                revision: applied.afterRevision,
+                actor: "shared-rpc-credential",
+                actor_label: "browser-preview",
+              }
+            : {
+                changed: true,
+                id: params.id,
+                path,
+                revision: applied.afterRevision,
+                files: [
+                  {
+                    path,
+                    before_revision: applied.beforeRevision,
+                    after_revision: applied.afterRevision,
+                    changed: true,
+                  },
+                ],
+                undo_token: `undo-${state.nextToken}`,
+              };
+          if (!state.minimalTitleResponse) state.nextToken += 1;
         } else {
           result = {
             changed: false,
             id: params.id,
             path,
             revision: currentRevision(),
-            files: [
-              {
-                path,
-                before_revision: currentRevision(),
-                after_revision: currentRevision(),
-                changed: false,
-              },
-            ],
+            ...(state.minimalTitleResponse
+              ? {}
+              : {
+                  files: [
+                    {
+                      path,
+                      before_revision: currentRevision(),
+                      after_revision: currentRevision(),
+                      changed: false,
+                    },
+                  ],
+                }),
           };
         }
         state.ledger.set(params.retry_key, { fingerprint, result });
@@ -765,14 +793,37 @@ function createServer(options = {}) {
             return rpcError(-32602, "history step accepts only retry parameters");
           }
         }
-        if (params.retry_scope !== "scope-1") {
+        if (params.retry_scope !== state.retryScope) {
           return rpcError(-32004, "retry scope does not match");
         }
         if (typeof params.retry_key !== "string" || !params.retry_key) {
           return rpcError(-32602, "retry_key is required");
         }
+        const historyFingerprint = JSON.stringify({ method: request.method, params });
+        const prior = state.ledger.get(params.retry_key);
+        if (prior) {
+          if (prior.fingerprint !== historyFingerprint) {
+            return rpcError(-32004, "retry key already used for a different request");
+          }
+          if (prior.error) return prior.error;
+          return rpcResponse(prior.result);
+        }
+        if (state.historyErrors.length > 0) {
+          const queued = state.historyErrors.shift();
+          const error = rpcError(
+            queued.code || -32003,
+            queued.message || "cannot undo",
+            queued.data
+          );
+          state.ledger.set(params.retry_key, { fingerprint: historyFingerprint, error });
+          return error;
+        }
         const step = historyStep(request.method === "history.undo");
-        if (step.error) return step.error;
+        if (step.error) {
+          state.ledger.set(params.retry_key, { fingerprint: historyFingerprint, error: step.error });
+          return step.error;
+        }
+        state.ledger.set(params.retry_key, { fingerprint: historyFingerprint, result: step.result });
         return rpcResponse(step.result);
       }
       default:
@@ -993,17 +1044,23 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   await connect(harness);
   await selectOutlineTask(harness);
 
-  assert.equal(doc.byId("history-undo").disabled, true);
+  assert.equal(doc.byId("history-undo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.byId("history-undo").getAttribute("aria-describedby"), "history-undo-reason");
   assert.equal(doc.byId("history-undo").getAttribute("title"), "Nothing to undo.");
-  assert.equal(doc.byId("history-redo").disabled, true);
-  assert.equal(doc.byId("history-redo").getAttribute("title"), "Nothing to redo.");
+  assert.equal(doc.byId("history-undo-reason").textContent, "Nothing to undo.");
+  assert.equal(doc.byId("history-redo").disabled, false);
+  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.byId("history-redo-reason").textContent, "Nothing to redo.");
 
   await editFallbackTitle(harness, "Beta");
   assert.equal(server.state.title, "Beta");
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(doc.byId("history-undo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
   assert.match(doc.byId("history-undo").getAttribute("title"), /Undo \(⌘Z\)/);
-  assert.equal(doc.byId("history-redo").disabled, true);
+  assert.match(doc.byId("history-undo-reason").textContent, /Undo \(⌘Z\)/);
+  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "true");
 
   await editFallbackTitle(harness, "Gamma");
   assert.equal(server.state.title, "Gamma");
@@ -1028,8 +1085,8 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
   assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "success");
   assert.equal(doc.byId("announcer").textContent, "Undid Edit title.");
-  assert.equal(doc.byId("history-undo").disabled, false);
-  assert.equal(doc.byId("history-redo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
+  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "false");
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
@@ -1038,7 +1095,7 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   assert.equal(server.state.title, "Alpha");
   assert.equal(app.state.history.undoCount(), 0);
   assert.equal(app.state.history.redoCount(), 2);
-  assert.equal(doc.byId("history-undo").disabled, true);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
   assert.equal(doc.byId("history-undo").getAttribute("title"), "Nothing to undo.");
 
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
@@ -1054,7 +1111,7 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   assert.equal(server.state.title, "Delta");
   assert.equal(app.state.history.undoCount(), 2);
   assert.equal(app.state.history.redoCount(), 0);
-  assert.equal(doc.byId("history-redo").disabled, true);
+  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "true");
   const redoBefore = countSent(server, "history.redo");
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
   await settle();
@@ -1200,6 +1257,7 @@ test("two tabs sharing service history detect another tab's undo without popping
   server.state.revision = afterOther;
   server.state.snapshotCounter += 1;
 
+  app.state.selectedKey = null;
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
   await settle();
@@ -1208,6 +1266,7 @@ test("two tabs sharing service history detect another tab's undo without popping
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.history.redoCount(), 0);
   assert.equal(server.state.undo.length, 1);
+  assert.equal(app.state.selectedKey, null);
 
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
@@ -1216,6 +1275,7 @@ test("two tabs sharing service history detect another tab's undo without popping
   assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
   assert.equal(app.state.history.undoCount(), 0);
   assert.equal(app.state.history.redoCount(), 1);
+  assert.equal(app.state.selectedKey, "TODO.org\u000010");
 });
 
 test("paged undo/redo refreshes view.query and restores selection; read-only and missing history capabilities refuse", async () => {
@@ -1227,7 +1287,7 @@ test("paged undo/redo refreshes view.query and restores selection; read-only and
   await editPagedTitle(harness, "Paged renamed");
   assert.equal(server.state.title, "Paged renamed");
   assert.equal(app.state.history.undoCount(), 1);
-  assert.equal(doc.byId("history-undo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
 
   const queriesBefore = countSent(server, "view.query");
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
@@ -1254,8 +1314,10 @@ test("paged undo/redo refreshes view.query and restores selection; read-only and
   const readOnlyServer = createServer({ paged: true, editing: false, undoCapability: false });
   const readOnly = setup(readOnlyServer, { pathname: "/tasks" });
   await connect(readOnly);
-  assert.equal(readOnly.doc.byId("history-undo").disabled, true);
+  assert.equal(readOnly.doc.byId("history-undo").disabled, false);
+  assert.equal(readOnly.doc.byId("history-undo").getAttribute("aria-disabled"), "true");
   assert.equal(readOnly.doc.byId("history-undo").getAttribute("title"), "Vault is read-only.");
+  assert.equal(readOnly.doc.byId("history-undo-reason").textContent, "Vault is read-only.");
   keydown(readOnly.doc, readOnly.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
   assert.match(readOnly.doc.byId("announcer").textContent, /Vault is read-only/);
@@ -1264,9 +1326,14 @@ test("paged undo/redo refreshes view.query and restores selection; read-only and
   const noHistoryServer = createServer({ paged: true, undoCapability: false });
   const noHistory = setup(noHistoryServer, { pathname: "/tasks" });
   await connect(noHistory);
-  assert.equal(noHistory.doc.byId("history-undo").disabled, true);
+  assert.equal(noHistory.doc.byId("history-undo").disabled, false);
+  assert.equal(noHistory.doc.byId("history-undo").getAttribute("aria-disabled"), "true");
   assert.equal(
     noHistory.doc.byId("history-undo").getAttribute("title"),
+    "Undo is not available from this service yet."
+  );
+  assert.equal(
+    noHistory.doc.byId("history-undo-reason").textContent,
     "Undo is not available from this service yet."
   );
   keydown(noHistory.doc, noHistory.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
@@ -1352,13 +1419,62 @@ test("history eviction warns when a delete can no longer be undone", async () =>
   await settle();
   assert.equal(server.state.title, "Alpha");
   assert.equal(app.state.history.undoCount(), 0);
-  assert.equal(doc.byId("history-undo").disabled, true);
+  assert.equal(
+    doc.byId("history-feedback").textContent,
+    "Undid Edit title. A deleted item can no longer be undone because history was evicted."
+  );
+  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "warning");
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
   assert.match(doc.byId("history-undo").getAttribute("title"), /deleted item can no longer be undone/);
+  assert.match(doc.byId("history-undo-reason").textContent, /deleted item can no longer be undone/);
   const callsBefore = server.state.calls.length;
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
   assert.equal(server.state.calls.length, callsBefore);
   assert.match(doc.byId("announcer").textContent, /deleted item can no longer be undone/);
+});
+
+test("oversized delete warning is accessible and included in disabled undo reasons", async () => {
+  const server = createServer({ limits: { history_bytes: 50 } });
+  const harness = setup(server);
+  const { doc, app } = harness;
+  await connect(harness);
+  assert.equal(app.state.history.limits().maxBytes, 50);
+  app.recordAppliedMutation(
+    "node.delete",
+    {
+      changed: true,
+      files: [
+        {
+          path: "TODO.org",
+          before_revision: revision(1, 80),
+          after_revision: revision(2, 40),
+        },
+      ],
+    },
+    { label: "Delete large task", delete: true }
+  );
+  assert.equal(doc.byId("history-feedback").hidden, false);
+  assert.equal(
+    doc.byId("history-feedback").textContent,
+    "A deleted item can no longer be undone because it exceeds the history limit."
+  );
+  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "warning");
+  assert.equal(doc.byId("history-undo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(
+    doc.byId("history-undo").getAttribute("title"),
+    "Nothing to undo; a deleted item can no longer be undone because it exceeds the history limit."
+  );
+  assert.equal(
+    doc.byId("history-undo-reason").textContent,
+    "Nothing to undo; a deleted item can no longer be undone because it exceeds the history limit."
+  );
+  const callsBefore = server.state.calls.length;
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  assert.equal(server.state.calls.length, callsBefore);
+  assert.match(doc.byId("announcer").textContent, /exceeds the history limit/);
 });
 
 test("delayed undo transport suppresses duplicates and uncertain history stays blocked until explicit reload", async () => {
@@ -1376,8 +1492,10 @@ test("delayed undo transport suppresses duplicates and uncertain history stays b
   await gate.entered;
   assert.equal(harness.sent.filter((call) => call.method === "history.undo").length, 1);
   assert.equal(server.state.title, "Beta");
-  assert.equal(doc.byId("history-undo").disabled, true);
+  assert.equal(doc.byId("history-undo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
   assert.equal(doc.byId("history-undo").getAttribute("title"), "Undo is already in progress.");
+  assert.equal(doc.byId("history-undo-reason").textContent, "Undo is already in progress.");
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
   assert.equal(harness.sent.filter((call) => call.method === "history.undo").length, 1);
@@ -1406,14 +1524,14 @@ test("delayed undo transport suppresses duplicates and uncertain history stays b
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
   assert.equal(server.state.calls.length, callsBefore);
-  assert.match(doc.byId("announcer").textContent, /Reload|stale/);
+  assert.match(doc.byId("announcer").textContent, /Not connected|Reload|stale/);
 
   await doc.byId("reload").click();
   await settle();
   await settle();
   assert.equal(app.state.stale, false);
   assert.equal(app.state.history.undoCount(), 1);
-  assert.equal(doc.byId("history-undo").disabled, false);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
   keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
   await settle();
   await settle();
@@ -1421,6 +1539,432 @@ test("delayed undo transport suppresses duplicates and uncertain history stays b
   assert.equal(harness.sent.filter((call) => call.method === "history.undo").length, 3);
   assert.equal(app.state.history.redoCount(), 1);
   assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+});
+
+test("global undo and redo shortcuts resolve from focused board cards and topbar controls on mac and Windows/Linux", async () => {
+  const macServer = createServer();
+  const mac = setup(macServer);
+  await connect(mac);
+  await selectOutlineTask(mac);
+  await editFallbackTitle(mac, "Beta");
+  const boardTab = mac.doc
+    .byId("tabs")
+    .children.find((button) => button.textContent === "Board");
+  assert.ok(boardTab);
+  await boardTab.click();
+  await settle();
+  const card = byClass(mac.doc.byId("view"), "exp-board-card")[0];
+  assert.ok(card && card.tagName === "BUTTON");
+  card.focus();
+  assert.equal(mac.doc.activeElement, card);
+  const undoFromCard = keydown(mac.doc, card, "KeyZ", { key: "z", metaKey: true });
+  assert.equal(undoFromCard.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(macServer.state.title, "Alpha");
+  assert.equal(countSent(macServer, "history.undo"), 1);
+
+  const redoButton = mac.doc.byId("history-redo");
+  assert.equal(redoButton.disabled, false);
+  assert.equal(redoButton.getAttribute("aria-disabled"), "false");
+  redoButton.focus();
+  assert.equal(mac.doc.activeElement, redoButton);
+  const redoFromButton = keydown(mac.doc, redoButton, "KeyZ", {
+    key: "z",
+    metaKey: true,
+    shiftKey: true,
+  });
+  assert.equal(redoFromButton.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(macServer.state.title, "Beta");
+  assert.equal(countSent(macServer, "history.redo"), 1);
+
+  const linuxServer = createServer();
+  const linux = setup(linuxServer, { platform: "Linux x86_64" });
+  await connect(linux);
+  await selectOutlineTask(linux);
+  await editFallbackTitle(linux, "Beta");
+  const linuxBoardTab = linux.doc
+    .byId("tabs")
+    .children.find((button) => button.textContent === "Board");
+  await linuxBoardTab.click();
+  await settle();
+  const linuxCard = byClass(linux.doc.byId("view"), "exp-board-card")[0];
+  assert.ok(linuxCard && linuxCard.tagName === "BUTTON");
+  linuxCard.focus();
+  const linuxUndo = keydown(linux.doc, linuxCard, "KeyZ", { key: "z", ctrlKey: true });
+  assert.equal(linuxUndo.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(linuxServer.state.title, "Alpha");
+  const linuxRedoFromCard = keydown(linux.doc, linuxCard, "KeyY", { key: "y", ctrlKey: true });
+  assert.equal(linuxRedoFromCard.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(linuxServer.state.title, "Beta");
+  const linuxUndoButton = linux.doc.byId("history-undo");
+  linuxUndoButton.focus();
+  assert.equal(linux.doc.activeElement, linuxUndoButton);
+  const linuxUndoFromButton = keydown(linux.doc, linuxUndoButton, "KeyZ", {
+    key: "z",
+    ctrlKey: true,
+  });
+  assert.equal(linuxUndoFromButton.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(linuxServer.state.title, "Alpha");
+  const linuxRedoButton = linux.doc.byId("history-redo");
+  linuxRedoButton.focus();
+  const linuxRedoFromButton = keydown(linux.doc, linuxRedoButton, "KeyY", {
+    key: "y",
+    ctrlKey: true,
+  });
+  assert.equal(linuxRedoFromButton.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(linuxServer.state.title, "Beta");
+  assert.equal(countSent(linuxServer, "history.redo"), 2);
+});
+
+test("disabled history controls stay focusable, expose reasons through aria-describedby and guard activation", async () => {
+  const server = createServer();
+  const harness = setup(server);
+  const { doc, app } = harness;
+  const undoButton = doc.byId("history-undo");
+  assert.equal(undoButton.disabled, false);
+  assert.equal(undoButton.getAttribute("aria-disabled"), "true");
+  assert.equal(undoButton.getAttribute("aria-describedby"), "history-undo-reason");
+  assert.equal(doc.byId("history-undo-reason").textContent, "Not connected to the local service.");
+  assert.equal(undoButton.getAttribute("title"), "Not connected to the local service.");
+  undoButton.focus();
+  assert.equal(doc.activeElement, undoButton);
+  await undoButton.click();
+  assert.equal(doc.byId("announcer").textContent, "Not connected to the local service.");
+  assert.equal(countSent(server, "history.undo"), 0);
+
+  await connect(harness);
+  assert.equal(undoButton.getAttribute("aria-disabled"), "true");
+  assert.equal(doc.byId("history-undo-reason").textContent, "Nothing to undo.");
+  await undoButton.click();
+  assert.equal(doc.byId("announcer").textContent, "Nothing to undo.");
+  assert.equal(countSent(server, "history.undo"), 0);
+
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  assert.equal(undoButton.getAttribute("aria-disabled"), "false");
+  assert.match(doc.byId("history-undo-reason").textContent, /Undo \(⌘Z\)/);
+  undoButton.focus();
+  await undoButton.click();
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(countSent(server, "history.undo"), 1);
+});
+
+test("missing-file and comma-path refusals name only the changed or unavailable path", async () => {
+  const missingServer = createServer();
+  const missing = setup(missingServer);
+  await connect(missing);
+  missing.app.state.history.record({
+    command: "batch.apply",
+    label: "Edit two files",
+    files: [
+      { path: "present.org", before_revision: revision(11, 10), after_revision: revision(12, 10) },
+      { path: "missing.org", before_revision: revision(13, 10), after_revision: revision(14, 10) },
+    ],
+  });
+  missingServer.state.historyErrors.push({
+    code: -32003,
+    message: "missing.org changed or unavailable: No such file or directory (os error 2)",
+  });
+  const missingOutcome = await missing.app.executeCommand(
+    "edit.undo",
+    { kind: "app", ids: [], count: 1 },
+    { source: "pointer" }
+  );
+  await settle();
+  assert.equal(missingOutcome.kind, "stale");
+  assert.match(missing.doc.byId("stale").textContent, /files changed externally: missing\.org\./);
+  assert.equal(missing.doc.byId("stale").textContent.includes("present.org"), false);
+  assert.match(missing.doc.byId("history-feedback").textContent, /missing\.org/);
+  assert.equal(missing.doc.byId("history-feedback").textContent.includes("present.org"), false);
+
+  const commaServer = createServer();
+  const comma = setup(commaServer);
+  await connect(comma);
+  comma.app.state.history.record({
+    command: "batch.apply",
+    label: "Edit comma paths",
+    files: [
+      { path: "dir/a,b.org", before_revision: revision(21, 10), after_revision: revision(22, 10) },
+      { path: "other.org", before_revision: revision(23, 10), after_revision: revision(24, 10) },
+    ],
+  });
+  commaServer.state.historyErrors.push({
+    code: -32003,
+    message: "cannot undo; files changed externally: dir/a,b.org",
+  });
+  const commaOutcome = await comma.app.executeCommand(
+    "edit.undo",
+    { kind: "app", ids: [], count: 1 },
+    { source: "pointer" }
+  );
+  await settle();
+  assert.equal(commaOutcome.kind, "stale");
+  assert.match(
+    comma.doc.byId("history-feedback").textContent,
+    /files changed externally: dir\/a,b\.org\. Nothing was changed\./
+  );
+  assert.equal(comma.doc.byId("history-feedback").textContent.includes("other.org"), false);
+});
+
+test("held history step blocks title edits and saving until the step finishes", async () => {
+  const gates = [];
+  const server = createServer();
+  const harness = setup(server, { gates });
+  const { doc, app } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  const gate = createGate("history.undo", "before");
+  gates.push(gate);
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await gate.entered;
+  assert.equal(app.state.historyPending, true);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.byId("history-undo-reason").textContent, "Undo is already in progress.");
+  const callsBefore = server.state.calls.length;
+  const sentBefore = harness.sent.length;
+  doc.byId("edit-title").value = "Concurrent";
+  await app.saveTitle();
+  await settle();
+  assert.equal(server.state.calls.length, callsBefore);
+  assert.equal(harness.sent.length, sentBefore);
+  assert.match(doc.byId("edit-status").textContent, /active undo\/redo step/);
+  assert.match(doc.byId("announcer").textContent, /active undo\/redo step/);
+  const editKey = keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  assert.equal(editKey.defaultPrevented, true);
+  assert.equal(app.engine.topLayer(), null);
+  assert.match(doc.byId("announcer").textContent, /active undo\/redo step/);
+  assert.equal(server.state.title, "Beta");
+  gate.release();
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(app.state.historyPending, false);
+  assert.equal(app.state.history.redoCount(), 1);
+});
+
+test("minimal node.edit_title response shape still records history from captured and returned revisions", async () => {
+  const server = createServer({ minimalTitleResponse: true });
+  const harness = setup(server);
+  const { doc, app } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  assert.equal(server.state.title, "Beta");
+  assert.equal(app.state.history.undoCount(), 1);
+  const entry = app.state.history.peekUndo();
+  assert.equal(entry.files.length, 1);
+  assert.equal(entry.files[0].path, "TODO.org");
+  assert.equal(entry.files[0].before_revision, revision(1));
+  assert.equal(entry.files[0].after_revision, server.state.revision);
+  assert.equal(entry.undo_token, null);
+  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(countSent(server, "history.undo"), 1);
+  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+});
+
+test("uncertain history retry keys are scoped per entry and new mutations clear history retry state", async () => {
+  const gates = [];
+  const server = createServer();
+  const harness = setup(server, { gates });
+  const { doc, app } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  const lost = createGate("history.undo", "lose-after");
+  gates.push(lost);
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await lost.entered;
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(app.state.stale, true);
+  const firstKey = server.state.calls
+    .filter((call) => call.method === "history.undo")
+    .at(-1).params.retry_key;
+  assert.equal(server.state.ledger.has(firstKey), true);
+
+  await doc.byId("reload").click();
+  await settle();
+  await settle();
+  assert.equal(app.state.stale, false);
+  await editFallbackTitle(harness, "Gamma");
+  assert.equal(server.state.title, "Gamma");
+  assert.equal(app.state.history.undoCount(), 2);
+  assert.equal(app.state.history.redoCount(), 0);
+
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  const undoParams = server.state.calls
+    .filter((call) => call.method === "history.undo")
+    .map((call) => call.params.retry_key);
+  assert.equal(undoParams.length, 2);
+  assert.notEqual(undoParams[1], firstKey);
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(app.state.history.undoCount(), 1);
+});
+
+test("active inline editor blocks history commands and keeps native text undo", async () => {
+  const server = createServer();
+  const harness = setup(server);
+  const { doc, app } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  assert.equal(app.engine.topLayer().kind, "editor");
+  const undoButton = doc.byId("history-undo");
+  assert.equal(undoButton.disabled, false);
+  assert.equal(undoButton.getAttribute("aria-disabled"), "true");
+  assert.equal(undoButton.getAttribute("title"), "Finish or cancel the active edit before changing history.");
+  assert.equal(
+    doc.byId("history-undo-reason").textContent,
+    "Finish or cancel the active edit before changing history."
+  );
+  await undoButton.click();
+  await settle();
+  assert.equal(countSent(server, "history.undo"), 0);
+  assert.match(doc.byId("announcer").textContent, /active edit/);
+  const nativeUndo = keydown(doc, doc.byId("edit-title"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(nativeUndo.defaultPrevented, false);
+  assert.equal(app.engine.getContext().editorActive, true);
+  assert.equal(
+    Commands.commandStatus(harness.app.registry.get("edit.undo"), {
+      connected: true,
+      stale: false,
+      readOnly: false,
+      conflict: false,
+      capabilities: { undo: true, redo: true },
+      undoAvailable: true,
+      redoAvailable: true,
+      editorActive: true,
+    }).reason,
+    "Finish or cancel the active edit before changing history."
+  );
+  keydown(doc, doc.byId("edit-title"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(app.engine.topLayer(), null);
+  assert.equal(undoButton.getAttribute("aria-disabled"), "false");
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(countSent(server, "history.undo"), 1);
+});
+
+test("native-control undo shortcuts stay suppressed inside palette, help and modal overlays", async () => {
+  const server = createServer();
+  const harness = setup(server);
+  const { doc } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  keydown(doc, doc.byId("view"), "KeyK", { key: "k", metaKey: true });
+  await settle();
+  assert.equal(doc.byId("palette-layer").hidden, false);
+  const paletteClose = doc.byId("palette-close");
+  paletteClose.focus();
+  const paletteUndo = keydown(doc, paletteClose, "KeyZ", { key: "z", metaKey: true });
+  assert.equal(paletteUndo.defaultPrevented, false);
+  assert.equal(countSent(server, "history.undo"), 0);
+  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(doc.byId("palette-layer").hidden, true);
+
+  keydown(doc, doc.byId("view"), "Slash", { key: "?", shiftKey: true });
+  await settle();
+  assert.equal(doc.byId("help-layer").hidden, false);
+  const helpClose = doc.byId("help-close");
+  helpClose.focus();
+  const helpUndo = keydown(doc, helpClose, "KeyZ", { key: "z", metaKey: true });
+  assert.equal(helpUndo.defaultPrevented, false);
+  assert.equal(countSent(server, "history.undo"), 0);
+  keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
+  await settle();
+
+  harness.app.engine.openLayer({
+    kind: "modal",
+    scope: "modal",
+    returnTarget: null,
+    data: {},
+  });
+  const modalTarget = doc.byId("reload");
+  modalTarget.focus();
+  const modalUndo = keydown(doc, modalTarget, "KeyZ", { key: "z", metaKey: true });
+  assert.equal(modalUndo.defaultPrevented, false);
+  assert.equal(countSent(server, "history.undo"), 0);
+  harness.app.engine.closeLayer({ restoreFocus: false });
+
+  doc.byId("view").focus();
+  const normalUndo = keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(normalUndo.defaultPrevented, true);
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(countSent(server, "history.undo"), 1);
+});
+
+test("new mutations clear transient history feedback while keeping eviction warnings", async () => {
+  const server = createServer();
+  const harness = setup(server);
+  const { doc } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  assert.equal(doc.byId("history-feedback").hidden, false);
+  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  await editFallbackTitle(harness, "Gamma");
+  assert.equal(doc.byId("history-feedback").hidden, true);
+});
+
+test("paged reload refreshes a replaced retry scope before history and editing requests", async () => {
+  const server = createServer({ paged: true });
+  const harness = setup(server, { pathname: "/tasks" });
+  const { doc, app } = harness;
+  await connect(harness);
+  assert.equal(app.state.retryScope, "scope-1");
+  await editPagedTitle(harness, "Paged renamed");
+  assert.equal(app.state.history.undoCount(), 1);
+  server.state.retryScope = "scope-2";
+  await doc.byId("reload").click();
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(app.state.retryScope, "scope-2");
+  assert.equal(
+    harness.sent.filter((call) => call.method === "mutations.retry_scope").length >= 2,
+    true
+  );
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Paged task");
+  const undoCall = server.state.calls.filter((call) => call.method === "history.undo").at(-1);
+  assert.equal(undoCall.params.retry_scope, "scope-2");
 });
 
 test("command registry, palette, keymap and Help expose Undo/Redo parity and capability reasons", () => {
@@ -1490,8 +2034,20 @@ test("command registry, palette, keymap and Help expose Undo/Redo parity and cap
     "Redo is not available from this service yet."
   );
   assert.equal(
-    Commands.commandStatus(undo, { ...context, undoAvailable: false, undoEvictedDelete: true }).reason,
+    Commands.commandStatus(undo, {
+      ...context,
+      undoAvailable: false,
+      undoDeleteWarning: "A deleted item can no longer be undone because history was evicted.",
+    }).reason,
     "Nothing to undo; a deleted item can no longer be undone because history was evicted."
+  );
+  assert.equal(
+    Commands.commandStatus(undo, {
+      ...context,
+      undoAvailable: false,
+      undoDeleteWarning: "A deleted item can no longer be undone because it exceeds the history limit.",
+    }).reason,
+    "Nothing to undo; a deleted item can no longer be undone because it exceeds the history limit."
   );
   assert.equal(
     Commands.commandStatus(undo, { ...context, readOnly: true }).reason,

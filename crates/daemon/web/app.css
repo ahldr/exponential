@@ -1641,6 +1641,18 @@ svg {
   background: var(--bg-surface-3);
 }
 
+.exp-icon-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.45;
+  color: var(--text-disabled);
+}
+
+.exp-icon-btn[aria-disabled="true"]:hover,
+.exp-icon-btn[aria-disabled="true"]:active {
+  background: transparent;
+  color: var(--text-disabled);
+}
+
 .exp-icon-btn-24 {
   width: 24px;
   height: 24px;

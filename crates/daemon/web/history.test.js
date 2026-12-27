@@ -46,8 +46,13 @@ test("history records labels, revisions and byte sizes, clears redo and enforces
   assert.equal(store.undoCount(), 3);
   assert.equal(store.peekUndo().label, "Edit labels");
 
+  assert.equal(store.commitUndo(-1), null);
+  assert.equal(store.undoCount(), 3);
+  assert.equal(store.canRedo(), false);
   assert.equal(store.commitUndo().label, "Edit labels");
   assert.equal(store.canRedo(), true);
+  assert.equal(store.peekRedo().label, "Edit labels");
+  assert.equal(store.commitRedo(-1), null);
   assert.equal(store.peekRedo().label, "Edit labels");
   assert.equal(store.commitRedo().label, "Edit labels");
   assert.equal(store.canRedo(), false);
@@ -223,5 +228,47 @@ test("history response matching distinguishes multi-file undo and redo and names
   assert.deepEqual(
     History.changedPathsFromError({ code: -32003, message: "cannot redo" }, entry.files),
     ["a.org", "b.org"]
+  );
+  assert.deepEqual(
+    History.changedPathsFromError(
+      {
+        code: -32003,
+        message: "missing.org changed or unavailable: No such file or directory",
+      },
+      [{ path: "present.org" }, { path: "missing.org" }]
+    ),
+    ["missing.org"]
+  );
+  assert.deepEqual(
+    History.changedPathsFromError(
+      { code: -32003, message: "cannot undo; files changed externally: dir/a,b.org" },
+      [{ path: "dir/a,b.org" }, { path: "other.org" }]
+    ),
+    ["dir/a,b.org"]
+  );
+  assert.deepEqual(
+    History.changedPathsFromError(
+      { code: -32003, message: "dir/a,b.org changed or unavailable: permission denied" },
+      [{ path: "other.org" }, { path: "dir/a,b.org" }]
+    ),
+    ["dir/a,b.org"]
+  );
+  assert.deepEqual(
+    History.changedPathsFromError(
+      { code: -32003, message: "ba.org changed or unavailable: permission denied" },
+      [{ path: "a.org" }, { path: "ba.org" }]
+    ),
+    ["ba.org"]
+  );
+  assert.deepEqual(
+    History.changedPathsFromError(
+      {
+        code: -32003,
+        message: "cannot undo; files changed externally: a.org, b.org",
+        data: { paths: ["b.org", "a.org"] },
+      },
+      [{ path: "a.org" }, { path: "b.org" }]
+    ),
+    ["b.org", "a.org"]
   );
 });

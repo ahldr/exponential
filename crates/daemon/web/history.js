@@ -250,18 +250,22 @@
       return cloneEntry(redoEntries[redoEntries.length - 1] || null);
     }
 
-    function commitUndo() {
-      const entry = undoEntries.pop();
-      if (!entry) return null;
-      redoEntries.push(entry);
-      return cloneEntry(entry);
+    function commitUndo(expectedId) {
+      const top = undoEntries[undoEntries.length - 1];
+      if (!top) return null;
+      if (expectedId !== undefined && top.id !== expectedId) return null;
+      undoEntries.pop();
+      redoEntries.push(top);
+      return cloneEntry(top);
     }
 
-    function commitRedo() {
-      const entry = redoEntries.pop();
-      if (!entry) return null;
-      undoEntries.push(entry);
-      return cloneEntry(entry);
+    function commitRedo(expectedId) {
+      const top = redoEntries[redoEntries.length - 1];
+      if (!top) return null;
+      if (expectedId !== undefined && top.id !== expectedId) return null;
+      redoEntries.pop();
+      undoEntries.push(top);
+      return cloneEntry(top);
     }
 
     function clearRedo() {
@@ -351,22 +355,55 @@
         : typeof error === "string"
           ? error
           : "";
+    const dataPaths =
+      error && error.data && Array.isArray(error.data.paths)
+        ? error.data.paths.filter((path) => typeof path === "string" && path)
+        : [];
+    if (dataPaths.length > 0) return Array.from(new Set(dataPaths));
+    const knownPaths = Array.from(
+      new Set(
+        (Array.isArray(fallbackFiles) ? fallbackFiles : [])
+          .map((file) => (typeof file === "string" ? file : file && file.path))
+          .filter(Boolean)
+      )
+    );
+    const isBoundary = (character) => /[\s,;:'"()[\]{}]/.test(character);
+    const matched = knownPaths
+      .map((path) => ({ path, index: message.indexOf(path) }))
+      .filter((entry) => {
+        if (entry.index < 0) return false;
+        let index = message.indexOf(entry.path);
+        while (index >= 0) {
+          const before = index > 0 ? message[index - 1] : "";
+          const after = message.charAt(index + entry.path.length);
+          if ((!before || isBoundary(before)) && (!after || isBoundary(after))) {
+            entry.index = index;
+            return true;
+          }
+          index = message.indexOf(entry.path, index + 1);
+        }
+        return false;
+      })
+      .sort((left, right) => left.index - right.index || left.path.localeCompare(right.path))
+      .map((entry) => entry.path);
+    if (matched.length > 0) return matched;
+    const unavailableMarker = " changed or unavailable:";
+    const unavailableIndex = message.indexOf(unavailableMarker);
+    if (unavailableIndex > 0) {
+      const prefix = message.slice(0, unavailableIndex).trim();
+      const trimmed = prefix.replace(/^cannot (undo|redo);\s*/, "").trim();
+      if (trimmed) return [trimmed];
+    }
     const marker = message.indexOf("files changed externally:");
     if (marker >= 0) {
       const paths = message
         .slice(marker + "files changed externally:".length)
-        .split(",")
+        .split(", ")
         .map((path) => path.trim())
         .filter(Boolean);
       if (paths.length > 0) return paths;
     }
-    const dataPaths = error && error.data && Array.isArray(error.data.paths)
-      ? error.data.paths.filter((path) => typeof path === "string" && path)
-      : [];
-    if (dataPaths.length > 0) return dataPaths;
-    return (Array.isArray(fallbackFiles) ? fallbackFiles : [])
-      .map((file) => (typeof file === "string" ? file : file && file.path))
-      .filter(Boolean);
+    return knownPaths;
   }
 
   return Object.freeze({

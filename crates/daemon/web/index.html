@@ -138,12 +138,14 @@
           <span class="exp-connection-dot" aria-hidden="true"></span>
           <p id="status" class="exp-connection-label" role="status">Not connected</p>
         </div>
-        <button id="history-undo" class="exp-icon-btn" type="button" aria-label="Undo" title="Nothing to undo." disabled>
+        <button id="history-undo" class="exp-icon-btn" type="button" aria-label="Undo" aria-disabled="true" aria-describedby="history-undo-reason" title="Not connected to the local service.">
           <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-undo"/></svg>
         </button>
-        <button id="history-redo" class="exp-icon-btn" type="button" aria-label="Redo" title="Nothing to redo." disabled>
+        <span id="history-undo-reason" class="exp-visually-hidden">Not connected to the local service.</span>
+        <button id="history-redo" class="exp-icon-btn" type="button" aria-label="Redo" aria-disabled="true" aria-describedby="history-redo-reason" title="Not connected to the local service.">
           <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-redo"/></svg>
         </button>
+        <span id="history-redo-reason" class="exp-visually-hidden">Not connected to the local service.</span>
         <button id="reload" class="exp-icon-btn" type="button" aria-label="Reload vault" title="Reload vault" disabled>
           <svg class="exp-icon" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="16" height="16"><use href="#i-refresh"/></svg>
         </button>

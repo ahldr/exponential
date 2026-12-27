@@ -281,12 +281,13 @@ impl VaultMutations {
             )
             .map_err(write_error)?;
         let changed = updated != source;
+        let mut undo_token = None;
         if changed {
             if let Ok(mut history) = self.history.lock() {
-                history.push(vec![HistoryFile {
+                undo_token = history.push(vec![HistoryFile {
                     path: relative.clone(),
-                    before_bytes: source.into_bytes(),
-                    after_bytes: updated.clone().into_bytes(),
+                    before_bytes: source.as_bytes().to_vec(),
+                    after_bytes: updated.as_bytes().to_vec(),
                     before_revision: revision,
                     after_revision: rev,
                 }]);
@@ -300,10 +301,26 @@ impl VaultMutations {
                 )
                 .map_err(|_| ApplyError::Uncertain)?;
         }
-        Ok(json!({
-            "path": relative, "id": id.as_str(), "revision": rev.to_string(), "changed": changed,
-            "actor": ACTOR, "actor_label": request.actor_label,
-        }))
+        let mut result = json!({
+            "path": relative,
+            "id": id.as_str(),
+            "revision": rev.to_string(),
+            "changed": changed,
+            "files": [{
+                "path": relative,
+                "before_revision": revision.to_string(),
+                "after_revision": rev.to_string(),
+                "changed": changed,
+            }],
+            "actor": ACTOR,
+            "actor_label": request.actor_label,
+        });
+        if let Some(token) = undo_token
+            && let Some(map) = result.as_object_mut()
+        {
+            map.insert("undo_token".into(), json!(token));
+        }
+        Ok(result)
     }
 
     fn apply_command(&self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {

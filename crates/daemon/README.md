@@ -681,7 +681,9 @@ most 128 UTF-8 bytes. The ID, revision and title are limited to 256, 96 and
 4,096 UTF-8 bytes respectively; IDs and titles must be trimmed and free of
 control characters, and the revision must be the full revision token. A
 successful result contains `path` (relative to the vault), `id`, `revision`,
-`changed`, `actor` (`shared-rpc-credential`) and `actor_label`. The shared
+`changed`, `files` (the standard before/after revision entry),
+`actor` (`shared-rpc-credential`) and `actor_label`, plus `undo_token` when
+the change was recorded in process-local history. The shared
 credential proves authorization, not who made the request. A real change
 publishes a `vault.invalidated` event with the same attribution; a no-op or
 receipt replay does not. A watcher can separately publish a filesystem
@@ -736,7 +738,9 @@ undo as false. Methods not registered by the embedder return `-32601`.
 
 Command methods share the same validation and Org span edits as the CLI where
 the CLI has an equivalent operation. `node.edit_title` keeps its existing
-parameters and response. The other command methods accept an object with:
+parameters and response fields and also returns the standard `files` entry and
+`undo_token` when recorded in history. The other command methods accept an
+object with:
 
 - `retry_scope` and a fresh `retry_key`, plus optional `actor_label`, using the
   same validation, ledger reservation and uncertain-outcome rules as

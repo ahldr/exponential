@@ -42,7 +42,7 @@ Peek/detail model invalidates and closes/replaces the editor rather than
 falling back to a workspace row.
 
 Conflict dialogs beyond the inline stale copy and other field editors remain in
-their own tickets (VIM-4, VIM-8); session undo/redo history is provided by
+their own tickets (VIM-4); session undo/redo history is provided by
 `history.js` (see [web session undo and redo](web-history.md)). Durable
 device-local drafts are provided by `drafts.js` for both paged and fallback
 title editors (see [web device-local drafts](web-drafts.md)); this module owns
