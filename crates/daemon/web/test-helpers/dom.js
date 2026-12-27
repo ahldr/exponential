@@ -32,6 +32,12 @@ const DISABLEABLE_TAGS = new Set([
   "TEXTAREA",
 ]);
 
+const LABELABLE_TAGS = new Set(["BUTTON", "INPUT", "SELECT", "TEXTAREA"]);
+
+function isDisabledControl(node) {
+  return Boolean(node && node._disabled && DISABLEABLE_TAGS.has(node.tagName));
+}
+
 let cachedTemplate = null;
 
 function decodeHtmlEntities(text) {
@@ -257,15 +263,16 @@ class FakeElement {
     this.tagName = tagName === "#text" ? "#text" : String(tagName).toUpperCase();
     this.ownerDocument = ownerDocument;
     this.parentNode = null;
-    this.id = id || "";
+    this._id = id || "";
     this.className = "";
     this.textContent = "";
-    this.value = "";
+    this._value = "";
+    this._hasExplicitValue = false;
     this._hidden = false;
     this._disabled = false;
     this.readOnly = false;
-    this.type = "";
-    this.selected = false;
+    this._type = "";
+    this._selected = false;
     this.checked = false;
     this.maxLength = 0;
     this.selectionStart = 0;
@@ -281,6 +288,7 @@ class FakeElement {
     this.attributes = new Map();
     this.children = [];
     this.listeners = new Map();
+    if (this._id) this.attributes.set("id", this._id);
 
     const element = this;
     this.classList = {
@@ -311,6 +319,124 @@ class FakeElement {
         return element.className.split(/\s+/).includes(name);
       },
     };
+  }
+
+  get isConnected() {
+    if (!this.ownerDocument) return false;
+    let cursor = this;
+    while (cursor) {
+      if (
+        cursor === this.ownerDocument.documentElement ||
+        cursor === this.ownerDocument.body
+      ) {
+        return true;
+      }
+      cursor = cursor.parentNode;
+    }
+    return false;
+  }
+
+  get id() {
+    return this._id;
+  }
+
+  set id(value) {
+    const next = value === null || value === undefined ? "" : String(value);
+    if (this.ownerDocument && this._id && this.ownerDocument.elements.get(this._id) === this) {
+      this.ownerDocument.elements.delete(this._id);
+    }
+    this._id = next;
+    if (next) this.attributes.set("id", next);
+    else this.attributes.delete("id");
+    if (next && this.isConnected) {
+      this.ownerDocument.elements.set(next, this);
+    }
+  }
+
+  get options() {
+    if (this.tagName !== "SELECT") return undefined;
+    return this.allDescendants().filter((node) => node.tagName === "OPTION");
+  }
+
+  get value() {
+    if (this.tagName === "SELECT") {
+      const opts = this.options;
+      if (opts.length === 0) return this._value;
+      const selected = opts.find((opt) => opt._selected);
+      return selected ? selected.value : opts[0].value;
+    }
+    if (this.tagName === "OPTION") {
+      return this._hasExplicitValue ? this._value : this.textContent;
+    }
+    return this._value;
+  }
+
+  set value(val) {
+    const text = val === null || val === undefined ? "" : String(val);
+    this._value = text;
+    this._hasExplicitValue = true;
+    if (this.tagName === "SELECT") {
+      let matched = false;
+      for (const opt of this.options) {
+        const hit = !matched && opt.value === text;
+        opt._selected = hit;
+        if (hit) {
+          opt.attributes.set("selected", "");
+          matched = true;
+        } else {
+          opt.attributes.delete("selected");
+        }
+      }
+    }
+  }
+
+  get type() {
+    return this._type;
+  }
+
+  set type(value) {
+    const next = value === null || value === undefined ? "" : String(value);
+    this._type = next;
+    if (next) this.attributes.set("type", next);
+    else this.attributes.delete("type");
+  }
+
+  get selected() {
+    return Boolean(this._selected);
+  }
+
+  set selected(value) {
+    const next = Boolean(value);
+    this._selected = next;
+    if (next) this.attributes.set("selected", "");
+    else this.attributes.delete("selected");
+    if (next && this.tagName === "OPTION") {
+      const select = this.closest("select");
+      if (select) select._syncSelectOptions(this);
+    }
+  }
+
+  _syncSelectOptions(preferred = null) {
+    if (this.tagName !== "SELECT") return;
+    const opts = this.options;
+    if (this.hasAttribute("multiple")) return;
+    let chosen = preferred && preferred._selected ? preferred : null;
+    if (!chosen) {
+      for (const opt of opts) {
+        if (opt._selected) chosen = opt;
+      }
+    }
+    if (chosen) {
+      for (const opt of opts) {
+        const keep = opt === chosen;
+        opt._selected = keep;
+        if (keep) opt.attributes.set("selected", "");
+        else opt.attributes.delete("selected");
+      }
+      this._value = chosen.value;
+    } else if (opts.length > 0) {
+      this._value = opts[0].value;
+    }
   }
 
   get hidden() {
@@ -366,16 +492,12 @@ class FakeElement {
   setAttribute(name, value) {
     const key = String(name);
     const text = String(value);
-    this.attributes.set(key, text);
     if (key === "id") {
-      if (this.ownerDocument && this.id && this.ownerDocument.elements.get(this.id) === this) {
-        this.ownerDocument.elements.delete(this.id);
-      }
       this.id = text;
-      if (this.ownerDocument && this.id) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    } else if (key === "class") {
+      return;
+    }
+    this.attributes.set(key, text);
+    if (key === "class") {
       this.className = text;
     } else if (key === "disabled") {
       this.disabled = true;
@@ -410,13 +532,12 @@ class FakeElement {
 
   removeAttribute(name) {
     const key = String(name);
-    this.attributes.delete(key);
     if (key === "id") {
-      if (this.ownerDocument && this.id && this.ownerDocument.elements.get(this.id) === this) {
-        this.ownerDocument.elements.delete(this.id);
-      }
       this.id = "";
-    } else if (key === "class") {
+      return;
+    }
+    this.attributes.delete(key);
+    if (key === "class") {
       this.className = "";
     } else if (key === "disabled") {
       this.disabled = false;
@@ -432,6 +553,9 @@ class FakeElement {
   }
 
   append(...nodes) {
+    const connected = this.isConnected;
+    const select = this.tagName === "SELECT" ? this : this.closest("select");
+    let lastSelectedOption = null;
     for (const node of nodes) {
       if (node === null || node === undefined || node === false) continue;
       if (typeof node === "string") {
@@ -441,14 +565,24 @@ class FakeElement {
         this.children.push(text);
       } else {
         if (node.parentNode) {
+          if (node.ownerDocument) node.ownerDocument._unindexSubtree(node);
           node.parentNode.children = node.parentNode.children.filter((child) => child !== node);
         }
         node.parentNode = this;
         if (!node.ownerDocument && this.ownerDocument) node.ownerDocument = this.ownerDocument;
         this.children.push(node);
-        if (this.ownerDocument) this.ownerDocument._indexSubtree(node);
+        if (connected && this.ownerDocument) this.ownerDocument._indexSubtree(node);
+        if (select) {
+          if (node.tagName === "OPTION" && node._selected) lastSelectedOption = node;
+          for (const descendant of node.allDescendants()) {
+            if (descendant.tagName === "OPTION" && descendant._selected) {
+              lastSelectedOption = descendant;
+            }
+          }
+        }
       }
     }
+    if (select) select._syncSelectOptions(lastSelectedOption);
   }
 
   replaceChildren(...nodes) {
@@ -458,6 +592,16 @@ class FakeElement {
     }
     this.children = [];
     this.append(...nodes);
+  }
+
+  removeChild(child) {
+    if (!child || child.parentNode !== this) {
+      throw new Error("The node to be removed is not a child of this node");
+    }
+    if (this.ownerDocument) this.ownerDocument._unindexSubtree(child);
+    this.children = this.children.filter((entry) => entry !== child);
+    child.parentNode = null;
+    return child;
   }
 
   remove() {
@@ -493,16 +637,22 @@ class FakeElement {
       isComposing: false,
       defaultPrevented: false,
       stopped: false,
+      immediateStopped: false,
       preventDefault() {
         this.defaultPrevented = true;
       },
       stopPropagation() {
         this.stopped = true;
       },
+      stopImmediatePropagation() {
+        this.stopped = true;
+        this.immediateStopped = true;
+      },
       ...extra,
     };
     for (const entry of (this.listeners.get(type) || []).slice()) {
       entry.listener(event);
+      if (event.immediateStopped) break;
     }
     return event;
   }
@@ -516,16 +666,22 @@ class FakeElement {
       currentTarget: this,
       defaultPrevented: false,
       stopped: false,
+      immediateStopped: false,
       preventDefault() {
         this.defaultPrevented = true;
       },
       stopPropagation() {
         this.stopped = true;
       },
+      stopImmediatePropagation() {
+        this.stopped = true;
+        this.immediateStopped = true;
+      },
       ...typeOrEvent,
     };
     for (const entry of (this.listeners.get(event.type) || []).slice()) {
       entry.listener(event);
+      if (event.immediateStopped) break;
     }
     return event;
   }
@@ -542,17 +698,19 @@ class FakeElement {
       altKey: false,
       defaultPrevented: false,
       stopped: false,
+      immediateStopped: false,
       preventDefault() {
         this.defaultPrevented = true;
       },
       stopPropagation() {
         this.stopped = true;
       },
+      stopImmediatePropagation() {
+        this.stopped = true;
+        this.immediateStopped = true;
+      },
       ...extra,
     };
-    if (this._disabled && DISABLEABLE_TAGS.has(this.tagName)) {
-      return event;
-    }
 
     const pathNodes = [];
     let cursor = this;
@@ -560,52 +718,121 @@ class FakeElement {
       pathNodes.push(cursor);
       cursor = cursor.parentNode;
     }
+    if (pathNodes.some((node) => isDisabledControl(node))) {
+      return event;
+    }
+
+    const inputType = this.tagName === "INPUT" ? this.type.toLowerCase() : "";
+    let previousChecked = null;
+    const uncheckedRadios = [];
+    if (inputType === "checkbox") {
+      previousChecked = this.checked;
+      this.checked = !this.checked;
+    } else if (inputType === "radio") {
+      previousChecked = this.checked;
+      if (!this.checked) {
+        const radioName = this.getAttribute("name");
+        if (radioName && this.ownerDocument && this.isConnected) {
+          for (const candidate of this.ownerDocument.querySelectorAll('input[type="radio"]')) {
+            if (candidate !== this && candidate.getAttribute("name") === radioName && candidate.checked) {
+              candidate.checked = false;
+              uncheckedRadios.push(candidate);
+            }
+          }
+        }
+        this.checked = true;
+      }
+    }
+
     const connected =
       Boolean(this.ownerDocument) &&
       (pathNodes.includes(this.ownerDocument.body) ||
         pathNodes.includes(this.ownerDocument.documentElement));
 
-    if (connected) {
-      for (const entry of (this.ownerDocument.listeners.get("click") || []).slice()) {
-        if (!entry.capture) continue;
-        event.currentTarget = this.ownerDocument;
-        await entry.listener(event);
-        if (event.stopped) return event;
-      }
-    }
-
-    for (let i = pathNodes.length - 1; i >= 1; i -= 1) {
-      const ancestor = pathNodes[i];
-      for (const entry of (ancestor.listeners.get("click") || []).slice()) {
-        if (!entry.capture) continue;
-        event.currentTarget = ancestor;
-        await entry.listener(event);
-        if (event.stopped) return event;
-      }
-    }
-
-    for (const node of pathNodes) {
-      for (const entry of (node.listeners.get("click") || []).slice()) {
-        if (node !== this && entry.capture) continue;
+    const invokePhase = async (node, entries) => {
+      for (const entry of entries) {
         event.currentTarget = node;
         await entry.listener(event);
+        if (event.immediateStopped) break;
       }
-      if (event.stopped) return event;
+      return event.stopped;
+    };
+
+    let halted = false;
+    if (connected) {
+      const docCaptures = (this.ownerDocument.listeners.get("click") || [])
+        .slice()
+        .filter((entry) => entry.capture);
+      halted = await invokePhase(this.ownerDocument, docCaptures);
     }
 
-    if (connected) {
-      for (const entry of (this.ownerDocument.listeners.get("click") || []).slice()) {
-        if (entry.capture) continue;
-        event.currentTarget = this.ownerDocument;
-        await entry.listener(event);
-        if (event.stopped) return event;
+    for (let i = pathNodes.length - 1; !halted && i >= 1; i -= 1) {
+      const ancestor = pathNodes[i];
+      const captures = (ancestor.listeners.get("click") || [])
+        .slice()
+        .filter((entry) => entry.capture);
+      halted = await invokePhase(ancestor, captures);
+    }
+
+    if (!halted) {
+      halted = await invokePhase(this, (this.listeners.get("click") || []).slice());
+    }
+
+    for (let i = 1; !halted && i < pathNodes.length; i += 1) {
+      const ancestor = pathNodes[i];
+      const bubbles = (ancestor.listeners.get("click") || [])
+        .slice()
+        .filter((entry) => !entry.capture);
+      halted = await invokePhase(ancestor, bubbles);
+    }
+
+    if (!halted && connected) {
+      const docBubbles = (this.ownerDocument.listeners.get("click") || [])
+        .slice()
+        .filter((entry) => !entry.capture);
+      await invokePhase(this.ownerDocument, docBubbles);
+    }
+
+    if (event.defaultPrevented) {
+      if (inputType === "checkbox" || inputType === "radio") {
+        this.checked = previousChecked;
+        for (const peer of uncheckedRadios) peer.checked = true;
+      }
+    } else {
+      if (inputType === "checkbox" || (inputType === "radio" && !previousChecked)) {
+        this.emit("input");
+        this.emit("change");
+      }
+      if (!LABELABLE_TAGS.has(this.tagName)) {
+        const label = this.closest("label");
+        if (label) {
+          const forId = label.getAttribute("for");
+          const control = forId
+            ? this.ownerDocument && this.ownerDocument.getElementById(forId)
+            : label.allDescendants().find((node) => LABELABLE_TAGS.has(node.tagName)) || null;
+          if (
+            control &&
+            control !== this &&
+            !pathNodes.includes(control) &&
+            !isDisabledControl(control)
+          ) {
+            control.focus();
+            if (control.tagName === "INPUT" || control.tagName === "BUTTON") {
+              await control.click();
+            }
+          }
+        }
       }
     }
     return event;
   }
 
   focus() {
-    if (this._disabled && DISABLEABLE_TAGS.has(this.tagName)) return;
+    let cursor = this;
+    while (cursor) {
+      if (isDisabledControl(cursor)) return;
+      cursor = cursor.parentNode;
+    }
     if (this.ownerDocument) this.ownerDocument.activeElement = this;
   }
 
@@ -754,6 +981,7 @@ class FakeDocument {
       this.body = new FakeElement("body", this);
       this.documentElement.append(this.body);
     }
+    this._indexSubtree(this.documentElement);
   }
 
   _hydrate(astNode) {
@@ -845,13 +1073,16 @@ class FakeDocument {
 
   emit(type, event) {
     const entries = (this.listeners.get(type) || []).slice();
-    const ordered = [
-      ...entries.filter((entry) => entry.capture),
-      ...entries.filter((entry) => !entry.capture),
-    ];
-    for (const entry of ordered) {
+    for (const entry of entries) {
+      if (!entry.capture) continue;
       entry.listener(event);
-      if (event && event.stopped) break;
+      if (event && event.immediateStopped) break;
+    }
+    if (event && event.stopped) return event;
+    for (const entry of entries) {
+      if (entry.capture) continue;
+      entry.listener(event);
+      if (event && event.immediateStopped) break;
     }
     return event;
   }
@@ -898,11 +1129,16 @@ function domEvent(target, code, extras = {}) {
     isComposing: Boolean(extras.isComposing),
     defaultPrevented: false,
     stopped: false,
+    immediateStopped: false,
     preventDefault() {
       this.defaultPrevented = true;
     },
     stopPropagation() {
       this.stopped = true;
+    },
+    stopImmediatePropagation() {
+      this.stopped = true;
+      this.immediateStopped = true;
     },
     getModifierState: extras.getModifierState,
     ...extras,

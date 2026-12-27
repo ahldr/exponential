@@ -1,6 +1,8 @@
 "use strict";
 
 const DEFAULT_ASSET_VERSION = "test-asset-version";
+const DEFAULT_ACTOR = "shared-rpc-credential";
+const DEFAULT_WORKFLOW_DECLARATION = "#+TODO: TODO | DONE";
 
 const DEFAULT_LIMITS = Object.freeze({
   request_bytes: 64 * 1024,
@@ -222,7 +224,7 @@ function makeEditTitleResult({
   beforeRevision,
   afterRevision,
   changed,
-  actor = "exp-daemon",
+  actor = DEFAULT_ACTOR,
   actorLabel = null,
   undoToken = null,
 }) {
@@ -312,8 +314,8 @@ function makeNodeDetail(node, file, overrides = {}) {
         : Boolean(overrides.activity && overrides.activity.length > 0),
     workflow: clone(
       overrides.workflow || {
-        kind: "default",
         supported: true,
+        declaration: DEFAULT_WORKFLOW_DECLARATION,
         active: ["TODO"],
         terminal: ["DONE"],
       }
@@ -398,6 +400,46 @@ function createGatedClient(server, options = {}) {
       return response;
     },
   };
+}
+
+function canonicalEditTitleFingerprint(params) {
+  return JSON.stringify({
+    retry_scope: params.retry_scope,
+    retry_key: params.retry_key,
+    id: params.id,
+    expected_revision: params.expected_revision,
+    title: params.title,
+    actor_label: params.actor_label ?? null,
+  });
+}
+
+function validateNodeDetailSelector(params) {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    return { error: rpcError(-32602, "expected node.detail parameters") };
+  }
+  const unknown = Object.keys(params).filter((key) => key !== "id" && key !== "key");
+  if (unknown.length > 0) {
+    return { error: rpcError(-32602, "expected node.detail parameters") };
+  }
+  const hasId = params.id !== undefined && params.id !== null;
+  const hasKey = params.key !== undefined && params.key !== null;
+  if (hasId && hasKey) {
+    return { error: rpcError(-32602, "provide either id or key, not both") };
+  }
+  if (!hasId && !hasKey) {
+    return { error: rpcError(-32602, "id or key is required") };
+  }
+  const kind = hasId ? "id" : "key";
+  const value = params[kind];
+  if (
+    typeof value !== "string" ||
+    value.trim().length === 0 ||
+    value !== value.trim() ||
+    /[\u0000-\u001f\u007f]/.test(value)
+  ) {
+    return { error: rpcError(-32602, `${kind} must be a non-empty single-line selector`) };
+  }
+  return { kind, value };
 }
 
 function createMockServer(snapshot, options = {}) {
@@ -493,7 +535,7 @@ function createMockServer(snapshot, options = {}) {
       case "system.capabilities":
         return rpcResponse(capabilitiesPayload());
       case "mutations.retry_scope":
-        if (state.paged && !state.pagedEditing) {
+        if (!capabilitiesPayload().methods.includes("mutations.retry_scope")) {
           return rpcError(-32601, "method not found");
         }
         return rpcResponse({ retry_scope: state.retryScope });
@@ -529,7 +571,43 @@ function createMockServer(snapshot, options = {}) {
         });
       }
       case "node.detail": {
-        const node = state.pagedNode || state.snapshot.nodes[0];
+        if (!capabilitiesPayload().methods.includes("node.detail")) {
+          return rpcError(-32601, "method not found");
+        }
+        const selector = validateNodeDetailSelector(request.params);
+        if (selector.error) return selector.error;
+        const pool = state.paged
+          ? state.pagedNode
+            ? [state.pagedNode]
+            : []
+          : state.snapshot.nodes;
+        const matches = pool.filter((entry) =>
+          selector.kind === "id" ? entry.id === selector.value : entry.exp_key === selector.value
+        );
+        if (matches.length === 0) {
+          return rpcError(-32009, `node ${selector.kind} not found: ${selector.value}`, {
+            kind: selector.kind,
+            selector: selector.value,
+          });
+        }
+        if (matches.length > 1) {
+          const locations = matches.map((entry) => ({
+            path: entry.path,
+            line: entry.line,
+            byte_start: entry.byte_start,
+            title: entry.title,
+          }));
+          return rpcError(
+            -32010,
+            `ambiguous node ${selector.kind} ${JSON.stringify(selector.value)} matches ${matches.length} locations`,
+            {
+              kind: selector.kind,
+              selector: selector.value,
+              matches: locations,
+            }
+          );
+        }
+        const node = matches[0];
         const file = state.paged
           ? makeFileRecord(state.pagedPath, pagedRevision())
           : state.snapshot.files.find((entry) => entry.path === node.path) ||
@@ -589,7 +667,7 @@ function createMockServer(snapshot, options = {}) {
                       before_start: node.byte_start,
                       before_end: node.byte_end,
                       after_start: node.byte_start,
-                      after_end: node.byte_start + body.title.length,
+                      after_end: node.byte_start + Buffer.byteLength(body.title, "utf8"),
                       before: node.title,
                       after: body.title,
                     },
@@ -600,6 +678,9 @@ function createMockServer(snapshot, options = {}) {
         );
       }
       case "node.edit_title": {
+        if (!capabilitiesPayload().methods.includes("node.edit_title")) {
+          return rpcError(-32601, "method not found");
+        }
         const params = request.params || {};
         state.editParams = clone(params);
         if (options.validateRetryScope !== false && params.retry_scope !== state.retryScope) {
@@ -608,7 +689,7 @@ function createMockServer(snapshot, options = {}) {
         if (typeof params.retry_key !== "string" || !params.retry_key) {
           return rpcError(-32602, "retry_key is required");
         }
-        const fingerprint = JSON.stringify(params);
+        const fingerprint = canonicalEditTitleFingerprint(params);
         const prior = state.ledger.get(params.retry_key);
         if (prior) {
           if (prior.fingerprint !== fingerprint) {
@@ -676,8 +757,10 @@ function createMockServer(snapshot, options = {}) {
 }
 
 module.exports = {
+  DEFAULT_ACTOR,
   DEFAULT_ASSET_VERSION,
   DEFAULT_LIMITS,
+  DEFAULT_WORKFLOW_DECLARATION,
   clone,
   createGate,
   createGatedClient,

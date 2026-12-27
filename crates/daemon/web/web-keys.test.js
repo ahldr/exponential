@@ -14,11 +14,11 @@ const {
   createMockServer,
   makeNode,
   makeSnapshot,
-  rpcResponse,
 } = require("./test-helpers/rpc.js");
 
-function snapshot(title = "Alpha") {
+function snapshot(title = "Alpha", snapshotRevision = "snap-1") {
   return makeSnapshot({
+    snapshotRevision,
     nodes: [
       makeNode({ id: "task-1", title, line: 2, byte_start: 10, byte_end: 20, priority: "A", exp_key: "T-1", tags: ["ops"] }),
       makeNode({ id: "task-2", title: "Beta", line: 5, byte_start: 40, byte_end: 50, level: 2, parent_id: "task-1", priority: "B", exp_key: "T-2", tags: [] }),
@@ -88,9 +88,6 @@ function createServer() {
         "node.edit_title",
         "history.undo",
       ],
-    },
-    handlers: {
-      "vault.snapshot": (_request, state) => rpcResponse(state.snapshot),
     },
   });
 }
@@ -707,7 +704,7 @@ test("editor tracks dirty drafts in session memory and gates stale commits with 
   assert.match(doc.byId("edit-status").textContent, /Recovered local draft/);
   assert.equal(app.engine.topLayer().data.dirty, true);
 
-  server.state.snapshot = snapshot("Remote");
+  server.state.snapshot = snapshot("Remote", "snap-remote");
   await app.checkConnection();
   assert.equal(app.state.stale, true);
   assert.equal(app.engine.getContext().stale, true);
