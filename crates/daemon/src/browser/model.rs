@@ -22,6 +22,9 @@ pub(super) const SEARCH_QUERY_MAX_BYTES: usize = 1024;
 pub(super) const SEARCH_TERM_LIMIT: usize = 64;
 pub(super) const DETAIL_LIST_LIMIT: usize = 200;
 pub(super) const DETAIL_TEXT_CHARS: usize = 4096;
+const DETAIL_CACHE_MAX_ENTRIES: usize = 64;
+const DETAIL_CACHE_MAX_BYTES: usize = 8 * 1024 * 1024;
+const DETAIL_CACHE_MAX_ENTRY_BYTES: usize = 1024 * 1024;
 
 pub(super) struct ReadVault {
     pub(super) source: LoadedSource,
@@ -33,6 +36,65 @@ pub(super) struct ReadVault {
     nodes_by_key: HashMap<String, Vec<usize>>,
     parsed_by_location: HashMap<(String, usize), usize>,
     diagnostics: Vec<DiagnosticRecord>,
+    detail_cache: Mutex<DetailCache>,
+}
+
+#[derive(Default)]
+struct DetailCache {
+    entries: Vec<DetailCacheEntry>,
+    bytes: usize,
+}
+
+struct DetailCacheEntry {
+    path: String,
+    byte_start: usize,
+    value: Value,
+    bytes: usize,
+}
+
+impl DetailCache {
+    fn get(&self, path: &str, byte_start: usize) -> Option<Value> {
+        self.entries
+            .iter()
+            .find(|entry| entry.path == path && entry.byte_start == byte_start)
+            .map(|entry| entry.value.clone())
+    }
+
+    fn insert(&mut self, path: &str, byte_start: usize, value: &Value) {
+        let Ok(encoded) = serde_json::to_vec(value) else {
+            return;
+        };
+        let bytes = encoded.len();
+        if bytes > DETAIL_CACHE_MAX_ENTRY_BYTES {
+            return;
+        }
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.path == path && entry.byte_start == byte_start)
+        {
+            let removed = self.entries.remove(index);
+            self.bytes = self.bytes.saturating_sub(removed.bytes);
+        }
+        while !self.entries.is_empty()
+            && (self.entries.len() >= DETAIL_CACHE_MAX_ENTRIES
+                || self.bytes.saturating_add(bytes) > DETAIL_CACHE_MAX_BYTES)
+        {
+            let removed = self.entries.remove(0);
+            self.bytes = self.bytes.saturating_sub(removed.bytes);
+        }
+        if self.entries.len() < DETAIL_CACHE_MAX_ENTRIES
+            && self.bytes.saturating_add(bytes) <= DETAIL_CACHE_MAX_BYTES
+        {
+            self.entries.push(DetailCacheEntry {
+                path: path.to_owned(),
+                byte_start,
+                value: value.clone(),
+                bytes,
+            });
+            self.bytes += bytes;
+        }
+    }
 }
 
 impl ReadVault {
@@ -85,6 +147,7 @@ impl ReadVault {
             nodes_by_key,
             parsed_by_location,
             diagnostics,
+            detail_cache: Mutex::new(DetailCache::default()),
         })
     }
 
@@ -166,6 +229,20 @@ impl ReadVault {
             .collect()
     }
 
+    pub(super) fn cached_detail(&self, path: &str, byte_start: usize) -> Option<Value> {
+        match self.detail_cache.lock() {
+            Ok(cache) => cache.get(path, byte_start),
+            Err(poisoned) => poisoned.into_inner().get(path, byte_start),
+        }
+    }
+
+    pub(super) fn cache_detail(&self, path: &str, byte_start: usize, value: &Value) {
+        match self.detail_cache.lock() {
+            Ok(mut cache) => cache.insert(path, byte_start, value),
+            Err(poisoned) => poisoned.into_inner().insert(path, byte_start, value),
+        }
+    }
+
     pub(super) fn body_for_indexed(&self, indexed: &IndexedNode) -> Option<&str> {
         let parsed_index = *self
             .parsed_by_location
@@ -181,6 +258,10 @@ impl ReadVault {
             .iter()
             .find(|file| file.path == path)
             .map(|file| file.revision.as_str())
+    }
+
+    pub(super) fn file_record(&self, path: &str) -> Option<&FileRecord> {
+        self.files.iter().find(|file| file.path == path)
     }
 
     pub(super) fn source_text(&self, path: &str) -> Option<&str> {
@@ -434,4 +515,43 @@ pub(super) fn node_locations<'a>(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_cache_bounds_entries_bytes_and_isolates_keys() {
+        let mut cache = DetailCache::default();
+        cache.insert("a.org", 0, &json!({"value": "alpha"}));
+        assert_eq!(cache.get("a.org", 0), Some(json!({"value": "alpha"})));
+        assert_eq!(cache.get("b.org", 0), None);
+        assert_eq!(cache.get("a.org", 1), None);
+
+        let replacement = json!({"value": "beta"});
+        cache.insert("a.org", 0, &replacement);
+        assert_eq!(cache.get("a.org", 0), Some(replacement));
+        assert_eq!(cache.entries.len(), 1);
+
+        let oversized = json!({"value": "x".repeat(DETAIL_CACHE_MAX_ENTRY_BYTES)});
+        cache.insert("oversized.org", 0, &oversized);
+        assert_eq!(cache.get("oversized.org", 0), None);
+
+        for index in 0..DETAIL_CACHE_MAX_ENTRIES + 5 {
+            cache.insert(&format!("{index}.org"), 0, &json!({"index": index}));
+        }
+        assert!(cache.entries.len() <= DETAIL_CACHE_MAX_ENTRIES);
+        assert!(cache.bytes <= DETAIL_CACHE_MAX_BYTES);
+        assert_eq!(cache.get("0.org", 0), None);
+        assert!(cache.get("20.org", 0).is_some());
+
+        let large = "y".repeat(DETAIL_CACHE_MAX_ENTRY_BYTES / 2);
+        for index in 0..((DETAIL_CACHE_MAX_BYTES / large.len()) + 2) {
+            cache.insert(&format!("large-{index}.org"), 0, &json!({"value": large}));
+            assert!(cache.entries.len() <= DETAIL_CACHE_MAX_ENTRIES);
+            assert!(cache.bytes <= DETAIL_CACHE_MAX_BYTES);
+        }
+        assert!(cache.entries.len() * large.len() <= DETAIL_CACHE_MAX_BYTES);
+    }
 }
