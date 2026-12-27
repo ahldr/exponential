@@ -6,7 +6,7 @@ use exponential_core::{
     ExpTypeProperty, LifecycleSupport, TransitionSubject, Workflow as CoreWorkflow,
     WorkflowDeclaration,
 };
-use exponential_index::{Index, VaultConfig, discover_org_files};
+use exponential_index::{Index, IndexedNode, VaultConfig, discover_org_files};
 use exponential_org::{
     FileRevision, Headline, WriteError, is_syncthing_conflict_copy, parse, read_revision,
 };
@@ -95,6 +95,7 @@ pub(crate) struct Located {
     pub(crate) path: String,
     pub(crate) byte_start: usize,
     pub(crate) level: usize,
+    pub(crate) node: IndexedNode,
 }
 
 pub(crate) fn locate(snapshot: &Snapshot, id: &str) -> Result<Located, CommandError> {
@@ -118,9 +119,10 @@ pub(crate) fn locate(snapshot: &Snapshot, id: &str) -> Result<Located, CommandEr
         ));
     }
     Ok(Located {
-        path: node.path,
+        path: node.path.clone(),
         byte_start: node.byte_start,
         level: node.level,
+        node,
     })
 }
 

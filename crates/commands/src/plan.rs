@@ -710,6 +710,7 @@ fn plan_set_parent(
         let source = snapshot.file(&moving.path)?;
         let after = refile_subtree(source, source, EditTarget::Id(id), EditTarget::Id(parent))
             .map_err(edit_error)?;
+        validate_parent_change(snapshot, &moving, &destination)?;
         let mut extras = Map::new();
         extras.insert("id".into(), json!(id));
         extras.insert("parent".into(), json!(parent));
@@ -737,6 +738,7 @@ fn plan_set_parent(
             same_directory,
         )
         .map_err(edit_error)?;
+        validate_parent_change(snapshot, &moving, &destination)?;
         let mut extras = Map::new();
         extras.insert("id".into(), json!(id));
         extras.insert("parent".into(), json!(parent));
@@ -756,6 +758,20 @@ fn plan_set_parent(
             },
         ))
     }
+}
+
+fn validate_parent_change(
+    snapshot: &Snapshot,
+    moving: &super::vault::Located,
+    parent: &super::vault::Located,
+) -> Result<(), CommandError> {
+    let nodes = snapshot
+        .index
+        .all_nodes()
+        .map_err(|error| CommandError::unavailable(error.to_string()))?;
+    crate::validate_parent_graph(&nodes, &moving.node, &parent.node, |path| {
+        snapshot.files.get(path).map(String::as_str)
+    })
 }
 
 fn plan_archive(

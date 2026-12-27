@@ -69,7 +69,7 @@ pub fn run_move(args: &[OsString], excludes: &[PathBuf]) -> Result<MoveReport, C
     let destination_revision = FileRevision::from_bytes(destination.as_bytes());
     check_revision(&moving.path, source_revision, text_arg(args, 3)?)?;
     check_revision(&parent.path, destination_revision, text_arg(args, 5)?)?;
-    let id = validate_graph(&vault, source, &moving, &parent)?;
+    let id = validate_graph(&vault, &moving, &parent)?;
 
     let mut history = History::open(&canonical_locks, &root)?;
     let revisions = coordinator

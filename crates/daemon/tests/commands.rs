@@ -2721,3 +2721,67 @@ fn dependency_addition_ignores_unrelated_broken_graphs_and_refuses_cycles() {
     assert_eq!(vault.read("clean.org"), after);
     assert_eq!(vault.read("broken.org"), broken);
 }
+
+const PARENT_CYCLE_SOURCE: &str = "* TODO Moving\n:PROPERTIES:\n:ID: moving\n:END:\n";
+const PARENT_CYCLE_DEST: &str =
+    "* TODO Parent candidate\n:PROPERTIES:\n:ID: parent\n:EXP_PARENT: moving\n:END:\n";
+
+#[test]
+fn set_parent_refuses_cross_file_exp_parent_cycle_through_rpc_and_batch() {
+    let vault = Vault::new("parent-cycle-rpc");
+    vault.write("source.org", PARENT_CYCLE_SOURCE);
+    vault.write("dest.org", PARENT_CYCLE_DEST);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let params = json!({
+        "id": "moving",
+        "parent": "parent",
+        "expected_revisions": {
+            "source.org": vault.revision("source.org"),
+            "dest.org": vault.revision("dest.org"),
+        },
+    });
+    let direct = client.call(
+        "node.set_parent",
+        request(&scope, "move-cycle-rpc", "node.set_parent", params.clone()),
+    );
+    assert_eq!(direct["error"]["code"], INVALID_PARAMS, "{direct}");
+    assert!(
+        direct["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ParentCycle"),
+        "{direct}"
+    );
+    assert_eq!(vault.read("source.org"), PARENT_CYCLE_SOURCE);
+    assert_eq!(vault.read("dest.org"), PARENT_CYCLE_DEST);
+    assert!(!vault.root.join("state/move.journal").exists());
+
+    let batch = client.result(
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "move-cycle-batch",
+            "actor_label": "Tester",
+            "items": [{
+                "method": "node.set_parent",
+                "params": params,
+            }],
+        }),
+    );
+    assert_eq!(batch["changed"], false, "{batch}");
+    let result = &batch["results"][0];
+    assert_eq!(result["status"], "rejected", "{batch}");
+    assert_eq!(result["error"]["code"], INVALID_PARAMS, "{batch}");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ParentCycle"),
+        "{batch}"
+    );
+    assert_eq!(vault.read("source.org"), PARENT_CYCLE_SOURCE);
+    assert_eq!(vault.read("dest.org"), PARENT_CYCLE_DEST);
+    assert!(!vault.root.join("state/move.journal").exists());
+}

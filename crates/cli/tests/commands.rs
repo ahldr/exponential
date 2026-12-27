@@ -1785,3 +1785,69 @@ fn other_commands_reconcile_pending_undo_or_redo_journal_before_continuing() {
     assert_eq!(code, Some(0));
     assert_eq!(fixture.read("tasks.org"), after);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cross_file_exp_parent_cycle_is_refused_through_apply_and_batch() {
+    let fixture = Fixture::new("parent-cycle-cli");
+    let source_before = "* TODO Moving\n:PROPERTIES:\n:ID: moving\n:END:\n";
+    let dest_before =
+        "* TODO Parent candidate\n:PROPERTIES:\n:ID: parent\n:EXP_PARENT: moving\n:END:\n";
+    fixture.write("source.org", source_before);
+    fixture.write("dest.org", dest_before);
+    let params = json!({
+        "id": "moving",
+        "parent": "parent",
+        "expected_revisions": {
+            "source.org": revision(source_before),
+            "dest.org": revision(dest_before),
+        },
+    })
+    .to_string();
+    let before = fixture.snapshot();
+    let (code, payload, output) =
+        fixture.json(&["apply", "vault", "locks", "node.set_parent", &params]);
+    assert_eq!(code, Some(3), "{output:?}");
+    assert_eq!(payload["error"]["code"], "validation_error");
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ParentCycle"),
+        "{payload}"
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert!(!fixture.locks().join("move.journal").exists());
+    assert!(!fixture.locks().join("write.journal").exists());
+
+    let items = json!([{
+        "method": "node.set_parent",
+        "params": {
+            "id": "moving",
+            "parent": "parent",
+            "expected_revisions": {
+                "source.org": revision(source_before),
+                "dest.org": revision(dest_before),
+            },
+        },
+    }])
+    .to_string();
+    let (code, payload, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(3), "{output:?}");
+    assert_eq!(payload["data"]["changed"], false);
+    assert_eq!(payload["data"]["results"][0]["status"], "rejected");
+    assert_eq!(
+        payload["data"]["results"][0]["error"]["code"],
+        "validation_error"
+    );
+    assert!(
+        payload["data"]["results"][0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("ParentCycle"),
+        "{payload}"
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert!(!fixture.locks().join("move.journal").exists());
+    assert!(!fixture.locks().join("write.journal").exists());
+}

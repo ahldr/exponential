@@ -780,7 +780,9 @@ core workflow transition policy with the CLI: invalid, duplicate or additive
 apply, and transitions into a terminal state or reopen transitions reject
 habit and repeating tasks consistently. `node.set_parent` refiles within one
 file through shared span edits; moving between files uses the metadata-guarded
-journaled move and returns `journal_retained: true`. `node.archive`,
+journaled move and returns `journal_retained: true`. Both paths validate the
+shared parent graph (including cross-file `EXP_PARENT` ancestry) before writing
+and refuse cycles without changing bytes or creating a journal. `node.archive`,
 `node.unarchive` and `node.delete` change only the target subtree's spans and
 refuse nodes with children; archive uses the local `ARCHIVE` tag.
 `relationship.add` and `relationship.remove` preserve file line endings and

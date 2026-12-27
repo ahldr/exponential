@@ -554,3 +554,25 @@ fn cross_file_move_preserves_bytes_and_metadata_and_retains_journal() {
     assert!(acknowledgement.status.success(), "{acknowledgement:?}");
     assert!(!journal.exists());
 }
+
+#[test]
+fn cross_file_move_refuses_external_parent_cycle_without_writing() {
+    let vault = Vault::new();
+    let source_before = "* TODO Move\n:PROPERTIES:\n:ID: task\n:END:\n";
+    let dest_before =
+        "* TODO Parent candidate\n:PROPERTIES:\n:ID: parent\n:EXP_PARENT: task\n:END:\n";
+    fs::write(vault.tasks(), source_before).unwrap();
+    let destination = vault.0.join("vault/dest.org");
+    fs::write(&destination, dest_before).unwrap();
+    let output = vault
+        .move_to(&revision(source_before), "parent", &revision(dest_before))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("ParentCycle"), "{output:?}");
+    assert_eq!(fs::read_to_string(vault.tasks()).unwrap(), source_before);
+    assert_eq!(fs::read_to_string(destination).unwrap(), dest_before);
+    assert!(!vault.0.join("locks/move.journal").exists());
+    assert!(!vault.0.join("locks/move.journal.staging").exists());
+}
