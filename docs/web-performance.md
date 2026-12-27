@@ -31,15 +31,18 @@ reported as `SKIP` with the concrete reason instead of being approximated or
 passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
-**Current shell budget status (2026-12-27, updated for WEB-14):** the complete
-served shell is 44 assets, **2,069,437 bytes raw and 690,442 bytes gzip
-(674.26 KB)** on the current integrated tree (including `/bulk.js` from
-VIEW-4 and the WEB-14 app.js state-picker/status changes; the 336,335 bytes of
+**Current shell budget status (2026-12-27, updated for the final WEB-14 review
+tree):** the complete served shell is 44 assets, **2,077,184 bytes raw and
+691,728 bytes gzip (675.52 KB)** on the final review tree (including `/bulk.js`
+from VIEW-4 and the WEB-14 state-picker/status changes plus the reviewer fixes
+in `app.js`, which is 1,003,959 bytes raw; the 336,335 bytes of
 already-compressed WOFF2 fonts are included). That **exceeds the unchanged
-500 KB `SHELL_BUDGET_KB` budget by 174.26 KB**; the harness reports
+500 KB `SHELL_BUDGET_KB` budget by 175.52 KB**; the harness reports
 `shell_transfer_compressed` as `FAIL` and exits non-zero for that measured
-failure. The budget is not raised or disabled here; reducing the shell payload
-remains a known optimization follow-up. The earlier 2026-12-26/2026-12-27
+failure. The initial WEB-14 commit `b6bfde0` measured 44 assets, 2,069,437 bytes
+raw and 690,442 bytes gzip (674.26 KB, 174.26 KB over) before the review fixes.
+The budget is not raised or disabled here; reducing the shell payload remains
+a known optimization follow-up tracked as WEB-20. The earlier 2026-12-26/2026-12-27
 counts (41 assets, 1,430,227 bytes raw, 570,182 bytes gzip, 556.82 KB) predate
 VIEW-4 and the WEB-14 changes and are kept only as history rather than
 reported as current measurements.
@@ -328,9 +331,9 @@ historical snapshot of that same measurement covered 41 served shell assets
 including `/remap.js`, `/dispatcher.js`, `/drafts.js` and `/history.js`:
 1,430,227 bytes raw and 570,182 bytes gzip (556.82 KB), which exceeded the
 500 KB budget by 56.82 KB. That pre-VIEW-4 snapshot is retained only as history;
-the current 44-asset WEB-14 shell measurement is 674.26 KB and is reported in
-the S2 section below and at the top of this document. The budget remains
-500 KB and payload reduction is tracked as WEB-20. The original fresh reruns
+the current 44-asset final WEB-14 tree shell measurement is 675.52 KB and is
+reported in the S2 section below and at the top of this document. The budget
+remains 500 KB and payload reduction is tracked as WEB-20. The original fresh reruns
 after the WEB-13 reviewer fixes recorded:
 
 - Full browser run exited zero: **15 pass, 0 fail, 15 unavailable, 21 info**.
@@ -340,7 +343,7 @@ after the WEB-13 reviewer fixes recorded:
 
 | Check | Value | Budget | Notes |
 | --- | ---: | ---: | --- |
-| Shell transfer compressed (historical pre-VIEW-4 snapshot) | 556.82 KB (historical FAIL) | ≤ 500 KB | 41 served shell assets including `/history.js` and 6 WOFF2 fonts; raw 1,430,227 B, gzip 570,182 B, fonts 336,335 B gzip; 0 remote references; retained as history only; current 44-asset WEB-14 shell is 674.26 KB FAIL below |
+| Shell transfer compressed (historical pre-VIEW-4 snapshot) | 556.82 KB (historical FAIL) | ≤ 500 KB | 41 served shell assets including `/history.js` and 6 WOFF2 fonts; raw 1,430,227 B, gzip 570,182 B, fonts 336,335 B gzip; 0 remote references; retained as history only; final 44-asset WEB-14 shell is 675.52 KB FAIL below |
 | Shell transfer compressed (historical WEB-13 run) | 491.08 KB | ≤ 500 KB | 37 served shell assets at base `b8aac71` including `/conflicts.js` and 6 WOFF2 fonts; raw 1,097,887 B, gzip 502,864 B, fonts 336,335 B gzip; 0 remote references |
 | Browser FCP p95 | 56.00 ms | ≤ 300 ms | 5 warm loopback shell loads (24–56 ms), HTTP cache disabled |
 | Browser shell interactive p95 | 85.10 ms | ≤ 1,000 ms | token input focus and frame after load |
@@ -418,8 +421,11 @@ nix develop -c cargo run --release --locked -p exponential-daemon --example web_
 ```
 
 The run **exited non-zero because five measured budgets failed**: the unchanged
-shell transfer budget and four S2 command/read rows below. No budget was
-relaxed, skipped, or proxied; unavailable browser rows remain recorded as
+shell transfer budget and four S2 command/read rows below. The command/read
+timings are from the recorded release run at initial WEB-14 commit `b6bfde0`;
+the shell transfer row is updated to the final review tree measurement
+(675.52 KB) and keeps the `b6bfde0` reference (674.26 KB) in its note. No budget
+was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
 `SKIP` because `--no-browser` was used.
 
 ### Measured S2 writing/read rows
@@ -436,7 +442,7 @@ relaxed, skipped, or proxied; unavailable browser rows remain recorded as
 | `search.query` page 50 p95 | 38.22 ms | ≤ 150 ms | PASS; 20 samples, 37.76–38.54 ms |
 | Cold index one file p95 | 113.81 ms | ≤ 250 ms | PASS |
 | Cold index 1,000 files p95 | 757.49 ms | ≤ 1,000 ms | PASS |
-| Shell transfer compressed | 674.26 KB | ≤ 500 KB | **FAIL**; 44 served shell assets, raw 2,069,437 B, gzip 690,442 B, fonts 336,335 B already compressed, 0 remote references |
+| Shell transfer compressed (final WEB-14 tree) | 675.52 KB | ≤ 500 KB | **FAIL**; 44 served shell assets, raw 2,077,184 B, gzip 691,728 B (`app.js` 1,003,959 B raw after review fixes), fonts 336,335 B already compressed, 0 remote references; 175.52 KB over. The initial `b6bfde0` reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip) |
 | Service idle CPU | 0.00% | < 1% | PASS; 3.01 s window |
 | Mutation pending UI | unavailable | ≤ 16 ms | `mutation_pending_ui_ms` remains an explicit unavailable check: immediate `data-pending`/`aria-busy` and the 300 ms `Saving…` label are deterministic DOM tests, not a browser paint/input measurement |
 
@@ -460,8 +466,9 @@ relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   changes.
 - The shell transfer budget remains failed due to the accumulated bundled
   JavaScript payload (including fonts); WEB-14 did not add a served asset, but
-  the integrated tree is over the unchanged 500 KB limit as recorded above and
-  is tracked as WEB-20.
+  the final review tree is over the unchanged 500 KB limit (675.52 KB,
+  175.52 KB over; the initial `b6bfde0` reference was 674.26 KB) as recorded
+  above and is tracked as WEB-20.
 - Browser-only checks (real paint/input pending latency, IME, screen reader,
   cross-browser keys, board drag) remain separate platform verification for
   WEB-4/VIM-6/VIEW-7/WEB-19 and the browser probe run is explicitly skipped
