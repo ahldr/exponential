@@ -3,8 +3,13 @@
 ## Browser preview
 
 Run `nix develop -c cargo run --locked -p exponential-daemon --example web --
---vault PATH` (without `--vault`, the current directory is used). Open the
-printed numeric loopback URL and enter the printed web access token. The bundled
+--vault PATH` (without `--vault`, the current directory is used), or run
+`just web [vault]` to add `--open`. Open the printed numeric loopback URL and
+enter the printed web access token, or pass `--open` to launch the default
+browser (`open` on macOS, `xdg-open` on Linux) at
+`http://127.0.0.1:PORT/?token=SECRET` after the server binds and the token is
+generated. If the browser helper fails, the example prints a warning with the
+base URL and stays usable through the printed token. The bundled
 page is the S1 read-only daily workspace. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
@@ -25,9 +30,31 @@ shows device preferences and diagnostics, and reserved
 routes show an explicit unavailable state rather than fake data. Unknown IDs,
 ambiguous keys, invalid queries, empty results and server errors render inline
 states with recovery actions. Org text is inserted into the DOM as text, never
-innerHTML or executable code. Press Enter in the terminal to stop it. The token is displayed in the terminal, not written to the vault or included
-in the URL. Do not share it. The page keeps it in the password field until
-closed or cleared; it is not saved in browser storage. Assets are bundled in the
+innerHTML or executable code. When stdin is a terminal, press Enter to stop
+the service; EOF, closed or non-terminal stdin leaves it running, and Ctrl-C
+always stops it. The token is displayed in the terminal, not written to the
+vault or browser storage. Do not share it. Without `--open`, the token is not
+included in any URL. With `--open`, the launch URL carries the `token` query
+parameter transiently: the shell reads it on startup, removes `token` with
+`history.replaceState` while preserving the route, other query parameters and
+hash, verifies the removal, then fills the password field through its `value`
+property and auto-connects. If `history.replaceState` throws, is missing or
+silently leaves the token in place, it does not populate the field or
+auto-connect with that token and falls
+back to `location.replace` on the stripped URL for manual entry, sanitizing
+route and last-route persistence if location replacement is unavailable. Once
+stripped, the token is not kept in the address bar or history before any RPC,
+is not placed in browser storage, DOM attributes, API URLs or service-worker
+cache, and is not logged by the service; invalid tokens show the normal
+connection error and manual retry remains available. Residual limits: the
+initial launch URL is briefly visible before deferred scripts run and may
+appear in browser session/restore internals; `open`/`xdg-open` receives it in
+process arguments visible to local process listings; a stale cached shell from
+before this change may not strip it until the shell updates or reloads; and
+reloading after stripping or restarting the service requires entering the token
+again. Treat the launch URL as sensitive and do not share it. The page keeps
+the token in the password field until closed or cleared; it is not saved in
+browser storage. Assets are bundled in the
 daemon binary with a strict no-store CSP and no remote resources. The shell
 loads local IBM Plex Sans/Mono WOFF2 fonts (weights 400/500/600 from
 `@ibm/plex` 6.4.1, under the bundled SIL Open Font License and notice in
@@ -233,7 +260,10 @@ Copy mine and selection/focus preservation, visible paged `#title-feedback`
 revision status, Peek close/scrim/Open/toggle/palette-close blocking,
 `popstate` URL restoration, read-only/no-ID and paged S1 zero RPC refusals,
 and peek/detail surface hosting; the Rust `web_coordination` integration test
-verifies exact temp-vault byte diffs. Durable draft-store tests cover per-vault
+verifies exact temp-vault byte diffs. `crates/daemon/tests/web_example.rs` runs
+the example with a temporary vault, closed stdin and a fake browser opener to
+cover staying alive, `system.ping`, open-failure warnings without the token URL
+and SIGINT shutdown. Durable draft-store tests cover per-vault
 records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
 reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
 reapply, vault switch reset, missing-base stale handling, clean-editor
@@ -296,8 +326,16 @@ request requires that token in a bearer authorization header, an exact Origin
 matching the server's numeric loopback address and port, and JSON content.
 All requests require the exact Host, including the port. No CORS access is
 granted. A query string on `/api` is refused with HTTP 400, so bearer tokens are
-never accepted from URLs. Rejected requests drain their bounded request body
-before the connection closes, avoiding reset races on strict TCP stacks.
+never accepted from URLs. The optional `--open` helper passes the token only in
+the shell's initial `/?token=...` navigation URL per
+[ADR 0017](../../docs/adr/0017-local-web-launch-token.md); the shell strips it
+and verifies removal before auto-connect or any API request, fails closed if
+stripping fails, and the asset responses carry `Referrer-Policy: no-referrer`,
+`Cache-Control: no-store` and the strict CSP. The launch URL is a local secret
+with residual exposure in the initial navigation, browser session/restore
+internals and opener process arguments. Rejected requests drain their bounded
+request body before the connection closes, avoiding reset races on strict TCP
+stacks.
 Registered methods have the same authority as on TCP: only register handlers
 that the browser should be allowed to invoke. The body limit is 65,536 bytes,
 with a ten-second body-read timeout. HTTP headers and connection counts do not

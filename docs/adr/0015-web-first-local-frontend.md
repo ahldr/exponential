@@ -1,6 +1,6 @@
 # 0015. Adopt a web-first local frontend
 
-**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics.
+**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) (proposed) for one-shot local loopback launch URL token provisioning.
 
 ## Context
 
@@ -188,21 +188,29 @@ Change feed (D-09): use same-origin JSON-RPC polling with the existing opaque
 `Host`/`Origin`, bearer token only in headers and bounded events; resubscribe
 and rescan on `-32005`; hidden tabs poll no faster than 2 seconds. An
 authenticated same-origin stream/WebSocket/SSE may replace polling later only
-if it stays on the same loopback origin, keeps tokens out of query strings and
-passes security/cursor tests.
+if it stays on the same loopback origin, keeps tokens out of API and
+change-feed query strings (the one-shot shell launch navigation exception is
+governed by ADR 0017) and passes security/cursor tests.
 
 Token provisioning (D-08): the service generates an OS-random per-instance
 bearer token. Deliver it through a trusted local channel or the connection
 gate password field typed by the user; keep it in page memory only for that
-session. Never place it in a URL, query string, history, referrer,
-`localStorage`/`sessionStorage`, cookies, DOM attributes, logs, telemetry,
-notifications, service-worker cache or synced files. Service restart requires
-re-entry. Deep links never embed tokens. Use strict `default-src 'self'` CSP,
-`no-store` API responses, no CORS or LAN binding, exact Host/Origin checks,
-vault content rendered as text nodes (never `innerHTML` or executable Org),
-external link allowlists, CSV formula neutralisation and bounded request/
-response/handler resources. Tokens and paths never enter notification
-payloads, logs or clipboard fallbacks.
+session. Except for the one-shot local launch navigation permitted by
+[ADR 0017](0017-local-web-launch-token.md), never place it in a URL, query
+string, history, referrer, `localStorage`/`sessionStorage`, cookies, DOM
+attributes, logs, telemetry, notifications, service-worker cache or synced
+files. Under ADR 0017 the local preview launcher may put the token in the
+initial loopback `/?token=...` navigation URL opened by `--open`/`just web`;
+the shell must replace the URL with `history.replaceState` and verify removal
+before any RPC or auto-connect, fail closed to a stripped reload/manual entry
+if stripping fails, preserve the token only in page memory afterwards, and keep
+`/api` and change-feed query strings token-free. Service restart and reload
+after stripping require re-entry. Deep links never embed tokens. Use strict
+`default-src 'self'` CSP, `no-store` API responses, no CORS or LAN binding,
+exact Host/Origin checks, vault content rendered as text nodes (never
+`innerHTML` or executable Org), external link allowlists, CSV formula
+neutralisation and bounded request/response/handler resources. Tokens and paths
+never enter notification payloads, logs or clipboard fallbacks.
 
 ### Platform timing and browser verification
 
@@ -262,7 +270,7 @@ the detailed slice and disposition tables.
 | D-05 | No persisted cycle entity in v1; derived device-local review windows and pending pickers; schema ADR required for `EXP_TYPE: cycle`. |
 | D-06 | Rules device-local JSON with export/import; saved views device-local until inert `views.org` schema approval (`VIEW-14`); preferences/reminders/notifications always device-local. |
 | D-07 | Reminders device-local only; never edit Org planning dates; only Org dates cross devices; browser notifications only while open. |
-| D-08 | Per-instance OS-random token via trusted local flow or connection gate; memory only, never URL/storage/DOM/logs; macOS wrapper after web MVP. |
+| D-08 | Per-instance OS-random token via trusted local flow or connection gate; memory only, never API URLs/storage/DOM/logs; one-shot loopback launch URL token allowed by ADR 0017 under fail-closed stripping; macOS wrapper after web MVP. |
 | D-09 | Same-origin JSON-RPC change-feed polling with opaque cursor via `changes.subscribe`/`changes.poll`; optional same-origin stream later only with tests. |
 | D-10 | Android re-evaluated after web MVP/device results; compare native Compose with embedded local web UI/service; `AND-*` paused, no earlier scope promise. |
 | D-11 | Semantic search only after `IDX-7` evidence; local model off by default, never changes ranking, account for Android cost. |
@@ -290,10 +298,12 @@ the detailed slice and disposition tables.
 - **Persist cycles, rules, templates or saved views in Org now:** rejected
   until a separate schema decision preserves Org readability, round-trips and
   migration; device-local storage keeps the MVP inside schema v1.
-- **Streaming change feed, token in URL/keychain or persistent browser
-  storage:** rejected for MVP complexity and token-leak risk; polling with the
-  existing cursor and memory-only tokens satisfy local-first and security
-  boundaries with testable behavior.
+- **Streaming change feed, persistent token in URL/keychain or persistent
+  browser storage:** rejected for MVP complexity and token-leak risk; polling
+  with the existing cursor and memory-only tokens satisfy local-first and
+  security boundaries with testable behavior. ADR 0017 narrows the URL rule
+  only to a one-shot local launch navigation that is stripped before RPC; it
+  does not permit persistent, shareable or API-query tokens.
 - **Assume native Android now:** rejected until post-MVP real-device
   evaluation, avoiding a second UI stack choice before the web path proves.
 

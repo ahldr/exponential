@@ -27,9 +27,11 @@ apply the editor refreshes through the same paged read paths (`view.query`,
 `node.detail`, current peek frame) while preserving selection, focus, text
 selection and scroll, and shows confirmed file-revision feedback only after
 that refresh succeeds. On paged surfaces the confirmed copy (including the
-refreshed file revision) is rendered in the visible polite `#title-feedback`
-status banner in `#banner-region`; the fallback panel also shows it in the
-visible field status. Selection changes (row/card clicks, checkboxes,
+refreshed file revision) is rendered in the visible polite success-styled
+`#title-feedback` status banner in `#banner-region` (the region collapses when
+every banner child is hidden); it clears on route changes, reloads, stale
+transitions and new edits. The fallback panel also shows it in the visible
+field status. Selection changes (row/card clicks, checkboxes,
 navigation, view/layout changes, Peek close/open controls, palette
 Peek actions and `popstate` route changes) are blocked while the inline editor
 is open so the captured node ID cannot be retargeted; a blocked `popstate`

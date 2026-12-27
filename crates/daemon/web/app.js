@@ -55,6 +55,9 @@ function createApp(options) {
     options.clearTimeout || ((timer) => clearTimeout(timer));
 
   const tokenInput = doc.querySelector("#token");
+  const launch = consumeLaunchToken(win);
+  const launchToken = launch.stripped ? launch.token : "";
+  if (tokenInput && launchToken) tokenInput.value = launchToken;
   const connectButton = doc.querySelector("#connect");
   const reloadButton = doc.querySelector("#reload");
   const statusLine = doc.querySelector("#status");
@@ -126,6 +129,7 @@ function createApp(options) {
 
   const state = {
     route,
+    forcedLocation: null,
     diagnostics: {
       status: "idle",
       report: null,
@@ -263,6 +267,10 @@ function createApp(options) {
       ? editTitle.parentNode
       : null;
   const editTitleHomeClass = editTitle ? editTitle.className || "exp-input" : "exp-input";
+
+  if (!launch.stripped && launch.nextUrl) {
+    state.forcedLocation = splitUrl(launch.nextUrl);
+  }
 
   let engine = null;
   let keymap = null;
@@ -566,6 +574,120 @@ function createApp(options) {
       }
     }
     return currentRevisionForPath(path);
+  }
+
+  function decodeQueryComponent(value) {
+    const text = String(value || "").replace(/\+/g, " ");
+    try {
+      return decodeURIComponent(text);
+    } catch (error) {
+      return text;
+    }
+  }
+
+  function decodeTokenValue(value) {
+    const text = String(value || "");
+    try {
+      return decodeURIComponent(text);
+    } catch (error) {
+      return text;
+    }
+  }
+
+  function querySegments(search) {
+    const raw = String(search || "").startsWith("?")
+      ? String(search || "").slice(1)
+      : String(search || "");
+    return raw ? raw.split("&").filter(Boolean) : [];
+  }
+
+  function querySegmentKey(segment) {
+    const separator = segment.indexOf("=");
+    return decodeQueryComponent(separator >= 0 ? segment.slice(0, separator) : segment);
+  }
+
+  function splitQueryToken(search) {
+    const kept = [];
+    let token = "";
+    let found = false;
+    for (const segment of querySegments(search)) {
+      const separator = segment.indexOf("=");
+      if (querySegmentKey(segment) === "token") {
+        if (!found) token = decodeTokenValue(separator >= 0 ? segment.slice(separator + 1) : "");
+        found = true;
+        continue;
+      }
+      kept.push(segment);
+    }
+    return { kept, token, found };
+  }
+
+  function searchWithoutToken(search) {
+    const kept = splitQueryToken(search).kept;
+    return kept.length ? `?${kept.join("&")}` : "";
+  }
+
+  function readLocationParts(windowRef) {
+    const loc = windowRef && windowRef.location ? windowRef.location : null;
+    if (!loc) return null;
+    let pathname = typeof loc.pathname === "string" ? loc.pathname : "";
+    let search = typeof loc.search === "string" ? loc.search : "";
+    let hash = typeof loc.hash === "string" ? loc.hash : "";
+    if (!search && typeof loc.href === "string") {
+      const href = loc.href;
+      const hashIndex = href.indexOf("#");
+      const beforeHash = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
+      const queryIndex = beforeHash.indexOf("?");
+      if (queryIndex >= 0) {
+        search = beforeHash.slice(queryIndex);
+        if (!pathname) {
+          const schemeIndex = beforeHash.indexOf("://");
+          const pathStart = schemeIndex >= 0 ? beforeHash.indexOf("/", schemeIndex + 3) : 0;
+          pathname = pathStart >= 0 ? beforeHash.slice(pathStart, queryIndex) : "/";
+        }
+      }
+      if (!hash && hashIndex >= 0) hash = href.slice(hashIndex);
+    }
+    if (!pathname) pathname = "/";
+    return { pathname, search, hash };
+  }
+
+  function consumeLaunchToken(windowRef) {
+    const result = { token: "", stripped: true, nextUrl: null };
+    const parts = readLocationParts(windowRef);
+    const loc = windowRef && windowRef.location ? windowRef.location : null;
+    if (!parts || !loc) return result;
+    const { kept, token, found } = splitQueryToken(parts.search);
+    if (!found) return result;
+    const nextSearch = kept.length ? `?${kept.join("&")}` : "";
+    const nextUrl = `${parts.pathname}${nextSearch}${parts.hash}`;
+    result.token = token;
+    result.nextUrl = nextUrl;
+    result.stripped = false;
+    if (windowRef.history && typeof windowRef.history.replaceState === "function") {
+      try {
+        windowRef.history.replaceState(null, "", nextUrl);
+        const current = readLocationParts(windowRef);
+        if (
+          current &&
+          current.pathname === parts.pathname &&
+          current.search === nextSearch &&
+          (!current.hash || current.hash === parts.hash)
+        ) {
+          result.stripped = true;
+        }
+      } catch (error) {
+        result.stripped = false;
+      }
+    }
+    if (!result.stripped && typeof loc.replace === "function") {
+      try {
+        loc.replace(nextUrl);
+      } catch (error) {
+        // Keep the sanitized manual-entry fallback when reload also fails.
+      }
+    }
+    return result;
   }
 
   function detectRoute(windowRef) {
@@ -2250,7 +2372,7 @@ function createApp(options) {
     titleFeedbackLine.setAttribute("role", "status");
     titleFeedbackLine.setAttribute("aria-live", "polite");
     titleFeedbackLine.setAttribute("aria-atomic", "true");
-    titleFeedbackLine.setAttribute("data-kind", "title-feedback");
+    titleFeedbackLine.setAttribute("data-kind", "success");
     titleFeedbackLine.textContent = text;
     titleFeedbackLine.hidden = false;
     if (typeof titleFeedbackLine.removeAttribute === "function") {
@@ -2259,6 +2381,7 @@ function createApp(options) {
   }
 
   function setStale(message) {
+    if (message) setTitleFeedback("");
     state.stale = Boolean(message);
     state.staleReason = message || "";
     staleLine.textContent = message || "";
@@ -3221,6 +3344,7 @@ function createApp(options) {
   }
 
   async function refreshSnapshot() {
+    setTitleFeedback("");
     const snapshot = await rpc("vault.snapshot", { today: localIsoDate() });
     state.connected = true;
     if (isConflictsRoute()) {
@@ -3267,8 +3391,7 @@ function createApp(options) {
         }
         let route = currentLocationRoute();
         if (route.kind === "root") {
-          const target = readLastRoute();
-          writeLocation(target, true);
+          writeLocation(rootRedirectUrl(route), true);
           route = currentLocationRoute();
         }
         await connectPaged(route);
@@ -4478,6 +4601,7 @@ function createApp(options) {
     if (blockSelectionWhileEditing()) return;
     state.selectedKey = entry.key;
     state.editNotice = "";
+    setTitleFeedback("");
     if (!titleEditorActive()) editTitle.value = entry.node.title;
     refreshSelectionSurface();
     if (!options || options.focus !== false) focusNodeByKey(entry.key);
@@ -5637,6 +5761,7 @@ function createApp(options) {
         if (!node) return;
         state.selectedKey = keyArg;
         state.editNotice = "";
+        setTitleFeedback("");
         if (editTitle && !titleEditorActive()) editTitle.value = node.title;
         if (isPaged()) {
           refreshPagedSelectionDom();
@@ -6175,22 +6300,30 @@ function createApp(options) {
   }
 
   function splitUrl(url) {
-    const text = String(url || "/");
+    let text = String(url || "/");
+    let hash = "";
+    const hashIndex = text.indexOf("#");
+    if (hashIndex >= 0) {
+      hash = text.slice(hashIndex);
+      text = text.slice(0, hashIndex);
+    }
     const index = text.indexOf("?");
-    if (index < 0) return { pathname: text, search: "" };
-    return { pathname: text.slice(0, index), search: text.slice(index) };
+    if (index < 0) return { pathname: text, search: "", hash };
+    return { pathname: text.slice(0, index), search: text.slice(index), hash };
   }
 
   function writeLocation(url, replace) {
-    state.forcedLocation = splitUrl(url);
+    const parts = splitUrl(url);
+    const target = `${parts.pathname}${searchWithoutToken(parts.search)}${parts.hash}`;
+    state.forcedLocation = splitUrl(target);
     if (win.history && typeof win.history.pushState === "function") {
       try {
         if (replace && typeof win.history.replaceState === "function") {
-          win.history.replaceState({ path: url }, "", url);
+          win.history.replaceState({ path: target }, "", target);
         } else if (!replace) {
-          win.history.pushState({ path: url }, "", url);
+          win.history.pushState({ path: target }, "", target);
         } else {
-          win.history.pushState({ path: url }, "", url);
+          win.history.pushState({ path: target }, "", target);
         }
       } catch (error) {
         // Some embedded test harnesses do not implement History API state.
@@ -6200,11 +6333,13 @@ function createApp(options) {
 
   function restoreRouteLocation(url) {
     if (!url) return;
-    const split = splitUrl(url);
-    state.forcedLocation = split;
+    const parts = splitUrl(url);
+    const sanitizedSearch = searchWithoutToken(parts.search);
+    const target = `${parts.pathname}${sanitizedSearch}${parts.hash}`;
+    state.forcedLocation = splitUrl(target);
     if (win && win.history && typeof win.history.pushState === "function") {
       try {
-        win.history.pushState({ path: url }, "", url);
+        win.history.pushState({ path: target }, "", target);
         return;
       } catch (error) {
         // Fall through to direct test-double location restoration.
@@ -6213,12 +6348,38 @@ function createApp(options) {
     const locationRef = win && win.location && typeof win.location === "object" ? win.location : null;
     if (locationRef) {
       try {
-        locationRef.pathname = split.pathname;
-        locationRef.search = split.search;
+        locationRef.pathname = parts.pathname;
+        locationRef.search = sanitizedSearch;
+        if (typeof locationRef.hash === "string") locationRef.hash = parts.hash || "";
       } catch (error) {
         // Read-only location doubles cannot be restored directly.
       }
     }
+  }
+
+  function currentLocationHash() {
+    if (state.forcedLocation && typeof state.forcedLocation.hash === "string") {
+      return state.forcedLocation.hash;
+    }
+    const loc = win && win.location ? win.location : null;
+    return loc && typeof loc.hash === "string" ? loc.hash : "";
+  }
+
+  function mergeQuerySearches(baseSearch, extraSearch) {
+    const extra = querySegments(extraSearch);
+    if (extra.length === 0) return baseSearch || "";
+    const extraKeys = new Set(extra.map(querySegmentKey));
+    const kept = querySegments(baseSearch).filter((segment) => !extraKeys.has(querySegmentKey(segment)));
+    const combined = kept.concat(extra);
+    return combined.length ? `?${combined.join("&")}` : "";
+  }
+
+  function rootRedirectUrl(route) {
+    const target = splitUrl(readLastRoute());
+    const rootSearch = searchWithoutToken(route && route.search ? route.search : "");
+    const search = mergeQuerySearches(target.search, rootSearch);
+    const hash = currentLocationHash() || target.hash || "";
+    return `${target.pathname}${search}${hash}`;
   }
 
   function urlWithQuery(path, updates) {
@@ -6248,7 +6409,8 @@ function createApp(options) {
   }
 
   function rememberLastRoute(url) {
-    const route = Modules.workspace.parseRoute(splitUrl(url).pathname, splitUrl(url).search);
+    const parts = splitUrl(url);
+    const route = Modules.workspace.parseRoute(parts.pathname, searchWithoutToken(parts.search));
     if (!route || ["root", "help", "not-found"].includes(route.kind)) return;
     saveDeviceData("last-route", route.url);
   }
@@ -6256,8 +6418,10 @@ function createApp(options) {
   function readLastRoute() {
     const raw = loadDeviceData("last-route", "");
     if (typeof raw !== "string" || !raw.startsWith("/")) return "/my-work";
-    const route = Modules.workspace.parseRoute(splitUrl(raw).pathname, splitUrl(raw).search);
+    const parts = splitUrl(raw);
+    const route = Modules.workspace.parseRoute(parts.pathname, searchWithoutToken(parts.search));
     if (["root", "not-found", "help"].includes(route.kind)) return "/my-work";
+    if (route.url !== raw) saveDeviceData("last-route", route.url);
     return route.url;
   }
 
@@ -7158,6 +7322,7 @@ function createApp(options) {
     const id = Modules.workspace.nodeId(node);
     state.selectedKey = key;
     state.editNotice = "";
+    setTitleFeedback("");
     if (editTitle && !titleEditorActive()) editTitle.value = node.title;
     const selected = state.selectedKeys.slice();
     const index = selected.indexOf(id);
@@ -11369,6 +11534,7 @@ function createApp(options) {
     state.route = route;
     state.filterText = route.filter || "";
     if (pathChanged) {
+      setTitleFeedback("");
       closeViewMenu({ restoreFocus: false });
       state.viewError = null;
       state.detailError = null;
@@ -11461,6 +11627,7 @@ function createApp(options) {
 
   async function reloadCurrentRoute() {
     if (!isPaged()) return reloadVault();
+    setTitleFeedback("");
     const route = currentLocationRoute();
     state.route = route;
     state.filterText = route.filter || state.filterText || "";
@@ -12002,6 +12169,7 @@ function createApp(options) {
     updateConflictAttention(0);
     renderView();
   }
+  if (launchToken) connectToVault();
   schedule(checkConnection, RECONNECT_INTERVAL_MS);
 
   return {

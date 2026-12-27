@@ -1199,3 +1199,25 @@ test("boot applies vault-keyed preferences only through the active vault pointer
   assert.equal(otherVault["data-theme"], "dark");
   assert.equal(otherVault["data-density"], "comfortable");
 });
+
+
+test("banner region collapses with multiple hidden banners and title feedback uses success styling", () => {
+  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
+  assert.ok(html.includes('id="stale"'));
+  assert.ok(html.includes('id="title-feedback"'));
+  assert.ok(html.includes('class="exp-banner exp-banner-success exp-title-feedback"'));
+  assert.ok(html.includes('data-kind="success"'));
+  assert.ok(
+    /\.exp-banner-region:not\(:has\(> :not\(\[hidden\]\)\)\)\s*\{[^}]*display:\s*none;/.test(css),
+    "banner region must collapse when every direct child is hidden"
+  );
+  assert.equal(css.includes(".exp-banner-region:has(> [hidden]:only-child)"), false);
+  const successRule = /\.exp-banner\[data-kind="success"\][\s\S]{0,240}?background:\s*var\(--success-bg\)/.exec(css);
+  assert.ok(successRule, "success banner must use success background tokens");
+  assert.ok(
+    /\.exp-banner-success,\s*\n\.exp-banner\[data-kind="title-feedback"\][\s\S]{0,160}?background:\s*var\(--success-bg\)/.test(css) ||
+      /\.exp-banner\[data-kind="success"\],\s*\n\.exp-banner-success,[\s\S]{0,200}?background:\s*var\(--success-bg\)/.test(css),
+    "success class/title-feedback selector must use success styling"
+  );
+});

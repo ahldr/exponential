@@ -58,6 +58,8 @@ dependencies and platform requirements.
 ## Start here
 
 ```sh
+just web       # Open the local web workspace in the browser
+just web PATH  # Open the local web workspace for a vault path
 just run       # Open the retired macOS backlog prototype
 just test-ui   # Run prototype GUI tests headlessly
 just test-ui-snapshots  # Compare prototype screenshots on Linux
@@ -99,9 +101,24 @@ prints a conventional `<key>-<slug>` branch name for a task; see the
 [Git link reference](crates/cli/README.md#local-git-links-and-branch-names).
 
 The embeddable local TCP and browser preview services are described in the
-[JSON-RPC reference](crates/daemon/README.md). Web view CSV and Markdown export
-lives under the view header **More → Export** menu, is browser-local, confirmed
-with a protected-vault warning and documented in
+[JSON-RPC reference](crates/daemon/README.md). Run `just web [vault]` to start
+the browser preview with `--open`, which launches the loopback URL with the
+generated access token as a one-shot `token` query parameter
+([ADR 0017](docs/adr/0017-local-web-launch-token.md)). The shell reads it on
+startup, replaces the URL with `history.replaceState` while preserving the
+route, other query parameters and hash, verifies the token is gone, and only
+then fills the password field and auto-connects; if stripping fails it does not
+populate the field or auto-connect and falls back to a stripped reload or
+manual entry. The token is not placed in browser storage, DOM attributes, API URLs or
+service-worker cache, and the service does not log it. The initial launch URL
+exists briefly before deferred scripts run, is passed to the browser opener's
+process arguments, and may remain in browser session or restore internals, so
+treat it as sensitive and do not share it. Reloading after stripping,
+restarting the service, or using a stale cached shell requires updating or
+reloading and re-entering the token manually. The printed base URL and token
+also remain usable for manual entry. Web view CSV and Markdown export lives
+under the view header **More → Export** menu, is browser-local, confirmed with
+a protected-vault warning and documented in
 [web view export](docs/web-export.md); the reading-surface fixture evidence is
 recorded in [web reading](docs/web-reading.md), and nested Peek return context
 is documented in [web Peek return](docs/web-peek-return.md). The browser preview also serves a
@@ -334,3 +351,4 @@ Use a temporary copy when testing the CLI.
 | [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |
 | [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments |
 | [0016](docs/adr/0016-shared-validated-command-execution.md) | Accepted | Shared validated command planning, previews, batches and history for CLI and RPC |
+| [0017](docs/adr/0017-local-web-launch-token.md) | Proposed | One-shot local web launch URL token for `--open`/`just web`, stripped before connect with fail-closed fallback |

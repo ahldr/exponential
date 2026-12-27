@@ -1431,6 +1431,7 @@ test("paged row editor previews and applies with the view file revision, refresh
   assert.equal(doc.byId("title-feedback").hidden, false);
   assert.equal(doc.byId("title-feedback").getAttribute("role"), "status");
   assert.equal(doc.byId("title-feedback").getAttribute("aria-live"), "polite");
+  assert.equal(doc.byId("title-feedback").getAttribute("data-kind"), "success");
   assert.match(doc.byId("title-feedback").textContent, /file-rev-paged-2/);
   assert.equal(doc.byId("announcer").textContent, "Saved.");
   assert.equal(harness.app.engine.getLayers().length, 0);
@@ -2027,4 +2028,48 @@ test("popstate route changes are blocked and restore the previous URL while edit
   assert.ok(inlineEditorFor(peekRun.doc, "peek"));
   assert.match(peekRun.doc.byId("announcer").textContent, /Finish or cancel title editing/);
   assert.equal(countSent(peekRun.client, "node.edit_title"), 0);
+});
+
+test("confirmed paged title feedback clears on navigation, reload and stale transitions", async () => {
+  const harness = await setupPagedEditing();
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  const confirmCard = async (label) => {
+    const card = byClass(doc.byId("view"), "exp-board-card")[0] || byClass(doc.byId("view"), "node")[0];
+    assert.ok(card, label);
+    await card.click();
+    await settle();
+    keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+    await settle();
+    const input = doc.byId("edit-title");
+    typeInto(doc, input, label);
+    keydown(doc, input, "Enter", { key: "Enter" });
+    await settle();
+    await settle();
+    await settle();
+    assert.equal(doc.byId("title-feedback").hidden, false, label);
+    assert.match(doc.byId("title-feedback").textContent, /File revision file-rev-paged-/);
+  };
+
+  await confirmCard("First clear");
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  await harness.app.navigate("/board");
+  await settle();
+  assert.equal(harness.app.state.route.path, "/board");
+  assert.equal(doc.byId("title-feedback").hidden, true);
+  assert.equal(doc.byId("title-feedback").textContent, "");
+
+  await confirmCard("Second clear");
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  await harness.app.reloadVault();
+  await settle();
+  assert.equal(doc.byId("title-feedback").hidden, true);
+
+  await confirmCard("Third clear");
+  assert.equal(doc.byId("title-feedback").hidden, false);
+  harness.server.state.writes += 1;
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(doc.byId("title-feedback").hidden, true);
 });

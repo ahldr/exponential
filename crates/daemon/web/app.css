@@ -1105,7 +1105,7 @@ svg {
 }
 
 .exp-banner-region:empty,
-.exp-banner-region:has(> [hidden]:only-child) {
+.exp-banner-region:not(:has(> :not([hidden]))) {
   display: none;
 }
 
@@ -3475,12 +3475,18 @@ svg {
 
 .exp-banner[data-kind="info"] .exp-banner-icon { color: var(--info-text); }
 
-.exp-banner[data-kind="success"] {
+.exp-banner[data-kind="success"],
+.exp-banner-success,
+.exp-banner[data-kind="title-feedback"] {
   background: var(--success-bg);
   border-color: var(--success-border);
 }
 
-.exp-banner[data-kind="success"] .exp-banner-icon { color: var(--success-text); }
+.exp-banner[data-kind="success"] .exp-banner-icon,
+.exp-banner-success .exp-banner-icon,
+.exp-banner[data-kind="title-feedback"] .exp-banner-icon {
+  color: var(--success-text);
+}
 
 .exp-banner-emphasis {
   font-size: var(--text-xs);
