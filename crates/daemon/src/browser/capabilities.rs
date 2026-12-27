@@ -53,6 +53,11 @@ pub(super) fn capabilities(views: &VaultViews, params: Option<Value>) -> Result<
             "query_depth": MAX_FILTER_NESTING,
             "detail_items_max": DETAIL_LIST_LIMIT,
             "detail_text_chars": DETAIL_TEXT_CHARS,
+            "batch_items": crate::server::MAX_BATCH_REQUESTS,
+            "body_bytes": crate::protocol::MAX_BODY_BYTES,
+            "preview_bytes": crate::protocol::MAX_PREVIEW_BYTES,
+            "history_entries": crate::protocol::HISTORY_MAX_ENTRIES,
+            "history_bytes": crate::protocol::HISTORY_MAX_BYTES,
         }
     }))
 }

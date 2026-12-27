@@ -340,3 +340,20 @@ fn progress(mut text: Text<'_>) -> impl Iterator<Item = Progress<'_>> {
 fn digits(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
+
+pub fn timestamp_has_repeater(raw: &str) -> bool {
+    raw.split("--").any(|part| {
+        let Some(inner) = part
+            .trim()
+            .strip_prefix('<')
+            .and_then(|rest| rest.strip_suffix('>'))
+        else {
+            return false;
+        };
+        let Some(tail) = inner.get(10..) else {
+            return false;
+        };
+        tail.split_whitespace()
+            .any(|token| token.starts_with('+') || token.starts_with(".+"))
+    })
+}

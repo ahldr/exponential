@@ -159,7 +159,27 @@ caller prepares edits from the snapshot before submitting them. The
 revision is checked again after temporary-file sync, just
 before replacement. External editors do not honor these locks: an external
 change between that final check and the rename can still be overwritten.
-Atomic replacement also cannot make cross-file edits atomic.
+Single-file replacement cannot make cross-file edits atomic.
+
+`write_batch_durable_with_metadata_guard` takes explicitly constructed batch
+writes on a coordinator bound with `with_vault_root` (the selected canonical
+vault). Under the coordinator gate it validates every target before staging
+(canonical paths strictly inside the bound vault, no duplicates, expected
+revisions, metadata-safe staging), publishes a private `write.journal`
+containing exact before/after images, commits all staged replacements, syncs
+every resulting file and required directory ancestors, verifies the results and
+removes the journal. A preflight failure writes no target; post-publication or
+sync failures retain the journal. `recover_pending_batch_write` validates
+journal targets and duplicates before staging, rolls forward only when every
+target matches its recorded before or after image, syncs all resulting files
+and directory ancestors (including images already committed before an
+interruption) before removing the journal, and preserves invalid or conflicting
+journals for inspection. An unbound coordinator never recovers or writes a
+journal. `WriteError::PendingTransaction` reports a retained journal.
+`replay_recorded_move` replays exact recorded before/after images between two
+files as a destination-first metadata-guarded v3 move journal, retains the
+journal for explicit acknowledgement and rejects pending journals or stale
+metadata without writing.
 
 ## Recoverable cross-file refiles
 

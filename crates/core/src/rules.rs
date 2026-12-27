@@ -1,4 +1,5 @@
-use crate::command::{valid_rank, validate_title};
+use crate::command::validate_title;
+use crate::validation::valid_rank;
 use crate::{
     Change, Command, CommandValidationError, EntityKind, EntityType, LocalDate, LocalNow,
     LocalTime, NodeRef, QueryFilter, QueryItem, Workflow,

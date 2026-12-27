@@ -1,6 +1,8 @@
+use std::fmt;
+
 use crate::regions::{Region, regions};
 use crate::section::parse_section;
-use crate::{Section, Text, Workflow};
+use crate::{PlanningKind, Section, Text, Workflow};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Document<'a> {
@@ -11,6 +13,17 @@ pub struct Document<'a> {
     pub preamble: Section<'a>,
     pub headlines: Vec<Headline<'a>>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpTypeError;
+
+impl fmt::Display for ExpTypeError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ambiguous duplicate or additive EXP_TYPE property")
+    }
+}
+
+impl std::error::Error for ExpTypeError {}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Headline<'a> {
@@ -251,5 +264,46 @@ pub(crate) fn heading_fields<'a>(
         priority,
         title,
         tags,
+    }
+}
+
+impl Headline<'_> {
+    pub fn exp_type(&self) -> Result<Option<&str>, ExpTypeError> {
+        let Some(drawer) = &self.section.properties else {
+            return Ok(None);
+        };
+        let mut explicit = None;
+        for field in &drawer.entries {
+            let base = field.name.as_str().trim_end_matches('+');
+            if base.eq_ignore_ascii_case("EXP_TYPE") {
+                if !field.name.as_str().eq_ignore_ascii_case("EXP_TYPE") || explicit.is_some() {
+                    return Err(ExpTypeError);
+                }
+                explicit = Some(field.value.as_str());
+            }
+        }
+        Ok(explicit)
+    }
+
+    pub fn has_habit_style(&self) -> bool {
+        let Some(drawer) = &self.section.properties else {
+            return false;
+        };
+        drawer.entries.iter().any(|field| {
+            let base = field.name.as_str().trim_end_matches('+');
+            base.eq_ignore_ascii_case("STYLE")
+                && field
+                    .value
+                    .as_str()
+                    .split_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("habit"))
+        })
+    }
+
+    pub fn has_repeating_planning(&self) -> bool {
+        self.section.planning.iter().any(|item| {
+            matches!(item.kind, PlanningKind::Scheduled | PlanningKind::Deadline)
+                && crate::timestamp_has_repeater(item.timestamp.as_str())
+        })
     }
 }

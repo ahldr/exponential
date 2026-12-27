@@ -6,13 +6,14 @@ use std::{
 };
 
 use exponential_core::{
-    Change, Command, DomainNode, DomainState, EntityKind, EntityType, LifecycleError, NodeId,
-    Workflow as CoreWorkflow, WorkflowDeclaration, WorkflowState, apply,
+    Command, ExpTypeProperty, LifecycleSupport, NodeId, TransitionSubject,
+    Workflow as CoreWorkflow, WorkflowDeclaration, WorkflowTransitionKind,
+    plan_workflow_transition,
 };
 use exponential_index::IndexedNode;
 use exponential_org::{
-    Edit, EditTarget, FileRevision, Headline, PlanningKind, Workflow as OrgWorkflow,
-    WriteCoordinator, WriteError, edit, parse,
+    Edit, EditTarget, FileRevision, Workflow as OrgWorkflow, WriteCoordinator, WriteError, edit,
+    parse,
 };
 use serde::Serialize;
 
@@ -50,12 +51,6 @@ pub struct MutationReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<String>,
     revision: String,
-}
-
-struct WorkflowModel {
-    workflow: CoreWorkflow,
-    active: Vec<String>,
-    terminal: Vec<String>,
 }
 
 struct PlannedStateChange {
@@ -150,7 +145,7 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
                 MutationKind::Reopen => TransitionKind::Reopen,
                 _ => unreachable!(),
             };
-            let planned = plan_state_transition(transition, source, &node, target, optional_value)?;
+            let planned = plan_state_transition(transition, source, &node, optional_value)?;
             let updated = edit(
                 source,
                 source,
@@ -232,11 +227,10 @@ fn plan_state_transition(
     transition: TransitionKind,
     source: &str,
     node: &IndexedNode,
-    target: NodeId,
     requested: Option<&str>,
 ) -> Result<PlannedStateChange, CliError> {
     let doc = parse(source);
-    let model = build_workflow_model(&doc.workflow)?;
+    let workflow = build_workflow(&doc.workflow)?;
     if node.level == 0 {
         return Err(CliError::validation(
             "target must be a headline with a workflow state",
@@ -247,255 +241,37 @@ fn plan_state_transition(
         .iter()
         .find(|headline| headline.source.span().start == node.byte_start)
         .ok_or_else(|| CliError::io("target headline missing from parsed source"))?;
-    let kind = resolve_entity_kind(headline)?;
-    let current_state = match headline.keyword {
-        Some(keyword) => model.workflow.recognize(keyword.as_str()).ok_or_else(|| {
-            CliError::validation(format!(
-                "unrecognized current workflow state {:?}",
-                keyword.as_str()
-            ))
-        })?,
-        None => {
-            return Err(CliError::validation(
-                "target has no recognized workflow state",
-            ));
-        }
+    let exp_type = match headline.exp_type() {
+        Ok(None) => ExpTypeProperty::Missing,
+        Ok(Some(value)) => ExpTypeProperty::Value(value),
+        Err(_) => ExpTypeProperty::Ambiguous,
     };
-    if requested.is_none() {
-        match transition {
-            TransitionKind::Complete if current_state.is_terminal() => {
-                return Err(CliError::validation(format!(
-                    "cannot complete task already in terminal state {:?}",
-                    current_state.keyword()
-                )));
-            }
-            TransitionKind::Reopen if !current_state.is_terminal() => {
-                return Err(CliError::validation(format!(
-                    "cannot reopen task already in active state {:?}",
-                    current_state.keyword()
-                )));
-            }
-            _ => {}
-        }
-    }
-    let target_state = resolve_target_state(transition, &model, requested)?;
-    if matches!(transition, TransitionKind::Reopen) && !current_state.is_terminal() {
-        return Err(CliError::validation(format!(
-            "cannot reopen task already in active state {:?}",
-            current_state.keyword()
-        )));
-    }
-    let entity_type = EntityType::new(kind, Some(current_state.clone()))
-        .map_err(|error| CliError::validation(format!("invalid node entity type: {error:?}")))?;
-    let mut domain_state = DomainState::new([DomainNode {
-        id: target.clone().into(),
-        title: headline.title.as_str().to_owned(),
-        entity_type,
-        parent: None,
-        archived: node.tags.iter().any(|tag| tag == "ARCHIVE"),
-        rank: None,
-    }])
-    .map_err(|error| CliError::validation(format!("invalid domain state: {error:?}")))?;
-    let result = apply(
-        &mut domain_state,
-        &model.workflow,
-        Command::SetWorkflowState {
-            target: target.into(),
-            state: target_state,
+    let subject = TransitionSubject {
+        current_keyword: headline.keyword.map(|keyword| keyword.as_str()),
+        exp_type,
+        support: LifecycleSupport {
+            habit: headline.has_habit_style(),
+            repeating: headline.has_repeating_planning(),
         },
-    )
-    .map_err(|error| match error {
-        LifecycleError::MissingWorkflowState => {
-            CliError::validation("target has no recognized workflow state")
-        }
-        LifecycleError::InvalidWorkflowTransition => CliError::validation(format!(
-            "cannot complete task already in terminal state {:?}",
-            current_state.keyword()
-        )),
-        other => CliError::validation(format!("invalid workflow transition: {other:?}")),
-    })?;
-    let next_state = match result.changes.as_slice() {
-        [Change::WorkflowStateChanged { state, .. }] => state.keyword().to_owned(),
-        _ => {
-            return Err(CliError::io(
-                "unexpected domain result for workflow state transition",
-            ));
-        }
     };
-    if matches!(transition, TransitionKind::Complete) {
-        check_supported_for_complete(headline)?;
-    }
+    let kind = match transition {
+        TransitionKind::Complete => WorkflowTransitionKind::Complete,
+        TransitionKind::Reopen => WorkflowTransitionKind::Reopen,
+    };
+    let planned = plan_workflow_transition(&workflow, subject, kind, requested)
+        .map_err(|error| CliError::validation(error.to_string()))?;
     Ok(PlannedStateChange {
-        previous_state: current_state.keyword().to_owned(),
-        next_state,
+        previous_state: planned.previous.keyword().to_owned(),
+        next_state: planned.next.keyword().to_owned(),
     })
 }
 
-fn build_workflow_model(workflow: &OrgWorkflow<'_>) -> Result<WorkflowModel, CliError> {
-    let (active, terminal) = match workflow {
-        OrgWorkflow::Default => (vec!["TODO".to_owned()], vec!["DONE".to_owned()]),
-        OrgWorkflow::Declared(keywords) => {
-            let mut active = Vec::new();
-            let mut terminal = Vec::new();
-            for keyword in keywords {
-                if keyword.terminal {
-                    terminal.push(keyword.name.as_str().to_owned());
-                } else {
-                    active.push(keyword.name.as_str().to_owned());
-                }
-            }
-            (active, terminal)
-        }
-        OrgWorkflow::Unsupported => {
-            return Err(CliError::validation(
-                "file has an unsupported or ambiguous workflow declaration",
-            ));
-        }
-    };
-    let core_workflow = CoreWorkflow::new(WorkflowDeclaration {
-        active: active.clone(),
-        terminal: terminal.clone(),
-    })
-    .map_err(|error| CliError::validation(format!("invalid workflow declaration: {error:?}")))?;
-    Ok(WorkflowModel {
-        workflow: core_workflow,
-        active,
-        terminal,
-    })
-}
-
-fn resolve_target_state(
-    transition: TransitionKind,
-    model: &WorkflowModel,
-    requested: Option<&str>,
-) -> Result<WorkflowState, CliError> {
-    let (candidates, role_singular, role_plural, verb, action_label) = match transition {
-        TransitionKind::Complete => (
-            &model.terminal,
-            "terminal",
-            "terminal states",
-            "complete",
-            "completion",
-        ),
-        TransitionKind::Reopen => (&model.active, "active", "active states", "reopen", "reopen"),
-    };
-    if let Some(name) = requested {
-        let state = model.workflow.recognize(name).ok_or_else(|| {
-            CliError::validation(format!(
-                "unknown workflow state {name:?}; declared {role_plural}: {}",
-                format_state_list(candidates)
-            ))
-        })?;
-        let valid_polarity = match transition {
-            TransitionKind::Complete => state.is_terminal(),
-            TransitionKind::Reopen => !state.is_terminal(),
-        };
-        if !valid_polarity {
-            let wrong = if state.is_terminal() {
-                "terminal"
-            } else {
-                "active"
-            };
-            return Err(CliError::validation(format!(
-                "cannot {verb} with {wrong} state {name:?}; declared {role_plural}: {}",
-                format_state_list(candidates)
-            )));
-        }
-        return Ok(state);
-    }
-    match candidates.as_slice() {
-        [only] => model
-            .workflow
-            .recognize(only)
-            .ok_or_else(|| CliError::validation(format!("unknown workflow state {only:?}"))),
-        [] => Err(CliError::validation(format!(
-            "workflow declares no {role_singular} state"
-        ))),
-        many => Err(CliError::validation(format!(
-            "ambiguous {action_label} state: workflow declares multiple {role_plural} ({}); specify one explicitly",
-            many.join(", ")
-        ))),
-    }
-}
-
-fn format_state_list(states: &[String]) -> String {
-    if states.is_empty() {
-        "(none)".to_owned()
-    } else {
-        states.join(", ")
-    }
-}
-
-fn resolve_entity_kind(headline: &Headline<'_>) -> Result<EntityKind, CliError> {
-    let mut explicit = None;
-    if let Some(drawer) = &headline.section.properties {
-        for field in &drawer.entries {
-            let base = field.name.as_str().trim_end_matches('+');
-            if base.eq_ignore_ascii_case("EXP_TYPE") {
-                if !field.name.as_str().eq_ignore_ascii_case("EXP_TYPE") || explicit.is_some() {
-                    return Err(CliError::validation(
-                        "ambiguous duplicate or additive EXP_TYPE property",
-                    ));
-                }
-                explicit = Some(field.value.as_str());
-            }
-        }
-    }
-    match explicit {
-        Some(raw) => EntityKind::parse(raw)
-            .ok_or_else(|| CliError::validation(format!("unsupported EXP_TYPE: {raw:?}"))),
-        None => Ok(if headline.keyword.is_some() {
-            EntityKind::Task
-        } else {
-            EntityKind::Note
-        }),
-    }
-}
-
-fn check_supported_for_complete(headline: &Headline<'_>) -> Result<(), CliError> {
-    if let Some(drawer) = &headline.section.properties {
-        for field in &drawer.entries {
-            let base = field.name.as_str().trim_end_matches('+');
-            if base.eq_ignore_ascii_case("STYLE")
-                && field
-                    .value
-                    .as_str()
-                    .split_whitespace()
-                    .any(|word| word.eq_ignore_ascii_case("habit"))
-            {
-                return Err(CliError::validation(
-                    "habit tasks are not supported by complete",
-                ));
-            }
-        }
-    }
-    for item in &headline.section.planning {
-        if matches!(item.kind, PlanningKind::Scheduled | PlanningKind::Deadline)
-            && timestamp_has_repeater(item.timestamp.as_str())
-        {
-            return Err(CliError::validation(
-                "repeating tasks are not supported by complete",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn timestamp_has_repeater(raw: &str) -> bool {
-    raw.split("--").any(|part| {
-        let Some(inner) = part
-            .trim()
-            .strip_prefix('<')
-            .and_then(|rest| rest.strip_suffix('>'))
-        else {
-            return false;
-        };
-        let Some(tail) = inner.get(10..) else {
-            return false;
-        };
-        tail.split_whitespace()
-            .any(|token| token.starts_with('+') || token.starts_with(".+"))
-    })
+pub(crate) fn build_workflow(workflow: &OrgWorkflow<'_>) -> Result<CoreWorkflow, CliError> {
+    let (active, terminal) = workflow
+        .active_and_terminal()
+        .map_err(|error| CliError::validation(error.to_string()))?;
+    CoreWorkflow::new(WorkflowDeclaration { active, terminal })
+        .map_err(|error| CliError::validation(format!("invalid workflow declaration: {error:?}")))
 }
 
 pub fn write_result(
@@ -540,7 +316,9 @@ mod tests {
         io::{self, Write},
     };
 
-    use super::{MutationReport, OutputFormat, timestamp_has_repeater, write_result};
+    use exponential_org::timestamp_has_repeater;
+
+    use super::{MutationReport, OutputFormat, write_result};
     use crate::exit::ExitStatus;
 
     struct FailingWriter {

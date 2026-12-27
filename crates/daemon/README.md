@@ -294,9 +294,11 @@ still returns `-32602` even when `known_revision` matches.
   (`request_bytes`, `response_bytes`, `batch_requests`, `view_page_default`,
   `view_page_max`, `search_page_default`, `search_page_max`,
   `search_total_max`, `search_query_bytes`, `query_bytes`, `query_depth`,
-  `detail_items_max`, `detail_text_chars`). Flags reflect live registered
-  methods; `editing` requires both `mutations.retry_scope` and
-  `node.edit_title`.
+  `detail_items_max`, `detail_text_chars`, `batch_items`, `body_bytes`,
+  `preview_bytes`, `history_entries`, `history_bytes`). Flags reflect live
+  registered methods; `editing` requires both `mutations.retry_scope` and
+  `node.edit_title`. Mutation limits are exposed through this registered
+  handler as well as the fallback registry handler.
 - **`view.query`** — parameters: exactly one of `view` (built-in view id) or
   `query` (shared canonical query string, ≤ 8,192 bytes, nesting ≤ 16);
   optional `group` (`kind`, `state`, `priority`, `none`), `sort` (`title`,
@@ -491,7 +493,7 @@ Notification failures are returned separately; the owner must stop relying on
 the feed and arrange client resynchronization. This adapter does not run a
 background watcher or publish changes made outside its reconciliation calls.
 
-## Optional retry-keyed title editing
+## Optional retry-keyed title editing and command surface
 
 On macOS, an embedder can open `VaultMutations` with an existing canonicalizable
 vault directory, a private coordination directory outside the vault (`0700`,
@@ -501,8 +503,11 @@ rejects group- or world-accessible mode bits on the directory and ledger
 exclusive advisory lock on the coordination directory for the ledger's
 lifetime; the embedder must still exclude shared ACLs. Use the same coordination
 directory as other cooperating writers. The default registry and browser
-preview do not install mutations. This slice does not provide previews, durable
-undo, multi-file operations or transactional batches.
+preview without `--lock-dir` do not install mutations. On macOS, `--lock-dir`
+registers these RPC methods, but the bundled S1 workspace does not call them.
+The service also registers previews, batch apply and process-local undo
+described below; the retry ledger is not an undo store or a second vault
+replica.
 
 After authentication, call `mutations.retry_scope` without parameters. Retain
 the returned `retry_scope` together with a fresh, unique `retry_key` and your
@@ -551,6 +556,187 @@ remaining files untouched for investigation. The write relies on local
 filesystems honoring sync and on vault and coordination directory paths
 remaining stable. Non-cooperating saves can still race the final revision
 check; a receipt is not a lock or a fresh read.
+
+The same coordination directory also holds the private `write.journal` for
+multi-file undo/redo writes; keep it with the writer locks and retry ledger,
+outside synced vaults. Pending write journals are rolled forward on service open
+or the next coordinated write when files match their recorded before/after
+images; unexpected content retains the journal and blocks writes with
+`-32003`. Do not copy back or delete an unresolved journal.
+
+## Validated commands, preview, batch and history
+
+`VaultMutations::register` installs the command surface on macOS. Every method
+requires authentication on TCP or the per-instance bearer token on HTTP. The
+registry also answers `system.capabilities` with no parameters, reporting the
+protocol version, flags (`editing`, `previews`, `undo`, `notifications`,
+`search`, `changeFeed`), registered methods and limits. Flags are derived from
+the registered methods, so a read-only registry reports editing, previews and
+undo as false. Methods not registered by the embedder return `-32601`.
+
+Command methods share the same validation and Org span edits as the CLI where
+the CLI has an equivalent operation. `node.edit_title` keeps its existing
+parameters and response. The other command methods accept an object with:
+
+- `retry_scope` and a fresh `retry_key`, plus optional `actor_label`, using the
+  same validation, ledger reservation and uncertain-outcome rules as
+  `node.edit_title`. Invalid parameters are rejected before a key is consumed.
+- `expected_revisions`: an object mapping each affected vault-relative Org path
+  to the exact full file revision (for example
+  `{"tasks.org": "<sha256-hex> (128 bytes)"}`). It must name exactly the
+  affected file set (one file, or both files for a cross-file move).
+- A target and command fields: `node.create` (`path`, `state`, `title`,
+  optional canonical UUIDv7 `id`), `inbox.capture` (`path`, `title`),
+  `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
+  (`id`, optional `state`), `node.set_rank` (`id`, `rank`),
+  `node.set_parent` (`id`, `parent`), `node.set_priority` (`id`, `high` |
+  `medium` | `low`), `node.set_tags` (`id`, `tags`), `node.set_scheduled` /
+  `node.set_deadline` (`id`, `timestamp`), `node.set_effort` (`id`, `H:MM`),
+  `node.set_energy` (`id`, `low` | `medium` | `high`), `node.set_property`
+  (`id`, `name`, `value`), `node.edit_body` (`id`, `body`),
+  `node.toggle_checklist` (`id`, `offset` line start byte, optional `state`
+  `unchecked` | `partial` | `checked`), `relationship.add` /
+  `relationship.remove` (`id`, `kind` `depends_on` | `related_to` |
+  `duplicate_of` | `contributes_to` | `part_of`, `target`), `node.archive`,
+  `node.unarchive` and `node.delete` (`id`).
+
+`node.create` and `inbox.capture` use the shared Org append rules: fresh managed
+IDs are UUIDv7, created tasks carry `EXP_TYPE: task`, and a repeated identical
+top-level capture returns `changed: false`. `node.set_tags` edits local
+headline tags only and refuses adding `ARCHIVE` to a node with children like
+`node.archive`. Completing, reopening and `node.set_workflow_state` share the
+core workflow transition policy with the CLI: invalid, duplicate or additive
+`EXP_TYPE` properties are rejected, declared workflow polarity/ambiguity rules
+apply, and transitions into a terminal state or reopen transitions reject
+habit and repeating tasks consistently. `node.set_parent` refiles within one
+file through shared span edits; moving between files uses the metadata-guarded
+journaled move and returns `journal_retained: true`. `node.archive`,
+`node.unarchive` and `node.delete` change only the target subtree's spans and
+refuse nodes with children; archive uses the local `ARCHIVE` tag.
+`relationship.add` and `relationship.remove` preserve file line endings and
+EOF termination symmetrically, including files without a final newline;
+dependency additions are validated against the shared core dependency graph
+over the evolving vault snapshot: existing edges are never dropped, and cycles
+or inconsistent pre-existing dependency graphs are refused without writes.
+`node.edit_body` replaces the description body only when the existing body has
+no drawers, blocks, comments, links or relationships; it preserves headline,
+planning, property, logbook, clock, link, relationship and attachment metadata,
+trailing blank lines and the file's EOF newline style for LF and CRLF files,
+normalizes line endings to the file's style, and validates incoming body
+regions with the Org parser, rejecting structural drawers (including trailing
+whitespace), blocks, comments, directives, file-local sections, headlines or
+file metadata, and rechecking all section metadata before/after.
+`node.set_property` rejects reserved names (`ID`, `EXP_SCHEMA`, `END`) and the
+template definition marker `EXP_TEMPLATE`. It uses the same
+managed-property validation as dedicated commands for `EXP_TYPE`,
+`EXP_RANK`, `EXP_ENERGY` and `EFFORT`; `EXP_RANK` is 1–64 ASCII alphanumeric
+bytes and `EFFORT` is `H:MM` within 16 bytes across CLI, Org edits and RPC.
+
+Successful command results contain `changed`, `files` (each with `path`,
+`before_revision`, `after_revision` and `changed`), `actor`
+(`shared-rpc-credential`), `actor_label`, single-file `revision`, a
+process-local `undo_token` when history was recorded, `journal_retained` when a
+cross-file move was journaled, and command-specific fields such as `id`,
+`state`, `title` or `rank`. Unchanged requests return `changed: false` and
+write no bytes. The service re-reads authoritative files and re-checks every
+expected revision under the coordination gate before writing through the
+metadata-or-nothing durable writer; stale, duplicate-ID, unsupported or
+coordinated-write conflicts return `-32003` with zero bytes written. There is no
+optimistic write path, second vault copy or client-side policy.
+
+`command.preview` takes `{"command": "<method>", "params": {...}}` where
+`params` contains the command fields and required `expected_revisions` but no
+retry envelope. It validates and plans exactly as apply does, never writes or
+consumes a retry key, and returns `command`, `changed`, command fields and
+`files` with the current `revision`, predicted `after_revision`, `changed` and
+exact `hunks`: `before_start`, `before_end`, `after_start`, `after_end`,
+`before` and `after`, where replacing each `before` byte range in order with
+`after` reconstructs the new file bytes. Diff trace memory and work are bounded
+before allocation (large line changes fall back to exact single-hunk byte
+spans), so preview memory does not grow with edit distance; previews whose total
+hunk bytes exceed 262,144 return `-32602` before cloning hunk content.
+Previewing `node.create` without an explicit `id` allocates a preview UUIDv7;
+pass that `id` to apply for identical bytes.
+
+`batch.apply` takes the retry envelope and 1–64 `items`, each
+`{"method": "<command method>", "params": {...}}`. All item shapes and static
+validation run before the batch key is reserved. The service captures the
+authoritative vault snapshot once and evaluates items in order against the
+evolving in-memory file plans; an item's `expected_revisions` may match the
+captured batch base revision or the evolving revision, so several bulk items
+on the same file can share one base revision and apply together while writes
+re-check the on-disk revision and stop on an external change. Supplied source
+revisions are checked before identity resolution so a deleted or moved stale
+target is reported as `-32003` with its affected path and stops remaining
+items. Base-relative checklist offsets are translated through prior bounded
+batch patches, while offsets supplied with the resulting evolving revision are
+used directly without translation; an offset overlapping an earlier edit is
+rejected as stale/ambiguous instead of toggling the wrong line. Batches mixing
+a cross-file move with other items are rejected before writing because their
+combined history cannot be represented by one retained move journal. This
+preflight conservatively rejects any multi-item batch containing a
+`node.set_parent` that names more than one expected file, whose source or
+destination is already cross-file, or cannot be resolved in the initial
+snapshot (including tasks created earlier in the same batch); a planned move is
+also refused before execution as a relocation guard. Single-item cross-file
+move batches still use the retained move journal. Items return
+`results` with `index`, `method` and `status`: `applied` with `changed` and the
+item `result`, `rejected` with `error`, or `skipped` after a stop. A revision
+or coordinated-write conflict (`-32003`) stops remaining items (they are
+reported `skipped`); non-conflict per-item errors are reported and later items
+still run. The top level reports `changed`, `stopped`, `results` and one
+`undo_token` covering the applied prefix; the whole batch shares one ledger
+receipt so an identical retry replays the result. An uncertain write returns
+`-32007` and leaves the key pending.
+
+`history.undo` and `history.redo` accept only the retry envelope and refer to
+the service's process-local history of applied actions (default cap 200 entries
+and 20 MiB, oldest entries evicted, redo cleared only when an applying command
+actually changes bytes). Each entry holds exact before/after bytes and
+revisions per affected file. Undo requires every current file's bytes and
+revision to equal the recorded after image; redo requires the before image. Any
+external change is refused with `-32003` naming the changed paths and zero
+bytes written. Before writing, every affected file is preflighted under the
+coordination gate for exact bytes/revisions, pending journals, canonical paths
+and metadata-safe writer preconditions, so a refusal (for example a metadata
+change on one file) writes no other file. Multi-file undo/redo stages all
+replacements, publishes a private `write.journal` with before/after images in
+the coordination directory before any replacement, commits under the metadata
+guard, and removes the journal only after verification; an interruption leaves
+the journal for roll-forward recovery on service open or the next write, and
+unexpected file content retains the journal with `-32003` instead of applying a
+partial restore. Cross-file move history entries are replayed as recorded moves
+through the same metadata-guarded move journal and destination-first commit
+order: undo creates the inverse move journal (destination-first) and redo
+recreates the forward move journal, both return `journal_retained: true`, and
+each inverse or repeated move requires explicit acknowledgement before the next
+history step or write. History entries mixing a cross-file move with other
+files are refused for manual reconciliation. Success reports each file's
+`before_revision` and `after_revision`; undo/redo publish
+`vault.invalidated` with `"undo": true` so declarative rules do not retrigger.
+History is not durable across service restarts and is not a vault backup. While
+a retained cross-file move journal is pending, every write, undo and redo is
+refused with `-32003`; reconcile and acknowledge the journal with the CLI
+move-journal commands first.
+
+Limits: request frames and HTTP bodies are 65,536 bytes, JSON-RPC responses
+1,048,576 bytes, batches of requests 64 items, batch.apply 64 items, preview
+diffs 262,144 bytes and `node.edit_body` 32 KiB. Other text fields are bounded
+and validated before key reservation; ranks are 1–64 ASCII alphanumeric bytes,
+effort is `H:MM` within 16 bytes, titles are at most 4,096 bytes, tags are at
+most 64 unique entries, and expected revision maps name at most eight files.
+`system.capabilities` exposes `batch_items`, `body_bytes`, `preview_bytes`,
+`history_entries` and `history_bytes`. `-32004` means a retry scope mismatch or
+a key reused for different parameters, `-32006` means vault/service state is
+unavailable, `-32007` means an attempt is pending or its outcome is uncertain
+(inspect the vault and never reuse the key automatically), and `-32602` means
+invalid, oversized or unregistered command parameters.
+
+This surface does not add `node.promote`, `node.set_key`, `node.set_type`,
+`node.duplicate`, batch preview, move-journal acknowledgement RPCs, search or
+device-local stores. Cross-file move recovery/acknowledgement and the supported
+platform guarantee (macOS metadata-safe replacement) remain those of the CLI
+and `VaultMutations`; non-macOS builds do not register `VaultMutations`.
 
 ## Errors
 
