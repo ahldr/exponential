@@ -1588,3 +1588,29 @@ fn mcp_exposes_read_only_git_links_and_copy_branch_tools() {
     drop(process);
     fixture.assert_snapshot(&before);
 }
+
+#[test]
+fn multi_hyphen_key_does_not_emit_inner_suffix_unknown_target() {
+    let fixture = Fixture::new("multi-hyphen");
+    fixture.write_org(
+        "tasks.org",
+        "\
+#+TODO: TODO | DONE
+* TODO Multi hyphen item
+:PROPERTIES:
+:ID: 0190f0f0-0000-7000-8000-000000000201
+:EXP_KEY: MY-PROJ-123
+:END:
+",
+    );
+    fixture.init_repo();
+    fixture.commit("fixes MY-PROJ-123");
+
+    let data = fixture.git_links_json(&[]);
+    assert_eq!(data["diagnostics"], json!([]), "{data}");
+    let commits = links_for(&data, "commit");
+    assert_eq!(commits.len(), 1, "{data}");
+    assert_eq!(commits[0]["token"], "MY-PROJ-123");
+    assert_eq!(commits[0]["intent"], "closing");
+    assert_eq!(commits[0]["target"]["exp_key"], "MY-PROJ-123");
+}

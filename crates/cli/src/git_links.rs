@@ -719,7 +719,7 @@ fn scan_occurrences(text: &str, vault: &VaultView) -> (Vec<Occurrence>, bool) {
             truncated = true;
         }
         let segment_count = segments.len().min(MAX_SEGMENTS);
-        let mut selected: BTreeMap<usize, Occurrence> = BTreeMap::new();
+        let mut candidates = Vec::new();
         for first in 0..segment_count {
             for last in first..segment_count {
                 let candidate_start = start + segments[first].0;
@@ -735,28 +735,33 @@ fn scan_occurrences(text: &str, vault: &VaultView) -> (Vec<Occurrence>, bool) {
                 } else {
                     continue;
                 };
-                let occurrence = Occurrence {
+                candidates.push(Occurrence {
                     start: candidate_start,
                     end: candidate_end,
                     token: candidate.to_owned(),
                     targets,
-                };
-                let replace = match selected.get(&candidate_start) {
-                    None => true,
-                    Some(existing) => {
-                        match (existing.targets.is_empty(), occurrence.targets.is_empty()) {
-                            (true, false) => true,
-                            (false, true) => false,
-                            _ => occurrence.end > existing.end,
-                        }
-                    }
-                };
-                if replace {
-                    selected.insert(candidate_start, occurrence);
-                }
+                });
             }
         }
-        for occurrence in selected.into_values() {
+        candidates.sort_by(|left, right| {
+            left.targets
+                .is_empty()
+                .cmp(&right.targets.is_empty())
+                .then_with(|| (right.end - right.start).cmp(&(left.end - left.start)))
+                .then_with(|| left.start.cmp(&right.start))
+        });
+        let mut selected: Vec<Occurrence> = Vec::new();
+        for candidate in candidates {
+            if selected
+                .iter()
+                .any(|existing| candidate.start < existing.end && existing.start < candidate.end)
+            {
+                continue;
+            }
+            selected.push(candidate);
+        }
+        selected.sort_by_key(|occurrence| occurrence.start);
+        for occurrence in selected {
             if occurrences.len() >= MAX_OCCURRENCES {
                 truncated = true;
                 break;
