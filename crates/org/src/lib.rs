@@ -17,8 +17,8 @@ mod views;
 mod workflow;
 
 pub use atomic::{
-    BatchWrite, FileRevision, FileSnapshot, WriteCoordinator, WriteError, create_resolution,
-    read_revision,
+    BatchWrite, FileRevision, FileSnapshot, WriteCoordinator, WriteError, WriterGuard,
+    create_resolution, read_revision,
 };
 pub use attach::{
     AttachmentPathError, attachment_base_dir, resolve_attachment_path, section_attach_dir,

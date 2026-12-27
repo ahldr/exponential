@@ -13,7 +13,7 @@ use exponential_core::{Command, CommandName, NodeId};
 use exponential_index::{VaultConfig, discover_org_files};
 use exponential_org::{
     BatchWrite, Edit, EditError, EditTarget, FileRevision, RecordedMove, WriteCoordinator,
-    WriteError, count_id_occurrences, edit, is_syncthing_conflict_copy, read_revision,
+    WriteError, WriterGuard, count_id_occurrences, edit, is_syncthing_conflict_copy, read_revision,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -107,12 +107,13 @@ struct Envelope {
 impl VaultMutations {
     pub fn open(vault: &Path, coordination_dir: &Path, feed: ChangeFeed) -> io::Result<Self> {
         let vault = fs::canonicalize(vault)?;
-        let coordination_dir = fs::canonicalize(coordination_dir)?;
-        let metadata = coordination_dir.metadata()?;
+        let canonical_coordination = fs::canonicalize(coordination_dir)?;
+        let supplied_coordination = std::path::absolute(coordination_dir)?;
+        let metadata = canonical_coordination.metadata()?;
         if !vault.is_dir()
             || !metadata.is_dir()
             || metadata.permissions().mode() & 0o077 != 0
-            || coordination_dir.starts_with(&vault)
+            || canonical_coordination.starts_with(&vault)
         {
             return Err(io::Error::other(
                 "expected a vault directory and a private coordination directory outside it",
@@ -121,9 +122,11 @@ impl VaultMutations {
         let vault_name = vault
             .to_str()
             .ok_or_else(|| io::Error::other("expected a UTF-8 vault path"))?;
-        let ledger = RetryLedger::open(&coordination_dir, vault_name)?;
+        let ledger = RetryLedger::open(&canonical_coordination, vault_name)?;
         let scope = ledger.scope.clone();
-        let coordinator = WriteCoordinator::new(coordination_dir).with_vault_root(&vault);
+        let coordinator = WriteCoordinator::new(&canonical_coordination)
+            .with_move_sync_dir(supplied_coordination)
+            .with_vault_root(&vault);
         coordinator
             .recover_pending_batch_write()
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -209,14 +212,13 @@ impl VaultMutations {
         }
     }
 
-    fn recover_for_attempt(&self, key: &str) -> Result<(), RpcError> {
-        match self.coordinator.recover_pending_batch_write() {
-            Ok(()) => Ok(()),
-            Err(error) => match write_error(error) {
-                ApplyError::Rejected(error) => self.finish_attempt(key, Err(error)).map(|_| ()),
-                ApplyError::Uncertain => Err(uncertain()),
-            },
-        }
+    fn recover_for_attempt(&self, writer: &WriterGuard<'_>) -> Result<(), ApplyError> {
+        self.coordinator
+            .recover_pending_batch_write_locked(writer)
+            .map_err(write_error)?;
+        self.coordinator
+            .ensure_no_pending_move_locked(writer)
+            .map_err(write_error)
     }
 
     fn edit_title(&self, request: EditTitleRequest) -> Outcome {
@@ -228,13 +230,18 @@ impl VaultMutations {
         }
         #[cfg(test)]
         tests::interrupt_at("reserved");
-        let outcome = {
-            let _gate = self.gate.lock().map_err(|_| unavailable())?;
-            match self.apply_title(&request, &id) {
-                Ok(result) => Ok(result),
-                Err(ApplyError::Rejected(error)) => Err(error),
-                Err(ApplyError::Uncertain) => return Err(uncertain()),
-            }
+        let outcome = (|| -> Result<Value, ApplyError> {
+            let _gate = self
+                .gate
+                .lock()
+                .map_err(|_| ApplyError::Rejected(unavailable()))?;
+            let writer = self.coordinator.lock_writer().map_err(write_error)?;
+            self.apply_title(&request, &id, &writer)
+        })();
+        let outcome = match outcome {
+            Ok(result) => Ok(result),
+            Err(ApplyError::Rejected(error)) => Err(error),
+            Err(ApplyError::Uncertain) => return Err(uncertain()),
         };
         #[cfg(test)]
         if outcome.is_ok() {
@@ -246,10 +253,13 @@ impl VaultMutations {
         outcome
     }
 
-    fn apply_title(&self, request: &EditTitleRequest, id: &NodeId) -> Result<Value, ApplyError> {
-        self.coordinator
-            .recover_pending_batch_write()
-            .map_err(write_error)?;
+    fn apply_title(
+        &self,
+        request: &EditTitleRequest,
+        id: &NodeId,
+        writer: &WriterGuard<'_>,
+    ) -> Result<Value, ApplyError> {
+        self.recover_for_attempt(writer)?;
         let (relative, revision, source) = locate(&self.vault, id)?;
         if request.expected_revision != revision.to_string() {
             return Err(conflict("source revision changed; inspect the source again").into());
@@ -263,7 +273,8 @@ impl VaultMutations {
         .map_err(edit_error)?;
         let rev = self
             .coordinator
-            .write_durable_with_metadata_guard(
+            .write_durable_with_metadata_guard_locked(
+                writer,
                 &self.vault.root().join(&relative),
                 revision,
                 updated.as_bytes(),
@@ -320,41 +331,47 @@ impl VaultMutations {
         }
         #[cfg(test)]
         tests::interrupt_at("command-reserved");
-        let _gate = self.gate.lock().map_err(|_| unavailable())?;
-        self.recover_for_attempt(&envelope.key)?;
-        let mut plan = match command::plan(&self.vault, &spec) {
-            Ok(plan) => plan,
-            Err(error) => return self.finish_attempt(&envelope.key, Err(error)),
-        };
-        if let Err(error) = command::execute(&mut plan, &self.coordinator, &self.vault) {
-            return match error {
-                ApplyError::Rejected(error) => self.finish_attempt(&envelope.key, Err(error)),
-                ApplyError::Uncertain => Err(uncertain()),
-            };
-        }
-        #[cfg(test)]
-        tests::interrupt_at("command-written");
-        let changed = plan.changed();
-        let mut undo_token = None;
-        if changed {
-            self.record_history(&plan, &mut undo_token);
-            if self
-                .feed
-                .publish(
-                    ACTOR,
-                    json!({
-                        "kind": "vault.invalidated",
-                        "actor_label": envelope.actor_label,
-                        "command": plan.method,
-                    }),
-                )
-                .is_err()
-            {
-                return Err(uncertain());
+        let outcome = (|| -> Result<Value, ApplyError> {
+            let _gate = self
+                .gate
+                .lock()
+                .map_err(|_| ApplyError::Rejected(unavailable()))?;
+            let writer = self.coordinator.lock_writer().map_err(write_error)?;
+            self.recover_for_attempt(&writer)?;
+            let mut plan = command::plan(&self.vault, &spec).map_err(ApplyError::Rejected)?;
+            command::execute(&mut plan, &self.coordinator, &self.vault, &writer)?;
+            #[cfg(test)]
+            tests::interrupt_at("command-written");
+            let changed = plan.changed();
+            let mut undo_token = None;
+            if changed {
+                self.record_history(&plan, &mut undo_token);
+                if self
+                    .feed
+                    .publish(
+                        ACTOR,
+                        json!({
+                            "kind": "vault.invalidated",
+                            "actor_label": envelope.actor_label,
+                            "command": plan.method,
+                        }),
+                    )
+                    .is_err()
+                {
+                    return Err(ApplyError::Uncertain);
+                }
             }
+            Ok(build_apply_response(
+                &plan,
+                envelope.actor_label,
+                undo_token,
+            ))
+        })();
+        match outcome {
+            Ok(result) => self.finish_attempt(&envelope.key, Ok(result)),
+            Err(ApplyError::Rejected(error)) => self.finish_attempt(&envelope.key, Err(error)),
+            Err(ApplyError::Uncertain) => Err(uncertain()),
         }
-        let result = build_apply_response(&plan, envelope.actor_label, undo_token);
-        self.finish_attempt(&envelope.key, Ok(result))
     }
 
     fn record_history(&self, plan: &command::Plan, token: &mut Option<String>) {
@@ -424,165 +441,201 @@ impl VaultMutations {
             Reserved::Finished(outcome) => return outcome,
             Reserved::New => {}
         }
-        let _gate = self.gate.lock().map_err(|_| unavailable())?;
-        self.recover_for_attempt(&request.retry_key)?;
-        let mut snapshot = match command::Snapshot::load(&self.vault) {
-            Ok(snapshot) => snapshot,
-            Err(error) => return self.finish_attempt(&request.retry_key, Err(error)),
-        };
-        let base_revisions = snapshot.base_revisions();
-        if specs.len() > 1
-            && specs
-                .iter()
-                .any(|spec| command::is_cross_file_move(&snapshot, spec))
-        {
-            return self.finish_attempt(
-                &request.retry_key,
-                Err(RpcError::invalid_params(
-                    "batch.apply cannot combine a potentially cross-file move with other items",
-                )),
-            );
-        }
-        let mut offset_transforms: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-        let mut results = Vec::with_capacity(specs.len());
-        let mut history_files: Vec<HistoryFile> = Vec::new();
-        let mut move_operation: Option<MoveHistory> = None;
-        let mut changed = false;
-        let mut stopped = false;
-        for (index, spec) in specs.iter().enumerate() {
-            let method = spec.method();
-            if stopped {
-                results.push(json!({
-                    "index": index,
-                    "method": method,
-                    "status": "skipped",
-                    "reason": "stopped after revision conflict",
-                }));
-                continue;
-            }
-            let mut translated = spec.clone();
-            if let Err(error) = command::precheck_spec(&snapshot, &base_revisions, &translated) {
-                record_batch_error(&mut results, &mut stopped, index, method, error);
-                continue;
-            }
-            if let Err(error) = command::translate_offsets(
-                &snapshot,
-                &base_revisions,
-                &mut translated,
-                &offset_transforms,
-            ) {
-                record_batch_error(&mut results, &mut stopped, index, method, error);
-                continue;
-            }
-            let mut plan = match command::plan_in_snapshot(&snapshot, &translated, &base_revisions)
+        let outcome = (|| -> Result<Value, ApplyError> {
+            let _gate = self
+                .gate
+                .lock()
+                .map_err(|_| ApplyError::Rejected(unavailable()))?;
+            let writer = self.coordinator.lock_writer().map_err(write_error)?;
+            self.recover_for_attempt(&writer)?;
+            let mut snapshot =
+                command::Snapshot::load(&self.vault).map_err(ApplyError::Rejected)?;
+            let base_revisions = snapshot.base_revisions();
+            if specs.len() > 1
+                && specs
+                    .iter()
+                    .any(|spec| command::is_cross_file_move(&snapshot, spec))
             {
-                Ok(plan) => plan,
-                Err(error) => {
+                return Err(ApplyError::Rejected(RpcError::invalid_params(
+                    "batch.apply cannot combine a potentially cross-file move with other items",
+                )));
+            }
+            let mut offset_transforms: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            let mut results = Vec::with_capacity(specs.len());
+            let mut history_files: Vec<HistoryFile> = Vec::new();
+            let mut move_operation: Option<MoveHistory> = None;
+            let mut changed = false;
+            let mut stopped = false;
+            for (index, spec) in specs.iter().enumerate() {
+                let method = spec.method();
+                if stopped {
+                    results.push(json!({
+                        "index": index,
+                        "method": method,
+                        "status": "skipped",
+                        "reason": "stopped after revision conflict",
+                    }));
+                    continue;
+                }
+                let mut translated = spec.clone();
+                if let Err(error) = command::precheck_spec(&snapshot, &base_revisions, &translated)
+                {
                     record_batch_error(&mut results, &mut stopped, index, method, error);
                     continue;
                 }
-            };
-            if specs.len() > 1 && plan.move_pair().is_some() {
-                record_batch_error(
-                    &mut results,
-                    &mut stopped,
-                    index,
-                    method,
-                    RpcError::invalid_params(
-                        "batch.apply cannot combine a cross-file move with other items",
-                    ),
-                );
-                continue;
-            }
-            if let Err(error) = command::execute(&mut plan, &self.coordinator, &self.vault) {
-                match error {
-                    ApplyError::Rejected(error) => {
-                        if error.code == REVISION_CONFLICT {
-                            stopped = true;
+                if let Err(error) = command::translate_offsets(
+                    &snapshot,
+                    &base_revisions,
+                    &mut translated,
+                    &offset_transforms,
+                ) {
+                    record_batch_error(&mut results, &mut stopped, index, method, error);
+                    continue;
+                }
+                let mut plan =
+                    match command::plan_in_snapshot(&snapshot, &translated, &base_revisions) {
+                        Ok(plan) => plan,
+                        Err(error) => {
+                            record_batch_error(&mut results, &mut stopped, index, method, error);
+                            continue;
                         }
-                        results.push(json!({
-                            "index": index,
-                            "method": method,
-                            "status": "rejected",
-                            "error": error,
-                        }));
-                        continue;
-                    }
-                    ApplyError::Uncertain => {
-                        if !history_files.is_empty() {
-                            if let Ok(mut history) = self.history.lock() {
-                                history.push_with_move(history_files, move_operation);
+                    };
+                if specs.len() > 1 && plan.move_pair().is_some() {
+                    record_batch_error(
+                        &mut results,
+                        &mut stopped,
+                        index,
+                        method,
+                        RpcError::invalid_params(
+                            "batch.apply cannot combine a cross-file move with other items",
+                        ),
+                    );
+                    continue;
+                }
+                if let Err(error) =
+                    command::execute(&mut plan, &self.coordinator, &self.vault, &writer)
+                {
+                    match error {
+                        ApplyError::Rejected(error) => {
+                            if error.code == REVISION_CONFLICT {
+                                stopped = true;
                             }
-                            if changed {
-                                let _ = self.feed.publish(
-                                    ACTOR,
-                                    json!({
-                                        "kind": "vault.invalidated",
-                                        "actor_label": request.actor_label,
-                                        "command": BATCH_APPLY,
-                                    }),
-                                );
-                            }
+                            results.push(json!({
+                                "index": index,
+                                "method": method,
+                                "status": "rejected",
+                                "error": error,
+                            }));
+                            continue;
                         }
-                        return Err(uncertain());
+                        ApplyError::Uncertain => {
+                            self.record_uncertain_batch_history(
+                                &request,
+                                history_files,
+                                move_operation,
+                                changed,
+                            );
+                            return Err(ApplyError::Uncertain);
+                        }
                     }
                 }
+                for file in plan.files.iter().filter(|file| file.changed()) {
+                    offset_transforms
+                        .entry(file.path.clone())
+                        .or_default()
+                        .push((file.before.clone(), file.after.clone()));
+                }
+                if let Some((source, destination)) = plan.move_pair() {
+                    move_operation = Some(MoveHistory {
+                        source,
+                        destination,
+                    });
+                }
+                if command::apply_plan_in_memory(&mut snapshot, &plan).is_err() {
+                    merge_plan_history(&mut history_files, &plan);
+                    let applied = changed || plan.changed();
+                    self.record_uncertain_batch_history(
+                        &request,
+                        history_files,
+                        move_operation,
+                        applied,
+                    );
+                    return Err(ApplyError::Uncertain);
+                }
+                if plan.changed() {
+                    changed = true;
+                }
+                merge_plan_history(&mut history_files, &plan);
+                let item_result = build_apply_response(&plan, request.actor_label.clone(), None);
+                results.push(json!({
+                    "index": index,
+                    "method": method,
+                    "status": "applied",
+                    "changed": plan.changed(),
+                    "result": item_result,
+                }));
+                #[cfg(test)]
+                tests::after_batch_item(&self.vault, index);
             }
-            for file in plan.files.iter().filter(|file| file.changed()) {
-                offset_transforms
-                    .entry(file.path.clone())
-                    .or_default()
-                    .push((file.before.clone(), file.after.clone()));
+            let mut undo_token = None;
+            if changed {
+                if let Ok(mut history) = self.history.lock() {
+                    undo_token = history.push_with_move(history_files, move_operation);
+                }
+                if self
+                    .feed
+                    .publish(
+                        ACTOR,
+                        json!({
+                            "kind": "vault.invalidated",
+                            "actor_label": request.actor_label,
+                            "command": BATCH_APPLY,
+                        }),
+                    )
+                    .is_err()
+                {
+                    return Err(ApplyError::Uncertain);
+                }
             }
-            if let Some((source, destination)) = plan.move_pair() {
-                move_operation = Some(MoveHistory {
-                    source,
-                    destination,
-                });
-            }
-            command::apply_plan_in_memory(&mut snapshot, &plan)?;
-            if plan.changed() {
-                changed = true;
-            }
-            merge_plan_history(&mut history_files, &plan);
-            let item_result = build_apply_response(&plan, request.actor_label.clone(), None);
-            results.push(json!({
-                "index": index,
-                "method": method,
-                "status": "applied",
-                "changed": plan.changed(),
-                "result": item_result,
-            }));
+            Ok(json!({
+                "changed": changed,
+                "stopped": stopped,
+                "results": results,
+                "actor": ACTOR,
+                "actor_label": request.actor_label,
+                "undo_token": undo_token,
+            }))
+        })();
+        match outcome {
+            Ok(result) => self.finish_attempt(&request.retry_key, Ok(result)),
+            Err(ApplyError::Rejected(error)) => self.finish_attempt(&request.retry_key, Err(error)),
+            Err(ApplyError::Uncertain) => Err(uncertain()),
         }
-        let mut undo_token = None;
+    }
+
+    fn record_uncertain_batch_history(
+        &self,
+        request: &BatchRequest,
+        history_files: Vec<HistoryFile>,
+        move_operation: Option<MoveHistory>,
+        changed: bool,
+    ) {
+        if history_files.is_empty() {
+            return;
+        }
+        if let Ok(mut history) = self.history.lock() {
+            history.push_with_move(history_files, move_operation);
+        }
         if changed {
-            if let Ok(mut history) = self.history.lock() {
-                undo_token = history.push_with_move(history_files, move_operation);
-            }
-            if self
-                .feed
-                .publish(
-                    ACTOR,
-                    json!({
-                        "kind": "vault.invalidated",
-                        "actor_label": request.actor_label,
-                        "command": BATCH_APPLY,
-                    }),
-                )
-                .is_err()
-            {
-                return Err(uncertain());
-            }
+            let _ = self.feed.publish(
+                ACTOR,
+                json!({
+                    "kind": "vault.invalidated",
+                    "actor_label": request.actor_label,
+                    "command": BATCH_APPLY,
+                }),
+            );
         }
-        let result = json!({
-            "changed": changed,
-            "stopped": stopped,
-            "results": results,
-            "actor": ACTOR,
-            "actor_label": request.actor_label,
-            "undo_token": undo_token,
-        });
-        self.finish_attempt(&request.retry_key, Ok(result))
     }
 
     fn history_step(&self, params: Option<Value>, undo: bool) -> Result<Value, RpcError> {
@@ -612,8 +665,14 @@ impl VaultMutations {
             Reserved::Finished(outcome) => return outcome,
             Reserved::New => {}
         }
-        let _gate = self.gate.lock().map_err(|_| unavailable())?;
-        let outcome = self.apply_history_step(&envelope, undo);
+        let outcome = (|| -> Result<Value, ApplyError> {
+            let _gate = self
+                .gate
+                .lock()
+                .map_err(|_| ApplyError::Rejected(unavailable()))?;
+            let writer = self.coordinator.lock_writer().map_err(write_error)?;
+            self.apply_history_step(&envelope, undo, &writer)
+        })();
         match outcome {
             Ok(result) => self.finish_attempt(&envelope.key, Ok(result)),
             Err(ApplyError::Rejected(error)) => self.finish_attempt(&envelope.key, Err(error)),
@@ -621,10 +680,13 @@ impl VaultMutations {
         }
     }
 
-    fn apply_history_step(&self, envelope: &Envelope, undo: bool) -> Result<Value, ApplyError> {
-        self.coordinator
-            .recover_pending_batch_write()
-            .map_err(write_error)?;
+    fn apply_history_step(
+        &self,
+        envelope: &Envelope,
+        undo: bool,
+        writer: &WriterGuard<'_>,
+    ) -> Result<Value, ApplyError> {
+        self.recover_for_attempt(writer)?;
         let (entry_files, move_operation) = {
             let history = self
                 .history
@@ -705,14 +767,17 @@ impl VaultMutations {
                 )
             };
             self.coordinator
-                .replay_recorded_move(RecordedMove {
-                    source: request_source,
-                    destination: request_destination,
-                    source_before,
-                    source_after,
-                    destination_before,
-                    destination_after,
-                })
+                .replay_recorded_move_locked(
+                    writer,
+                    RecordedMove {
+                        source: request_source,
+                        destination: request_destination,
+                        source_before,
+                        source_after,
+                        destination_before,
+                        destination_after,
+                    },
+                )
                 .map_err(command::move_error)?;
             true
         } else {
@@ -738,7 +803,7 @@ impl VaultMutations {
                 .collect();
             if let Err(error) = self
                 .coordinator
-                .write_batch_durable_with_metadata_guard(&writes)
+                .write_batch_durable_with_metadata_guard_locked(writer, &writes)
             {
                 return Err(write_error(error));
             }
@@ -1024,6 +1089,7 @@ pub(crate) fn write_error(error: WriteError) -> ApplyError {
         | WriteError::SymlinkRefused { .. }
         | WriteError::NotRegularFile { .. }
         | WriteError::InvalidPath { .. }
+        | WriteError::UnsafeLockFile { .. }
         | WriteError::UnsupportedMetadata { .. } => {
             ApplyError::Rejected(conflict(error.to_string()))
         }

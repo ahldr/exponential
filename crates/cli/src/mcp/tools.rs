@@ -194,6 +194,7 @@ fn file_revision_value(server: &Server, requested: &str) -> Result<Value, CliErr
             WriteError::SymlinkRefused { .. }
             | WriteError::NotRegularFile { .. }
             | WriteError::InvalidPath { .. }
+            | WriteError::UnsafeLockFile { .. }
             | WriteError::UnsupportedMetadata { .. } => CliError::conflict(error.to_string()),
             WriteError::StaleRevision { .. }
             | WriteError::PendingMove { .. }

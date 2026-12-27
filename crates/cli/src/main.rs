@@ -2,6 +2,7 @@ mod capture;
 mod cli;
 mod conflict;
 mod context;
+mod coord;
 mod copy_branch;
 mod create_task;
 mod date;

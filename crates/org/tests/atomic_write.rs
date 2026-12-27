@@ -3,9 +3,9 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use exponential_org::{
     Edit, EditTarget, FileRevision, WriteCoordinator, WriteError, edit, read_revision,
@@ -289,6 +289,107 @@ fn concurrent_writers_allow_one_winner_per_revision_and_converge_on_retry() {
     let expected: Vec<String> = (0..THREADS).map(|id| format!("entry-{id}")).collect();
     assert_eq!(lines, expected);
     assert_eq!(dir_entries(&vault), vec!["shared.org"]);
+}
+
+#[test]
+fn writer_guard_serializes_other_operations_until_released() {
+    let (_root, vault, locks) = setup_dirs("writer-guard");
+    let target = vault.join("shared.org");
+    fs::write(&target, b"before\n").unwrap();
+    let before = read_revision(&target).unwrap().revision;
+    let owner = WriteCoordinator::new(&locks);
+    let guard = owner.lock_writer().unwrap();
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = {
+        let target = target.clone();
+        let locks = locks.clone();
+        thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            let coordinator = WriteCoordinator::new(&locks);
+            let result = coordinator.write_checked(&target, before, b"after\n");
+            done_tx.send(result).unwrap();
+        })
+    };
+    started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        done_rx.recv_timeout(Duration::from_millis(200)).is_err(),
+        "writer ran while another operation held ownership"
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"before\n");
+    drop(guard);
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"after\n");
+    assert_eq!(dir_entries(&vault), vec!["shared.org"]);
+}
+
+#[test]
+fn multiply_linked_lock_files_fail_within_bound_before_locking() {
+    use sha2::{Digest, Sha256};
+
+    fn target_lock_name(target: &Path) -> String {
+        let canonical = fs::canonicalize(target.parent().unwrap()).unwrap();
+        let mut hasher = Sha256::new();
+        hasher.update(canonical.as_os_str().as_encoded_bytes());
+        hasher.update([0]);
+        hasher.update(target.file_name().unwrap().as_encoded_bytes());
+        let mut name = String::new();
+        for byte in hasher.finalize() {
+            use std::fmt::Write as _;
+            let _ = write!(&mut name, "{byte:02x}");
+        }
+        format!("{name}.lock")
+    }
+
+    for hardlink_gate in [true, false] {
+        let (_root, vault, locks) = setup_dirs(if hardlink_gate {
+            "hardlinked-gate"
+        } else {
+            "hardlinked-target"
+        });
+        let target = vault.join("note.org");
+        fs::write(&target, b"before\n").unwrap();
+        let before = read_revision(&target).unwrap().revision;
+        let coordinator = WriteCoordinator::new(&locks);
+        coordinator
+            .write_checked(&target, before, b"initial\n")
+            .unwrap();
+        let gate = locks.join("move-gate.lock");
+        let target_lock = locks.join(target_lock_name(&target));
+        if hardlink_gate {
+            fs::remove_file(&target_lock).unwrap();
+            fs::hard_link(&gate, &target_lock).unwrap();
+        } else {
+            let alias = locks.join("alias.lock");
+            fs::hard_link(&target_lock, &alias).unwrap();
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = {
+            let coordinator = coordinator.clone();
+            let target = target.clone();
+            thread::spawn(move || {
+                let result = coordinator.write_checked(
+                    &target,
+                    FileRevision::from_bytes(b"initial\n"),
+                    b"next\n",
+                );
+                done_tx.send(result).unwrap();
+            })
+        };
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("lock acquisition blocked on a hard-linked lock file");
+        assert!(
+            matches!(result, Err(WriteError::UnsafeLockFile { .. })),
+            "{result:?}"
+        );
+        worker.join().unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"initial\n");
+    }
 }
 
 #[test]

@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::atomic::{GuardedMoveReplacement, create_temp_file, sync_checked_revision};
 use crate::edit::refile_subtree_to_with_context_guard;
 use crate::{
-    EditError, EditTarget, FileRevision, WriteCoordinator, WriteError, read_revision,
+    EditError, EditTarget, FileRevision, WriteCoordinator, WriteError, WriterGuard, read_revision,
     refile_subtree_to,
 };
 
@@ -409,6 +409,7 @@ impl WriteCoordinator {
         source: MoveEndpoint<'_>,
         destination: MoveEndpoint<'_>,
     ) -> Result<(), MoveError> {
+        let _guard = self.lock_writer()?;
         self.move_subtree(source, destination, MoveFormat::Retained)
             .map(|_| ())
     }
@@ -418,6 +419,17 @@ impl WriteCoordinator {
         source: MoveEndpoint<'_>,
         destination: MoveEndpoint<'_>,
     ) -> Result<MoveRevisions, MoveError> {
+        let guard = self.lock_writer()?;
+        self.move_subtree_checked_with_metadata_guard_locked(&guard, source, destination)
+    }
+
+    pub fn move_subtree_checked_with_metadata_guard_locked(
+        &self,
+        guard: &WriterGuard<'_>,
+        source: MoveEndpoint<'_>,
+        destination: MoveEndpoint<'_>,
+    ) -> Result<MoveRevisions, MoveError> {
+        guard.check(self)?;
         self.move_subtree(source, destination, MoveFormat::Guarded)
     }
 
@@ -425,6 +437,16 @@ impl WriteCoordinator {
         &self,
         request: RecordedMove<'_>,
     ) -> Result<MoveRevisions, MoveError> {
+        let guard = self.lock_writer()?;
+        self.replay_recorded_move_locked(&guard, request)
+    }
+
+    pub fn replay_recorded_move_locked(
+        &self,
+        guard: &WriterGuard<'_>,
+        request: RecordedMove<'_>,
+    ) -> Result<MoveRevisions, MoveError> {
+        guard.check(self)?;
         let journal_path = self.journal_path();
         let journal_dir = parent(&journal_path)?;
         if !journal_dir.is_dir() {
@@ -432,7 +454,6 @@ impl WriteCoordinator {
                 "move journal directory must already exist",
             ));
         }
-        let _gate = self.lock_gate()?;
         self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         let source_path = canonical_target(request.source)?;
@@ -490,7 +511,6 @@ impl WriteCoordinator {
                 "move journal directory must already exist",
             ));
         }
-        let _gate = self.lock_gate()?;
         self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         let source_path = canonical_target(source.path)?;
@@ -505,7 +525,7 @@ impl WriteCoordinator {
             ));
         }
         if format == MoveFormat::Retained {
-            sync_directory_ancestors(journal_dir)?;
+            sync_directory_ancestors(self.move_sync_dir())?;
             sync_directory(parent(&source_path)?)?;
             sync_directory(parent(&destination_path)?)?;
         }
@@ -619,7 +639,7 @@ impl WriteCoordinator {
             Err(error) => return Err(error.into()),
         };
         let journal = MoveJournal::decode(&snapshot.bytes)?;
-        sync_directory_ancestors(parent(&path)?)?;
+        sync_directory_ancestors(self.move_sync_dir())?;
         let format = MoveFormat::from_bytes(&snapshot.bytes)?;
         match format {
             MoveFormat::Legacy => {
@@ -645,7 +665,7 @@ impl WriteCoordinator {
         match fs::symlink_metadata(&path) {
             Ok(_) => {
                 self.validate_move_directory()?;
-                return sync_directory_ancestors(parent(&path)?);
+                return sync_directory_ancestors(self.move_sync_dir());
             }
             Err(source) if source.kind() == io::ErrorKind::NotFound => {}
             Err(source) => return Err(io_error(&path, "inspect coordination marker", source)),
@@ -669,7 +689,7 @@ impl WriteCoordinator {
             Err(source) => return Err(io_error(&path, "publish coordination marker", source)),
         }
         checkpoint(Stage::MarkerPublished)?;
-        sync_directory_ancestors(parent(&path)?)?;
+        sync_directory_ancestors(self.move_sync_dir())?;
         checkpoint(Stage::MarkerDirectorySynced)
     }
 

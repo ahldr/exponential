@@ -88,6 +88,9 @@ pub enum WriteError {
     InvalidPath {
         path: PathBuf,
     },
+    UnsafeLockFile {
+        path: PathBuf,
+    },
     Io {
         path: PathBuf,
         operation: &'static str,
@@ -138,6 +141,13 @@ impl fmt::Display for WriteError {
             Self::InvalidPath { path } => {
                 write!(f, "invalid target file path {}", path.display())
             }
+            Self::UnsafeLockFile { path } => {
+                write!(
+                    f,
+                    "refusing lock file with multiple hard links {}",
+                    path.display()
+                )
+            }
             Self::Io {
                 path,
                 operation,
@@ -157,7 +167,8 @@ impl std::error::Error for WriteError {
             | Self::PendingTransaction { .. }
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
-            | Self::InvalidPath { .. } => None,
+            | Self::InvalidPath { .. }
+            | Self::UnsafeLockFile { .. } => None,
         }
     }
 }
@@ -214,21 +225,65 @@ fn publish_resolution(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WriteCoordinator {
     lock_dir: PathBuf,
+    move_sync_dir: PathBuf,
     vault_root: Option<PathBuf>,
+}
+
+/// Exclusive coordinated-writer ownership held across a complete read-plan-write operation.
+pub struct WriterGuard<'a> {
+    coordinator: &'a WriteCoordinator,
+    _lock: LockGuard,
+}
+
+impl WriterGuard<'_> {
+    pub(crate) fn check(&self, coordinator: &WriteCoordinator) -> Result<(), WriteError> {
+        if std::ptr::eq(self.coordinator, coordinator)
+            || self.coordinator.lock_dir == coordinator.lock_dir
+        {
+            return Ok(());
+        }
+        Err(WriteError::Io {
+            path: coordinator.lock_dir.clone(),
+            operation: "verify writer ownership",
+            source: io::Error::other("writer guard belongs to another coordination directory"),
+        })
+    }
 }
 
 impl WriteCoordinator {
     /// Creates a coordinator storing advisory lock files in `lock_dir`, which must stay outside synced vaults.
     pub fn new(lock_dir: impl Into<PathBuf>) -> Self {
+        let lock_dir = lock_dir.into();
         Self {
-            lock_dir: lock_dir.into(),
+            move_sync_dir: lock_dir.clone(),
+            lock_dir,
             vault_root: None,
         }
+    }
+
+    /// Keeps `lock_dir` as the operational coordination identity while syncing
+    /// move-journal publication ancestors through the supplied absolute path.
+    pub fn with_move_sync_dir(mut self, path: impl Into<PathBuf>) -> Self {
+        self.move_sync_dir = path.into();
+        self
+    }
+
+    pub(crate) fn move_sync_dir(&self) -> &Path {
+        &self.move_sync_dir
     }
 
     pub fn with_vault_root(mut self, vault_root: impl Into<PathBuf>) -> Self {
         self.vault_root = Some(vault_root.into());
         self
+    }
+
+    /// Acquires exclusive writer ownership for a complete coordinated operation.
+    /// Locked methods reuse this ownership without reacquiring the gate.
+    pub fn lock_writer(&self) -> Result<WriterGuard<'_>, WriteError> {
+        Ok(WriterGuard {
+            coordinator: self,
+            _lock: self.lock_gate()?,
+        })
     }
 
     pub fn write_checked(
@@ -238,7 +293,7 @@ impl WriteCoordinator {
         contents: &[u8],
     ) -> Result<FileRevision, WriteError> {
         reject_non_regular_if_present(path)?;
-        let _gate = self.lock_gate()?;
+        let _guard = self.lock_writer()?;
         self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         self.write_checked_locked(path, expected, contents)
@@ -264,20 +319,40 @@ impl WriteCoordinator {
         self.write_guarded(path, expected, contents, true)
     }
 
+    pub fn write_durable_with_metadata_guard_locked(
+        &self,
+        guard: &WriterGuard<'_>,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+    ) -> Result<FileRevision, WriteError> {
+        guard.check(self)?;
+        self.write_guarded_locked(path, expected, contents, true)
+    }
+
     pub fn write_batch_durable_with_metadata_guard(
         &self,
         writes: &[BatchWrite<'_>],
     ) -> Result<Vec<FileRevision>, WriteError> {
+        let guard = self.lock_writer()?;
+        self.write_batch_durable_with_metadata_guard_locked(&guard, writes)
+    }
+
+    pub fn write_batch_durable_with_metadata_guard_locked(
+        &self,
+        guard: &WriterGuard<'_>,
+        writes: &[BatchWrite<'_>],
+    ) -> Result<Vec<FileRevision>, WriteError> {
+        guard.check(self)?;
         if writes.is_empty() {
             return Ok(Vec::new());
         }
         if writes.len() == 1 {
             let write = &writes[0];
             let revision =
-                self.write_durable_with_metadata_guard(write.path, write.expected, write.contents)?;
+                self.write_guarded_locked(write.path, write.expected, write.contents, true)?;
             return Ok(vec![revision]);
         }
-        let _gate = self.lock_gate()?;
         self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         let mut target_paths = Vec::with_capacity(writes.len());
@@ -350,8 +425,21 @@ impl WriteCoordinator {
     }
 
     pub fn recover_pending_batch_write(&self) -> Result<(), WriteError> {
-        let _gate = self.lock_gate()?;
+        let guard = self.lock_writer()?;
+        self.recover_pending_batch_write_locked(&guard)
+    }
+
+    pub fn recover_pending_batch_write_locked(
+        &self,
+        guard: &WriterGuard<'_>,
+    ) -> Result<(), WriteError> {
+        guard.check(self)?;
         self.recover_batch_locked()
+    }
+
+    pub fn ensure_no_pending_move_locked(&self, guard: &WriterGuard<'_>) -> Result<(), WriteError> {
+        guard.check(self)?;
+        self.ensure_no_pending_move()
     }
 
     pub(crate) fn recover_batch_locked(&self) -> Result<(), WriteError> {
@@ -483,8 +571,18 @@ impl WriteCoordinator {
         contents: &[u8],
         require_directory_sync: bool,
     ) -> Result<FileRevision, WriteError> {
+        let _guard = self.lock_writer()?;
+        self.write_guarded_locked(path, expected, contents, require_directory_sync)
+    }
+
+    pub(crate) fn write_guarded_locked(
+        &self,
+        path: &Path,
+        expected: FileRevision,
+        contents: &[u8],
+        require_directory_sync: bool,
+    ) -> Result<FileRevision, WriteError> {
         reject_non_regular_if_present(path)?;
-        let _gate = self.lock_gate()?;
         self.recover_batch_locked()?;
         self.ensure_no_pending_move()?;
         self.with_target_lock(path, |parent, target| {
@@ -1012,7 +1110,10 @@ fn open_lock_file(lock_path: &Path) -> Result<File, WriteError> {
     #[cfg(unix)]
     create.mode(0o600);
     match create.open(lock_path) {
-        Ok(file) => Ok(file),
+        Ok(file) => {
+            reject_multiply_linked_lock_file(lock_path, &file)?;
+            Ok(file)
+        }
         Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
             open_existing_lock_file(lock_path)
         }
@@ -1033,7 +1134,25 @@ fn open_existing_lock_file(lock_path: &Path) -> Result<File, WriteError> {
         .metadata()
         .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
     verify_same_regular_file(lock_path, lock_path, &pre, &post)?;
+    reject_multiply_linked_lock_file(lock_path, &file)?;
     Ok(file)
+}
+
+fn reject_multiply_linked_lock_file(lock_path: &Path, file: &File) -> Result<(), WriteError> {
+    #[cfg(unix)]
+    {
+        let metadata = file
+            .metadata()
+            .map_err(|err| io_error(lock_path, "inspect lock file", err))?;
+        if metadata.nlink() > 1 {
+            return Err(WriteError::UnsafeLockFile {
+                path: lock_path.to_path_buf(),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (lock_path, file);
+    Ok(())
 }
 
 fn lock_key_hex(canonical_parent: &Path, file_name: &OsStr) -> String {
@@ -1305,11 +1424,36 @@ fn take_u32(bytes: &[u8]) -> Result<(u32, &[u8]), &'static str> {
 }
 
 fn sync_batch_ancestors(directory: &Path) -> Result<(), WriteError> {
-    for ancestor in directory.ancestors() {
-        if ancestor.as_os_str().is_empty() {
-            continue;
+    let absolute = std::path::absolute(directory)
+        .map_err(|source| io_error(directory, "resolve directory", source))?;
+    let mut pending = vec![absolute];
+    let mut inspected = BTreeSet::new();
+    let mut synced = BTreeSet::new();
+    while let Some(directory) = pending.pop() {
+        for path in directory.ancestors() {
+            if !inspected.insert(path.to_path_buf()) {
+                break;
+            }
+            let resolved = fs::canonicalize(path)
+                .map_err(|source| io_error(path, "resolve directory", source))?;
+            if fs::symlink_metadata(path)
+                .map_err(|source| io_error(path, "inspect directory", source))?
+                .is_symlink()
+            {
+                let target = fs::read_link(path)
+                    .map_err(|source| io_error(path, "read directory link", source))?;
+                let parent = match path.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() => parent,
+                    _ => Path::new("."),
+                };
+                pending.push(parent.join(target));
+            }
+            for ancestor in std::iter::once(path).chain(resolved.ancestors()) {
+                if !ancestor.as_os_str().is_empty() && synced.insert(ancestor.to_path_buf()) {
+                    sync_directory_required(ancestor)?;
+                }
+            }
         }
-        sync_directory_required(ancestor)?;
     }
     Ok(())
 }

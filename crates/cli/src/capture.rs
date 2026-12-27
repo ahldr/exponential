@@ -1,12 +1,11 @@
 use std::{
     ffi::OsString,
-    fs,
     io::Write,
     path::{Component, Path, PathBuf},
 };
 
 use exponential_core::{Command, NodeRef};
-use exponential_org::{FileRevision, WriteCoordinator, WriteError, diagnose};
+use exponential_org::{FileRevision, WriteCoordinator, diagnose};
 use serde::Serialize;
 
 use crate::{
@@ -58,24 +57,13 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
         ));
     }
 
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
-    })?;
-    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
-        CliError::io(format!(
-            "cannot resolve lock directory {}: {error}",
-            lock_dir.display()
-        ))
-    })?;
-    if !canonical_locks.is_dir() || canonical_locks.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "lock directory must exist outside the vault",
-        ));
-    }
+    let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
     let normalized: PathBuf = relative_path.components().collect();
     let path = normalized.to_string_lossy().replace('\\', "/");
     let target_path = canonical_vault.join(&normalized);
 
+    let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
+    let writer = crate::coord::lock_writer(&coordinator)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
@@ -97,15 +85,14 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
     }
     let appended = exponential_org::append_capture(source, title)
         .map_err(|error| CliError::validation(error.to_string()))?;
-    let new_revision = WriteCoordinator::new(canonical_locks)
-        .write_checked_with_metadata_guard(&target_path, revision, appended.source.as_bytes())
-        .map_err(|error| match error {
-            WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
-                CliError::conflict(error.to_string())
-            }
-            WriteError::Io { .. } => CliError::uncertain(error.to_string()),
-            _ => CliError::io(error.to_string()),
-        })?;
+    let new_revision = coordinator
+        .write_durable_with_metadata_guard_locked(
+            &writer,
+            &target_path,
+            revision,
+            appended.source.as_bytes(),
+        )
+        .map_err(crate::coord::write_error)?;
     Ok(CaptureReport {
         path,
         state: appended.state.into(),

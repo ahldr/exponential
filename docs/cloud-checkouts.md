@@ -127,7 +127,12 @@ affected files even when the exit status is zero.
 Revision checks reduce accidental overwrites but are not distributed
 transactions or locks against other machines. A vault scan is not atomic,
 revision checks cannot eliminate the final check-to-rename race, and advisory
-locks do not cover metadata-only changes. Stop editors, sync tools and other
+locks do not cover metadata-only changes. Cooperating local writers, including
+direct `exp` mutations and one local service using the same private
+coordination directory, serialize complete operations through the shared writer
+gate: one writer sees a concurrent stale revision conflict or waits for the
+active operation, and pending move or write journals block both sides without
+partial bytes. Stop external editors, sync tools and other non-cooperating
 writers during mutations, especially cross-file moves and journal recovery or
 acknowledgement. Keep separate backups. Do not run Git and Syncthing on the
 same vault without a deliberately designed workflow. See

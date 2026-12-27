@@ -1,5 +1,7 @@
 use exponential_index::VaultConfig;
-use exponential_org::{EditTarget, MoveEndpoint, MoveError, WriteCoordinator};
+use exponential_org::{
+    BatchWrite, EditTarget, MoveEndpoint, MoveError, WriteCoordinator, WriterGuard,
+};
 use serde_json::{Value, json};
 
 use super::conflict;
@@ -12,19 +14,36 @@ pub(crate) fn execute(
     plan: &mut Plan,
     coordinator: &WriteCoordinator,
     vault: &VaultConfig,
+    writer: &WriterGuard<'_>,
 ) -> Result<(), ApplyError> {
     match &plan.action {
         PlanAction::None => Ok(()),
         PlanAction::Write => {
-            for file in plan.files.iter_mut().filter(|file| file.changed()) {
-                let revision = coordinator
-                    .write_durable_with_metadata_guard(
-                        &vault.root().join(&file.path),
-                        file.before_revision,
-                        file.after.as_bytes(),
-                    )
-                    .map_err(write_error)?;
-                file.after_revision = revision;
+            let changed: Vec<usize> = plan
+                .files
+                .iter()
+                .enumerate()
+                .filter(|(_, file)| file.changed())
+                .map(|(index, _)| index)
+                .collect();
+            let paths: Vec<_> = changed
+                .iter()
+                .map(|index| vault.root().join(&plan.files[*index].path))
+                .collect();
+            let writes: Vec<BatchWrite<'_>> = changed
+                .iter()
+                .zip(&paths)
+                .map(|(index, path)| BatchWrite {
+                    path,
+                    expected: plan.files[*index].before_revision,
+                    contents: plan.files[*index].after.as_bytes(),
+                })
+                .collect();
+            let revisions = coordinator
+                .write_batch_durable_with_metadata_guard_locked(writer, &writes)
+                .map_err(write_error)?;
+            for (index, revision) in changed.into_iter().zip(revisions) {
+                plan.files[index].after_revision = revision;
             }
             Ok(())
         }
@@ -51,7 +70,8 @@ pub(crate) fn execute(
                     ))
                 })?;
             let revisions = coordinator
-                .move_subtree_checked_with_metadata_guard(
+                .move_subtree_checked_with_metadata_guard_locked(
+                    writer,
                     MoveEndpoint {
                         path: &vault.root().join(source),
                         revision: source_plan.before_revision,

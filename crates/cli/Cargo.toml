@@ -18,6 +18,7 @@ serde_json = "1"
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
+exponential-daemon = { path = "../daemon" }
 sha2 = "0.10"
 
 [lints]

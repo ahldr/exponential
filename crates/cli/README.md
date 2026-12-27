@@ -180,16 +180,37 @@ output. If no result arrives, inspect the file even if the exit code is zero.
 On macOS, replacements refuse files with extended attributes, ACL entries,
 file flags or multiple hard links, and refuse a staged file with these features
 or different ownership, group or mode. Creation time is preserved. An
-inspection or creation-time preservation failure also refuses the write.
-Metadata-safe replacements are not yet available on other platforms; they fail
-without replacing the file. Identical-content edits do not replace it.
+inspection or creation-time preservation failure also refuses the write. The
+durable writer syncs the staged file, the replaced file's required directory
+ancestors before replacement and the parent directory after replacement;
+a failure after replacement is an uncertain outcome, not proof that nothing
+was written. Metadata-safe replacements are not yet available on other
+platforms; they fail without replacing the file. Identical-content edits do not
+replace it.
 
-`LOCK_DIR` must already exist outside the vault. Every cooperating writer for
-the vault must use the same local, protected, durable directory, including
-writers performing or recovering cross-file moves; choosing another directory
-bypasses coordination and journal checks. Do not sync this directory. The
-vault scan is not an atomic snapshot. Stop other writers and sync tools during
-mutations, including metadata changes: neither the content revision nor
+`LOCK_DIR` must already exist outside the vault and be private (owner-only,
+no group or world permission bits). Every cooperating writer for the vault must
+use the same local, private, durable directory, including writers performing or
+recovering cross-file moves, the local web service and MCP; choosing another
+directory bypasses coordination and journal checks. A direct CLI mutation or
+move-journal command acquires the same exclusive writer gate as the service and
+holds it from vault read through planning, commit and journal handling, so
+cooperating CLI and service writes serialize instead of interleaving. A stale
+revision still exits with code 5 and writes nothing. A pending move journal or
+conflicting `write.journal` is checked under the writer gate before node
+resolution or planning and blocks with exit code 5; a matching vault-bound
+`write.journal` is rolled forward before planning. Cross-file `move` and the
+move-journal commands keep the canonical coordination directory as the
+operational identity for locks, write journals, transactions and recovery while
+retaining an absolute, unresolved supplied path solely for move-journal
+ancestor syncing, preserving chained-symlink ancestors required by the
+durability contract. Lock files with multiple hard links are refused
+without locking. Direct CLI mutations do not open the retry ledger, so they can
+share the coordination directory with one active service/MCP ledger owner while
+waiting on the writer gate; do not run two ledger-owning servers on the same
+directory. Do not sync this directory.
+The vault scan is not an atomic snapshot. Stop external writers and sync tools
+during mutations, including metadata changes: neither the content revision nor
 advisory locks prevent metadata-only changes, and checks cannot eliminate the
 final check-to-rename race. Keep backups.
 
@@ -237,8 +258,8 @@ merge, or automatically resolve the original sources.
 ### Move journal recovery
 
 The move-journal commands operate on an existing, persistent, private
-coordination directory outside the synced vault. Use the same directory as the
-writer that created the journal. It contains private copies of entire Org files;
+(owner-only) coordination directory outside the synced vault. Use the same
+directory as the writer that created the journal. It contains private copies of entire Org files;
 protect it and retain it across process restarts. These commands do not configure
 a directory for other writers. Pass the `LOCK_DIR` used for `move` as `STATE_DIR`.
 Before publishing a new move, the current writer establishes a durable

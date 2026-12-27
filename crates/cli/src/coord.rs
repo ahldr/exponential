@@ -1,0 +1,79 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use exponential_org::{WriteCoordinator, WriteError, WriterGuard};
+
+use crate::exit::CliError;
+
+pub(crate) fn resolve_write_dirs(
+    vault: &Path,
+    lock_dir: &Path,
+) -> Result<(PathBuf, PathBuf), CliError> {
+    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
+        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
+    })?;
+    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve lock directory {}: {error}",
+            lock_dir.display()
+        ))
+    })?;
+    let metadata = fs::metadata(&canonical_locks).map_err(|error| {
+        CliError::io(format!(
+            "cannot inspect coordination directory {}: {error}",
+            canonical_locks.display()
+        ))
+    })?;
+    if !canonical_locks.is_dir()
+        || canonical_locks.starts_with(&canonical_vault)
+        || metadata.permissions().mode() & 0o077 != 0
+    {
+        return Err(CliError::validation(
+            "coordination directory must be a private directory outside the vault",
+        ));
+    }
+    Ok((canonical_vault, canonical_locks))
+}
+
+pub(crate) fn ensure_private_directory(path: &Path) -> Result<(), CliError> {
+    let metadata = fs::metadata(path).map_err(|error| {
+        CliError::io(format!(
+            "cannot inspect coordination directory {}: {error}",
+            path.display()
+        ))
+    })?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(CliError::validation(
+            "coordination directory must be private",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn lock_writer<'a>(
+    coordinator: &'a WriteCoordinator,
+) -> Result<WriterGuard<'a>, CliError> {
+    let guard = coordinator.lock_writer().map_err(write_error)?;
+    coordinator
+        .recover_pending_batch_write_locked(&guard)
+        .map_err(write_error)?;
+    coordinator
+        .ensure_no_pending_move_locked(&guard)
+        .map_err(write_error)?;
+    Ok(guard)
+}
+
+pub(crate) fn write_error(error: WriteError) -> CliError {
+    match error {
+        WriteError::StaleRevision { .. }
+        | WriteError::PendingMove { .. }
+        | WriteError::PendingTransaction { .. }
+        | WriteError::InvalidPath { .. }
+        | WriteError::SymlinkRefused { .. }
+        | WriteError::NotRegularFile { .. }
+        | WriteError::UnsafeLockFile { .. } => CliError::conflict(error.to_string()),
+        WriteError::Io { .. } => CliError::uncertain(error.to_string()),
+        WriteError::UnsupportedMetadata { .. } => CliError::io(error.to_string()),
+    }
+}

@@ -1145,6 +1145,7 @@ name = "exponential-cli"
 version = "0.1.0"
 dependencies = [
  "exponential-core",
+ "exponential-daemon",
  "exponential-index",
  "exponential-org",
  "exponential-retry",

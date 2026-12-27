@@ -1,9 +1,4 @@
-use std::{
-    ffi::OsString,
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-};
+use std::{ffi::OsString, io::Write, path::Path};
 
 use exponential_core::{
     Command, ExpTypeProperty, LifecycleSupport, NodeId, TransitionSubject,
@@ -12,8 +7,7 @@ use exponential_core::{
 };
 use exponential_index::IndexedNode;
 use exponential_org::{
-    Edit, EditTarget, FileRevision, Workflow as OrgWorkflow, WriteCoordinator, WriteError, edit,
-    parse,
+    Edit, EditTarget, FileRevision, Workflow as OrgWorkflow, WriteCoordinator, edit, parse,
 };
 use serde::Serialize;
 
@@ -61,7 +55,13 @@ struct PlannedStateChange {
 pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliError> {
     let vault = Path::new(&args[0]);
     let lock_dir = Path::new(&args[1]);
-    let (canonical_vault, canonical_locks, loaded) = open_for_write(vault, lock_dir)?;
+    let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
+    let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
+    let writer = crate::coord::lock_writer(&coordinator)?;
+    let loaded = LoadedVault::open_for_mutation(&FilesRequest {
+        vault: canonical_vault.clone(),
+        excludes: Vec::new(),
+    })?;
     let selector = text_arg(args, 2)?;
     let expected = text_arg(args, 3)?;
     let optional_value = if args.len() > 4 {
@@ -160,19 +160,14 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
             )
         }
     };
-    let revision = WriteCoordinator::new(canonical_locks)
-        .write_checked_with_metadata_guard(
+    let revision = coordinator
+        .write_durable_with_metadata_guard_locked(
+            &writer,
             &canonical_vault.join(&node.path),
             revision,
             updated.as_bytes(),
         )
-        .map_err(|error| match error {
-            WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
-                CliError::conflict(error.to_string())
-            }
-            WriteError::Io { .. } => CliError::uncertain(error.to_string()),
-            _ => CliError::io(error.to_string()),
-        })?;
+        .map_err(crate::coord::write_error)?;
     Ok(MutationReport {
         path: node.path,
         id,
@@ -180,32 +175,6 @@ pub fn run(kind: MutationKind, args: &[OsString]) -> Result<MutationReport, CliE
         state,
         revision: revision.to_string(),
     })
-}
-
-fn open_for_write(
-    vault: &Path,
-    lock_dir: &Path,
-) -> Result<(PathBuf, PathBuf, LoadedVault), CliError> {
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
-    })?;
-    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
-        CliError::io(format!(
-            "cannot resolve lock directory {}: {error}",
-            lock_dir.display()
-        ))
-    })?;
-    if !canonical_locks.is_dir() || canonical_locks.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "lock directory must exist outside the vault",
-        ));
-    }
-    let request = FilesRequest {
-        vault: canonical_vault.clone(),
-        excludes: Vec::new(),
-    };
-    let loaded = LoadedVault::open_for_mutation(&request)?;
-    Ok((canonical_vault, canonical_locks, loaded))
 }
 
 fn text_arg(args: &[OsString], index: usize) -> Result<&str, CliError> {

@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::unix::fs::DirBuilderExt,
     path::PathBuf,
     process::Command,
     sync::atomic::{AtomicUsize, Ordering},
@@ -28,7 +29,10 @@ impl Vault {
             std::env::temp_dir().join(format!("exp-refile-{}-{nonce}-{seq}", std::process::id()));
         fs::create_dir(&root).unwrap();
         fs::create_dir(root.join("vault")).unwrap();
-        fs::create_dir(root.join("locks")).unwrap();
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(root.join("locks"))
+            .unwrap();
         Self(root)
     }
 

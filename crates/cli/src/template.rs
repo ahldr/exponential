@@ -1,7 +1,6 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
-    fs,
     io::Write,
     path::{Component, Path, PathBuf},
 };
@@ -9,7 +8,7 @@ use std::{
 use exponential_index::{IndexError, IndexedNode};
 use exponential_org::{
     FileRevision, TEMPLATE_FILE, TemplateDefinition, TemplateError, TemplateKind, Workflow,
-    WriteCoordinator, WriteError, diagnose, instance_template, parse, parse_template_file,
+    WriteCoordinator, diagnose, instance_template, parse, parse_template_file,
 };
 use serde::Serialize;
 use uuid::Uuid;
@@ -148,38 +147,22 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
     if state == Some("") {
         return Err(CliError::validation("state must not be empty"));
     }
-    let canonical_vault = fs::canonicalize(vault).map_err(|error| {
-        CliError::io(format!("cannot resolve vault {}: {error}", vault.display()))
-    })?;
-    let canonical_locks = fs::canonicalize(lock_dir).map_err(|error| {
-        CliError::io(format!(
-            "cannot resolve lock directory {}: {error}",
-            lock_dir.display()
-        ))
-    })?;
-    if !canonical_locks.is_dir() || canonical_locks.starts_with(&canonical_vault) {
-        return Err(CliError::validation(
-            "lock directory must exist outside the vault",
-        ));
-    }
+    let (canonical_vault, canonical_locks) = crate::coord::resolve_write_dirs(vault, lock_dir)?;
+    let coordinator = WriteCoordinator::new(&canonical_locks).with_vault_root(&canonical_vault);
+    let writer = crate::coord::lock_writer(&coordinator)?;
     let loaded = LoadedVault::open(&FilesRequest {
         vault: canonical_vault.clone(),
         excludes: Vec::new(),
     })?;
     let plan = build_plan(&loaded, selector, file, title, state, Some(expected))?;
-    let revision = WriteCoordinator::new(canonical_locks)
-        .write_checked_with_metadata_guard(
+    let revision = coordinator
+        .write_durable_with_metadata_guard_locked(
+            &writer,
             &canonical_vault.join(&plan.destination_path),
             plan.before_revision,
             &plan.updated,
         )
-        .map_err(|error| match error {
-            WriteError::StaleRevision { .. } | WriteError::PendingMove { .. } => {
-                CliError::conflict(error.to_string())
-            }
-            WriteError::Io { .. } => CliError::uncertain(error.to_string()),
-            _ => CliError::io(error.to_string()),
-        })?;
+        .map_err(crate::coord::write_error)?;
     let mut report = plan.report;
     let revision = revision.to_string();
     if revision != report.after_revision {
