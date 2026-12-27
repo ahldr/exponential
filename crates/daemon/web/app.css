@@ -5296,3 +5296,74 @@ svg {
   background: var(--bg-surface-2);
   pointer-events: none;
 }
+
+/* Subtree delete confirmation, preview diff and row action menu */
+
+.exp-picker[data-width="620"] {
+  width: 620px;
+}
+
+.exp-delete-confirm,
+.exp-node-menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-4);
+}
+
+.exp-node-menu {
+  width: 320px;
+}
+
+.exp-node-menu .exp-menu-item {
+  width: 100%;
+}
+
+.exp-node-menu .exp-menu-danger {
+  color: var(--danger-text);
+}
+
+.exp-delete-preview {
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-1);
+}
+
+.exp-delete-preview-path {
+  margin: 0 0 var(--space-1);
+  font-family: var(--font-mono);
+}
+
+.exp-diff-hunk {
+  margin: 0 0 var(--space-2);
+}
+
+.exp-diff-before,
+.exp-diff-after {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.exp-diff-before {
+  background: var(--diff-removed-bg);
+  color: var(--diff-removed-text);
+}
+
+.exp-diff-after {
+  background: var(--diff-added-bg);
+  color: var(--diff-added-text);
+}
+
+.exp-delete-list {
+  max-height: 140px;
+  overflow: auto;
+}

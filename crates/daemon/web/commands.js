@@ -204,6 +204,18 @@
       note: "Begin a count on list, board and outline surfaces in Normal or Visual mode; act as Triage commands on the Triage surface.",
     },
     {
+      key: "d d / Backspace",
+      note: "Requests deletion of the active subtree with an exact preview and confirmation; risky or large selections show their node count and warnings.",
+    },
+    {
+      key: "Alt+P",
+      note: "Duplicates the active subtree after itself with fresh UUIDv7 IDs for every copied node; internal id links are rewritten and external id links are refused.",
+    },
+    {
+      key: "y",
+      note: "Copies the active task text to the clipboard. Text copy is separate from structural duplicate and never writes vault bytes.",
+    },
+    {
       key: "Mod+Z / Mod+Shift+Z",
       note: "Undoes or redoes the last applied vault mutation outside text fields; Ctrl+Y is redo on Windows/Linux and Ctrl+R stays browser reload.",
     },
@@ -1096,13 +1108,31 @@
           binding("Backspace", "global"),
           binding("d d", "global"),
         ],
-        aliases: ["delete", "remove"],
+        aliases: ["delete", "remove", "delete subtree", "dd"],
         capability: "delete",
         mutation: true,
         destructive: true,
         requiresTarget: true,
         paletteSection: "Actions",
         ...shared,
+      }),
+      makeCommand("node.duplicate_subtree", "Duplicate task below", "Edit", {
+        bindings: [binding("Alt+P", "global")],
+        aliases: ["duplicate", "copy subtree", "paste task", "copy task"],
+        capability: "duplicate",
+        mutation: true,
+        requiresTarget: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("clipboard.copyText", "Copy task text", "Edit", {
+        bindings: [
+          binding("y", "view"),
+          binding("y", "task"),
+        ],
+        aliases: ["copy text", "yank task", "copy task text"],
+        capability: "copyText",
+        requiresTarget: true,
+        paletteSection: "Actions",
       }),
 
       makeCommand("triage.accept", "Accept in Triage", "Triage", {

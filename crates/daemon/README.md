@@ -113,7 +113,12 @@ revision mismatches refuse with named paths and zero writes. See
 (promote/demote depth, same-file sibling reorder via `node.reorder_subtree`,
 same-file subtree moves via `node.set_parent`) and device-local folds share
 keyboard, palette and drag/drop named commands through preview/apply and
-history; see [`docs/web-structure.md`](../../docs/web-structure.md). Board
+history; see [`docs/web-structure.md`](../../docs/web-structure.md). Web
+subtree delete (`dd`/`Backspace` preview confirmation) and structural duplicate
+(`Alt+P`, fresh IDs, internal id-link rewriting) use the shared
+`node.delete_subtree`/`node.duplicate_subtree` commands with history/undo,
+separate `y` text copy and a row/card action menu; see
+[`docs/web-tree.md`](../../docs/web-tree.md). Board
 moves by state and manual rank share keyboard (`Shift+H/L`, `Shift+J/K`, `s`
 status picker), palette and cancellable pointer drag through one previewed
 target, preview each batch command before `batch.apply`, normalize equal ranks
@@ -885,7 +890,17 @@ object with:
   `unchecked` | `partial` | `checked`), `relationship.add` /
   `relationship.remove` (`id`, `kind` `depends_on` | `related_to` |
   `duplicate_of` | `contributes_to` | `part_of`, `target`), `node.archive`,
-  `node.unarchive` and `node.delete` (`id`).
+  `node.unarchive` and `node.delete` (`id`); `node.delete_subtree` (`id` plus
+  `expected_revisions` naming the target file) removes the selected subtree
+  after validating structure and unique IDs and previews `deleted_count`,
+  `deleted_ids`, bounded `deleted_titles`/`titles_truncated`, `has_children`,
+  `risky`, `large` and `requires_confirmation`; `node.duplicate_subtree`
+  (`id`, optional `placement` `after` | `before` | `last_child` defaulting to
+  `after`, optional same-file `anchor_id` and `expected_revisions`) copies the
+  subtree with a fresh canonical UUIDv7 `ID` for every copied headline,
+  rewrites internal `id:` links, refuses external/unresolved id links,
+  duplicate IDs and cross-file anchors, and reports `new_id`, `new_ids`,
+  `copied_count`, `placement` and `anchor_id`.
 
 `node.create` and `inbox.capture` use the shared Org append rules: fresh managed
 IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
@@ -929,6 +944,13 @@ changed, and work through `command.preview`, `batch.apply`, `exp preview` and
 `exp apply` with the same stale-revision refusal. `node.archive`,
 `node.unarchive` and `node.delete` change only the target subtree's spans and
 refuse nodes with children; archive uses the local `ARCHIVE` tag.
+`node.delete_subtree` removes the selected subtree only after validating
+structure, unique vault IDs and the exact revision; `node.duplicate_subtree`
+copies a subtree at a same-file placement with fresh UUIDv7 IDs for every copied
+node, rewrites internal `id:` links, and refuses external links, duplicate IDs
+or placement that would change inherited tags/energy/attachment context. Both
+share preview, apply, batch and CLI parity and record exact-byte history; the
+existing `node.delete` leaf-only semantics are unchanged.
 `relationship.add` and `relationship.remove` preserve file line endings and
 EOF termination symmetrically, including files without a final newline;
 dependency additions validate cycle reachability from the candidate target back

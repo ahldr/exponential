@@ -25,9 +25,10 @@ pub use attach::{
 };
 pub use diagnostics::{Diagnostic, diagnose, is_syncthing_conflict_copy};
 pub use edit::{
-    AppendCapture, Edit, EditError, EditTarget, ExtractKind, ExtractResult, LogEntry, RefileResult,
-    ReorderPlacement, TaskPlacement, append_capture, append_task, append_task_with_priority,
-    body_text, count_id_occurrences, demote_subtree, edit, extract_subtree, inline_subtree,
+    AppendCapture, DuplicateNode, DuplicatePlacement, DuplicateResult, Edit, EditError, EditTarget,
+    ExtractKind, ExtractResult, LogEntry, RefileResult, ReorderPlacement, TaskPlacement,
+    append_capture, append_task, append_task_with_priority, body_text, count_id_occurrences,
+    delete_subtree, demote_subtree, duplicate_subtree, edit, extract_subtree, inline_subtree,
     insert_task_with_placement, promote_subtree, refile_subtree, refile_subtree_to,
     refile_subtree_to_checked, reorder_subtree,
 };

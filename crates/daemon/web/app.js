@@ -196,6 +196,9 @@ function createApp(options) {
     lifecycleToastTimer: null,
     lifecycleSeq: 0,
     completeConfirm: null,
+    deleteConfirm: null,
+    nodeMenu: null,
+    treePending: null,
     inlineEditor: null,
     fieldEditor: null,
     fieldDrafts: new Map(),
@@ -597,6 +600,7 @@ function createApp(options) {
         pagedWritableService() ||
         pagedEditingCapabilityEnabled() ||
         pagedStructureEditingEnabled() ||
+        pagedTreeEditingEnabled() ||
         pagedBoardEditingEnabled()
       );
     }
@@ -631,6 +635,35 @@ function createApp(options) {
   function fallbackStructureEditingEnabled() {
     if (isConflictsRoute()) return false;
     return Boolean(state.snapshot && state.snapshot.editing && state.retryScope);
+  }
+
+  const TREE_COMMAND_METHODS = Object.freeze([
+    "node.delete_subtree",
+    "node.duplicate_subtree",
+    "node.delete",
+  ]);
+
+  function pagedTreeMethodsAvailable() {
+    const methods = capabilityMethods();
+    return TREE_COMMAND_METHODS.some((method) => methods.includes(method));
+  }
+
+  function pagedTreeEditingEnabled() {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    return (
+      caps.editing === true &&
+      capabilityMethods().includes("mutations.retry_scope") &&
+      pagedTreeMethodsAvailable()
+    );
+  }
+
+  function treeMethodEnabled(method) {
+    if (isConflictsRoute() || !isPaged() || !state.retryScope) return false;
+    const caps = state.capabilities || {};
+    if (caps.editing !== true) return false;
+    if (!capabilityMethods().includes("mutations.retry_scope")) return false;
+    return capabilityMethods().includes(method);
   }
 
   function pagedBoardMethodsAvailable() {
@@ -692,6 +725,7 @@ function createApp(options) {
     if (pagedFieldEditingEnabled()) parts.push("field editing");
     if (pagedCompleteEnabled()) parts.push("task completion");
     if (pagedStructureEditingEnabled()) parts.push("structure edits");
+    if (pagedTreeEditingEnabled()) parts.push("subtree edits");
     if (pagedCaptureServiceEnabled()) parts.push("capture/New task");
     if (pagedBoardEditingEnabled()) parts.push("board moves");
     if (parts.length === 0) return "read-only S1";
@@ -709,6 +743,8 @@ function createApp(options) {
         state.saveViewModal ||
         state.structurePicker ||
         state.completeConfirm ||
+        state.deleteConfirm ||
+        state.nodeMenu ||
         state.keymapDialogs.length > 0 ||
         composerOpen()
     );
@@ -903,6 +939,7 @@ function createApp(options) {
     if (state.historyPending) return `${title} is already in progress.`;
     if (titleSavePending()) return "Wait for the current save before changing history.";
     if (state.structurePending) return "Wait for the current structure edit before changing history.";
+    if (state.treePending) return "Wait for the current subtree edit before changing history.";
     if (state.boardPending) return "Wait for the current board move before changing history.";
     const pending = commandDispatcher.getState("history");
     if (pending && pending.phase === "uncertain" && !pending.reconciled) {
@@ -1117,7 +1154,7 @@ function createApp(options) {
       files: result.files,
       undo_token: result.undo_token,
       destructive: Boolean(command && command.destructive) || Boolean(config.destructive),
-      delete: commandId === "node.delete" || Boolean(config.delete),
+      delete: commandId === "node.delete" || commandId === "node.delete_subtree" || Boolean(config.delete),
     });
     handleHistoryEviction(outcome);
     syncEngineState();
@@ -4227,6 +4264,12 @@ function createApp(options) {
         openButton.setAttribute("aria-selected", "true");
       }
     }
+    if (typeof row.addEventListener === "function") {
+      row.addEventListener("contextmenu", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        openNodeMenu(node);
+      });
+    }
     attachNodeDrag(row, node, { handle: findByClass(row, "exp-row-grip"), visual: row });
     return row;
   }
@@ -5613,7 +5656,9 @@ function createApp(options) {
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
-      delete: false,
+      delete: !conflictsRoute && isPaged() && treeMethodEnabled("node.delete_subtree"),
+      duplicate: !conflictsRoute && isPaged() && treeMethodEnabled("node.duplicate_subtree"),
+      copyText: !conflictsRoute,
       archive: false,
       triage: false,
       inbox: false,
@@ -5792,11 +5837,11 @@ function createApp(options) {
       historyPending: state.historyPending,
       viewDirty: dirty,
       filterOpen: Boolean(paged && state.filterText.trim()),
-      frozenTargets: Boolean(state.structurePending || state.boardPending),
+      frozenTargets: Boolean(state.structurePending || state.boardPending || state.treePending),
       editorPending:
         titleSavePending() ||
         composerPending() ||
-        Boolean(state.structurePending || state.boardPending),
+        Boolean(state.structurePending || state.boardPending || state.treePending),
       dragging: Boolean(state.drag),
       lifecyclePending: Boolean(state.lifecyclePending),
     });
@@ -7485,6 +7530,915 @@ function createApp(options) {
     );
     layer.append(dialog);
     modalRoot.append(layer);
+  }
+
+  function treeTargetInfo(target, config) {
+    const args = (config && config.args) || {};
+    const explicitId =
+      typeof args.nodeId === "string" && args.nodeId
+        ? args.nodeId
+        : typeof args.id === "string" && args.id
+          ? args.id
+          : null;
+    const build = (node, surface, model, nodeKeyOverride) => {
+      if (!node) return null;
+      const nodeId = node.id ? String(node.id) : itemId(node);
+      return {
+        node,
+        nodeId: nodeId || "",
+        nodeKey: nodeKeyOverride || nodeKey(node),
+        path: node.path || "",
+        revision: revisionForNode(node, "auto"),
+        surface: surface || (isPaged() ? currentLayout() : "list"),
+        title: node.title || "(untitled)",
+        model: model || null,
+      };
+    };
+    if (explicitId) {
+      const node = findNodeById(explicitId);
+      if (node) {
+        const detailModel =
+          state.detail && state.detail.model && state.detail.model.node &&
+          String(state.detail.model.node.id || "") === explicitId
+            ? state.detail.model
+            : null;
+        const frame = pagedFrames().find(
+          (candidate) =>
+            candidate &&
+            candidate.model &&
+            candidate.model.node &&
+            String(candidate.model.node.id || "") === explicitId
+        );
+        if (frame) return build(node, "peek", frame.model, frame.nodeKey);
+        if (detailModel) return build(node, "detail", detailModel);
+        return build(node, isPaged() ? currentLayout() : "list", null, nodeKey(node));
+      }
+    }
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      if (frame.model && frame.model.node) {
+        return build(frame.model.node, "peek", frame.model, frame.nodeKey);
+      }
+      if (frame.node) return build(frame.node, "peek", null, frame.nodeKey);
+    }
+    const route = state.route || {};
+    if (
+      isPaged() &&
+      (route.kind === "detail" || route.kind === "key") &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node
+    ) {
+      return build(state.detail.model.node, "detail", state.detail.model);
+    }
+    const node = selectedNode() || contextNode();
+    if (!node) return null;
+    return build(node, isPaged() ? currentLayout() : "list", null, nodeKey(node));
+  }
+
+  function treeUnavailableReason(method, info) {
+    if (isConflictsRoute()) return "Read-only conflicts view: that action is not available.";
+    if (!state.connected) return "Not connected to the local service.";
+    if (!isPaged()) {
+      return "Subtree delete and duplicate are available on paged task views.";
+    }
+    const caps = state.capabilities || {};
+    if (caps.editing !== true || !vaultEditingAllowed()) return "Vault is read-only.";
+    if (!state.retryScope) {
+      return "Subtree editing is unavailable: the service did not provide a retry scope.";
+    }
+    if (!treeMethodEnabled(method)) {
+      return `Unsupported: this service does not provide ${method}.`;
+    }
+    if (state.stale) return "The view is stale; reload before changing the vault.";
+    if (titleEditorActive()) return "Finish or cancel the active edit before changing the vault.";
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.treePending) return "A subtree edit is already in progress.";
+    if (titleSavePending() || fieldSavePending() || composerPending()) {
+      return "Wait for the current save before changing the vault.";
+    }
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before changing the vault.";
+    }
+    if (!info || !info.node) return "Select a task before changing its subtree.";
+    if (!info.nodeId) {
+      return "This node has no Org ID; subtree edits are unsupported and no changes were written.";
+    }
+    if (!info.path || !info.revision) return "Cannot find the file revision for this node.";
+    return null;
+  }
+
+  function treeCommandLabel(kind, count) {
+    if (kind === "delete") {
+      return count > 1 ? "Delete subtree" : "Delete task";
+    }
+    return "Duplicate task";
+  }
+
+  function setTreePending(pending) {
+    state.treePending = pending;
+    updatePagedControls();
+    syncEngineState();
+  }
+
+  async function executeDeleteSubtree(target, config) {
+    if (titleEditorActive()) {
+      const reason = "Finish or cancel the active edit before changing the vault.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const info = treeTargetInfo(target, config);
+    let method = "node.delete_subtree";
+    let methodAvailable = treeMethodEnabled(method);
+    if (!methodAvailable && treeMethodEnabled("node.delete")) {
+      method = "node.delete";
+      methodAvailable = true;
+    }
+    if (!methodAvailable) {
+      const reason = treeUnavailableReason("node.delete_subtree", info);
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const reason = treeUnavailableReason(method, info);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    setTreePending({ kind: "delete", nodeId: info.nodeId, phase: "preview" });
+    clearLifecycleFeedback();
+    const params = {
+      id: info.nodeId,
+      expected_revisions: { [info.path]: info.revision },
+    };
+    let preview;
+    try {
+      preview = await rpc("command.preview", { command: method, params });
+    } catch (error) {
+      state.treePending = null;
+      updatePagedControls();
+      syncEngineState();
+      if (error instanceof RpcFailure) {
+        if (error.code === -32003) {
+          const message =
+            "Delete refused; this file changed. Reload before editing. Nothing was changed.";
+          setStale(message);
+          setLifecycleFeedback(message, "danger");
+          announceAssertive(message);
+          return { kind: "stale", error };
+        }
+        if (error.code === -32601) {
+          const message = `Unsupported: this service does not provide ${method}.`;
+          setLifecycleFeedback(message, "danger");
+          announce(message);
+          return { kind: "disabled", reason: message };
+        }
+        const message = `Delete refused: ${error.message}`;
+        setLifecycleFeedback(message, "danger");
+        announce(message);
+        announceAssertive(message);
+        return { kind: "failed", error };
+      }
+      state.connected = false;
+      const detail = error && error.message ? error.message : "network error";
+      setStatus(`Disconnected: ${detail}`);
+      setStale(
+        "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+      );
+      const message = "We couldn’t confirm the delete preview. Check the file before trying again.";
+      setLifecycleFeedback(message, "danger");
+      announceAssertive(message);
+      return { kind: "failed", error };
+    }
+    const count = Number(preview && preview.deleted_count) || 1;
+    const pending = {
+      kind: "delete",
+      method,
+      nodeId: info.nodeId,
+      nodeKey: info.nodeKey,
+      path: info.path,
+      revision: info.revision,
+      title: info.title,
+      surface: info.surface,
+      target: info,
+      params,
+      preview: preview || null,
+      count,
+      risky: Boolean(preview && preview.risky),
+      large: Boolean(preview && preview.large),
+      requiresConfirmation: Boolean(preview && preview.requires_confirmation),
+      deletedTitles: Array.isArray(preview && preview.deleted_titles)
+        ? preview.deleted_titles
+        : [info.title],
+      deletedIds: Array.isArray(preview && preview.deleted_ids) ? preview.deleted_ids : [],
+      titlesTruncated: Boolean(preview && preview.titles_truncated),
+    };
+    state.treePending = null;
+    state.deleteConfirm = pending;
+    state.modalFocusKey = "delete:cancel";
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: currentReturnTarget(),
+        data: { modalKind: "delete-confirm", targetId: info.nodeId },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+    syncEngineState();
+    const warning =
+      pending.large
+        ? ` Large selection: ${count} nodes.`
+        : pending.risky
+          ? " Risky selection: this subtree has descendants or internal links."
+          : "";
+    announce(
+      `Delete “${pending.title}” (${count} ${count === 1 ? "node" : "nodes"})?${warning} Review the preview and confirm.`
+    );
+    return { kind: "confirm-required", targetId: info.nodeId, pending };
+  }
+
+  function resolveDeleteConfirm(confirmed) {
+    const pending = state.deleteConfirm;
+    if (!pending) return undefined;
+    state.deleteConfirm = null;
+    state.modalFocusKey = null;
+    if (modalRoot) modalRoot.replaceChildren();
+    if (
+      engine &&
+      engine.topLayer() &&
+      engine.topLayer().kind === "modal" &&
+      engine.topLayer().data &&
+      engine.topLayer().data.modalKind === "delete-confirm"
+    ) {
+      engine.closeLayer({ restoreFocus: !confirmed });
+    }
+    syncBackgroundInert();
+    updatePagedControls();
+    syncEngineState();
+    if (!confirmed) {
+      announce("Delete cancelled.");
+      focusNodeByKey(pending.nodeKey);
+      return { kind: "cancelled" };
+    }
+    return performDeleteSubtree(pending);
+  }
+
+  function treeFeedbackHandler(kind, info, onConfirmed) {
+    const label = treeCommandLabel(kind, info.count || 1);
+    const done = kind === "delete" ? "Deleted" : "Duplicated";
+    const noun = kind === "delete" ? "delete" : "duplicate";
+    return (feedback) => {
+      const phase = feedback && feedback.phase;
+      if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
+        const surface = {
+          kind,
+          nodeId: info.nodeId,
+          phase,
+          saving: phase === "saving",
+        };
+        state.treePending = surface;
+        if (phase === "saving") setLifecycleFeedback("Saving…", "info");
+        else if (phase === "acknowledged") {
+          setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+        }
+        updatePagedControls();
+        syncEngineState();
+        return;
+      }
+      setTreePending(null);
+      if (phase === "confirmed") {
+        if (onConfirmed) onConfirmed(feedback);
+        return;
+      }
+      if (phase === "stale") {
+        const message = `${label} refused; this file changed. Reload before editing. Nothing was changed.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus(`Connected — stale ${kind}`);
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        const message = `${label} refused by a retry conflict; reload before trying again. Nothing was changed.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — retry conflict");
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "uncertain") {
+        const message = `We couldn’t confirm the ${noun}. Check the file before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        announceAssertive(message);
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during ${noun}; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus(`Connected — uncertain ${noun}`);
+          setStale(
+            `${label} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        syncEngineState();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        const message = `${done} task, but reloading the vault failed. Reconnect and reload before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        setStatus(state.connected ? "Connected — reload failed" : "Disconnected: reload failed");
+        setStale(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "failed") {
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "unknown error";
+        const message = `${label} refused: ${detail}`;
+        setLifecycleFeedback(message, "danger");
+        announceAssertive(message);
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else {
+          setStatus(`Connected — ${kind} failed`);
+        }
+        syncEngineState();
+      }
+    };
+  }
+
+  function showTreeUndoToast(title, body, recordedEntryId) {
+    if (!recordedEntryId) return;
+    showLifecycleToast({
+      title,
+      body,
+      actionLabel: "Undo",
+      historyEntryId: recordedEntryId,
+    });
+  }
+
+  async function refreshAfterTreeDelete(pending) {
+    const route = state.route || {};
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      let ok = true;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+      if (state.peekOpen && currentPeekFrame()) {
+        const frame = currentPeekFrame();
+        if (
+          frame.identity &&
+          frame.identity.id &&
+          String(frame.identity.id) === String(pending.nodeId)
+        ) {
+          closePeek({ restoreFocus: false, closeLayer: false });
+        } else {
+          const detailOk = await loadPeekDetailFrame(frame, { reload: true });
+          if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
+        }
+      }
+      if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+      state.connected = true;
+      setStatus("Connected");
+      if (!state.stale) setStale(null);
+      return state.workspace || true;
+    }
+    if (route.kind === "detail" || route.kind === "key") {
+      const returnView = state.returnView || null;
+      const targetUrl = returnView && returnView.url ? returnView.url : "/tasks";
+      const selectedId = returnView && returnView.selectedId ? returnView.selectedId : null;
+      state.returnView = null;
+      state.pendingSelectId = selectedId;
+      await navigate(targetUrl, { replace: true });
+      if (!state.pendingSelectId) {
+        const entry = visibleEntries()[0];
+        if (entry) {
+          state.selectedKey = entry.key;
+          refreshSelectionSurface();
+          focusNodeByKey(entry.key);
+        }
+      }
+      return state.workspace || true;
+    }
+    const ok = await reloadCurrentRoute();
+    if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
+    return true;
+  }
+
+  async function performDeleteSubtree(pending) {
+    const label = treeCommandLabel("delete", pending.count);
+    let recordedEntryId = null;
+    const params = { ...pending.params };
+    const dispatchKey = `node.delete_subtree:${pending.nodeId}`;
+    const outcome = await commandDispatcher.dispatch({
+      command: pending.method,
+      key: dispatchKey,
+      targetId: pending.nodeId,
+      retryScope: state.retryScope,
+      params,
+      actorLabel: "browser-preview",
+      preview: false,
+      onApplied: ({ result }) => {
+        const recorded = recordAppliedMutation(
+          pending.method,
+          {
+            ...result,
+            files: normalizeFieldResultFiles(result, pending.path, pending.revision),
+          },
+          {
+            targetId: pending.nodeId,
+            label,
+            delete: true,
+            destructive: true,
+          }
+        );
+        if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
+      },
+      refresh: async () => {
+        await refreshAfterTreeDelete(pending);
+        return true;
+      },
+      onState: treeFeedbackHandler("delete", pending, (feedback) => {
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        if (unchanged) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const count = Number(feedback.result && feedback.result.deleted_count) || pending.count;
+        const message = `Deleted “${pending.title}”.`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        showTreeUndoToast(
+          `Deleted “${pending.title}”`,
+          count > 1 ? `${count} nodes removed` : "",
+          recordedEntryId
+        );
+      }),
+    });
+    if (outcome.kind === "blocked") {
+      setTreePending(null);
+      const message = "We couldn’t confirm the previous delete. Check the file before trying again.";
+      setLifecycleFeedback(message, "danger");
+      setStale(
+        `Delete outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      announce("A subtree edit is already in progress.");
+      return outcome;
+    }
+    setTreePending(null);
+    return outcome;
+  }
+
+  async function executeDuplicateSubtree(target, config) {
+    if (titleEditorActive()) {
+      const reason = "Finish or cancel the active edit before changing the vault.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const info = treeTargetInfo(target, config);
+    const unavailable = treeUnavailableReason("node.duplicate_subtree", info);
+    if (unavailable) {
+      announce(unavailable);
+      return { kind: "disabled", reason: unavailable };
+    }
+    const args = (config && config.args) || {};
+    const placement =
+      typeof args.placement === "string" && args.placement
+        ? args.placement
+        : "after";
+    if (!["after", "before", "last_child"].includes(placement)) {
+      const reason = "Duplicate placement must be after, before or last_child.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const anchorId =
+      typeof args.anchorId === "string" && args.anchorId
+        ? args.anchorId
+        : typeof args.anchor_id === "string" && args.anchor_id
+          ? args.anchor_id
+          : null;
+    const params = {
+      id: info.nodeId,
+      placement,
+      expected_revisions: { [info.path]: info.revision },
+    };
+    if (anchorId) params.anchor_id = anchorId;
+    const label = treeCommandLabel("duplicate", 1);
+    let createdId = null;
+    let recordedEntryId = null;
+    clearLifecycleFeedback();
+    const pendingInfo = {
+      kind: "duplicate",
+      nodeId: info.nodeId,
+      nodeKey: info.nodeKey,
+      path: info.path,
+      revision: info.revision,
+      title: info.title,
+      count: 1,
+    };
+    const dispatchKey = `node.duplicate_subtree:${info.nodeId}`;
+    const outcome = await commandDispatcher.dispatch({
+      command: "node.duplicate_subtree",
+      key: dispatchKey,
+      fingerprintKey: `${placement}:${anchorId || info.nodeId}`,
+      targetId: info.nodeId,
+      retryScope: state.retryScope,
+      params,
+      actorLabel: "browser-preview",
+      preview: true,
+      onApplied: ({ result, preview }) => {
+        createdId =
+          (result && result.new_id) ||
+          (preview && preview.new_id) ||
+          null;
+        const recorded = recordAppliedMutation(
+          "node.duplicate_subtree",
+          {
+            ...result,
+            files: normalizeFieldResultFiles(result, info.path, info.revision),
+          },
+          {
+            targetId: info.nodeId,
+            label,
+          }
+        );
+        if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
+      },
+      refresh: async () => {
+        await refreshAfterTreeDuplicate(pendingInfo, createdId);
+        return true;
+      },
+      onState: treeFeedbackHandler("duplicate", pendingInfo, (feedback) => {
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        if (unchanged) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const newId =
+          (feedback.result && feedback.result.new_id) ||
+          (feedback.preview && feedback.preview.new_id) ||
+          createdId;
+        const count = Number(feedback.result && feedback.result.copied_count) || 1;
+        const message = `Duplicated “${info.title}”.`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        showTreeUndoToast(
+          `Duplicated “${info.title}”`,
+          `${count} ${count === 1 ? "node" : "nodes"} copied${newId ? ` · ${newId}` : ""}`,
+          recordedEntryId
+        );
+      }),
+    });
+    if (outcome.kind === "blocked") {
+      setTreePending(null);
+      const message =
+        "We couldn’t confirm the previous duplicate. Check the file before trying again.";
+      setLifecycleFeedback(message, "danger");
+      setStale(
+        `Duplicate outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      announce("A duplicate is already in progress.");
+      return outcome;
+    }
+    setTreePending(null);
+    return outcome;
+  }
+
+  async function refreshAfterTreeDuplicate(pending, createdId) {
+    const route = state.route || {};
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      let ok = true;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+      if (state.peekOpen && currentPeekFrame()) {
+        const detailOk = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+        if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
+      }
+      if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+      state.connected = true;
+      setStatus("Connected");
+      if (!state.stale) setStale(null);
+      if (createdId) {
+        const selected = restoreSelectionToNodeId(createdId);
+        if (!selected) {
+          announce("The created copy is outside the current view.");
+          if (state.workspace && currentNodes().length === 0) {
+            focusActiveOrView();
+          } else {
+            const node = currentNodes().find((candidate) => itemId(candidate) === pending.nodeId);
+            if (node) {
+              state.selectedKey = nodeKey(node);
+              refreshSelectionSurface();
+              focusNodeByKey(state.selectedKey);
+            }
+          }
+        }
+      }
+      return state.workspace || true;
+    }
+    if (route.kind === "detail" || route.kind === "key") {
+      if (createdId) {
+        await navigate(Modules.workspace.idPath(createdId), { replace: true });
+        return state.detail || state.workspace || true;
+      }
+      const ok = await reloadCurrentRoute();
+      if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
+      return true;
+    }
+    const ok = await reloadCurrentRoute();
+    if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
+    return true;
+  }
+
+  function executeCopyTaskText(target, config) {
+    if (isConflictsRoute()) {
+      announce("Read-only conflicts view: that action is not available.");
+      return { kind: "unavailable" };
+    }
+    const info = treeTargetInfo(target, config);
+    if (!info || !info.node) {
+      announce("Select a task before copying text.");
+      return { kind: "unavailable" };
+    }
+    const node = info.node;
+    const lines = [info.title];
+    const meta = [];
+    if (node.exp_key) meta.push(String(node.exp_key));
+    if (node.keyword) meta.push(String(node.keyword));
+    if (info.nodeId) meta.push(info.nodeId);
+    if (node.path) meta.push(`${node.path}:${node.line || 0}`);
+    if (meta.length > 0) lines.push(meta.join(" · "));
+    if (info.nodeId && win && win.location && win.location.origin) {
+      lines.push(`${win.location.origin}${Modules.workspace.idPath(info.nodeId)}`);
+    }
+    const text = lines.join("\n");
+    copyText(text, "Task text");
+    return { kind: "copied", text };
+  }
+
+  function nodeMenuTarget(node) {
+    const id = itemId(node);
+    const active = activeViewEntry();
+    return {
+      kind: "nodes",
+      ids: id ? [id] : [],
+      activeId: id || null,
+      nodeKey: nodeKey(node),
+      viewId: active ? active.id : null,
+      surface: active ? active.layout : currentLayout(),
+      layout: active ? active.layout : currentLayout(),
+      selectedIds: state.selectedKeys.slice(),
+      count: 1,
+    };
+  }
+
+  function openNodeMenu(node) {
+    if (!node || !modalRoot) return null;
+    const id = itemId(node);
+    state.nodeMenu = {
+      nodeId: id || null,
+      nodeKey: nodeKey(node),
+      title: node.title || "(untitled)",
+      path: node.path || "",
+      target: nodeMenuTarget(node),
+    };
+    state.modalFocusKey = "node-menu:duplicate";
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: currentReturnTarget(),
+        data: { modalKind: "node-menu", targetId: id || null },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+    syncEngineState();
+    return state.nodeMenu;
+  }
+
+  function closeNodeMenu(restoreFocus) {
+    const menu = state.nodeMenu;
+    state.nodeMenu = null;
+    state.modalFocusKey = null;
+    if (modalRoot) modalRoot.replaceChildren();
+    if (
+      engine &&
+      engine.topLayer() &&
+      engine.topLayer().kind === "modal" &&
+      engine.topLayer().data &&
+      engine.topLayer().data.modalKind === "node-menu"
+    ) {
+      engine.closeLayer({ restoreFocus: restoreFocus !== false });
+    }
+    syncBackgroundInert();
+    updatePagedControls();
+    syncEngineState();
+    if (menu && restoreFocus !== false) focusNodeByKey(menu.nodeKey);
+  }
+
+  function chooseNodeMenuCommand(commandId, args) {
+    const menu = state.nodeMenu;
+    if (!menu) return undefined;
+    const target = menu.target;
+    closeNodeMenu(false);
+    return dispatchPointerCommand(commandId, target, {
+      ...(args || {}),
+      nodeId: menu.nodeId,
+    });
+  }
+
+  function buildNodeMenuDialog(registerFocus) {
+    const menu = state.nodeMenu;
+    const dialog = element("div", "exp-picker exp-confirm-dialog exp-node-menu");
+    dialog.setAttribute("role", "menu");
+    dialog.setAttribute("aria-label", `Task actions for ${menu.title}`);
+    dialog.setAttribute("data-width", "320");
+    const heading = element("h2", "exp-detail-heading", `“${menu.title}”`);
+    dialog.append(heading);
+    const items = [
+      {
+        id: "duplicate",
+        label: "Duplicate task below",
+        run: () => chooseNodeMenuCommand("node.duplicate_subtree", {}),
+      },
+      {
+        id: "copy",
+        label: "Copy task text",
+        run: () => chooseNodeMenuCommand("clipboard.copyText", {}),
+      },
+      {
+        id: "delete",
+        label: "Delete task or subtree…",
+        run: () => chooseNodeMenuCommand("node.delete", {}),
+      },
+    ];
+    for (const item of items) {
+      const button = registerFocus(
+        element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-menu-item", item.label),
+        `node-menu:${item.id}`
+      );
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.setAttribute("data-node-menu-command", item.id);
+      if (item.id === "delete") button.classList.add("exp-menu-danger");
+      button.addEventListener("click", () => item.run());
+      dialog.append(button);
+    }
+    const cancel = registerFocus(
+      element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+      "node-menu:cancel"
+    );
+    cancel.type = "button";
+    cancel.addEventListener("click", () => closeNodeMenu(true));
+    dialog.append(cancel);
+    return dialog;
+  }
+
+  function buildDeleteConfirmDialog(registerFocus) {
+    const pending = state.deleteConfirm;
+    const count = Number(pending.count) || 1;
+    const dialog = element("div", "exp-picker exp-confirm-dialog exp-delete-confirm");
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", "delete-confirm-title");
+    dialog.setAttribute("aria-describedby", "delete-confirm-message");
+    dialog.setAttribute("data-width", "620");
+    const heading = element(
+      "h2",
+      "exp-detail-heading",
+      count > 1 ? "Delete task and sub-tasks?" : "Delete task?"
+    );
+    heading.setAttribute("id", "delete-confirm-title");
+    dialog.append(heading);
+    const message = element(
+      "p",
+      "exp-field-hint",
+      `Delete “${pending.title}” and ${count - 1} descendant${count - 1 === 1 ? "" : "s"} from ${pending.path}? This removes the selected subtree. You can undo until history is evicted.`
+    );
+    message.setAttribute("id", "delete-confirm-message");
+    dialog.append(message);
+    const flags = [];
+    if (pending.large) flags.push(`Large selection: ${count} nodes.`);
+    if (pending.risky) flags.push("Risky selection: descendants or internal id links are affected.");
+    if (flags.length > 0) {
+      const warning = element("p", "exp-banner exp-banner-warning exp-delete-warning", flags.join(" "));
+      warning.setAttribute("role", "status");
+      dialog.append(warning);
+    }
+    const preview = pending.preview;
+    const files = preview && Array.isArray(preview.files) ? preview.files : [];
+    if (files.length > 0) {
+      const previewBox = element("div", "exp-delete-preview");
+      previewBox.setAttribute("aria-label", "Exact byte preview");
+      for (const file of files) {
+        previewBox.append(
+          element(
+            "p",
+            "exp-field-hint exp-delete-preview-path",
+            `${file.path} · ${file.changed === false ? "unchanged" : "changed"}`
+          )
+        );
+        const hunks = Array.isArray(file.hunks) ? file.hunks : [];
+        for (const hunk of hunks) {
+          const hunkBox = element("div", "exp-diff-hunk");
+          const before = element("pre", "exp-diff-before", String(hunk.before || ""));
+          before.setAttribute("aria-label", "Removed bytes");
+          hunkBox.append(before);
+          if (hunk.after) {
+            const after = element("pre", "exp-diff-after", String(hunk.after));
+            after.setAttribute("aria-label", "Added bytes");
+            hunkBox.append(after);
+          }
+          previewBox.append(hunkBox);
+        }
+      }
+      dialog.append(previewBox);
+    }
+    if (Array.isArray(pending.deletedTitles) && pending.deletedTitles.length > 0) {
+      const list = element("ul", "exp-subtask-list exp-delete-list");
+      for (const title of pending.deletedTitles) list.append(element("li", "", String(title)));
+      if (pending.titlesTruncated || count > pending.deletedTitles.length) {
+        list.append(
+          element(
+            "li",
+            "exp-more-label",
+            `+${Math.max(0, count - pending.deletedTitles.length)} more`
+          )
+        );
+      }
+      dialog.append(list);
+    }
+    const actions = element("div", "exp-form-actions exp-modal-actions");
+    const cancel = registerFocus(
+      element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+      "delete:cancel"
+    );
+    cancel.type = "button";
+    cancel.setAttribute("id", "delete-confirm-cancel");
+    cancel.addEventListener("click", () => resolveDeleteConfirm(false));
+    const accept = registerFocus(
+      element(
+        "button",
+        "exp-btn exp-btn-danger exp-btn-sm",
+        count > 1 ? "Delete subtree" : "Delete task"
+      ),
+      "delete:confirm"
+    );
+    accept.type = "button";
+    accept.setAttribute("id", "delete-confirm-accept");
+    accept.addEventListener("click", () => resolveDeleteConfirm(true));
+    actions.append(cancel, accept);
+    dialog.append(actions);
+    return dialog;
   }
 
   async function executeStructureCommand(commandId, target, config) {
@@ -10839,6 +11793,14 @@ function createApp(options) {
         return;
       }
       case "modal.cancel": {
+        if (state.deleteConfirm) {
+          resolveDeleteConfirm(false);
+          return;
+        }
+        if (state.nodeMenu) {
+          closeNodeMenu(config.source !== "key");
+          return;
+        }
         if (state.structurePicker) {
           closeModal({
             restoreFocus: config.source !== "key",
@@ -11222,6 +12184,12 @@ function createApp(options) {
         if (!focusNodeByKey(targetEntry.key)) focusActiveOrView();
         return;
       }
+      case "node.delete":
+        return executeDeleteSubtree(target, config);
+      case "node.duplicate_subtree":
+        return executeDuplicateSubtree(target, config);
+      case "clipboard.copyText":
+        return executeCopyTaskText(target, config);
       case "node.create":
         return openComposer({
           source: config.source || "key",
@@ -11402,7 +12370,12 @@ function createApp(options) {
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
-      delete: !limitedWriting,
+      delete:
+        !conflictsRoute &&
+        (treeMethodEnabled("node.delete_subtree") ||
+          (treeMethodEnabled("node.delete") && !capabilityMethods().includes("node.delete_subtree"))),
+      duplicate: !conflictsRoute && treeMethodEnabled("node.duplicate_subtree"),
+      copyText: !conflictsRoute,
       archive: !limitedWriting,
       triage: !limitedWriting,
       inbox: !limitedWriting,
@@ -12800,6 +13773,12 @@ function createApp(options) {
           });
           if (node) {
             card.setAttribute("data-selected", String(state.selectedKeys.includes(Modules.workspace.nodeId(node))));
+            if (typeof card.addEventListener === "function") {
+              card.addEventListener("contextmenu", (event) => {
+                if (event && typeof event.preventDefault === "function") event.preventDefault();
+                openNodeMenu(node);
+              });
+            }
             const cardButton = findByClass(card, "exp-board-card");
             if (cardButton) {
               state.nodeButtons.set(nodeKey(node), cardButton);
@@ -12872,7 +13851,14 @@ function createApp(options) {
       onOpen: () => selectNode(node),
       onToggleSelect: () => togglePagedNodeSelection(node),
       onPeek: () => togglePeekForNode(node),
+      onOverflow: () => openNodeMenu(node),
     });
+    if (typeof row.addEventListener === "function") {
+      row.addEventListener("contextmenu", (event) => {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        openNodeMenu(node);
+      });
+    }
     if (layout === "outline") {
       const level = Math.min(Math.max(Number(node.level) || 1, 1), 6);
       row.classList.add(`level-${level}`);
@@ -16870,7 +17856,11 @@ function createApp(options) {
     state.structurePicker = null;
     const hadConfirm = Boolean(state.completeConfirm);
     state.completeConfirm = null;
+    const hadDeleteConfirm = Boolean(state.deleteConfirm);
+    state.deleteConfirm = null;
+    state.nodeMenu = null;
     if (hadConfirm) announce("Completion cancelled.");
+    if (hadDeleteConfirm) announce("Delete cancelled.");
     if (modalRoot) modalRoot.replaceChildren();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
@@ -20613,7 +21603,9 @@ function createApp(options) {
       state.keymapDialogs.length > 0 &&
       !state.displayModal &&
       !state.saveViewModal &&
-      !state.completeConfirm
+      !state.completeConfirm &&
+      !state.deleteConfirm &&
+      !state.nodeMenu
     ) {
       renderKeymapModal();
       return;
@@ -20629,7 +21621,7 @@ function createApp(options) {
       focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
     }
     modalRoot.replaceChildren();
-    if (!state.displayModal && !state.saveViewModal && !state.completeConfirm) return;
+    if (!state.displayModal && !state.saveViewModal && !state.completeConfirm && !state.deleteConfirm && !state.nodeMenu) return;
     const focusTargets = [];
     const registerFocus = (node, key) => {
       node.setAttribute("data-focus-key", key);
@@ -20648,7 +21640,11 @@ function createApp(options) {
       });
     });
     layer.append(scrim);
-    if (state.completeConfirm) {
+    if (state.deleteConfirm) {
+      layer.append(buildDeleteConfirmDialog(registerFocus));
+    } else if (state.nodeMenu) {
+      layer.append(buildNodeMenuDialog(registerFocus));
+    } else if (state.completeConfirm) {
       const pending = state.completeConfirm;
       const dialog = element("div", "exp-picker exp-confirm-dialog exp-complete-confirm");
       dialog.setAttribute("role", "alertdialog");

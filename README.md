@@ -223,7 +223,12 @@ shared validated commands for promote/demote depth, sibling reorder and
 same-file subtree moves with preview, exact byte preservation, stale/read-only
 refusals and session undo; device-local folding persists per view, keyboard,
 palette and drag/drop share the same named commands, and cross-file moves stay
-in VIM-13, as documented in [web structure edits](docs/web-structure.md). Board
+in VIM-13, as documented in [web structure edits](docs/web-structure.md).
+Subtree deletion (`dd`/`Backspace`, preview confirmation) and structural
+duplication (`Alt+P`, fresh UUIDv7 IDs for every copied node, rewritten internal
+id links) use shared `node.delete_subtree`/`node.duplicate_subtree` commands
+with CLI/RPC parity, undo history and separate `y` text copy, as documented in
+[web subtree delete and duplicate](docs/web-tree.md). Board
 cards move between workflow columns and manual rank slots through keyboard,
 palette and cancellable pointer drag sharing one previewed target, equal-rank
 column normalization, empty/custom workflow columns, filtered-neighbor

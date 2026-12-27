@@ -4222,3 +4222,342 @@ fn board_moves_preserve_exact_bytes_ranks_empty_columns_fresh_order_and_undo() {
     assert_eq!(vault.read("a.org"), external);
     assert_eq!(vault.revision("a.org"), revision_after_external);
 }
+
+#[test]
+fn delete_subtree_and_duplicate_subtree_preview_exact_bytes_fresh_ids_and_undo() {
+    let vault = Vault::new("tree-delete-duplicate");
+    const BEFORE: &str = concat!(
+        "#+TITLE: Tree\r\n",
+        "#+TODO: OPEN REVIEW | DONE\r\n",
+        "* OPEN Parent :outer:\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":EXTRA: keep\r\n",
+        ":END:\r\n",
+        "Parent body [[id:child][child link]] and [[https://example.invalid][site]].\r\n",
+        "** REVIEW Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "Child body [[id:parent][root link]].\r\n",
+        "* OPEN Sibling\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: sibling\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", BEFORE);
+    vault.write(
+        "other.org",
+        "* OPEN Other\n:PROPERTIES:\n:ID: other\n:END:\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let rev0 = vault.revision("tasks.org");
+
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.duplicate_subtree",
+            "params": {
+                "id": "parent",
+                "expected_revisions": {"tasks.org": rev0},
+            },
+        }),
+    );
+    assert_eq!(preview["changed"], true, "{preview}");
+    assert_eq!(preview["copied_count"], 2, "{preview}");
+    assert_eq!(preview["placement"], "after", "{preview}");
+    assert_eq!(vault.read("tasks.org"), BEFORE, "preview wrote bytes");
+    let preview_ids = preview["new_ids"].as_array().unwrap();
+    assert_eq!(preview_ids.len(), 2);
+    for entry in preview_ids {
+        let old = entry["old_id"].as_str().unwrap();
+        let new = entry["new_id"].as_str().unwrap();
+        assert!(old == "parent" || old == "child");
+        let parsed = uuid::Uuid::parse_str(new).unwrap();
+        assert_eq!(parsed.get_version_num(), 7);
+        assert_ne!(new, old);
+    }
+
+    let stale_revision = "0".repeat(64) + " (1 bytes)";
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-stale",
+                "node.duplicate_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": stale_revision}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+
+    let duplicated = client.result(
+        "node.duplicate_subtree",
+        request(
+            &scope,
+            "dup-parent-1",
+            "node.duplicate_subtree",
+            json!({"id": "parent", "expected_revisions": {"tasks.org": rev0}}),
+        ),
+    );
+    assert_eq!(duplicated["changed"], true, "{duplicated}");
+    let ids = duplicated["new_ids"].as_array().unwrap();
+    let parent_copy_id = ids[0]["new_id"].as_str().unwrap();
+    let child_copy_id = ids[1]["new_id"].as_str().unwrap();
+    assert_eq!(duplicated["new_id"], parent_copy_id);
+    let parent_copy = uuid::Uuid::parse_str(parent_copy_id).unwrap();
+    let child_copy = uuid::Uuid::parse_str(child_copy_id).unwrap();
+    assert_eq!(parent_copy.get_version_num(), 7);
+    assert_eq!(child_copy.get_version_num(), 7);
+    assert_ne!(parent_copy_id, child_copy_id);
+    let after_dup = vault.read("tasks.org");
+    let expected_copy = format!(
+        concat!(
+            "* OPEN Parent :outer:\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: {parent_copy}\r\n",
+            ":EXTRA: keep\r\n",
+            ":END:\r\n",
+            "Parent body [[id:{child_copy}][child link]] and [[https://example.invalid][site]].\r\n",
+            "** REVIEW Child\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: {child_copy}\r\n",
+            ":END:\r\n",
+            "Child body [[id:{parent_copy}][root link]].\r\n",
+        ),
+        parent_copy = parent_copy_id,
+        child_copy = child_copy_id,
+    );
+    let expected_after_dup =
+        BEFORE.replace("* OPEN Sibling", &format!("{expected_copy}* OPEN Sibling"));
+    assert_eq!(after_dup, expected_after_dup);
+    assert!(after_dup.contains(":ID: parent\r\n"));
+    assert!(after_dup.contains(":ID: child\r\n"));
+    assert_eq!(
+        after_dup.matches(&format!(":ID: {parent_copy_id}")).count(),
+        1
+    );
+    assert_eq!(
+        after_dup.matches(&format!(":ID: {child_copy_id}")).count(),
+        1
+    );
+    assert_eq!(
+        vault.read("other.org"),
+        "* OPEN Other\n:PROPERTIES:\n:ID: other\n:END:\n"
+    );
+
+    let rev1 = vault.revision("tasks.org");
+    let delete_preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.delete_subtree",
+            "params": {"id": "parent", "expected_revisions": {"tasks.org": rev1}},
+        }),
+    );
+    assert_eq!(delete_preview["changed"], true, "{delete_preview}");
+    assert_eq!(delete_preview["deleted_count"], 2, "{delete_preview}");
+    assert_eq!(delete_preview["risky"], true, "{delete_preview}");
+    assert_eq!(
+        delete_preview["requires_confirmation"], true,
+        "{delete_preview}"
+    );
+    assert_eq!(
+        delete_preview["deleted_ids"],
+        json!(["parent", "child"]),
+        "{delete_preview}"
+    );
+    // Both the original parent subtree and its duplicate remain; delete only the selected original subtree.
+    let expected_after_delete = format!(
+        "#+TITLE: Tree\r\n#+TODO: OPEN REVIEW | DONE\r\n{expected_copy}* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n"
+    );
+    assert_eq!(
+        delete_preview["files"][0]["after_revision"],
+        FileRevision::from_bytes(expected_after_delete.as_bytes()).to_string()
+    );
+    assert_eq!(
+        vault.read("tasks.org"),
+        after_dup,
+        "delete preview wrote bytes"
+    );
+
+    assert_eq!(
+        client.error_code(
+            "node.delete_subtree",
+            request(
+                &scope,
+                "del-stale",
+                "node.delete_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": stale_revision}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), after_dup);
+    // Legacy node.delete still refuses a parent with children.
+    assert_eq!(
+        client.error_code(
+            "node.delete",
+            request(
+                &scope,
+                "legacy-delete-parent",
+                "node.delete",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": rev1}}),
+            )
+        ),
+        INVALID_PARAMS
+    );
+
+    let deleted = client.result(
+        "node.delete_subtree",
+        request(
+            &scope,
+            "del-parent-1",
+            "node.delete_subtree",
+            json!({"id": "parent", "expected_revisions": {"tasks.org": rev1}}),
+        ),
+    );
+    assert_eq!(deleted["changed"], true, "{deleted}");
+    assert_eq!(deleted["deleted_count"], 2);
+    assert_eq!(vault.read("tasks.org"), expected_after_delete);
+    assert!(!vault.read("tasks.org").contains("Parent body [[id:child]"));
+
+    let undone_delete = client.result(
+        "history.undo",
+        request(&scope, "undo-delete-tree", "history.undo", json!({})),
+    );
+    assert_eq!(undone_delete["changed"], true);
+    assert_eq!(vault.read("tasks.org"), after_dup);
+    let undone_dup = client.result(
+        "history.undo",
+        request(&scope, "undo-dup-tree", "history.undo", json!({})),
+    );
+    assert_eq!(undone_dup["changed"], true);
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+    let redone_dup = client.result(
+        "history.redo",
+        request(&scope, "redo-dup-tree", "history.redo", json!({})),
+    );
+    assert_eq!(redone_dup["changed"], true);
+    assert_eq!(vault.read("tasks.org"), after_dup);
+}
+
+#[test]
+fn tree_commands_refuse_external_links_duplicate_ids_cross_file_anchors_and_large_previews_without_writes()
+ {
+    let vault = Vault::new("tree-refusals");
+    const EXTERNAL: &str = concat!(
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "See [[id:outside]].\r\n",
+        "* OPEN Outside\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: outside\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", EXTERNAL);
+    vault.write(
+        "other.org",
+        "* OPEN Other\n:PROPERTIES:\n:ID: other\n:END:\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let rev = vault.revision("tasks.org");
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-external-link",
+                "node.duplicate_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": rev}}),
+            )
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(vault.read("tasks.org"), EXTERNAL);
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-cross-file-anchor",
+                "node.duplicate_subtree",
+                json!({
+                    "id": "parent",
+                    "anchor_id": "other",
+                    "placement": "after",
+                    "expected_revisions": {"tasks.org": rev},
+                }),
+            )
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(vault.read("tasks.org"), EXTERNAL);
+
+    const DUPLICATE_IDS: &str = concat!(
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "** OPEN Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", DUPLICATE_IDS);
+    let rev = vault.revision("tasks.org");
+    let duplicate_preview = client.call(
+        "command.preview",
+        json!({
+            "command": "node.delete_subtree",
+            "params": {"id": "parent", "expected_revisions": {"tasks.org": rev}},
+        }),
+    );
+    assert_eq!(
+        duplicate_preview["error"]["code"], REVISION_CONFLICT,
+        "{duplicate_preview}"
+    );
+    assert_eq!(vault.read("tasks.org"), DUPLICATE_IDS);
+    assert_eq!(
+        client.error_code(
+            "node.delete_subtree",
+            request(
+                &scope,
+                "del-duplicate-ids",
+                "node.delete_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": rev}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), DUPLICATE_IDS);
+
+    let mut large =
+        String::from("#+TODO: OPEN | DONE\n* OPEN Root\n:PROPERTIES:\n:ID: root\n:END:\n");
+    for index in 0..21 {
+        large.push_str(&format!(
+            "** OPEN Child {index}\n:PROPERTIES:\n:ID: child{index}\n:END:\n"
+        ));
+    }
+    vault.write("tasks.org", &large);
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.delete_subtree",
+            "params": {"id": "root", "expected_revisions": {"tasks.org": vault.revision("tasks.org")}},
+        }),
+    );
+    assert_eq!(preview["deleted_count"], 22, "{preview}");
+    assert_eq!(preview["large"], true, "{preview}");
+    assert_eq!(preview["risky"], true, "{preview}");
+    assert_eq!(preview["requires_confirmation"], true, "{preview}");
+    assert_eq!(preview["titles_truncated"], true, "{preview}");
+    assert_eq!(vault.read("tasks.org"), large);
+}

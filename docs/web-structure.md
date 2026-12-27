@@ -14,8 +14,10 @@ file, run the same validation and revision checks as `exp preview`, `exp apply`
 and `exp batch`, return standard `files`/revision/`undo_token` results and use
 the existing exact byte-span Org edits. `node.reorder_subtree` requires exactly
 one of `before` or `after` naming a sibling in the same file; non-siblings,
-self, descendants and cross-file anchors are refused before writing. Cross-file
-refile, subtree extraction and inlining remain VIM-13.
+self, descendants and cross-file anchors are refused before writing. Subtree
+deletion and structural duplicate/paste live in
+[web subtree delete and duplicate](web-tree.md). Cross-file refile, subtree
+extraction and inlining remain VIM-13.
 
 ## Folding and view state
 

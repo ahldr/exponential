@@ -7,6 +7,7 @@ mod preserve;
 mod refile_context;
 mod relationships;
 mod structure;
+mod tree;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -24,6 +25,9 @@ pub(crate) use structure::refile_subtree_to_with_context_guard;
 pub use structure::{
     RefileResult, ReorderPlacement, demote_subtree, promote_subtree, refile_subtree,
     refile_subtree_to, reorder_subtree,
+};
+pub use tree::{
+    DuplicateNode, DuplicatePlacement, DuplicateResult, delete_subtree, duplicate_subtree,
 };
 
 pub fn refile_subtree_to_checked(

@@ -12,7 +12,11 @@ The daemon owns the authoritative undo/redo stack and the exact before/after
 file bytes and revisions for every applied action (`crates/daemon/src/mutation/history.rs`).
 The browser keeps only in-memory session metadata for entries applied in this
 page: a plain label, command name, target ID, affected paths, before/after
-revisions and their byte sizes, `undo_token` and delete/destructive flags.
+revisions and their byte sizes, `undo_token` and delete/destructive flags. Delete/duplicate subtree commands
+(`node.delete_subtree`/`node.duplicate_subtree`, see
+[web subtree delete and duplicate](web-tree.md)) record one session entry each
+with exact before/after revisions; delete entries stay flagged for eviction
+warnings and structural duplicate entries clear redo on every new mutation.
 Nothing from the history is written to `localStorage`, `sessionStorage`,
 IndexedDB, cookies, service-worker caches or the vault. This follows ADR 0015
 (device/session-local history, tokens and parsed vault snapshots never
