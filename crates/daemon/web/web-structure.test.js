@@ -1669,3 +1669,57 @@ test("structure edits support the snapshot fallback and unmanaged nodes refuse w
   assert.match(udoc.byId("announcer").textContent, /no Org ID/i);
   assert.equal(countSent(uh.client, "command.preview"), 0);
 });
+
+test("pending saves and capture block structure commands with named reasons and zero RPCs", async () => {
+  const server = createStructureServer();
+  const harness = setup(server, { pathname: "/outline" });
+  await openView(harness);
+  const { doc, app, client } = harness;
+  await byClass(rowForNode(doc, "two"), "node")[0].click();
+  await settle();
+  const target = {
+    kind: "nodes",
+    ids: ["two"],
+    activeId: "two",
+    nodeKey: "work.org\u0000200",
+    selectedIds: [],
+    count: 1,
+  };
+  const beforeNodes = clone(server.state.nodes);
+  const flags = [
+    ["commandFeedback", { phase: "pending" }, /Wait for the current save before changing structure/],
+    ["composer", { open: true, pending: true }, /Wait for the active capture to finish before changing structure/],
+    ["composer", { open: true }, /Wait for the active capture to finish before changing structure/],
+  ];
+  for (const [key, value, pattern] of flags) {
+    const previous = app.state[key];
+    app.state[key] = value;
+    const previews = countSent(client, "command.preview");
+    const applies =
+      countSent(client, "node.promote_subtree") + countSent(client, "node.set_parent");
+    const outcome = await app.executeCommand("node.promote_subtree", target, {
+      source: "key",
+      args: {},
+    });
+    assert.equal(outcome && outcome.kind, "disabled", key);
+    assert.match(outcome.reason, pattern, key);
+    assert.match(doc.byId("announcer").textContent, pattern, key);
+    assert.equal(countSent(client, "command.preview"), previews, key);
+    assert.equal(
+      countSent(client, "node.promote_subtree") + countSent(client, "node.set_parent"),
+      applies,
+      key
+    );
+    app.state[key] = previous;
+  }
+  app.state.fieldFeedback.set("probe", { pending: true });
+  const fieldOutcome = await app.executeCommand("node.promote_subtree", target, {
+    source: "key",
+    args: {},
+  });
+  assert.equal(fieldOutcome && fieldOutcome.kind, "disabled");
+  assert.match(fieldOutcome.reason, /Wait for the current save before changing structure/);
+  app.state.fieldFeedback.clear();
+  assert.deepEqual(server.state.nodes, beforeNodes);
+  assert.equal(countSent(client, "command.preview"), 0);
+});

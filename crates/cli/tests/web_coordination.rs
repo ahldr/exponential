@@ -1902,3 +1902,426 @@ fn web_inbox_capture_matches_cli_bytes_and_undo_restores() {
     assert_eq!(fixture.read_bytes("inbox.org"), cli_bytes);
     server.shutdown();
 }
+
+fn reconstruct_hunks(base: &str, preview: &Value) -> String {
+    let hunks = preview["files"][0]["hunks"].as_array().unwrap();
+    let mut text = base.to_owned();
+    for hunk in hunks.iter().rev() {
+        let start = hunk["before_start"].as_u64().unwrap() as usize;
+        let end = hunk["before_end"].as_u64().unwrap() as usize;
+        assert_eq!(&text[start..end], hunk["before"].as_str().unwrap());
+        text.replace_range(start..end, hunk["after"].as_str().unwrap());
+    }
+    text
+}
+
+#[test]
+fn web_bulk_preview_apply_receipts_undo_archive_delete_preserve_exact_bytes() {
+    const BEFORE: &str = "#+TITLE: Bulk\r\n#+TODO: TODO NEXT | DONE\r\n* TODO Alpha :ops:\r\n:PROPERTIES:\r\n:ID: one\r\n:EXTRA: keep café ☕\r\n:END:\r\n#+begin_src org\r\n* decoy\r\n#+end_src\r\n* NEXT Beta\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Gamma\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const PRIORITY_AND_STATE: &str = "#+TITLE: Bulk\r\n#+TODO: TODO NEXT | DONE\r\n* TODO [#A] Alpha :ops:\r\n:PROPERTIES:\r\n:ID: one\r\n:EXTRA: keep café ☕\r\n:END:\r\n#+begin_src org\r\n* decoy\r\n#+end_src\r\n* TODO Beta\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Gamma\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const ARCHIVED: &str = "#+TITLE: Bulk\r\n#+TODO: TODO NEXT | DONE\r\n* TODO [#A] Alpha :ops:ARCHIVE:\r\n:PROPERTIES:\r\n:ID: one\r\n:EXTRA: keep café ☕\r\n:END:\r\n#+begin_src org\r\n* decoy\r\n#+end_src\r\n* TODO Beta\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Gamma\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const WITHOUT_ALPHA: &str = "#+TITLE: Bulk\r\n#+TODO: TODO NEXT | DONE\r\n* TODO Beta\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Gamma\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const OTHER: &str = "* TODO Other file\n:PROPERTIES:\n:ID: other\n:END:\n";
+    let fixture = Fixture::new("view4-bulk-bytes");
+    fixture.write("tasks.org", BEFORE);
+    fixture.write("other.org", OTHER);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let rev0 = fixture.revision("tasks.org");
+    let other_rev = fixture.revision("other.org");
+
+    let priority_preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.set_priority",
+            "params": {
+                "id": "one",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": rev0},
+            },
+        }),
+    );
+    assert_eq!(
+        priority_preview["result"]["changed"], true,
+        "{priority_preview}"
+    );
+    let priority_only = BEFORE.replace("* TODO Alpha", "* TODO [#A] Alpha");
+    assert_eq!(
+        reconstruct_hunks(BEFORE, &priority_preview["result"]),
+        priority_only
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let state_preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.set_workflow_state",
+            "params": {
+                "id": "two",
+                "state": "TODO",
+                "expected_revisions": {"tasks.org": rev0},
+            },
+        }),
+    );
+    assert_eq!(state_preview["result"]["changed"], true, "{state_preview}");
+    let state_only = BEFORE.replace("* NEXT Beta", "* TODO Beta");
+    assert_eq!(
+        reconstruct_hunks(BEFORE, &state_preview["result"]),
+        state_only
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let applied = api(
+        addr,
+        &token,
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-field-state",
+            "actor_label": "browser-bulk",
+            "items": [
+                {
+                    "method": "node.set_priority",
+                    "params": {
+                        "id": "one",
+                        "priority": "high",
+                        "expected_revisions": {"tasks.org": rev0},
+                    },
+                },
+                {
+                    "method": "node.set_workflow_state",
+                    "params": {
+                        "id": "two",
+                        "state": "TODO",
+                        "expected_revisions": {"tasks.org": rev0},
+                    },
+                },
+            ],
+        }),
+    );
+    assert_eq!(applied["result"]["changed"], true, "{applied}");
+    assert_eq!(applied["result"]["stopped"], false, "{applied}");
+    assert!(applied["result"]["undo_token"].is_string(), "{applied}");
+    let results = applied["result"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["index"], 0);
+    assert_eq!(results[0]["status"], "applied");
+    assert_eq!(results[0]["changed"], true);
+    assert_eq!(results[1]["status"], "applied");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        PRIORITY_AND_STATE.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    assert_eq!(fixture.revision("other.org"), other_rev);
+
+    let rev1 = fixture.revision("tasks.org");
+    let undone = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-undo-field-state",
+            "actor_label": "browser-bulk",
+        }),
+    );
+    assert_eq!(undone["result"]["changed"], true, "{undone}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        BEFORE.as_bytes()
+    );
+    let redone = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-redo-field-state",
+            "actor_label": "browser-bulk",
+        }),
+    );
+    assert_eq!(redone["result"]["changed"], true, "{redone}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        PRIORITY_AND_STATE.as_bytes()
+    );
+    assert_eq!(fixture.revision("tasks.org"), rev1);
+
+    let archive_preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.archive",
+            "params": {
+                "id": "one",
+                "expected_revisions": {"tasks.org": rev1},
+            },
+        }),
+    );
+    assert_eq!(
+        archive_preview["result"]["changed"], true,
+        "{archive_preview}"
+    );
+    assert_eq!(
+        reconstruct_hunks(PRIORITY_AND_STATE, &archive_preview["result"]),
+        ARCHIVED
+    );
+    assert_eq!(fixture.read("tasks.org"), PRIORITY_AND_STATE);
+    let archived = api(
+        addr,
+        &token,
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-archive",
+            "items": [{
+                "method": "node.archive",
+                "params": {
+                    "id": "one",
+                    "expected_revisions": {"tasks.org": rev1},
+                },
+            }],
+        }),
+    );
+    assert_eq!(
+        archived["result"]["results"][0]["status"], "applied",
+        "{archived}"
+    );
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        ARCHIVED.as_bytes()
+    );
+    let rev2 = fixture.revision("tasks.org");
+    let undo_archive = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-undo-archive",
+        }),
+    );
+    assert_eq!(undo_archive["result"]["changed"], true, "{undo_archive}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        PRIORITY_AND_STATE.as_bytes()
+    );
+    let redo_archive = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-redo-archive",
+        }),
+    );
+    assert_eq!(redo_archive["result"]["changed"], true, "{redo_archive}");
+    assert_eq!(fixture.revision("tasks.org"), rev2);
+
+    let delete_preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.delete",
+            "params": {
+                "id": "one",
+                "expected_revisions": {"tasks.org": rev2},
+            },
+        }),
+    );
+    assert_eq!(
+        delete_preview["result"]["changed"], true,
+        "{delete_preview}"
+    );
+    assert_eq!(
+        reconstruct_hunks(ARCHIVED, &delete_preview["result"]),
+        WITHOUT_ALPHA
+    );
+    assert_eq!(fixture.read("tasks.org"), ARCHIVED);
+    let deleted = api(
+        addr,
+        &token,
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-delete",
+            "items": [{
+                "method": "node.delete",
+                "params": {
+                    "id": "one",
+                    "expected_revisions": {"tasks.org": rev2},
+                },
+            }],
+        }),
+    );
+    assert_eq!(
+        deleted["result"]["results"][0]["status"], "applied",
+        "{deleted}"
+    );
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        WITHOUT_ALPHA.as_bytes()
+    );
+    let undo_delete = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-batch-undo-delete",
+        }),
+    );
+    assert_eq!(undo_delete["result"]["changed"], true, "{undo_delete}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        ARCHIVED.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    server.shutdown();
+}
+
+#[test]
+fn web_bulk_stopped_batch_reports_receipts_and_undo_restores_applied_prefix() {
+    const BEFORE: &str = "#+TITLE: Stopped\r\n#+TODO: TODO | DONE\r\n* TODO One\r\n:PROPERTIES:\r\n:ID: one\r\n:END:\r\n* TODO Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const AFTER_ONE: &str = "#+TITLE: Stopped\r\n#+TODO: TODO | DONE\r\n* TODO [#A] One\r\n:PROPERTIES:\r\n:ID: one\r\n:END:\r\n* TODO Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    let fixture = Fixture::new("view4-stopped-batch");
+    fixture.write("tasks.org", BEFORE);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let rev0 = fixture.revision("tasks.org");
+    let stale_revision = format!("{} (1 bytes)", "0".repeat(64));
+    let params = json!({
+        "retry_scope": scope,
+        "retry_key": "view4-stopped-batch-1",
+        "actor_label": "browser-bulk",
+        "items": [
+            {
+                "method": "node.set_priority",
+                "params": {
+                    "id": "one",
+                    "priority": "high",
+                    "expected_revisions": {"tasks.org": rev0},
+                },
+            },
+            {
+                "method": "node.set_priority",
+                "params": {
+                    "id": "two",
+                    "priority": "high",
+                    "expected_revisions": {"tasks.org": stale_revision},
+                },
+            },
+            {
+                "method": "node.set_priority",
+                "params": {
+                    "id": "three",
+                    "priority": "high",
+                    "expected_revisions": {"tasks.org": rev0},
+                },
+            },
+        ],
+    });
+    let stopped = api(addr, &token, "batch.apply", params.clone());
+    assert_eq!(stopped["result"]["changed"], true, "{stopped}");
+    assert_eq!(stopped["result"]["stopped"], true, "{stopped}");
+    assert!(stopped["result"]["undo_token"].is_string(), "{stopped}");
+    let results = stopped["result"]["results"].as_array().unwrap();
+    assert_eq!(results[0]["status"], "applied");
+    assert_eq!(results[0]["changed"], true);
+    assert_eq!(results[1]["status"], "rejected");
+    assert_eq!(results[1]["error"]["code"], -32003);
+    assert_eq!(results[2]["status"], "skipped");
+    assert_eq!(results[2]["reason"], "stopped after revision conflict");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER_ONE.as_bytes()
+    );
+
+    let replay = api(addr, &token, "batch.apply", params);
+    assert_eq!(replay["result"], stopped["result"]);
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER_ONE.as_bytes()
+    );
+
+    let undone = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-stopped-undo",
+        }),
+    );
+    assert_eq!(undone["result"]["changed"], true, "{undone}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        BEFORE.as_bytes()
+    );
+    let redone = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-stopped-redo",
+        }),
+    );
+    assert_eq!(redone["result"]["changed"], true, "{redone}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER_ONE.as_bytes()
+    );
+
+    let stale_batch = api(
+        addr,
+        &token,
+        "batch.apply",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "view4-stopped-stale-zero",
+            "items": [
+                {
+                    "method": "node.set_priority",
+                    "params": {
+                        "id": "one",
+                        "priority": "low",
+                        "expected_revisions": {"tasks.org": stale_revision},
+                    },
+                },
+                {
+                    "method": "node.set_priority",
+                    "params": {
+                        "id": "two",
+                        "priority": "low",
+                        "expected_revisions": {"tasks.org": stale_revision},
+                    },
+                },
+            ],
+        }),
+    );
+    assert_eq!(stale_batch["result"]["changed"], false, "{stale_batch}");
+    assert_eq!(stale_batch["result"]["stopped"], true, "{stale_batch}");
+    assert!(
+        stale_batch["result"]["undo_token"].is_null(),
+        "{stale_batch}"
+    );
+    let stale_results = stale_batch["result"]["results"].as_array().unwrap();
+    assert_eq!(stale_results[0]["status"], "rejected");
+    assert_eq!(stale_results[0]["error"]["code"], -32003);
+    assert_eq!(stale_results[1]["status"], "skipped");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER_ONE.as_bytes()
+    );
+    server.shutdown();
+}

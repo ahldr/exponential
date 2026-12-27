@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
 use exponential_org::{
-    EditError, EditTarget, ExtractKind, FoldState, ReorderPlacement, demote_subtree,
-    extract_subtree, fold_visibility, inline_subtree, parse, promote_subtree, refile_subtree,
-    refile_subtree_to, reorder_subtree,
+    DuplicatePlacement, EditError, EditTarget, ExtractKind, FoldState, ReorderPlacement,
+    delete_subtree, demote_subtree, duplicate_subtree, extract_subtree, fold_visibility,
+    inline_subtree, parse, promote_subtree, refile_subtree, refile_subtree_to, reorder_subtree,
 };
 
 fn visible_text(source: &str, hidden: &[std::ops::Range<usize>]) -> String {
@@ -677,4 +677,275 @@ fn structural_ops_reject_stale_revisions_duplicate_ids_and_unsupported_inputs() 
 
 fn moving_at(source: &str, needle: &str) -> EditTarget<'static> {
     EditTarget::HeadlineAt(source.find(needle).unwrap())
+}
+
+#[test]
+fn delete_subtree_validates_ids_and_preserves_unrelated_bytes() {
+    let source = concat!(
+        "#+TITLE: Tree\r\n",
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":EXTRA: keep\r\n",
+        ":END:\r\n",
+        "Parent body\r\n",
+        "#+begin_src org\r\n",
+        "* decoy\r\n",
+        "#+end_src\r\n",
+        "** NEXT Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "Child body\r\n",
+        "* TODO Sibling\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: sibling\r\n",
+        ":END:\r\n",
+    );
+    let deleted = delete_subtree(source, source, EditTarget::Id("parent")).unwrap();
+    assert_eq!(
+        deleted,
+        concat!(
+            "#+TITLE: Tree\r\n",
+            "* TODO Sibling\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: sibling\r\n",
+            ":END:\r\n",
+        )
+    );
+    assert_eq!(
+        delete_subtree(source, "other", EditTarget::Id("parent")),
+        Err(EditError::StaleRevision)
+    );
+    let duplicate = source.replace(":ID: child", ":ID: parent");
+    assert!(matches!(
+        delete_subtree(&duplicate, &duplicate, EditTarget::Id("parent")),
+        Err(EditError::Ambiguous("duplicate ID"))
+    ));
+    let additive = source.replace(":EXTRA: keep", ":ID+: extra");
+    assert!(matches!(
+        delete_subtree(&additive, &additive, EditTarget::Id("parent")),
+        Err(EditError::Ambiguous(_) | EditError::Invalid(_))
+    ));
+}
+
+#[test]
+fn duplicate_subtree_rewrites_internal_links_and_allocates_fresh_ids() {
+    let source = concat!(
+        "#+TITLE: Tree\r\n",
+        "* TODO Parent :tag:\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":EXTRA: keep [[id:child][drawer child]]\r\n",
+        ":END:\r\n",
+        "Parent body [[id:child][child link]] and [[https://example.invalid][site]].\r\n",
+        "# comment [[id:outside]] stays literal \r\n",
+        "#+begin_src org\r\n",
+        "[[id:outside]]\r\n",
+        "#+end_src\r\n",
+        "** TODO Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":NOTE: [[id:parent][drawer root]]\r\n",
+        ":END:\r\n",
+        "See [[id:parent][root]].\r\n",
+        "** TODO Unmanaged child\r\n",
+        "No drawer yet.\r\n",
+        "* TODO Sibling\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: sibling\r\n",
+        ":END:\r\n",
+    );
+    let mut next = 0usize;
+    let ids = [
+        "00000000-0000-7000-8000-000000000001",
+        "00000000-0000-7000-8000-000000000002",
+        "00000000-0000-7000-8000-000000000003",
+    ];
+    let mut allocate = || {
+        let id = ids[next].to_owned();
+        next += 1;
+        id
+    };
+    let result = duplicate_subtree(
+        source,
+        source,
+        EditTarget::Id("parent"),
+        EditTarget::Id("parent"),
+        DuplicatePlacement::After,
+        &mut allocate,
+    )
+    .unwrap();
+    assert_eq!(result.root_id, "00000000-0000-7000-8000-000000000001");
+    assert_eq!(result.nodes.len(), 3);
+    assert_eq!(result.nodes[0].old_id.as_deref(), Some("parent"));
+    assert_eq!(result.nodes[2].old_id, None);
+    let expected_copy = concat!(
+        "* TODO Parent :tag:\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: 00000000-0000-7000-8000-000000000001\r\n",
+        ":EXTRA: keep [[id:00000000-0000-7000-8000-000000000002][drawer child]]\r\n",
+        ":END:\r\n",
+        "Parent body [[id:00000000-0000-7000-8000-000000000002][child link]] and [[https://example.invalid][site]].\r\n",
+        "# comment [[id:outside]] stays literal \r\n",
+        "#+begin_src org\r\n",
+        "[[id:outside]]\r\n",
+        "#+end_src\r\n",
+        "** TODO Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: 00000000-0000-7000-8000-000000000002\r\n",
+        ":NOTE: [[id:00000000-0000-7000-8000-000000000001][drawer root]]\r\n",
+        ":END:\r\n",
+        "See [[id:00000000-0000-7000-8000-000000000001][root]].\r\n",
+        "** TODO Unmanaged child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: 00000000-0000-7000-8000-000000000003\r\n",
+        ":END:\r\n",
+        "No drawer yet.\r\n",
+    );
+    let expected = source.replace("* TODO Sibling", &format!("{expected_copy}* TODO Sibling"));
+    assert_eq!(result.source, expected);
+    let parsed = parse(&result.source);
+    assert_eq!(parsed.headlines.len(), 7);
+    assert_eq!(
+        duplicate_subtree(
+            source,
+            "changed",
+            EditTarget::Id("parent"),
+            EditTarget::Id("parent"),
+            DuplicatePlacement::After,
+            &mut || "00000000-0000-7000-8000-000000000009".to_owned(),
+        ),
+        Err(EditError::StaleRevision)
+    );
+}
+
+#[test]
+fn duplicate_subtree_refuses_external_links_duplicate_ids_and_inheritance_changes() {
+    let external = concat!(
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "See [[id:outside]].\r\n",
+        "* TODO Outside\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: outside\r\n",
+        ":END:\r\n",
+    );
+    let mut allocate = || "00000000-0000-7000-8000-000000000001".to_owned();
+    assert!(matches!(
+        duplicate_subtree(
+            external,
+            external,
+            EditTarget::Id("parent"),
+            EditTarget::Id("parent"),
+            DuplicatePlacement::After,
+            &mut allocate,
+        ),
+        Err(EditError::Invalid(_))
+    ));
+    let drawer_external = concat!(
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":NOTE: [[id:outside]]\r\n",
+        ":END:\r\n",
+    );
+    assert!(matches!(
+        duplicate_subtree(
+            drawer_external,
+            drawer_external,
+            EditTarget::Id("parent"),
+            EditTarget::Id("parent"),
+            DuplicatePlacement::After,
+            &mut allocate,
+        ),
+        Err(EditError::Invalid(_))
+    ));
+    let duplicate_ids = concat!(
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: same\r\n",
+        ":END:\r\n",
+        "** TODO Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: same\r\n",
+        ":END:\r\n",
+    );
+    assert!(matches!(
+        duplicate_subtree(
+            duplicate_ids,
+            duplicate_ids,
+            EditTarget::Id("same"),
+            EditTarget::Id("same"),
+            DuplicatePlacement::After,
+            &mut allocate,
+        ),
+        Err(EditError::Ambiguous("duplicate ID"))
+    ));
+    let inherited = concat!(
+        "* TODO Parent :outer:\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "** TODO Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "* TODO Other\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: other\r\n",
+        ":END:\r\n",
+    );
+    assert!(matches!(
+        duplicate_subtree(
+            inherited,
+            inherited,
+            EditTarget::Id("child"),
+            EditTarget::Id("other"),
+            DuplicatePlacement::LastChild,
+            &mut || "00000000-0000-7000-8000-000000000001".to_owned(),
+        ),
+        Err(EditError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn tree_api_refuses_mixed_id_and_additive_id_properties() {
+    let mixed = concat!(
+        "* TODO Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "** TODO Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":ID+: extra\r\n",
+        ":END:\r\n",
+    );
+    assert!(matches!(
+        delete_subtree(mixed, mixed, EditTarget::Id("parent")),
+        Err(EditError::Invalid(_))
+    ));
+    assert!(matches!(
+        duplicate_subtree(
+            mixed,
+            mixed,
+            EditTarget::Id("parent"),
+            EditTarget::Id("parent"),
+            DuplicatePlacement::After,
+            &mut || "00000000-0000-7000-8000-000000000001".to_owned(),
+        ),
+        Err(EditError::Invalid(_))
+    ));
+    let mixed_without_id = mixed.replace(":ID: child\r\n", "");
+    assert!(matches!(
+        delete_subtree(
+            &mixed_without_id,
+            &mixed_without_id,
+            EditTarget::Id("parent")
+        ),
+        Err(EditError::Invalid(_))
+    ));
 }

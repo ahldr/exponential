@@ -16,10 +16,13 @@ capability also advertises its shared RPC method (`node.set_priority`,
 capabilities, file-level nodes, missing Org IDs and unsupported body structures
 render disabled controls with an explicit inline reason. Complete/reopen is
 enabled only when the service also advertises `node.complete` and `node.reopen`
-(see [web complete and reopen](web-completion.md)), and other paged mutations
-stay disabled with a readable reason. A genuinely read-only
-paged service (`editing: false` or missing methods) never calls the dispatcher
-or sends preview/mutation RPCs from rows, board cards, peek or detail.
+(see [web complete and reopen](web-completion.md)); board moves are enabled
+only when the same editing capability and `mutations.retry_scope` advertise
+the shared `node.set_workflow_state` and/or `node.set_rank` methods (single
+card moves, see [web board moves](web-board.md)). Other paged mutations stay
+disabled with a readable reason. A genuinely read-only paged service
+(`editing: false` or missing methods) never calls the dispatcher or sends
+preview/mutation RPCs from rows, board cards, peek or detail.
 
 ## Detail and Peek field editors
 
@@ -55,7 +58,20 @@ Pending or failed selects reset to the captured draft, and capture ignores
 locked values. Pointer triggers, Save/Cancel buttons, checklist toggles
 and the shared task shortcuts (`p`, `t`, `Shift+D`, `Shift+S`, `Shift+E`, `i`;
 energy through its palette command) invoke the same preview/apply dispatcher
-path. Scheduled and deadline commands are gated independently by their
+path. The `s` status shortcut and the detail/Peek State trigger use the same
+preview/apply dispatcher, retry envelope, pending/stale/uncertain handling,
+refresh-gated confirmation, history label (`Set status`) and focus/scroll
+restoration on list/detail/Peek as well as board columns; explicit targets win
+over another open Peek frame, unsupported/no-alternative workflow declarations
+disable the trigger with a reason, missing, read-only, archived, note,
+unmanaged, multi-selection and pending-edit states refuse with explicit
+reasons and zero RPCs. Detail/Peek picker cancellation and stale/error paths
+restore focus to the surface trigger or heading rather than an underlying row.
+Pending structure, subtree, board, lifecycle, history, composer and bulk
+writes block overlapping title/field/status/capture actions with named wait
+reasons, and applying any mutation, undo/redo or paged reload clears stale
+title/composer status banners while preserving persistent history eviction
+warnings. Scheduled and deadline commands are gated independently by their
 advertised `node.set_scheduled` and `node.set_deadline` methods. Every mutation captures the task ID and current `node.detail` file
 revision, sends `command.preview` with no retry envelope, then applies with the
 shared retry envelope; duplicate submits suppress, pending controls stay
@@ -316,9 +332,13 @@ vault.
   retry scope, capture and managed create additionally require
   `inbox.capture`/`node.create` (see [web capture](web-capture.md)),
   complete/reopen additionally require `node.complete` and `node.reopen` (see
-  [web complete and reopen](web-completion.md)), and in-file structure edits
-  use their advertised shared commands. Other paged mutations, conflict dialogs
-  and bulk actions remain disabled/read-only until later tickets. A paged
+  [web complete and reopen](web-completion.md)), board moves require
+  `node.set_workflow_state`/`node.set_rank` (see [web board moves](web-board.md)),
+  in-file structure edits use their advertised shared commands, and paged
+  selection bulk field/state/archive/delete previews and `batch.apply` use this
+  dispatcher as documented in [web bulk selection](web-bulk.md). Other paged
+  mutations, conflict dialogs, multi-card board moves and move/complete bulk
+  actions remain disabled/read-only until later tickets. A paged
   service without editing capabilities and an unmanaged/no-ID target refuse
   without writes. Durable 7-day drafts live in `drafts.js` for paged and
   fallback title editors, paged detail/Peek field editors and the capture

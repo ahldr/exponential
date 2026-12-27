@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use exponential_core::QueryGroup;
 use exponential_index::IndexedNode;
-use exponential_index::views::{EvaluatedView, ViewDefinition, evaluate_view};
+use exponential_index::views::{EvaluatedView, ViewDefinition, ViewLayout, evaluate_view};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -39,6 +39,8 @@ struct ViewQueryParams {
     offset: Option<usize>,
     #[serde(default)]
     cursor: Option<String>,
+    #[serde(default)]
+    layout: Option<String>,
 }
 
 enum ItemId {
@@ -68,7 +70,12 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
     let limit = parse_limit(params.limit, VIEW_DEFAULT_LIMIT, VIEW_MAX_LIMIT, "limit")?;
     let today = parse_today(params.today.as_deref())?;
 
-    let (mut query, view_id, label, layout) =
+    let layout_hint = match params.layout.as_deref() {
+        None => None,
+        Some("board") => Some(ViewLayout::Board),
+        Some(_) => return Err(RpcError::invalid_params("layout must be board")),
+    };
+    let (mut query, view_id, label, mut layout) =
         match (params.view.as_deref(), params.query.as_deref()) {
             (Some(id), None) => {
                 let definition = find_builtin_view(id)?;
@@ -89,6 +96,9 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
                 return Err(RpcError::invalid_params("view or query is required"));
             }
         };
+    if view_id.is_none() {
+        layout = layout_hint;
+    }
 
     if let Some(raw) = params.group.as_deref() {
         query.saved.group = match raw {
@@ -143,6 +153,18 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
                 query_source: canonical_query.clone(),
                 query: query.clone(),
                 layout,
+            };
+            let results = vault.query(&query, today)?;
+            let evaluated = evaluate_view(&vault.source, &definition, &results);
+            evaluation_from_view(evaluated)
+        }
+        (None, Some(ViewLayout::Board)) => {
+            let definition = ViewDefinition {
+                id: "board".to_owned(),
+                label: "Board".to_owned(),
+                query_source: canonical_query.clone(),
+                query: query.clone(),
+                layout: ViewLayout::Board,
             };
             let results = vault.query(&query, today)?;
             let evaluated = evaluate_view(&vault.source, &definition, &results);
@@ -205,7 +227,13 @@ pub(super) fn view_query(views: &VaultViews, params: Option<Value>) -> Result<Va
         paths.insert(record.path.clone());
         returned += 1;
     }
-    let files = touched_files(&vault, paths.iter().map(String::as_str))?;
+    let files = if layout_text == Some("board") {
+        let mut files = vault.files.clone();
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        files
+    } else {
+        touched_files(&vault, paths.iter().map(String::as_str))?
+    };
     let has_more = offset.saturating_add(returned) < total;
     let next_cursor = has_more.then(|| encode_cursor(CURSOR_LABEL, &binding, offset + returned));
 

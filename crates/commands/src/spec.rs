@@ -40,6 +40,8 @@ pub const COMMAND_METHODS: &[&str] = &[
     "node.archive",
     "node.unarchive",
     "node.delete",
+    "node.delete_subtree",
+    "node.duplicate_subtree",
 ];
 
 pub fn is_command_method(method: &str) -> bool {
@@ -81,6 +83,44 @@ impl<'de> Deserialize<'de> for PriorityParam {
             _ => Err(serde::de::Error::custom(
                 "priority must be high, medium or low",
             )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlacementParam {
+    EndOfFile,
+    After,
+    Before,
+    LastChild,
+}
+
+impl PlacementParam {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EndOfFile => "end_of_file",
+            Self::After => "after",
+            Self::Before => "before",
+            Self::LastChild => "last_child",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DuplicatePlacementParam {
+    After,
+    Before,
+    LastChild,
+}
+
+impl DuplicatePlacementParam {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::After => "after",
+            Self::Before => "before",
+            Self::LastChild => "last_child",
         }
     }
 }
@@ -180,6 +220,10 @@ struct CreateSpec {
     id: Option<String>,
     #[serde(default)]
     priority: Option<PriorityParam>,
+    #[serde(default)]
+    placement: Option<PlacementParam>,
+    #[serde(default)]
+    anchor_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -319,6 +363,17 @@ struct ReorderSpec {
     expected_revisions: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuplicateSpec {
+    id: String,
+    #[serde(default)]
+    placement: Option<DuplicatePlacementParam>,
+    #[serde(default)]
+    anchor_id: Option<String>,
+    expected_revisions: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Spec {
     EditTitle {
@@ -333,6 +388,8 @@ pub enum Spec {
         expected_revisions: BTreeMap<String, String>,
         id: Option<String>,
         priority: Option<PriorityParam>,
+        placement: PlacementParam,
+        anchor_id: Option<String>,
     },
     Capture {
         path: String,
@@ -451,6 +508,16 @@ pub enum Spec {
         id: String,
         expected_revisions: BTreeMap<String, String>,
     },
+    DeleteSubtree {
+        id: String,
+        expected_revisions: BTreeMap<String, String>,
+    },
+    DuplicateSubtree {
+        id: String,
+        placement: DuplicatePlacementParam,
+        anchor_id: Option<String>,
+        expected_revisions: BTreeMap<String, String>,
+    },
 }
 
 impl Spec {
@@ -528,6 +595,12 @@ impl Spec {
             }
             | Self::Delete {
                 expected_revisions, ..
+            }
+            | Self::DeleteSubtree {
+                expected_revisions, ..
+            }
+            | Self::DuplicateSubtree {
+                expected_revisions, ..
             } => Some(expected_revisions),
         }
     }
@@ -559,6 +632,8 @@ impl Spec {
             Self::Archive { .. } => "node.archive",
             Self::Unarchive { .. } => "node.unarchive",
             Self::Delete { .. } => "node.delete",
+            Self::DeleteSubtree { .. } => "node.delete_subtree",
+            Self::DuplicateSubtree { .. } => "node.duplicate_subtree",
         }
     }
 }
@@ -595,6 +670,24 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
             if let Some(id) = &parsed.id {
                 validate_generated_id(id)?;
             }
+            let placement = parsed.placement.unwrap_or(PlacementParam::EndOfFile);
+            match placement {
+                PlacementParam::EndOfFile => {
+                    if parsed.anchor_id.is_some() {
+                        return Err(CommandError::invalid_params(
+                            "anchor_id requires placement after, before or last_child",
+                        ));
+                    }
+                }
+                _ => {
+                    let anchor = parsed.anchor_id.as_deref().ok_or_else(|| {
+                        CommandError::invalid_params(
+                            "placement after, before or last_child requires anchor_id",
+                        )
+                    })?;
+                    validate_id_field(anchor)?;
+                }
+            }
             Spec::Create {
                 path: parsed.path,
                 state: parsed.state,
@@ -602,6 +695,8 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                 expected_revisions: parsed.expected_revisions,
                 id: parsed.id,
                 priority: parsed.priority,
+                placement,
+                anchor_id: parsed.anchor_id,
             }
         }
         "inbox.capture" => {
@@ -886,7 +981,7 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                 }
             }
         }
-        "node.archive" | "node.unarchive" | "node.delete" => {
+        "node.archive" | "node.unarchive" | "node.delete" | "node.delete_subtree" => {
             let parsed: TargetSpec = serde_json::from_value(value).map_err(params_error)?;
             validate_id_field(&parsed.id)?;
             validate_expected_revisions(&parsed.expected_revisions)?;
@@ -899,10 +994,28 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                     id: parsed.id,
                     expected_revisions: parsed.expected_revisions,
                 },
+                "node.delete_subtree" => Spec::DeleteSubtree {
+                    id: parsed.id,
+                    expected_revisions: parsed.expected_revisions,
+                },
                 _ => Spec::Delete {
                     id: parsed.id,
                     expected_revisions: parsed.expected_revisions,
                 },
+            }
+        }
+        "node.duplicate_subtree" => {
+            let parsed: DuplicateSpec = serde_json::from_value(value).map_err(params_error)?;
+            validate_id_field(&parsed.id)?;
+            validate_expected_revisions(&parsed.expected_revisions)?;
+            if let Some(anchor) = &parsed.anchor_id {
+                validate_id_field(anchor)?;
+            }
+            Spec::DuplicateSubtree {
+                id: parsed.id,
+                placement: parsed.placement.unwrap_or(DuplicatePlacementParam::After),
+                anchor_id: parsed.anchor_id,
+                expected_revisions: parsed.expected_revisions,
             }
         }
         _ => return Err(CommandError::invalid_params("unregistered command method")),

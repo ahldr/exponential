@@ -94,8 +94,11 @@ state, priority and destination revision; explicit Resume draft with
 destination and age), shows the destination and resulting keyword before
 submit, keeps State/Priority folded, appends unmanaged captures via
 `inbox.capture` without ID/drawer, creates managed tasks via `node.create`
-with a fresh UUIDv7 ID and optional priority, shares the dispatcher, history,
-focus return and read-only gating, and is documented in
+with a fresh UUIDv7 ID and optional priority, relative sibling/sub-task
+commands (`m o`/`m O`/`Shift+O`/`Mod+Shift+O` and palette) prefill the same
+composer with `placement`/`anchor_id`, declared active state and relative draft
+fields, share the dispatcher, history, focus return and read-only gating, and
+are documented in
 [`docs/web-capture.md`](../../docs/web-capture.md). `history.js` keeps session-local metadata (labels, affected paths,
 before/after revisions and byte sizes, delete flags) for applied web mutations
 and executes `Mod+Z`/`Mod+Shift+Z` (Windows/Linux `Ctrl+Y`, never `Ctrl+R`)
@@ -110,7 +113,19 @@ revision mismatches refuse with named paths and zero writes. See
 (promote/demote depth, same-file sibling reorder via `node.reorder_subtree`,
 same-file subtree moves via `node.set_parent`) and device-local folds share
 keyboard, palette and drag/drop named commands through preview/apply and
-history; see [`docs/web-structure.md`](../../docs/web-structure.md). Row selection
+history; see [`docs/web-structure.md`](../../docs/web-structure.md). Web
+subtree delete (`dd`/`Backspace` preview confirmation) and structural duplicate
+(`Alt+P`, fresh IDs, internal id-link rewriting) use the shared
+`node.delete_subtree`/`node.duplicate_subtree` commands with history/undo,
+separate `y` text copy and a row/card action menu; see
+[`docs/web-tree.md`](../../docs/web-tree.md). Board
+moves by state and manual rank share keyboard (`Shift+H/L`, `Shift+J/K`, `s`
+status picker), palette and cancellable pointer drag through one previewed
+target, preview each batch command before `batch.apply`, normalize equal ranks
+within the affected column, keep filtered neighbors and empty/custom workflow
+columns, refresh focus/selection after confirmation and record one undoable
+history entry; VIEW-2 owns hidden/WIP/column configuration; see
+[`docs/web-board.md`](../../docs/web-board.md). Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -235,9 +250,25 @@ advertises `editing: true` with `node.edit_title` and
 `inbox.capture`/`node.create` are advertised, complete/reopen when
 `node.complete` and `node.reopen` are advertised, in-file structure commands
 per advertised method, and session undo/redo when it also advertises
-`undo: true` with `history.undo` and `history.redo`. Other edit, archive,
-delete, drag, batch and saved-view vault writes remain disabled with a
-readable read-only or unavailable reason. Complete and reopen require an
+`undo: true` with `history.undo` and `history.redo`. Status changes use the
+shared `node.set_workflow_state` picker on board columns, list rows and task
+detail/Peek (including the detail/Peek State property trigger) with
+refresh-gated confirmation, focus restoration and history; subtree
+delete/duplicate, board moves and paged bulk actions share the dispatcher,
+retry and history paths. Archive/unarchive, saved-view vault writes and
+conflict-resolution dialogs remain disabled with readable read-only or
+unavailable reasons; pending title, field, structure, subtree, lifecycle,
+history, capture and bulk writes block overlapping mutations with explicit
+wait reasons. Detail/Peek state triggers resolve explicit targets even with a
+different Peek frame open, disable unsupported/single-state workflows, and
+return focus to the surface trigger or heading after cancellation and
+stale/error picker paths; structure pickers on detail/Peek share that focus
+restoration. Applied, undone and redone mutations broadcast a minimal
+`{ type: "vault-changed", vault }` marker over the draft BroadcastChannel;
+receivers require an exact non-empty matching vault identity before marking
+their retained views stale without auto-reloading or dropping dirty drafts. Undo,
+redo and paged reload clear the composer feedback banner, and deleting from
+detail selects the nearest surviving neighbor by removal order. Complete and reopen require an
 explicit `completed_at` local wall-clock time, write the resolved workflow
 keyword plus `CLOSED` and one `LOGBOOK` state entry for ordinary tasks (reopen
 removes `CLOSED` and prepends its state entry), and keep unrelated
@@ -257,8 +288,10 @@ file-level nodes or unsupported bodies; edits preview/apply through the shared
 dispatcher, preserve exact CRLF/drawers through the shared commands, retain
 stale/uncertain drafts without auto-replay, refresh current surfaces preserving
 focus/scroll and record session history. The ledger and pending move journals
-still apply as described below. Other mutations, batch apply and conflict
-dialogs are not available from the bundled workspace yet (WEB-14).
+still apply as described below. Cross-file refile, archive/unarchive,
+relations editing and conflict-resolution dialogs remain later-ticket
+surfaces; available write surfaces share the dispatcher, retry and history
+paths.
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -362,7 +395,24 @@ screenshots and measure geometry at desktop, dense, light, compact, mobile, 2x
 DPR and §2.9 reading fixtures (hover/focus geometry, menu placement and 200%
 zoom). `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
-fonts/license/notice and route boundaries. `cargo test -p exponential-daemon
+fonts/license/notice and route boundaries. `crates/daemon/tests/web_journey.rs`
+(DOM driver `crates/daemon/web/web_journey_driver.js`) runs the keyboard-only
+S2 journey against a real Rust HTTP temporary vault: managed capture, state
+picker (list/detail trigger and keyboard), priority/scheduled/deadline/effort
+fields, edit title, same-file move to project, complete, reopen, duplicate,
+delete confirmation, delete undo/redo, full chain undo/redo, stale second tab
+via BroadcastChannel with preserved draft and explicit Reload/reapply, raw
+stale revision preview refusal and fallback snapshot read-only zero-write
+checks, asserting exact bytes and revisions at every stage. Node coverage in
+`web-complete.test.js` also exercises detail/Peek state triggers and `s`
+pickers, pending/stale/uncertain/disabled workflow changes, wrong-target
+Peek/detail isolation, detail/Peek structure-picker stale focus and `m p` from
+Peek; `web-drafts.test.js` covers malformed/missing/other-vault
+BroadcastChannel markers and marker contents, `web-fields.test.js`/
+`web-bulk.test.js`/`web-structure.test.js` cover the expanded pending-write
+gates, `web-capture.test.js` covers composer banner clearing on undo/redo/
+reload, and `web-tree.test.js` covers nearest-neighbor selection after detail
+deletion. `cargo test -p exponential-daemon
 --test web_s1 --locked` drives the S1 shell routes, assets and paged RPC
 sequence (capabilities, built-in/custom-workflow views, pagination, detail/key
 ambiguity, search, diagnostics, stale cursor) against a temporary vault and
@@ -440,7 +490,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/bulk.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -450,12 +500,13 @@ bundled in the daemon binary.
 read methods `system.capabilities`, `vault.files`, `view.query`, `node.detail`,
 `search.query` and `diagnostics.list` for embedded services. `vault.files` is
 the bounded destination-metadata index (per-file path, revision,
-`capture_state`, `active_states`, `workflow_supported`, plus
+`capture_state`, `active_states`, `terminal_states`, `workflow_supported`, plus
 `snapshot_revision` and `today`) capped at 4,096 files and 512 KiB; it never
 returns nodes, views or file bodies, and over-limit requests fail with
 `-32008`. Snapshot, view and node-detail file records always include
-`capture_state` (nullable), `active_states` (possibly empty) and
-`workflow_supported` so custom or unsupported empty workflows are explicit. Every read call
+`capture_state` (nullable), `active_states` and `terminal_states` (each possibly
+empty) and `workflow_supported` so custom or unsupported empty workflows are
+explicit. Every read call
 is authoritative: it enumerates the Org files, reads their bytes and computes
 their content revisions before consulting the per-`VaultViews` derived read
 cache. Unchanged vaults reuse the cached parsed outline, in-memory SQLite/FTS
@@ -515,20 +566,23 @@ still returns `-32602` even when `known_revision` matches.
   as well as the fallback registry handler.
 - **`vault.files`** — optional `today` (`YYYY-MM-DD`); no other parameters.
   Returns `vault`, `snapshot_revision`, `today` and sorted `files` metadata
-  (`path`, `revision`, `capture_state`, `active_states`,
+  (`path`, `revision`, `capture_state`, `active_states`, `terminal_states`,
   `workflow_supported`) without nodes, views or file bodies. Bounded to 4,096
   files and 512 KiB, rejecting larger metadata responses with `-32008`.
 - **`view.query`** — parameters: exactly one of `view` (built-in view id) or
   `query` (shared canonical query string, ≤ 8,192 bytes, nesting ≤ 16);
   optional `group` (`kind`, `state`, `priority`, `none`), `sort` (`title`,
   `state`, `priority`, `deadline` with optional `+`/`-` prefix), `direction`
-  (`asc`/`desc`), `today`, `known_revision`, `limit` (`1..=200`, default 50),
+  (`asc`/`desc`), `layout` (`board`, evaluating ad-hoc queries with the shared
+  Board columns), `today`, `known_revision`, `limit` (`1..=200`, default 50),
   and either `offset` or opaque `cursor`. Returns canonical `query`, `today`,
   `known_revision`/`snapshot_revision`, `total`, `offset`, `limit`,
   `returned`, `has_more`, `next_cursor`, `grouped`, flat `nodes` or `groups`
   (`label`, `total`, page `nodes`), and `files` with full revisions for files
-  containing returned nodes. Node summaries include metadata only, never file
-  bodies. Named views and ad-hoc queries use the shared index/query engine and
+  containing returned nodes. Board-layout responses instead include
+  vault-wide file workflow metadata (including empty files and zero-result
+  filters) so custom declared columns survive filtering. Node summaries include
+  metadata only, never file bodies. Named views and ad-hoc queries use the shared index/query engine and
   match `vault.snapshot` and `exp query` membership/order; grouped pages keep
   full group totals and emit empty named groups on the first page. A matching
   `known_revision` returns `{"unchanged": true, ...}`.
@@ -758,9 +812,11 @@ and browser preview without `--lock-dir` do not install mutations. On macOS,
 `command.preview`, `node.edit_title`, `node.promote_subtree`,
 `node.demote_subtree`, `node.reorder_subtree`, `node.set_parent` and
 `history.undo`/`history.redo` when capabilities advertise editing and the
-corresponding methods (and undo), while the remaining field/delete command
-methods and `batch.apply` are available to API clients but not yet wired to UI
-surfaces (WEB-14). The service also registers previews, batch apply and
+corresponding methods (and undo), including paged selection preview and
+`batch.apply` for bulk field/state/archive/delete actions (VIEW-4; see
+`docs/web-bulk.md`), while the remaining single-item field/delete command
+methods and other mutations stay API-only until later web tickets (WEB-14).
+The service also registers previews, batch apply and
 process-local undo described below; the retry ledger is not an undo store or a
 second vault replica.
 
@@ -853,7 +909,10 @@ object with:
   affected file set (one file, or both files for a cross-file move).
 - A target and command fields: `node.create` (`path`, `state`, `title`,
   optional canonical UUIDv7 `id`, optional `priority` `high` | `medium` |
-  `low`), `inbox.capture` (`path`, `title`),
+  `low`, optional `placement` `end_of_file` | `after` | `before` |
+  `last_child` defaulting to `end_of_file`, and required same-file
+  `anchor_id` for `after`/`before`/`last_child`), `inbox.capture` (`path`,
+  `title`),
   `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
   (`id`, optional `state`, required local `completed_at` in `YYYY-MM-DD HH:MM`
   form), `node.set_rank` (`id`, `rank`),
@@ -868,14 +927,37 @@ object with:
   `unchecked` | `partial` | `checked`), `relationship.add` /
   `relationship.remove` (`id`, `kind` `depends_on` | `related_to` |
   `duplicate_of` | `contributes_to` | `part_of`, `target`), `node.archive`,
-  `node.unarchive` and `node.delete` (`id`).
+  `node.unarchive` and `node.delete` (`id`); `node.delete_subtree` (`id` plus
+  `expected_revisions` naming the target file) removes the selected subtree
+  after validating structure and unique IDs and previews `deleted_count`,
+  `deleted_ids`, bounded `deleted_titles`/`titles_truncated`, `has_children`,
+  `risky`, `large` and `requires_confirmation`; `node.duplicate_subtree`
+  (`id`, optional `placement` `after` | `before` | `last_child` defaulting to
+  `after`, optional same-file `anchor_id` and `expected_revisions`) copies the
+  subtree with a fresh canonical UUIDv7 `ID` for every copied headline,
+  rewrites internal `id:` links on active lines including property/logbook
+  drawers while preserving literal blocks/comments, refuses external/
+  unresolved id links, duplicate or cross-file descendant IDs, additive/mixed
+  `ID+` properties and cross-file anchors, and reports `new_id`, `new_ids`,
+  `copied_count`, `placement` and `anchor_id`.
 
 `node.create` and `inbox.capture` use the shared Org append rules: fresh managed
 IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
 `[#A]`/`[#B]`/`[#C]` priority, a duplicate managed ID conflicts with the
 existing `path:line`, and a repeated identical top-level capture returns
-`changed: false`. Snapshot/view file records expose
-`capture_state` and `active_states` for destination previews. `node.set_tags` edits local
+`changed: false`. `node.create` placement inserts the same validated task block
+at end of file (`end_of_file`, the default and file-node fallback), after the
+anchored headline subtree at the same level (`after`), before the anchored
+headline at the same level (`before`), or as the anchored headline's last child
+one level deeper (`last_child`), preserving all surrounding bytes, body
+indentation and the file's CRLF/LF style; the anchor must be a unique headline
+in `path`, unsupported/malformed files and undeclared or terminal states refuse
+without writes, and results report `placement` (plus `anchor_id` when anchored).
+The shared `exp preview`/`exp apply`/`exp batch` commands accept the same
+placement fields; legacy `exp create-task` remains a top-level managed append.
+Snapshot/view file records expose
+`capture_state`, `active_states` and `terminal_states` for destination previews
+and board column validation. `node.set_tags` edits local
 headline tags only and refuses adding `ARCHIVE` to a node with children like
 `node.archive`. Completing, reopening and `node.set_workflow_state` share the
 core workflow transition policy with the CLI: invalid, duplicate or additive
@@ -901,6 +983,13 @@ changed, and work through `command.preview`, `batch.apply`, `exp preview` and
 `exp apply` with the same stale-revision refusal. `node.archive`,
 `node.unarchive` and `node.delete` change only the target subtree's spans and
 refuse nodes with children; archive uses the local `ARCHIVE` tag.
+`node.delete_subtree` removes the selected subtree only after validating
+structure, unique vault IDs and the exact revision; `node.duplicate_subtree`
+copies a subtree at a same-file placement with fresh UUIDv7 IDs for every copied
+node, rewrites internal `id:` links, and refuses external links, duplicate IDs
+or placement that would change inherited tags/energy/attachment context. Both
+share preview, apply, batch and CLI parity and record exact-byte history; the
+existing `node.delete` leaf-only semantics are unchanged.
 `relationship.add` and `relationship.remove` preserve file line endings and
 EOF termination symmetrically, including files without a final newline;
 dependency additions validate cycle reachability from the candidate target back

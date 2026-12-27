@@ -204,6 +204,18 @@
       note: "Begin a count on list, board and outline surfaces in Normal or Visual mode; act as Triage commands on the Triage surface.",
     },
     {
+      key: "d d / Backspace",
+      note: "Requests deletion of the active subtree with an exact preview and confirmation; risky or large selections show their node count and warnings.",
+    },
+    {
+      key: "Alt+P",
+      note: "Duplicates the active subtree after itself with fresh UUIDv7 IDs for every copied node; internal id links are rewritten and external id links are refused.",
+    },
+    {
+      key: "y",
+      note: "Copies the active task text to the clipboard. Text copy is separate from structural duplicate and never writes vault bytes.",
+    },
+    {
       key: "Mod+Z / Mod+Shift+Z",
       note: "Undoes or redoes the last applied vault mutation outside text fields; Ctrl+Y is redo on Windows/Linux and Ctrl+R stays browser reload.",
     },
@@ -284,6 +296,7 @@
       requiresUndo: config.requiresUndo || null,
       requiresEditor: Boolean(config.requiresEditor),
       requiresDirtyView: Boolean(config.requiresDirtyView),
+      bulkAction: Boolean(config.bulkAction),
       schemaGated: config.schemaGated || null,
       unavailableReason: config.unavailableReason || null,
       countAware: Boolean(config.countAware),
@@ -620,20 +633,22 @@
       }),
       makeCommand("node.reorderColumnLeft", "Reorder into previous column", "Move / relate", {
         bindings: [binding("Shift+H", "view", { layouts: ["board"] })],
-        aliases: ["board reorder left"],
+        aliases: ["board reorder left", "move card left", "previous column"],
         capability: "rank",
         mutation: true,
         requiresTarget: true,
         requiresView: true,
+        requiresLayouts: ["board"],
         paletteSection: "Actions",
       }),
       makeCommand("node.reorderColumnRight", "Reorder into next column", "Move / relate", {
         bindings: [binding("Shift+L", "view", { layouts: ["board"] })],
-        aliases: ["board reorder right"],
+        aliases: ["board reorder right", "move card right", "next column"],
         capability: "rank",
         mutation: true,
         requiresTarget: true,
         requiresView: true,
+        requiresLayouts: ["board"],
         paletteSection: "Actions",
       }),
 
@@ -660,9 +675,9 @@
         requiresSelectionAnchor: true,
         paletteSection: "Actions",
       }),
-      makeCommand("selection.selectAll", "Select all visible", "Views", {
+      makeCommand("selection.selectAll", "Select all results in this view", "Views", {
         bindings: [binding("Mod+A", "view")],
-        aliases: ["select all"],
+        aliases: ["select all", "select all visible", "select all results"],
         capability: "selection",
         requiresView: true,
         paletteSection: "Actions",
@@ -693,7 +708,7 @@
           binding("Shift+J", "view", { mode: "normal" }),
           binding("Shift+K", "view", { mode: "normal" }),
         ],
-        aliases: ["reorder", "move down", "move up"],
+        aliases: ["reorder", "move down", "move up", "move card top", "move card bottom", "rank"],
         capability: "rank",
         mutation: true,
         requiresTarget: true,
@@ -834,38 +849,38 @@
       makeCommand("task.createSiblingBelow", "New sibling below", "Create", {
         bindings: [binding("m o", "global")],
         aliases: ["new sibling", "insert below"],
-        capability: "create",
+        capability: "createTask",
+        unavailableReason: "Creating sibling tasks requires node.create from this service.",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Create",
-        ...proposed,
       }),
       makeCommand("task.createSiblingAbove", "New sibling above", "Create", {
         bindings: [binding("m O", "global")],
         aliases: ["new sibling above", "insert above"],
-        capability: "create",
+        capability: "createTask",
+        unavailableReason: "Creating sibling tasks requires node.create from this service.",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Create",
-        ...proposed,
       }),
       makeCommand("task.createSubtask", "New sub-task", "Create", {
         bindings: bothViewTask("Shift+O"),
         aliases: ["new child", "sub-task"],
-        capability: "create",
+        capability: "createTask",
+        unavailableReason: "Creating sub-tasks requires node.create from this service.",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Create",
-        ...proposed,
       }),
       makeCommand("task.createSubtaskFromDetail", "New sub-task from detail", "Create", {
         bindings: [binding("Mod+Shift+O", "task")],
         aliases: ["new child from detail"],
-        capability: "create",
+        capability: "createTask",
+        unavailableReason: "Creating sub-tasks requires node.create from this service.",
         mutation: true,
         requiresTarget: true,
         paletteSection: "Create",
-        ...proposed,
       }),
 
       makeCommand("node.edit_title", "Edit title", "Edit", {
@@ -894,6 +909,89 @@
         hiddenFromPalette: true,
       }),
 
+      makeCommand("bulk.setStatus", "Set status for selection", "Status", {
+        bindings: [],
+        aliases: ["bulk status", "selection status", "set status", "bulk workflow"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setPriority", "Set priority for selection", "Priority", {
+        bindings: [],
+        aliases: ["bulk priority", "selection priority", "set priority"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setTags", "Edit labels for selection", "Labels", {
+        bindings: [],
+        aliases: ["bulk labels", "bulk tags", "selection tags", "edit labels"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setScheduled", "Set scheduled date for selection", "Dates", {
+        bindings: [],
+        aliases: ["bulk schedule", "selection schedule", "set scheduled date"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setDeadline", "Set deadline for selection", "Dates", {
+        bindings: [],
+        aliases: ["bulk deadline", "selection deadline", "set deadline"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setEffort", "Set effort for selection", "Priority", {
+        bindings: [],
+        aliases: ["bulk effort", "selection effort", "set effort"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.setEnergy", "Set energy for selection", "Priority", {
+        bindings: [],
+        aliases: ["bulk energy", "selection energy", "set energy"],
+        capability: "bulk",
+        mutation: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.archive", "Archive selected tasks", "Triage", {
+        bindings: [],
+        aliases: ["bulk archive", "selection archive", "archive selected"],
+        capability: "bulk",
+        mutation: true,
+        destructive: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("bulk.delete", "Delete selected tasks", "Edit", {
+        bindings: [],
+        aliases: ["bulk delete", "selection delete", "delete selected"],
+        capability: "bulk",
+        mutation: true,
+        destructive: true,
+        requiresSelection: true,
+        bulkAction: true,
+        paletteSection: "Actions",
+      }),
       makeCommand("node.set_workflow_state", "Set status", "Status", {
         bindings: bothViewTask("s"),
         aliases: ["state", "status", "workflow"],
@@ -1094,13 +1192,31 @@
           binding("Backspace", "global"),
           binding("d d", "global"),
         ],
-        aliases: ["delete", "remove"],
+        aliases: ["delete", "remove", "delete subtree", "dd"],
         capability: "delete",
         mutation: true,
         destructive: true,
         requiresTarget: true,
         paletteSection: "Actions",
         ...shared,
+      }),
+      makeCommand("node.duplicate_subtree", "Duplicate task below", "Edit", {
+        bindings: [binding("Alt+P", "global")],
+        aliases: ["duplicate", "copy subtree", "paste task", "copy task"],
+        capability: "duplicate",
+        mutation: true,
+        requiresTarget: true,
+        paletteSection: "Actions",
+      }),
+      makeCommand("clipboard.copyText", "Copy task text", "Edit", {
+        bindings: [
+          binding("y", "view"),
+          binding("y", "task"),
+        ],
+        aliases: ["copy text", "yank task", "copy task text"],
+        capability: "copyText",
+        requiresTarget: true,
+        paletteSection: "Actions",
       }),
 
       makeCommand("triage.accept", "Accept in Triage", "Triage", {
@@ -1357,6 +1473,13 @@
     if (command.schemaGated) {
       return { applicable: true, enabled: false, reason: command.schemaGated };
     }
+    if (command.bulkAction && ctx.bulkReasons && ctx.bulkReasons[command.id]) {
+      return {
+        applicable: true,
+        enabled: false,
+        reason: ctx.bulkReasons[command.id],
+      };
+    }
     if (
       (command.requiresUndo === "undo" || command.requiresUndo === "redo") &&
       ctx.connected === false
@@ -1446,7 +1569,10 @@
           reason: "Wait for the current save before changing status.",
         };
       }
-      if (command.capability === "complete" && ctx.lifecyclePending) {
+      if (
+        (command.capability === "complete" || command.capability === "workflow") &&
+        ctx.lifecyclePending
+      ) {
         return {
           applicable: true,
           enabled: false,
@@ -1530,6 +1656,7 @@
         reason: "No view changes to save.",
       };
     }
+
     return { applicable: true, enabled: true, reason: null };
   }
 

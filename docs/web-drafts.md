@@ -89,15 +89,23 @@ read; a new explicit draft save replaces the unreadable envelope.
   shows the authoritative title already equals a stored draft, the ghost draft
   is removed.
 - `storage` events and the optional `BroadcastChannel` notification refresh
-  the drafts list in other tabs. Broadcast messages carry only a change marker,
-  no draft text or token. Before reloading the list, a tab with dirty session
-  or editor drafts re-persists them with their original base revisions so a
-  confirmation or clear in another tab cannot hide or erase its dirty draft;
-  reassertion bypasses broadcast and uses a per-draft signature guard to avoid
-  event loops. Because one draft key exists per target/field, simultaneous
-  different dirty texts in two tabs still share that key; each tab keeps its
-  editor text and the last reassertion owns storage. External vault changes
-  preserve the dirty editor and re-persist it with its original base revision.
+  the drafts list in other tabs. Broadcast messages carry only a change marker
+  (the vault-change marker carries only the vault identity, never draft text,
+  vault content or a token). Applying or undoing/redoing a vault mutation
+  broadcasts `vault-changed` to same-vault tabs through the same channel;
+  receivers require an exact non-empty matching vault identity and ignore
+  missing, malformed or other-vault markers. Matching tabs mark their retained
+  view stale with `The vault changed in another tab.` without reloading, preserve dirty title/field drafts and associations, and
+  require an explicit Reload before reapply (the stale write refusal and draft
+  retention remain revision-checked by the daemon). Before reloading the list,
+  a tab with dirty session or editor drafts re-persists them with their
+  original base revisions so a confirmation or clear in another tab cannot
+  hide or erase its dirty draft; reassertion bypasses broadcast and uses a
+  per-draft signature guard to avoid event loops. Because one draft key exists
+  per target/field, simultaneous different dirty texts in two tabs still share
+  that key; each tab keeps its editor text and the last reassertion owns
+  storage. External vault changes preserve the dirty editor and re-persist it
+  with its original base revision.
 
 ## Stale drafts and explicit reapply
 
@@ -175,7 +183,8 @@ per-field 300 ms persistence for effort, field recovery, stale draft retention
 on detail/Peek and no token/snapshot persistence in draft storage.
 
 Capture drafts are wired to the capture/create composer (see
-[web capture](web-capture.md)): title, destination, state and priority persist
+[web capture](web-capture.md)): title, destination, state, priority and
+relative intent/placement/anchor fields persist
 with the destination file revision from the bounded paged `vault.files`
 metadata index (or the fallback snapshot), the composer offers explicit
 **Resume draft** with destination and age without swapping into fresh typing,

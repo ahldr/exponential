@@ -3547,3 +3547,1078 @@ fn create_command_accepts_optional_priority_and_records_undo() {
     assert_eq!(undone["changed"], true);
     assert_eq!(vault.read("tasks.org"), "#+TODO: TODO NEXT | DONE\n");
 }
+
+fn created_task_block(level: usize, state: &str, title: &str, id: &str) -> String {
+    format!(
+        "{} {state} {title}\r\n:PROPERTIES:\r\n:ID: {id}\r\n:EXP_TYPE: task\r\n:END:\r\n",
+        "*".repeat(level)
+    )
+}
+
+#[test]
+fn create_command_placement_preserves_crlf_bytes_custom_workflow_and_undo() {
+    const BEFORE: &str = "#+TITLE: Tasks\r\n#+TODO: OPEN REVIEW | DONE\r\n* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\nParent body\r\n  indented body\r\n#+BEGIN_SRC text\r\n* not a headline\r\n#+END_SRC\r\n** REVIEW Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\nChild body\r\n* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n";
+    let vault = Vault::new("create-placement");
+    vault.write("tasks.org", BEFORE);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+
+    let create = |client: &mut Client,
+                  vault: &Vault,
+                  scope: &str,
+                  key: &str,
+                  placement: &str,
+                  anchor: Option<&str>,
+                  state: &str,
+                  title: &str,
+                  id: &str|
+     -> String {
+        let mut params = json!({
+            "path": "tasks.org",
+            "state": state,
+            "title": title,
+            "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            "id": id,
+            "placement": placement,
+        });
+        if let Some(anchor) = anchor {
+            params["anchor_id"] = json!(anchor);
+        }
+        let before_bytes = vault.read("tasks.org");
+        let preview = client.result(
+            "command.preview",
+            json!({"command": "node.create", "params": params.clone()}),
+        );
+        assert_eq!(preview["changed"], true, "{preview}");
+        assert_eq!(preview["id"], id, "{preview}");
+        assert_eq!(vault.read("tasks.org"), before_bytes, "preview wrote bytes");
+        let created = client.result("node.create", request(scope, key, "node.create", params));
+        assert_eq!(created["changed"], true, "{created}");
+        assert_eq!(created["id"], id, "{created}");
+        assert_eq!(created["path"], "tasks.org", "{created}");
+        assert_eq!(created["state"], state, "{created}");
+        assert_eq!(created["title"], title, "{created}");
+        assert_eq!(created["placement"], placement, "{created}");
+        if let Some(anchor) = anchor {
+            assert_eq!(created["anchor_id"], anchor, "{created}");
+        }
+        assert_eq!(preview["files"][0]["after_revision"], created["revision"]);
+        assert!(created["undo_token"].is_string(), "{created}");
+        let after = vault.read("tasks.org");
+        assert!(
+            !after.replace("\r\n", "").contains('\n'),
+            "lone LF introduced: {after:?}"
+        );
+        assert!(after.contains("#+BEGIN_SRC text\r\n* not a headline\r\n#+END_SRC\r\n"));
+        assert!(after.contains("Parent body\r\n  indented body\r\n"));
+        after
+    };
+
+    let after_id = uuid::Uuid::now_v7().to_string();
+    let mut expected = BEFORE.replace(
+        "Child body\r\n* OPEN Sibling",
+        &format!(
+            "Child body\r\n{}* OPEN Sibling",
+            created_task_block(2, "REVIEW", "After Child", &after_id)
+        ),
+    );
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-after",
+        "after",
+        Some("child"),
+        "REVIEW",
+        "After Child",
+        &after_id,
+    );
+    assert_eq!(current, expected);
+
+    let before_id = uuid::Uuid::now_v7().to_string();
+    expected = expected.replace(
+        "** REVIEW Child",
+        &format!(
+            "{}** REVIEW Child",
+            created_task_block(2, "REVIEW", "Before Child", &before_id)
+        ),
+    );
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-before",
+        "before",
+        Some("child"),
+        "REVIEW",
+        "Before Child",
+        &before_id,
+    );
+    assert_eq!(current, expected);
+
+    let child_id = uuid::Uuid::now_v7().to_string();
+    expected = expected.replace(
+        "* OPEN Sibling",
+        &format!(
+            "{}* OPEN Sibling",
+            created_task_block(2, "OPEN", "Child Last", &child_id)
+        ),
+    );
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-last-child",
+        "last_child",
+        Some("parent"),
+        "OPEN",
+        "Child Last",
+        &child_id,
+    );
+    assert_eq!(current, expected);
+
+    let top_id = uuid::Uuid::now_v7().to_string();
+    expected.push_str(&created_task_block(1, "OPEN", "Top Level", &top_id));
+    let current = create(
+        &mut client,
+        &vault,
+        &scope,
+        "placement-eof",
+        "end_of_file",
+        None,
+        "OPEN",
+        "Top Level",
+        &top_id,
+    );
+    assert_eq!(current, expected);
+
+    let undo_keys = ["undo-top", "undo-child", "undo-before", "undo-after"];
+    let mut history = expected.clone();
+    for (index, key) in undo_keys.iter().enumerate() {
+        let undone = client.result(
+            "history.undo",
+            request(&scope, key, "history.undo", json!({})),
+        );
+        assert_eq!(undone["changed"], true, "{undone}");
+        if index == 0 {
+            history = history.replace(&created_task_block(1, "OPEN", "Top Level", &top_id), "");
+        } else if index == 1 {
+            history = history.replace(&created_task_block(2, "OPEN", "Child Last", &child_id), "");
+        } else if index == 2 {
+            history = history.replace(
+                &created_task_block(2, "REVIEW", "Before Child", &before_id),
+                "",
+            );
+        } else {
+            history = history.replace(
+                &created_task_block(2, "REVIEW", "After Child", &after_id),
+                "",
+            );
+        }
+        assert_eq!(vault.read("tasks.org"), history, "undo step {index}");
+    }
+    assert_eq!(history, BEFORE);
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+}
+
+#[test]
+fn create_command_refuses_invalid_placement_titles_workflows_ids_and_stale_without_writes() {
+    const CHILD_ID: &str = "01940000-0000-7000-8000-000000000002";
+    const TASKS: &str = "#+TODO: OPEN REVIEW | DONE\r\n* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\n** REVIEW Child\r\n:PROPERTIES:\r\n:ID: 01940000-0000-7000-8000-000000000002\r\n:END:\r\n";
+    let vault = Vault::new("create-refusals");
+    vault.write("tasks.org", TASKS);
+    vault.write(
+        "other.org",
+        "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let base = |vault: &Vault| {
+        json!({
+            "path": "tasks.org",
+            "state": "OPEN",
+            "title": "Valid",
+            "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+        })
+    };
+    let assert_unchanged = |vault: &Vault, tasks: &str, other: &str| {
+        assert_eq!(vault.read("tasks.org"), tasks);
+        assert_eq!(vault.read("other.org"), other);
+    };
+
+    let mut empty = base(&vault);
+    empty["title"] = json!("   ");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-empty", "node.create", empty)
+        ),
+        INVALID_PARAMS
+    );
+    assert_unchanged(
+        &vault,
+        TASKS,
+        "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n",
+    );
+
+    let mut undeclared = base(&vault);
+    undeclared["state"] = json!("TODO");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-state", "node.create", undeclared)
+        ),
+        INVALID_PARAMS
+    );
+    let mut terminal = base(&vault);
+    terminal["state"] = json!("DONE");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-terminal", "node.create", terminal)
+        ),
+        INVALID_PARAMS
+    );
+
+    let mut missing_anchor = base(&vault);
+    missing_anchor["placement"] = json!("after");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-missing-anchor", "node.create", missing_anchor)
+        ),
+        INVALID_PARAMS
+    );
+    let mut anchor_without_placement = base(&vault);
+    anchor_without_placement["anchor_id"] = json!("child");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(
+                &scope,
+                "bad-anchor-only",
+                "node.create",
+                anchor_without_placement
+            )
+        ),
+        INVALID_PARAMS
+    );
+    let mut wrong_file_anchor = base(&vault);
+    wrong_file_anchor["placement"] = json!("after");
+    wrong_file_anchor["anchor_id"] = json!("other");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-anchor-file", "node.create", wrong_file_anchor)
+        ),
+        INVALID_PARAMS
+    );
+    let mut missing_anchor_id = base(&vault);
+    missing_anchor_id["placement"] = json!("before");
+    missing_anchor_id["anchor_id"] = json!("missing");
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(
+                &scope,
+                "bad-anchor-missing",
+                "node.create",
+                missing_anchor_id
+            )
+        ),
+        INVALID_PARAMS
+    );
+
+    let mut duplicate_id = base(&vault);
+    duplicate_id["placement"] = json!("after");
+    duplicate_id["anchor_id"] = json!("child");
+    duplicate_id["id"] = json!(CHILD_ID);
+    let duplicate = client.call(
+        "command.preview",
+        json!({"command": "node.create", "params": duplicate_id}),
+    );
+    assert_eq!(duplicate["error"]["code"], REVISION_CONFLICT, "{duplicate}");
+    assert!(
+        duplicate["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tasks.org:6"),
+        "{duplicate}"
+    );
+
+    let malformed = "#+TODO: TODO | DONE\n* TODO Existing\n# Local Variables:\n# End:\n";
+    vault.write("malformed.org", malformed);
+    let mut malformed_params = base(&vault);
+    malformed_params["path"] = json!("malformed.org");
+    malformed_params["state"] = json!("TODO");
+    malformed_params["expected_revisions"] =
+        json!({"malformed.org": vault.revision("malformed.org")});
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-malformed", "node.create", malformed_params)
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("malformed.org"), malformed);
+
+    let unsupported = "#+SEQ_TODO: TODO | DONE\n* TODO Existing\n";
+    vault.write("unsupported.org", unsupported);
+    let mut unsupported_params = base(&vault);
+    unsupported_params["path"] = json!("unsupported.org");
+    unsupported_params["state"] = json!("TODO");
+    unsupported_params["expected_revisions"] =
+        json!({"unsupported.org": vault.revision("unsupported.org")});
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-unsupported", "node.create", unsupported_params)
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(vault.read("unsupported.org"), unsupported);
+
+    // Stale revision refuses before writing and preserves the external bytes.
+    let mut stale = base(&vault);
+    stale["placement"] = json!("after");
+    stale["anchor_id"] = json!("child");
+    let external = format!("{TASKS}* OPEN External\r\n");
+    vault.write("tasks.org", &external);
+    assert_eq!(
+        client.error_code(
+            "node.create",
+            request(&scope, "bad-stale", "node.create", stale)
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), external);
+    assert_eq!(
+        vault.read("other.org"),
+        "* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n"
+    );
+}
+
+#[test]
+fn board_moves_preserve_exact_bytes_ranks_empty_columns_fresh_order_and_undo() {
+    const A: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: A\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: A\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: C\r\n:END:\r\n* WORK Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: M\r\n:END:\r\n";
+    const B: &str = "#+TODO: OPEN | SHIPPED\r\n* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:EXP_RANK: Y\r\n:END:\r\n* OPEN Other Ranked\r\n:PROPERTIES:\r\n:ID: other-ranked\r\n:EXP_RANK: Z\r\n:END:\r\n";
+    const A_NORMALIZED: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: 001024\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: 003072\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: 002048\r\n:END:\r\n* WORK Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: M\r\n:END:\r\n";
+    const B_NORMALIZED: &str = "#+TODO: OPEN | SHIPPED\r\n* OPEN Other\r\n:PROPERTIES:\r\n:ID: other\r\n:EXP_RANK: 004096\r\n:END:\r\n* OPEN Other Ranked\r\n:PROPERTIES:\r\n:ID: other-ranked\r\n:EXP_RANK: 005120\r\n:END:\r\n";
+    const A_EMPTY_COLUMN: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: A\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: A\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: C\r\n:END:\r\n* SHIPPED Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: V\r\n:END:\r\n";
+    const A_FILTERED: &str = "#+TODO: OPEN WORK | SHIPPED\r\n* OPEN Alpha\r\n:PROPERTIES:\r\n:ID: alpha\r\n:EXP_RANK: A\r\n:END:\r\nAlpha body café ☕\r\n* OPEN Beta\r\n:PROPERTIES:\r\n:ID: beta\r\n:EXP_RANK: A\r\n:END:\r\n# keep\r\n* OPEN Gamma\r\n:PROPERTIES:\r\n:ID: gamma\r\n:EXP_RANK: 5\r\n:END:\r\n* WORK Delta\r\n:PROPERTIES:\r\n:ID: delta\r\n:EXP_RANK: M\r\n:END:\r\n";
+
+    let vault = Vault::new("board-moves");
+    vault.write("a.org", A);
+    vault.write("b.org", B);
+    let feed = ChangeFeed::new("board-moves").unwrap();
+    let mut registry = MethodRegistry::new();
+    VaultViews::open(&vault.vault(), true)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    VaultMutations::open(&vault.vault(), &vault.root.join("state"), feed)
+        .unwrap()
+        .register(&mut registry)
+        .unwrap();
+    let server = RpcServer::bind(
+        ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            AuthToken::new("secret").unwrap(),
+        ),
+        registry,
+    )
+    .unwrap();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let board = |client: &mut Client| {
+        client.result(
+            "view.query",
+            json!({"view": "board", "today": "2026-12-23"}),
+        )
+    };
+    let column_titles = |board: &Value, label: &str| -> Vec<String> {
+        board["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|group| group["label"] == label)
+            .unwrap_or_else(|| panic!("missing board column {label}: {board}"))["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let initial = board(&mut client);
+    let labels: Vec<&str> = initial["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["OPEN", "WORK", "SHIPPED"]);
+    assert_eq!(
+        column_titles(&initial, "OPEN"),
+        ["Alpha", "Beta", "Gamma", "Other", "Other Ranked"]
+    );
+    assert_eq!(column_titles(&initial, "WORK"), ["Delta"]);
+    assert_eq!(column_titles(&initial, "SHIPPED"), Vec::<String>::new());
+    let file_a = initial["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == "a.org")
+        .unwrap();
+    assert_eq!(file_a["active_states"], json!(["OPEN", "WORK"]));
+    assert_eq!(file_a["terminal_states"], json!(["SHIPPED"]));
+
+    // Equal ranks between stable neighbors normalize only the affected OPEN
+    // column in one previewed multi-file batch, preserving unrelated bytes.
+    let rev_a0 = vault.revision("a.org");
+    let rev_b0 = vault.revision("b.org");
+    let normalized_ranks = [
+        ("alpha", "001024"),
+        ("gamma", "002048"),
+        ("beta", "003072"),
+        ("other", "004096"),
+        ("other-ranked", "005120"),
+    ];
+    let path_for = |id: &str| {
+        if id == "other" || id == "other-ranked" {
+            "b.org"
+        } else {
+            "a.org"
+        }
+    };
+    for (id, rank) in normalized_ranks {
+        let path = path_for(id);
+        let revision = if path == "b.org" {
+            rev_b0.clone()
+        } else {
+            rev_a0.clone()
+        };
+        let preview = client.result(
+            "command.preview",
+            json!({
+                "command": "node.set_rank",
+                "params": {
+                    "id": id,
+                    "rank": rank,
+                    "expected_revisions": { path: revision },
+                }
+            }),
+        );
+        assert_eq!(preview["changed"], true, "{preview}");
+    }
+    let normalize_items: Vec<Value> = normalized_ranks
+        .iter()
+        .map(|(id, rank)| {
+            let path = path_for(id);
+            let revision = if path == "b.org" {
+                rev_b0.clone()
+            } else {
+                rev_a0.clone()
+            };
+            json!({
+                "method": "node.set_rank",
+                "params": {
+                    "id": id,
+                    "rank": rank,
+                    "expected_revisions": { path: revision },
+                }
+            })
+        })
+        .collect();
+    let normalized = client.result(
+        "batch.apply",
+        request(
+            &scope,
+            "board-normalize",
+            "batch.apply",
+            json!({"items": normalize_items}),
+        ),
+    );
+    assert_eq!(normalized["changed"], true, "{normalized}");
+    assert_eq!(normalized["stopped"], false);
+    assert_eq!(vault.read("a.org"), A_NORMALIZED);
+    assert_eq!(vault.read("b.org"), B_NORMALIZED);
+    let reordered = board(&mut client);
+    assert_eq!(
+        column_titles(&reordered, "OPEN"),
+        ["Alpha", "Gamma", "Beta", "Other", "Other Ranked"]
+    );
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "board-undo-normalize", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true, "{undone}");
+    assert_eq!(vault.read("a.org"), A);
+    assert_eq!(vault.read("b.org"), B);
+
+    // Moving into a declared empty column writes keyword + destination rank in
+    // one batch, and undo restores the exact original bytes and column order.
+    let rev_a = vault.revision("a.org");
+    let preview_state = client.result(
+        "command.preview",
+        json!({
+            "command": "node.set_workflow_state",
+            "params": {
+                "id": "delta",
+                "state": "SHIPPED",
+                "expected_revisions": {"a.org": rev_a},
+            }
+        }),
+    );
+    assert_eq!(preview_state["changed"], true);
+    let preview_rank = client.result(
+        "command.preview",
+        json!({
+            "command": "node.set_rank",
+            "params": {
+                "id": "delta",
+                "rank": "V",
+                "expected_revisions": {"a.org": rev_a},
+            }
+        }),
+    );
+    assert_eq!(preview_rank["changed"], true);
+    let moved = client.result(
+        "batch.apply",
+        request(
+            &scope,
+            "board-empty-column",
+            "batch.apply",
+            json!({
+                "items": [
+                    {
+                        "method": "node.set_workflow_state",
+                        "params": {
+                            "id": "delta",
+                            "state": "SHIPPED",
+                            "expected_revisions": {"a.org": rev_a},
+                        },
+                    },
+                    {
+                        "method": "node.set_rank",
+                        "params": {
+                            "id": "delta",
+                            "rank": "V",
+                            "expected_revisions": {"a.org": rev_a},
+                        },
+                    },
+                ]
+            }),
+        ),
+    );
+    assert_eq!(moved["changed"], true, "{moved}");
+    assert_eq!(vault.read("a.org"), A_EMPTY_COLUMN);
+    let moved_board = board(&mut client);
+    assert_eq!(column_titles(&moved_board, "WORK"), Vec::<String>::new());
+    assert_eq!(column_titles(&moved_board, "SHIPPED"), ["Delta"]);
+    let undone_empty = client.result(
+        "history.undo",
+        request(&scope, "board-undo-empty", "history.undo", json!({})),
+    );
+    assert_eq!(undone_empty["changed"], true);
+    assert_eq!(vault.read("a.org"), A);
+    assert_eq!(vault.read("b.org"), B);
+
+    // A filtered-neighbor reorder uses only visible neighbors, leaves hidden
+    // duplicate-ranked cards untouched, and a fresh index reproduces the order.
+    let rev_a_filtered = vault.revision("a.org");
+    let filtered_apply = client.result(
+        "node.set_rank",
+        request(
+            &scope,
+            "board-filtered-neighbor",
+            "node.set_rank",
+            json!({
+                "id": "gamma",
+                "rank": "5",
+                "expected_revisions": {"a.org": rev_a_filtered},
+            }),
+        ),
+    );
+    assert_eq!(filtered_apply["changed"], true, "{filtered_apply}");
+    assert_eq!(vault.read("a.org"), A_FILTERED);
+    assert_eq!(vault.read("b.org"), B);
+    let filtered_board = board(&mut client);
+    assert_eq!(
+        column_titles(&filtered_board, "OPEN"),
+        ["Gamma", "Alpha", "Beta", "Other", "Other Ranked"]
+    );
+    // A fresh VaultViews/index over the same files reports the same board order.
+    let mut fresh_registry = MethodRegistry::new();
+    VaultViews::open(&vault.vault(), false)
+        .unwrap()
+        .register(&mut fresh_registry)
+        .unwrap();
+    let fresh_server = RpcServer::bind(
+        ServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            AuthToken::new("secret").unwrap(),
+        ),
+        fresh_registry,
+    )
+    .unwrap();
+    let mut fresh = Client::connect(&fresh_server);
+    let fresh_board = board(&mut fresh);
+    assert_eq!(
+        column_titles(&fresh_board, "OPEN"),
+        ["Gamma", "Alpha", "Beta", "Other", "Other Ranked"]
+    );
+    let undone_filtered = client.result(
+        "history.undo",
+        request(&scope, "board-undo-filtered", "history.undo", json!({})),
+    );
+    assert_eq!(undone_filtered["changed"], true);
+    assert_eq!(vault.read("a.org"), A);
+
+    // A stale revision is refused with zero writes and leaves history intact.
+    let stale_revision = vault.revision("a.org");
+    let external =
+        format!("{A}* OPEN External added after snapshot\n:PROPERTIES:\n:ID: external\n:END:\n");
+    vault.write("a.org", &external);
+    let revision_after_external = vault.revision("a.org");
+    let stale_preview = client.call(
+        "command.preview",
+        json!({
+            "command": "node.set_rank",
+            "params": {
+                "id": "alpha",
+                "rank": "000001",
+                "expected_revisions": {"a.org": stale_revision},
+            }
+        }),
+    );
+    assert_eq!(stale_preview["error"]["code"], REVISION_CONFLICT);
+    let stale_batch = client.result(
+        "batch.apply",
+        request(
+            &scope,
+            "board-stale",
+            "batch.apply",
+            json!({
+                "items": [{
+                    "method": "node.set_rank",
+                    "params": {
+                        "id": "alpha",
+                        "rank": "000001",
+                        "expected_revisions": {"a.org": stale_revision},
+                    },
+                }]
+            }),
+        ),
+    );
+    assert_eq!(stale_batch["changed"], false, "{stale_batch}");
+    assert_eq!(stale_batch["stopped"], true);
+    assert_eq!(stale_batch["results"][0]["status"], "rejected");
+    assert_eq!(
+        stale_batch["results"][0]["error"]["code"],
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("a.org"), external);
+    assert_eq!(vault.revision("a.org"), revision_after_external);
+}
+
+#[test]
+fn delete_subtree_and_duplicate_subtree_preview_exact_bytes_fresh_ids_and_undo() {
+    let vault = Vault::new("tree-delete-duplicate");
+    const BEFORE: &str = concat!(
+        "#+TITLE: Tree\r\n",
+        "#+TODO: OPEN REVIEW | DONE\r\n",
+        "* OPEN Parent :outer:\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":EXTRA: keep\r\n",
+        ":END:\r\n",
+        "Parent body [[id:child][child link]] and [[https://example.invalid][site]].\r\n",
+        "** REVIEW Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "Child body [[id:parent][root link]].\r\n",
+        "* OPEN Sibling\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: sibling\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", BEFORE);
+    vault.write(
+        "other.org",
+        "* OPEN Other\n:PROPERTIES:\n:ID: other\n:END:\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let rev0 = vault.revision("tasks.org");
+
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.duplicate_subtree",
+            "params": {
+                "id": "parent",
+                "expected_revisions": {"tasks.org": rev0},
+            },
+        }),
+    );
+    assert_eq!(preview["changed"], true, "{preview}");
+    assert_eq!(preview["copied_count"], 2, "{preview}");
+    assert_eq!(preview["placement"], "after", "{preview}");
+    assert_eq!(vault.read("tasks.org"), BEFORE, "preview wrote bytes");
+    let preview_ids = preview["new_ids"].as_array().unwrap();
+    assert_eq!(preview_ids.len(), 2);
+    for entry in preview_ids {
+        let old = entry["old_id"].as_str().unwrap();
+        let new = entry["new_id"].as_str().unwrap();
+        assert!(old == "parent" || old == "child");
+        let parsed = uuid::Uuid::parse_str(new).unwrap();
+        assert_eq!(parsed.get_version_num(), 7);
+        assert_ne!(new, old);
+    }
+
+    let stale_revision = "0".repeat(64) + " (1 bytes)";
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-stale",
+                "node.duplicate_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": stale_revision}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+
+    let duplicated = client.result(
+        "node.duplicate_subtree",
+        request(
+            &scope,
+            "dup-parent-1",
+            "node.duplicate_subtree",
+            json!({"id": "parent", "expected_revisions": {"tasks.org": rev0}}),
+        ),
+    );
+    assert_eq!(duplicated["changed"], true, "{duplicated}");
+    let ids = duplicated["new_ids"].as_array().unwrap();
+    let parent_copy_id = ids[0]["new_id"].as_str().unwrap();
+    let child_copy_id = ids[1]["new_id"].as_str().unwrap();
+    assert_eq!(duplicated["new_id"], parent_copy_id);
+    let parent_copy = uuid::Uuid::parse_str(parent_copy_id).unwrap();
+    let child_copy = uuid::Uuid::parse_str(child_copy_id).unwrap();
+    assert_eq!(parent_copy.get_version_num(), 7);
+    assert_eq!(child_copy.get_version_num(), 7);
+    assert_ne!(parent_copy_id, child_copy_id);
+    let after_dup = vault.read("tasks.org");
+    let expected_copy = format!(
+        concat!(
+            "* OPEN Parent :outer:\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: {parent_copy}\r\n",
+            ":EXTRA: keep\r\n",
+            ":END:\r\n",
+            "Parent body [[id:{child_copy}][child link]] and [[https://example.invalid][site]].\r\n",
+            "** REVIEW Child\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: {child_copy}\r\n",
+            ":END:\r\n",
+            "Child body [[id:{parent_copy}][root link]].\r\n",
+        ),
+        parent_copy = parent_copy_id,
+        child_copy = child_copy_id,
+    );
+    let expected_after_dup =
+        BEFORE.replace("* OPEN Sibling", &format!("{expected_copy}* OPEN Sibling"));
+    assert_eq!(after_dup, expected_after_dup);
+    assert!(after_dup.contains(":ID: parent\r\n"));
+    assert!(after_dup.contains(":ID: child\r\n"));
+    assert_eq!(
+        after_dup.matches(&format!(":ID: {parent_copy_id}")).count(),
+        1
+    );
+    assert_eq!(
+        after_dup.matches(&format!(":ID: {child_copy_id}")).count(),
+        1
+    );
+    assert_eq!(
+        vault.read("other.org"),
+        "* OPEN Other\n:PROPERTIES:\n:ID: other\n:END:\n"
+    );
+
+    let rev1 = vault.revision("tasks.org");
+    let delete_preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.delete_subtree",
+            "params": {"id": "parent", "expected_revisions": {"tasks.org": rev1}},
+        }),
+    );
+    assert_eq!(delete_preview["changed"], true, "{delete_preview}");
+    assert_eq!(delete_preview["deleted_count"], 2, "{delete_preview}");
+    assert_eq!(delete_preview["risky"], true, "{delete_preview}");
+    assert_eq!(
+        delete_preview["requires_confirmation"], true,
+        "{delete_preview}"
+    );
+    assert_eq!(
+        delete_preview["deleted_ids"],
+        json!(["parent", "child"]),
+        "{delete_preview}"
+    );
+    // Both the original parent subtree and its duplicate remain; delete only the selected original subtree.
+    let expected_after_delete = format!(
+        "#+TITLE: Tree\r\n#+TODO: OPEN REVIEW | DONE\r\n{expected_copy}* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n"
+    );
+    assert_eq!(
+        delete_preview["files"][0]["after_revision"],
+        FileRevision::from_bytes(expected_after_delete.as_bytes()).to_string()
+    );
+    assert_eq!(
+        vault.read("tasks.org"),
+        after_dup,
+        "delete preview wrote bytes"
+    );
+
+    assert_eq!(
+        client.error_code(
+            "node.delete_subtree",
+            request(
+                &scope,
+                "del-stale",
+                "node.delete_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": stale_revision}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), after_dup);
+    // Legacy node.delete still refuses a parent with children.
+    assert_eq!(
+        client.error_code(
+            "node.delete",
+            request(
+                &scope,
+                "legacy-delete-parent",
+                "node.delete",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": rev1}}),
+            )
+        ),
+        INVALID_PARAMS
+    );
+
+    let deleted = client.result(
+        "node.delete_subtree",
+        request(
+            &scope,
+            "del-parent-1",
+            "node.delete_subtree",
+            json!({"id": "parent", "expected_revisions": {"tasks.org": rev1}}),
+        ),
+    );
+    assert_eq!(deleted["changed"], true, "{deleted}");
+    assert_eq!(deleted["deleted_count"], 2);
+    assert_eq!(vault.read("tasks.org"), expected_after_delete);
+    assert!(!vault.read("tasks.org").contains("Parent body [[id:child]"));
+
+    let undone_delete = client.result(
+        "history.undo",
+        request(&scope, "undo-delete-tree", "history.undo", json!({})),
+    );
+    assert_eq!(undone_delete["changed"], true);
+    assert_eq!(vault.read("tasks.org"), after_dup);
+    let undone_dup = client.result(
+        "history.undo",
+        request(&scope, "undo-dup-tree", "history.undo", json!({})),
+    );
+    assert_eq!(undone_dup["changed"], true);
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+    let redone_dup = client.result(
+        "history.redo",
+        request(&scope, "redo-dup-tree", "history.redo", json!({})),
+    );
+    assert_eq!(redone_dup["changed"], true);
+    assert_eq!(vault.read("tasks.org"), after_dup);
+}
+
+#[test]
+fn tree_commands_refuse_external_links_duplicate_ids_cross_file_anchors_and_large_previews_without_writes()
+ {
+    let vault = Vault::new("tree-refusals");
+    const EXTERNAL: &str = concat!(
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "See [[id:outside]].\r\n",
+        "* OPEN Outside\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: outside\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", EXTERNAL);
+    vault.write(
+        "other.org",
+        "* OPEN Other\n:PROPERTIES:\n:ID: other\n:END:\n",
+    );
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let rev = vault.revision("tasks.org");
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-external-link",
+                "node.duplicate_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": rev}}),
+            )
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(vault.read("tasks.org"), EXTERNAL);
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-cross-file-anchor",
+                "node.duplicate_subtree",
+                json!({
+                    "id": "parent",
+                    "anchor_id": "other",
+                    "placement": "after",
+                    "expected_revisions": {"tasks.org": rev},
+                }),
+            )
+        ),
+        INVALID_PARAMS
+    );
+    assert_eq!(vault.read("tasks.org"), EXTERNAL);
+
+    const DUPLICATE_IDS: &str = concat!(
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "** OPEN Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", DUPLICATE_IDS);
+    let rev = vault.revision("tasks.org");
+    let duplicate_preview = client.call(
+        "command.preview",
+        json!({
+            "command": "node.delete_subtree",
+            "params": {"id": "parent", "expected_revisions": {"tasks.org": rev}},
+        }),
+    );
+    assert_eq!(
+        duplicate_preview["error"]["code"], REVISION_CONFLICT,
+        "{duplicate_preview}"
+    );
+    assert_eq!(vault.read("tasks.org"), DUPLICATE_IDS);
+    assert_eq!(
+        client.error_code(
+            "node.delete_subtree",
+            request(
+                &scope,
+                "del-duplicate-ids",
+                "node.delete_subtree",
+                json!({"id": "parent", "expected_revisions": {"tasks.org": rev}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), DUPLICATE_IDS);
+
+    // A duplicate descendant ID in another file is refused before planning.
+    const CROSS_PARENT: &str = concat!(
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: cross-parent\r\n",
+        ":END:\r\n",
+        "** OPEN Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: cross-child\r\n",
+        ":END:\r\n",
+    );
+    const CROSS_OTHER: &str = "* OPEN Other\n:PROPERTIES:\n:ID: cross-child\n:END:\n";
+    vault.write("tasks.org", CROSS_PARENT);
+    vault.write("other.org", CROSS_OTHER);
+    let cross_rev = vault.revision("tasks.org");
+    let cross_preview = client.call(
+        "command.preview",
+        json!({
+            "command": "node.duplicate_subtree",
+            "params": {"id": "cross-parent", "expected_revisions": {"tasks.org": cross_rev}},
+        }),
+    );
+    assert_eq!(
+        cross_preview["error"]["code"], REVISION_CONFLICT,
+        "{cross_preview}"
+    );
+    assert!(
+        cross_preview["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("other.org"),
+        "{cross_preview}"
+    );
+    assert_eq!(
+        client.error_code(
+            "node.duplicate_subtree",
+            request(
+                &scope,
+                "dup-cross-file-descendant-id",
+                "node.duplicate_subtree",
+                json!({"id": "cross-parent", "expected_revisions": {"tasks.org": cross_rev}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), CROSS_PARENT);
+    assert_eq!(vault.read("other.org"), CROSS_OTHER);
+    assert_eq!(
+        client.error_code(
+            "node.delete_subtree",
+            request(
+                &scope,
+                "del-cross-file-descendant-id",
+                "node.delete_subtree",
+                json!({"id": "cross-parent", "expected_revisions": {"tasks.org": cross_rev}}),
+            )
+        ),
+        REVISION_CONFLICT
+    );
+    assert_eq!(vault.read("tasks.org"), CROSS_PARENT);
+
+    let mut large =
+        String::from("#+TODO: OPEN | DONE\n* OPEN Root\n:PROPERTIES:\n:ID: root\n:END:\n");
+    for index in 0..21 {
+        large.push_str(&format!(
+            "** OPEN Child {index}\n:PROPERTIES:\n:ID: child{index}\n:END:\n"
+        ));
+    }
+    vault.write("tasks.org", &large);
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.delete_subtree",
+            "params": {"id": "root", "expected_revisions": {"tasks.org": vault.revision("tasks.org")}},
+        }),
+    );
+    assert_eq!(preview["deleted_count"], 22, "{preview}");
+    assert_eq!(preview["large"], true, "{preview}");
+    assert_eq!(preview["risky"], true, "{preview}");
+    assert_eq!(preview["requires_confirmation"], true, "{preview}");
+    assert_eq!(preview["titles_truncated"], true, "{preview}");
+    assert_eq!(vault.read("tasks.org"), large);
+}

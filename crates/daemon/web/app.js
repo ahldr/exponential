@@ -22,10 +22,12 @@ const Modules =
         drafts: require("./drafts.js"),
         history: require("./history.js"),
         fields: require("./fields.js"),
+        bulk: require("./bulk.js"),
         composer: require("./composer.js"),
       }
     : {
         fields: globalThis.ExpFields,
+        bulk: globalThis.ExponentialBulk,
         commands: globalThis.ExponentialCommands,
         keys: globalThis.ExponentialKeys,
         palette: globalThis.ExponentialPalette,
@@ -87,6 +89,9 @@ function createApp(options) {
   const mainContent = doc.querySelector("#main-content");
   const editPanel = doc.querySelector("#edit-panel");
   const selectionLabel = doc.querySelector("#selection-label");
+  let selectionToolbar = doc.querySelector("#selection-toolbar");
+  let contextMenuHost = doc.querySelector("#context-menu");
+  let contextMenuAnchor = null;
   const editTitle = doc.querySelector("#edit-title");
   const saveButton = doc.querySelector("#save-title");
   const editStatus = doc.querySelector("#edit-status");
@@ -196,6 +201,8 @@ function createApp(options) {
     lifecycleToastTimer: null,
     lifecycleSeq: 0,
     completeConfirm: null,
+    deleteConfirm: null,
+    treePending: null,
     inlineEditor: null,
     fieldEditor: null,
     fieldDrafts: new Map(),
@@ -212,6 +219,15 @@ function createApp(options) {
     sidebarVaultKey: null,
     selectedKeys: [],
     anchorKey: null,
+    selectionOrder: [],
+    selectionMeta: new Map(),
+    selectionScope: null,
+    selectionDialog: null,
+    selectionBusy: false,
+    bulkDialog: null,
+    bulkPending: null,
+    bulkSeq: 0,
+    contextMenu: null,
     nodeButtons: new Map(),
     commandLog: [],
     domainParity: null,
@@ -277,6 +293,10 @@ function createApp(options) {
     structurePicker: null,
     structurePending: false,
     structureFeedback: null,
+    boardPending: null,
+    boardPendingElements: [],
+    boardWorkflowFiles: [],
+    boardWorkflowVault: null,
     drag: null,
     dragPending: null,
     suppressClickAfterDrag: false,
@@ -427,6 +447,1904 @@ function createApp(options) {
     return node.id || nodeKey(node);
   }
 
+  function selectionMetaForNode(node, options) {
+    if (!node) return null;
+    const config = options || {};
+    const id = itemId(node);
+    const path = node.path ? String(node.path) : "";
+    const revision = config.revision || null;
+    return {
+      id,
+      title: node.title || "(untitled)",
+      path,
+      line: Number(node.line) || 0,
+      revision: revision || null,
+      node: { ...node },
+    };
+  }
+
+  function rememberSelectionNode(node, options) {
+    if (!node) return;
+    const id = itemId(node);
+    const existing = state.selectionMeta.get(id);
+    const meta = selectionMetaForNode(node, { revision: options && options.revision });
+    if (existing && existing.revision && !meta.revision) meta.revision = existing.revision;
+    state.selectionMeta.set(id, meta);
+  }
+
+  function refreshSelectionMetaFromNodes(nodes) {
+    const list = Array.isArray(nodes) ? nodes : currentNodes();
+    const files =
+      state.workspace && Array.isArray(state.workspace.files) ? state.workspace.files : [];
+    const revisions = new Map();
+    for (const file of files) {
+      if (file && file.path) revisions.set(file.path, file.revision || null);
+    }
+    for (const node of list) {
+      if (!node) continue;
+      const id = itemId(node);
+      if (!state.selectedKeys.includes(id)) continue;
+      const path = node.path ? String(node.path) : "";
+      rememberSelectionNode(node, {
+        revision: revisions.get(path) || null,
+      });
+    }
+  }
+
+  function selectedTargetRevision(path) {
+    const key = String(path || "");
+    if (!key) return null;
+    const workspace = state.workspace;
+    if (workspace && Array.isArray(workspace.files)) {
+      const file = workspace.files.find((entry) => entry && entry.path === key);
+      if (file && file.revision) return String(file.revision);
+    }
+    const scope = state.selectionScope;
+    if (scope && scope.fileRevisions && Object.prototype.hasOwnProperty.call(scope.fileRevisions, key)) {
+      const sameSnapshot =
+        !scope.snapshotRevision ||
+        !workspace ||
+        !workspace.snapshotRevision ||
+        scope.snapshotRevision === workspace.snapshotRevision;
+      if (sameSnapshot) return String(scope.fileRevisions[key]);
+    }
+    const metaRevision = Array.from(state.selectionMeta.values()).find(
+      (entry) => entry && entry.path === key && entry.revision
+    );
+    if (metaRevision) return String(metaRevision.revision);
+    return currentRevisionForPath(key);
+  }
+
+  function orderedSelectionIds() {
+    const selected = state.selectedKeys.slice();
+    if (selected.length === 0) return [];
+    const result = [];
+    const seen = new Set();
+    const add = (id) => {
+      if (!id || seen.has(id) || !selected.includes(id)) return;
+      seen.add(id);
+      result.push(id);
+    };
+    const workspace = state.workspace;
+    if (workspace && Array.isArray(workspace.nodes)) {
+      for (const node of workspace.nodes) add(itemId(node));
+    }
+    for (const id of state.selectionOrder || []) add(id);
+    for (const id of selected) add(id);
+    return result;
+  }
+
+  function selectionTargetFor(id) {
+    const meta = state.selectionMeta.get(id) || null;
+    const nodes = currentNodes();
+    const node =
+      nodes.find((candidate) => candidate && itemId(candidate) === id) ||
+      (meta && meta.node ? meta.node : null);
+    const path = node && node.path ? String(node.path) : meta ? String(meta.path || "") : "";
+    const revision = selectedTargetRevision(path) || (meta && meta.revision) || null;
+    return {
+      id,
+      title: node && node.title ? node.title : meta && meta.title ? meta.title : id,
+      path,
+      revision,
+      node: node || null,
+      meta,
+      unloaded: !nodes.some((candidate) => candidate && itemId(candidate) === id),
+    };
+  }
+
+  function orderedSelectedTargets() {
+    return orderedSelectionIds().map(selectionTargetFor);
+  }
+
+  function setSelectionIds(ids, options) {
+    const config = options || {};
+    const source = Array.isArray(ids) ? ids : [];
+    const unique = [];
+    const seen = new Set();
+    for (const raw of source) {
+      const id = raw !== undefined && raw !== null ? String(raw) : "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      unique.push(id);
+    }
+    const nextMeta = new Map();
+    for (const id of unique) {
+      const existing = state.selectionMeta.get(id);
+      const node = currentNodes().find((candidate) => candidate && itemId(candidate) === id);
+      if (node) {
+        const meta = selectionMetaForNode(node);
+        if (existing && existing.revision && !meta.revision) meta.revision = existing.revision;
+        nextMeta.set(id, meta);
+      } else if (existing) {
+        nextMeta.set(id, existing);
+      } else {
+        const scope = state.selectionScope;
+        const fromScope =
+          scope && Array.isArray(scope.nodes)
+            ? scope.nodes.find((candidate) => candidate && itemId(candidate) === id)
+            : null;
+        if (fromScope) nextMeta.set(id, selectionMetaForNode(fromScope));
+      }
+    }
+    state.selectedKeys = unique;
+    state.selectionOrder = config.keepOrder && Array.isArray(config.order) ? config.order.slice() : unique.slice();
+    state.selectionMeta = nextMeta;
+    if (config.anchorId && unique.includes(config.anchorId)) {
+      state.anchorKey = config.anchorId;
+    } else if (!state.anchorKey || !unique.includes(state.anchorKey)) {
+      state.anchorKey = unique.length > 0 ? unique[0] : null;
+    }
+    if (config.scope !== undefined) state.selectionScope = config.scope;
+    if (unique.length === 0) {
+      state.selectionScope = null;
+      state.anchorKey = null;
+    }
+  }
+
+  function clearSelectionState() {
+    state.selectedKeys = [];
+    state.selectionOrder = [];
+    state.selectionMeta = new Map();
+    state.selectionScope = null;
+    state.anchorKey = null;
+  }
+
+  function invalidateQueryScopedState(reason, options) {
+    const config = options || {};
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing the view.");
+      return false;
+    }
+    const hadPreview = Boolean(state.bulkDialog || state.selectionDialog);
+    const hadSelection = state.selectedKeys.length > 0;
+    if (hadPreview) {
+      if (state.selectionDialog) closeSelectionDialog({ restoreFocus: false, closeLayer: true });
+      if (state.bulkDialog) closeBulkDialog({ restoreFocus: false, closeLayer: true });
+    }
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
+    if (hadSelection) clearSelectionState();
+    if (config.announce !== false && (hadPreview || hadSelection)) {
+      const reasonText = String(reason || "the view changed");
+      const what =
+        hadPreview && hadSelection
+          ? "Preview invalidated and selection cleared"
+          : hadPreview
+            ? "Preview invalidated"
+            : "Selection cleared";
+      announce(`${what} because ${reasonText}.`);
+    }
+    if (isPaged()) {
+      refreshPagedSelectionDom();
+      renderSelectionToolbar();
+      updatePagedControls();
+      syncEngineState();
+    }
+    return true;
+  }
+
+  function bulkActionDisabledReason(actionOrId) {
+    const bulk = Modules.bulk;
+    if (!bulk) return "Bulk actions are not available.";
+    const action = typeof actionOrId === "string" ? bulk.action(actionOrId) : actionOrId;
+    if (!action) return "Bulk action is not registered.";
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: bulk actions are not available.";
+    }
+    if (!isPaged()) return "Bulk actions are available on paged views only.";
+    const caps = state.capabilities || {};
+    const methods = capabilityMethods();
+    if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+      return "Vault is read-only.";
+    }
+    if (!methods.includes("command.preview") || !methods.includes("batch.apply")) {
+      return "Bulk preview/apply requires registered command.preview and batch.apply.";
+    }
+    if (!methods.includes(action.command)) {
+      return `${action.label} is unavailable: this service does not provide ${action.command}.`;
+    }
+    if (!state.connected) return "Not connected to the local service.";
+    if (state.stale) return "The view is stale; reload before changing the vault.";
+    if (!state.retryScope) {
+      return "Bulk actions require a retry scope; reload before trying again.";
+    }
+    if (titleEditorActive()) {
+      return state.fieldEditor
+        ? "Finish or cancel field editing before changing selected items."
+        : "Finish or cancel title editing before changing selected items.";
+    }
+    if (state.boardPending) {
+      return "Wait for the active board move to finish before changing selected items.";
+    }
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing selected items.";
+    }
+    if (state.treePending) {
+      return "Wait for the active subtree edit to finish before changing selected items.";
+    }
+    if (titleSavePending()) {
+      return "Wait for the current save to finish before changing selected items.";
+    }
+    if (composerPending() || composerMutationPending() || composerOpen()) {
+      return "Wait for the active capture to finish before changing selected items.";
+    }
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before changing the vault.";
+    }
+    if (state.bulkPending) {
+      return "A bulk action is already in progress; wait for its receipt.";
+    }
+    const selected = state.selectedKeys.slice();
+    if (selected.length === 0) return "Select at least one task first.";
+    if (selected.length > bulk.MAX_BATCH_ITEMS) {
+      return `batch.apply supports at most ${bulk.MAX_BATCH_ITEMS} items per request; ${selected.length} items are selected.`;
+    }
+    const targets = orderedSelectedTargets();
+    for (const target of targets) {
+      if (!target.id || String(target.id).includes("\u0000") || !target.node || !target.node.id) {
+        return "This selection includes items without Org IDs or unmanaged items; bulk actions are unsupported.";
+      }
+      if (target.node.level !== undefined && Number(target.node.level) === 0) {
+        return "This selection includes a file-level item; bulk actions require headline tasks.";
+      }
+      if (!target.path) return "Cannot find the source file for a selected item.";
+      if (!target.revision) {
+        return `Cannot find the file revision for ${target.path}; reload the view before bulk editing.`;
+      }
+    }
+    return null;
+  }
+
+  function buildBulkReasons() {
+    const reasons = {};
+    if (!Modules.bulk) return reasons;
+    for (const action of Modules.bulk.ACTIONS) {
+      const reason = bulkActionDisabledReason(action);
+      if (reason) reasons[action.id] = reason;
+    }
+    return reasons;
+  }
+
+  function ensureSelectionToolbar() {
+    if (selectionToolbar) return selectionToolbar;
+    if (typeof doc.createElement !== "function") return null;
+    const toolbar = doc.createElement("section");
+    toolbar.setAttribute("id", "selection-toolbar");
+    toolbar.setAttribute("class", "exp-selection-toolbar");
+    toolbar.setAttribute("role", "toolbar");
+    toolbar.setAttribute("aria-label", "Selection actions");
+    toolbar.setAttribute("hidden", "");
+    const container = (view && view.parentNode) || doc.body || mainContent;
+    if (container && typeof container.append === "function") container.append(toolbar);
+    selectionToolbar = toolbar;
+    return selectionToolbar;
+  }
+
+  function renderSelectionToolbar() {
+    const toolbar = ensureSelectionToolbar();
+    if (!toolbar) return;
+    const visible =
+      isPaged() &&
+      !isConflictsRoute() &&
+      !["detail", "search", "settings", "views", "placeholder", "inbox", "not-found", "help", "conflicts"].includes(
+        state.route && state.route.kind
+      );
+    const count = state.selectedKeys.length;
+    if (!visible || count === 0) {
+      toolbar.hidden = true;
+      if (typeof toolbar.setAttribute === "function") toolbar.setAttribute("hidden", "");
+      if (typeof toolbar.replaceChildren === "function") toolbar.replaceChildren();
+      return;
+    }
+    toolbar.hidden = false;
+    if (typeof toolbar.removeAttribute === "function") {
+      if (toolbar.hasAttribute && toolbar.hasAttribute("hidden")) toolbar.removeAttribute("hidden");
+    } else {
+      toolbar.hidden = false;
+    }
+    if (typeof toolbar.replaceChildren === "function") toolbar.replaceChildren();
+    else toolbar.children = [];
+    const workspace = state.workspace || {};
+    const loadedCount = Array.isArray(workspace.nodes)
+      ? workspace.nodes.length
+      : Number(workspace.returned) || 0;
+    const resultCount = Math.max(Number(workspace.total) || loadedCount, loadedCount);
+    const counts = element("div", "exp-selection-counts");
+    counts.setAttribute("role", "status");
+    counts.setAttribute("aria-live", "polite");
+    const checked = element("span", "exp-selection-checked", `${count} checked`);
+    checked.id = "selection-checked-count";
+    checked.setAttribute("data-count", String(count));
+    const results = element("span", "exp-selection-results", `${resultCount} ${resultCount === 1 ? "result" : "results"}`);
+    results.id = "selection-result-count";
+    results.setAttribute("data-count", String(resultCount));
+    counts.append(checked, element("span", "exp-selection-sep", " · "), results);
+    if (loadedCount < resultCount) {
+      counts.append(
+        element("span", "exp-selection-loaded", ` · ${loadedCount} loaded`)
+      );
+    }
+    toolbar.append(counts);
+    const actions = element("div", "exp-selection-actions");
+    actions.setAttribute("role", "group");
+    actions.setAttribute("aria-label", "Bulk actions");
+    const reasons = [];
+    for (const actionDef of Modules.bulk ? Modules.bulk.ACTIONS : []) {
+      const command = registry ? registry.get(actionDef.id) : null;
+      const reason = bulkActionDisabledReason(actionDef);
+      if (reason && !reasons.includes(reason)) reasons.push(reason);
+      const label = actionDef.label;
+      const button = element(
+        "button",
+        "exp-btn exp-btn-ghost exp-btn-sm exp-selection-action" + (actionDef.destructive ? " exp-selection-destructive" : ""),
+        label
+      );
+      button.type = "button";
+      button.id = `selection-action-${actionDef.id.replace(/\./g, "-")}`;
+      button.setAttribute("data-bulk-action", actionDef.id);
+      button.setAttribute("data-bulk-command", actionDef.command);
+      button.setAttribute("data-reason", reason || "");
+      if (reason) {
+        button.disabled = true;
+        button.setAttribute("disabled", "");
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("title", reason);
+        button.setAttribute("aria-label", `${label} (${reason})`);
+      } else {
+        button.disabled = false;
+        button.setAttribute("aria-disabled", "false");
+        button.setAttribute(
+          "title",
+          command ? command.title : actionDef.label
+        );
+        button.setAttribute("aria-label", `${label} for ${count} ${count === 1 ? "task" : "tasks"}`);
+        button.addEventListener("click", () => {
+          pointerInvoke(actionDef.id);
+        });
+      }
+      actions.append(button);
+    }
+    const clearReason = state.bulkPending
+      ? "A bulk action is in progress; wait for its receipt."
+      : null;
+    const clear = element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-selection-clear", "Clear");
+    clear.type = "button";
+    clear.id = "selection-clear-button";
+    clear.setAttribute("aria-label", "Clear selection");
+    if (clearReason) {
+      clear.disabled = true;
+      clear.setAttribute("disabled", "");
+      clear.setAttribute("aria-disabled", "true");
+      clear.setAttribute("title", clearReason);
+    } else {
+      clear.addEventListener("click", () => pointerInvoke("selection.clear"));
+    }
+    actions.append(clear);
+    toolbar.append(actions);
+    if (state.bulkPending) {
+      const pendingLabel = element(
+        "span",
+        "exp-selection-pending",
+        state.bulkPending.saving ? "Applying…" : "Applying selection…"
+      );
+      pendingLabel.setAttribute("role", "status");
+      pendingLabel.setAttribute("aria-live", "polite");
+      toolbar.append(pendingLabel);
+    }
+    if (reasons.length > 0) {
+      const reasonLine = element("p", "exp-selection-reason exp-field-hint", reasons[0]);
+      reasonLine.id = "selection-reason";
+      reasonLine.setAttribute("role", "status");
+      toolbar.append(reasonLine);
+    }
+  }
+
+  function ensureContextMenuHost() {
+    if (contextMenuHost) return contextMenuHost;
+    if (typeof doc.createElement !== "function") return null;
+    const host = doc.createElement("div");
+    host.setAttribute("id", "context-menu");
+    host.setAttribute("class", "exp-context-menu");
+    host.setAttribute("role", "menu");
+    host.setAttribute("tabindex", "-1");
+    host.setAttribute("hidden", "");
+    const container = doc.body || doc.documentElement;
+    if (container && typeof container.append === "function") container.append(host);
+    contextMenuHost = host;
+    return host;
+  }
+
+  function clearContextMenuAnchor() {
+    if (contextMenuAnchor && typeof contextMenuAnchor.removeAttribute === "function") {
+      contextMenuAnchor.removeAttribute("data-context-anchor");
+    }
+    contextMenuAnchor = null;
+  }
+
+  function contextMenuAnchorFromTarget(target) {
+    let node = target;
+    let guard = 0;
+    while (node && guard < 12) {
+      if (
+        node.classList &&
+        typeof node.classList.contains === "function" &&
+        (node.classList.contains("exp-row") || node.classList.contains("exp-card-wrap"))
+      ) {
+        return node;
+      }
+      node = node.parentNode || null;
+      guard += 1;
+    }
+    return null;
+  }
+
+  function contextMenuAnchorForNode(node) {
+    if (!node) return null;
+    const button = state.nodeButtons.get(nodeKey(node));
+    if (!button) return null;
+    const parent = button.parentNode || null;
+    if (
+      parent &&
+      parent.classList &&
+      typeof parent.classList.contains === "function" &&
+      (parent.classList.contains("exp-row") || parent.classList.contains("exp-card-wrap"))
+    ) {
+      return parent;
+    }
+    return button;
+  }
+
+  function positionContextMenu(anchorElement) {
+    if (!contextMenuHost) return;
+    contextMenuHost.setAttribute("data-placement", "below");
+    contextMenuHost.setAttribute("data-align", "start");
+    const anchorRect =
+      anchorElement && typeof anchorElement.getBoundingClientRect === "function"
+        ? anchorElement.getBoundingClientRect()
+        : null;
+    const menuRect =
+      typeof contextMenuHost.getBoundingClientRect === "function"
+        ? contextMenuHost.getBoundingClientRect()
+        : null;
+    if (!anchorRect || !menuRect || !anchorRect.width || !menuRect.width) return;
+    const viewportWidth = Number(win && win.innerWidth) || 0;
+    const viewportHeight = Number(win && win.innerHeight) || 0;
+    if (
+      viewportHeight &&
+      anchorRect.bottom + 4 + menuRect.height > viewportHeight - 8 &&
+      anchorRect.top - 4 - menuRect.height >= 8
+    ) {
+      contextMenuHost.setAttribute("data-placement", "above");
+    }
+    if (
+      viewportWidth &&
+      anchorRect.left + menuRect.width > viewportWidth - 8 &&
+      anchorRect.right - menuRect.width >= 8
+    ) {
+      contextMenuHost.setAttribute("data-align", "end");
+    }
+  }
+
+  function closeContextMenu(options) {
+    const config = options || {};
+    const menu = state.contextMenu;
+    if (!menu) return false;
+    state.contextMenu = null;
+    clearContextMenuAnchor();
+    if (contextMenuHost) {
+      contextMenuHost.hidden = true;
+      if (typeof contextMenuHost.setAttribute === "function") {
+        contextMenuHost.setAttribute("hidden", "");
+        contextMenuHost.removeAttribute("data-placement");
+        contextMenuHost.removeAttribute("data-align");
+      }
+      if (typeof contextMenuHost.replaceChildren === "function") contextMenuHost.replaceChildren();
+    }
+    if (config.closeLayer !== false && engine) {
+      let top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      let guard = 0;
+      while (top && guard < 4 && top.kind === "picker" && top.data && top.data.menu === "context") {
+        engine.closeLayer({ restoreFocus: false });
+        top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+        guard += 1;
+      }
+    }
+    if (config.restoreFocus !== false) {
+      const target =
+        (menu.returnKey && visibleEntries().find((entry) => entry.key === menu.returnKey)) ||
+        (selectedNode() ? visibleEntries().find((entry) => entry.key === nodeKey(selectedNode())) : null) ||
+        null;
+      if (target) focusNodeByKey(target.key);
+      else focusActiveOrView();
+    }
+    return true;
+  }
+
+  function treeMenuArgs(info) {
+    if (!info) return {};
+    const args = { nodeKey: info.nodeKey };
+    if (info.nodeId) args.nodeId = info.nodeId;
+    return args;
+  }
+
+  function contextMenuItems(targetNode) {
+    const items = [];
+    const node =
+      targetNode ||
+      (state.selectedKey !== null
+        ? currentNodes().find((candidate) => nodeKey(candidate) === state.selectedKey) || null
+        : null);
+    const info = treeInfoForNode(node, isPaged() ? currentLayout() : "list", null);
+    const args = treeMenuArgs(info);
+    const duplicateReason = treeUnavailableReason("node.duplicate_subtree", info);
+    const deleteMethod = treeMethodEnabled("node.delete_subtree")
+      ? "node.delete_subtree"
+      : treeMethodEnabled("node.delete")
+        ? "node.delete"
+        : "node.delete_subtree";
+    const deleteReason = treeUnavailableReason(deleteMethod, info);
+    const count = state.selectedKeys.length;
+    for (const actionDef of Modules.bulk ? Modules.bulk.ACTIONS : []) {
+      items.push({
+        kind: "action",
+        commandId: actionDef.id,
+        label:
+          count === 1
+            ? actionDef.label
+            : `${actionDef.label} (${count} selected)`,
+        destructive: Boolean(actionDef.destructive),
+        reason: bulkActionDisabledReason(actionDef),
+      });
+    }
+    if (count > 0) {
+      items.push({
+        kind: "separator",
+        commandId: null,
+        label: "",
+        reason: null,
+      });
+      items.push({
+        kind: "action",
+        commandId: "selection.clear",
+        label: "Clear selection",
+        destructive: false,
+        reason: state.bulkPending
+          ? "A bulk action is in progress; wait for its receipt."
+          : null,
+      });
+    }
+    items.push(
+      { kind: "separator", commandId: null, label: "", reason: null },
+      {
+        kind: "action",
+        commandId: "node.duplicate_subtree",
+        label: "Duplicate task below",
+        destructive: false,
+        reason: duplicateReason,
+        args,
+      },
+      {
+        kind: "action",
+        commandId: "clipboard.copyText",
+        label: "Copy task text",
+        destructive: false,
+        reason: null,
+        args,
+      },
+      {
+        kind: "action",
+        commandId: "node.delete",
+        label: "Delete task or subtree…",
+        destructive: true,
+        reason: deleteReason,
+        args,
+      }
+    );
+    return items;
+  }
+
+  function openContextMenuForNode(node, options) {
+    if (!isPaged() || isConflictsRoute() || !engine) return null;
+    if (blockSelectionWhileEditing("Finish or cancel the active edit before opening selection actions.")) {
+      return null;
+    }
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt.");
+      return null;
+    }
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
+    closeViewMenu({ restoreFocus: false });
+    let targetNode = node || selectedNode();
+    if (!targetNode) {
+      const entries = visibleEntries();
+      targetNode = entries.length > 0 ? entries[0].node : null;
+    }
+    if (!targetNode) {
+      announce("Select a task before opening the context menu.");
+      return null;
+    }
+    const targetId = itemId(targetNode);
+    const targetKey = nodeKey(targetNode);
+    if (!state.selectedKeys.includes(targetId)) {
+      setSelectionIds([targetId], { anchorId: targetId });
+      state.selectedKey = targetKey;
+      state.editNotice = "";
+      setTitleFeedback("");
+      if (editTitle && !titleEditorActive()) editTitle.value = targetNode.title || "";
+      announce("Selection: 1 item.");
+    } else {
+      state.selectedKey = targetKey;
+      if (editTitle && !titleEditorActive()) editTitle.value = targetNode.title || "";
+    }
+    rememberSelectionNode(targetNode, { revision: selectedTargetRevision(targetNode.path) });
+    refreshSelectionSurface();
+    const host = ensureContextMenuHost();
+    if (!host) return null;
+    const items = contextMenuItems(targetNode);
+    const count = state.selectedKeys.length;
+    const noun = count === 1 ? "task" : "tasks";
+    host.replaceChildren();
+    host.setAttribute("aria-label", `Actions for ${count} selected ${noun}`);
+    host.removeAttribute("hidden");
+    host.hidden = false;
+    const heading = element(
+      "div",
+      "exp-context-menu-heading",
+      `${count} selected ${noun}`
+    );
+    heading.setAttribute("role", "presentation");
+    host.append(heading);
+    const activeId =
+      doc.activeElement && doc.activeElement !== doc.body
+        ? typeof doc.activeElement.getAttribute === "function"
+          ? doc.activeElement.getAttribute("id")
+          : null
+        : null;
+    const buttons = [];
+    items.forEach((item, index) => {
+      if (item.kind === "separator") {
+        const sep = element("div", "exp-context-menu-separator");
+        sep.setAttribute("role", "separator");
+        host.append(sep);
+        return;
+      }
+      const button = element(
+        "button",
+        "exp-context-menu-item" +
+          (item.destructive ? " exp-context-menu-destructive" : "") +
+          (item.reason ? " is-disabled" : ""),
+        item.label
+      );
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.setAttribute("data-focus-key", `context:item-${index}`);
+      button.setAttribute("data-command-id", item.commandId);
+      if (item.reason) {
+        button.setAttribute("aria-disabled", "true");
+        button.setAttribute("title", item.reason);
+        button.setAttribute("aria-label", `${item.label} (${item.reason})`);
+      } else {
+        button.setAttribute("aria-disabled", "false");
+      }
+      const activate = () => {
+        if (item.reason) {
+          announce(item.reason);
+          return;
+        }
+        const args = item.args || {};
+        closeContextMenu({ restoreFocus: true, closeLayer: true });
+        pointerInvoke(item.commandId, args);
+      };
+      button.addEventListener("click", activate);
+      buttons.push(button);
+      host.append(button);
+    });
+    const anchorElement =
+      (options && options.anchorTarget && contextMenuAnchorFromTarget(options.anchorTarget)) ||
+      contextMenuAnchorForNode(targetNode);
+    clearContextMenuAnchor();
+    contextMenuAnchor = anchorElement || null;
+    if (contextMenuAnchor && typeof contextMenuAnchor.setAttribute === "function") {
+      contextMenuAnchor.setAttribute("data-context-anchor", "true");
+    }
+    positionContextMenu(contextMenuAnchor);
+    state.contextMenu = {
+      items,
+      returnKey: targetKey,
+      openerId: activeId,
+      anchorElement: contextMenuAnchor,
+      trigger: options && options.trigger ? options.trigger : "pointer",
+    };
+    if (engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (!top || top.kind !== "picker" || !top.data || top.data.menu !== "context") {
+        engine.openLayer({
+          kind: "picker",
+          scope: "modal",
+          returnTarget: currentReturnTarget(),
+          data: { menu: "context" },
+        });
+      }
+    }
+    const enabled = buttons.find((button) => button.getAttribute("aria-disabled") !== "true");
+    const focusTarget = enabled || buttons[0] || host;
+    if (typeof focusTarget.focus === "function") focusTarget.focus();
+    announce(`Actions for ${count} selected ${noun}.`);
+    return state.contextMenu;
+  }
+
+  function handleContextMenuKeydown(event) {
+    if (!state.contextMenu || !event) return;
+    const host = contextMenuHost;
+    const buttons = host
+      ? Array.from(host.children || []).filter(
+          (child) => child.getAttribute && child.getAttribute("role") === "menuitem"
+        )
+      : [];
+    const key = event.key;
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (buttons.length === 0) return;
+      const current = buttons.indexOf(doc.activeElement);
+      let next;
+      if (current < 0) next = key === "ArrowDown" ? 0 : buttons.length - 1;
+      else next = (current + (key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
+      if (typeof buttons[next].focus === "function") buttons[next].focus();
+      return;
+    }
+    if (key === "Home" || key === "End") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (buttons.length > 0) {
+        const target = key === "Home" ? buttons[0] : buttons[buttons.length - 1];
+        if (typeof target.focus === "function") target.focus();
+      }
+      return;
+    }
+    if (key === "Enter" || key === " " || key === "Spacebar") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (buttons.includes(doc.activeElement)) {
+        if (typeof doc.activeElement.click === "function") doc.activeElement.click();
+      }
+      return;
+    }
+    if (key === "Escape") {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      closeContextMenu({ restoreFocus: true });
+      return;
+    }
+    if (key === "Tab") {
+      closeContextMenu({ restoreFocus: false });
+    }
+  }
+
+  function ensureSelectionModalLayer() {
+    if (!engine) return;
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "selection") return;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") return;
+    engine.openLayer({
+      kind: "modal",
+      scope: "modal",
+      returnTarget: currentReturnTarget(),
+      data: { modalKind: "selection" },
+    });
+  }
+
+  function openSelectionDialog(dialog) {
+    state.selectionDialog = dialog;
+    state.modalFocusKey = "selection:cancel";
+    ensureSelectionModalLayer();
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+  }
+
+  function closeSelectionDialog(options) {
+    const config = options || {};
+    state.selectionDialog = null;
+    state.selectionBusy = false;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine && config.closeLayer !== false) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "selection") {
+        engine.closeLayer({ restoreFocus: config.restoreFocus !== false });
+      }
+    }
+    updatePagedControls();
+    if (config.restoreFocus !== false) focusActiveOrView();
+  }
+
+  function applySelectionFromNodes(nodes, scope) {
+    const list = [];
+    const seen = new Set();
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (!node) continue;
+      const id = itemId(node);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      list.push(node);
+      const path = node.path ? String(node.path) : "";
+      const revision =
+        scope && scope.fileRevisions && path ? scope.fileRevisions[path] : null;
+      rememberSelectionNode(node, { revision });
+    }
+    const ids = list.map((node) => itemId(node));
+    state.selectionScope = scope || null;
+    setSelectionIds(ids, {
+      anchorId: state.anchorKey && ids.includes(state.anchorKey) ? state.anchorKey : ids[0] || null,
+      scope: scope || null,
+    });
+    state.selectedKey =
+      state.selectedKey && visibleEntries().some((entry) => entry.key === state.selectedKey)
+        ? state.selectedKey
+        : list.length > 0
+          ? nodeKey(list[0])
+          : state.selectedKey;
+    refreshSelectionSurface();
+    focusActiveOrView();
+  }
+
+  function selectionScopeDescription(workspace) {
+    const label = (workspace && workspace.label) || "this view";
+    const filter = state.filterText.trim();
+    return filter
+      ? `${label} with filter “${filter}” (${workspace ? workspace.query : ""})`
+      : `${label} (${workspace ? workspace.query : ""})`;
+  }
+
+  async function resolveAllSelectionNodes(expectedTotal) {
+    if (state.stale) return { ok: false, reason: "The view is stale; reload before resolving all results." };
+    const workspace = state.workspace;
+    if (!workspace) return { ok: false, reason: "No view is loaded." };
+    const nodes = Array.isArray(workspace.nodes) ? workspace.nodes.slice() : [];
+    const fileRevisions = {};
+    for (const file of Array.isArray(workspace.files) ? workspace.files : []) {
+      if (file && file.path && file.revision) fileRevisions[file.path] = String(file.revision);
+    }
+    let revision = workspace.snapshotRevision || workspace.knownRevision || null;
+    let cursor = workspace.hasMore ? workspace.nextCursor : null;
+    const spec = workspace.spec;
+    if (!workspace.hasMore || !cursor) {
+      return {
+        ok: true,
+        nodes,
+        fileRevisions,
+        snapshotRevision: revision,
+      };
+    }
+    if (!spec) return { ok: false, reason: "The current view cannot be resolved for select all." };
+    const today = workspace.today || localIsoDate();
+    const limit =
+      Number(workspace.raw && workspace.raw.limit) ||
+      Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50);
+    let pages = 0;
+    while (cursor) {
+      if (pages > 1000) {
+        return { ok: false, reason: "Too many result pages to resolve at one revision." };
+      }
+      pages += 1;
+      const params = Modules.workspace.buildViewQueryParams(spec, {
+        today,
+        filter: state.filterText,
+        display: state.display,
+        limit,
+        cursor,
+      });
+      let response;
+      try {
+        response = await rpc("view.query", params);
+      } catch (error) {
+        return {
+          ok: false,
+          reason:
+            error instanceof RpcFailure
+              ? error.message
+              : `Could not resolve remaining results: ${error && error.message ? error.message : "request failed"}.`,
+        };
+      }
+      if (!response || response.unchanged) {
+        return { ok: false, reason: "The view changed while resolving all results." };
+      }
+      const nextRevision = response.snapshot_revision || response.known_revision || null;
+      if (revision && nextRevision && nextRevision !== revision) {
+        return { ok: false, reason: "The vault changed while resolving all results." };
+      }
+      if (!revision && nextRevision) revision = nextRevision;
+      if (
+        expectedTotal !== null &&
+        expectedTotal !== undefined &&
+        response.total !== undefined &&
+        Number(response.total) !== Number(expectedTotal)
+      ) {
+        return { ok: false, reason: "The result set changed while resolving all results." };
+      }
+      for (const file of Array.isArray(response.files) ? response.files : []) {
+        if (!file || !file.path || !file.revision) continue;
+        const known = fileRevisions[file.path];
+        if (known && String(known) !== String(file.revision)) {
+          return { ok: false, reason: `File revision changed for ${file.path}.` };
+        }
+        fileRevisions[file.path] = String(file.revision);
+      }
+      const pageNodes = Modules.workspace.responseNodes(response);
+      const seen = new Set(nodes.map((node) => itemId(node)));
+      for (const node of pageNodes) {
+        const id = itemId(node);
+        if (seen.has(id)) continue;
+        seen.add(id);
+        nodes.push(node);
+      }
+      if (response.has_more && response.next_cursor) {
+        cursor = response.next_cursor;
+      } else {
+        cursor = null;
+      }
+    }
+    return { ok: true, nodes, fileRevisions, snapshotRevision: revision };
+  }
+
+  async function performSelectAllResolved(options) {
+    const config = options || {};
+    const workspace = state.workspace;
+    const scopeLabel = selectionScopeDescription(workspace);
+    if (!workspace) return { kind: "unavailable", reason: "No view is loaded." };
+    const total = Math.max(Number(workspace.total) || 0, (workspace.nodes || []).length);
+    const resolved = await resolveAllSelectionNodes(total);
+    if (!resolved.ok) {
+      const loadedCount = Array.isArray(workspace.nodes) ? workspace.nodes.length : 0;
+      const next = {
+        kind: "loaded-subset",
+        total,
+        loadedCount,
+        label: workspace.label,
+        query: workspace.query,
+        filter: state.filterText || "",
+        scopeLabel,
+        reason: resolved.reason || "All results could not be resolved at one revision.",
+      };
+      if (state.selectionDialog && state.selectionDialog.kind === "confirm-scope") {
+        state.selectionDialog = next;
+        state.modalFocusKey = "selection:loaded-cancel";
+        renderModal();
+      } else {
+        openSelectionDialog(next);
+      }
+      announce(
+        `Could not resolve all ${total} results. ${resolved.reason || "Only the loaded subset is available."}`
+      );
+      return { kind: "unavailable", reason: resolved.reason, loadedCount, total };
+    }
+    if (config.closeDialog) closeSelectionDialog({ restoreFocus: false });
+    const scope = {
+      kind: "query",
+      query: workspace.query,
+      filter: state.filterText || "",
+      label: workspace.label,
+      snapshotRevision: resolved.snapshotRevision,
+      fileRevisions: resolved.fileRevisions,
+      total,
+    };
+    applySelectionFromNodes(resolved.nodes, scope);
+    const count = state.selectedKeys.length;
+    const suffix = state.filterText.trim() ? ` matching filter “${state.filterText.trim()}”` : "";
+    announce(`Selected all ${count} results in ${workspace.label}${suffix}.`);
+    return { kind: "selected", count, scope };
+  }
+
+  function handleSelectAllCommand(config) {
+    if (blockSelectionWhileEditing()) return;
+    const bulkReason = state.bulkPending
+      ? "A bulk action is in progress; wait for its receipt."
+      : null;
+    if (bulkReason) {
+      announce(bulkReason);
+      return { kind: "disabled", reason: bulkReason };
+    }
+    if (!isPaged()) {
+      const entries = visibleEntries();
+      if (entries.length > 200) {
+        announce("Select all requires confirmation for more than 200 items.");
+        return { kind: "confirm-required" };
+      }
+      state.selectedKeys = entries.map((entry) => entry.id);
+      state.selectionOrder = state.selectedKeys.slice();
+      state.anchorKey = entries.length > 0 ? entries[0].id : null;
+      refreshSelectionSurface();
+      focusActiveOrView();
+      announce(`Selected all ${state.selectedKeys.length} visible items.`);
+      return;
+    }
+    const workspace = state.workspace;
+    if (!workspace) {
+      announce("No view is loaded.");
+      return { kind: "unavailable" };
+    }
+    const nodes = Array.isArray(workspace.nodes) ? workspace.nodes : [];
+    if (nodes.length === 0 && !workspace.hasMore) {
+      announce("No items in this view.");
+      return { kind: "empty" };
+    }
+    const total = Math.max(Number(workspace.total) || 0, nodes.length);
+    const scopeLabel = selectionScopeDescription(workspace);
+    if (total > 200) {
+      openSelectionDialog({
+        kind: "confirm-scope",
+        total,
+        loadedCount: nodes.length,
+        label: workspace.label,
+        query: workspace.query,
+        filter: state.filterText || "",
+        scopeLabel,
+      });
+      return { kind: "confirm-scope", total };
+    }
+    if (!workspace.hasMore || !workspace.nextCursor || nodes.length >= total) {
+      const scope = {
+        kind: "query",
+        query: workspace.query,
+        filter: state.filterText || "",
+        label: workspace.label,
+        snapshotRevision: workspace.snapshotRevision || workspace.knownRevision || null,
+        fileRevisions: (() => {
+          const map = {};
+          for (const file of Array.isArray(workspace.files) ? workspace.files : []) {
+            if (file && file.path && file.revision) map[file.path] = String(file.revision);
+          }
+          return map;
+        })(),
+        total,
+      };
+      applySelectionFromNodes(nodes, scope);
+      const suffix = state.filterText.trim() ? ` matching filter “${state.filterText.trim()}”` : "";
+      announce(`Selected all ${nodes.length} results in ${workspace.label}${suffix}.`);
+      return { kind: "selected", count: nodes.length };
+    }
+    announce(`Resolving all ${total} results in ${workspace.label} at one revision…`);
+    return performSelectAllResolved({ closeDialog: false });
+  }
+
+  async function confirmSelectionDialog(confirmed) {
+    const dialog = state.selectionDialog;
+    if (!dialog) return;
+    if (!confirmed) {
+      closeSelectionDialog({ restoreFocus: true });
+      announce("Select all cancelled.");
+      return;
+    }
+    if (state.selectionBusy) return;
+    state.selectionBusy = true;
+    if (dialog.kind === "confirm-scope") {
+      dialog.busy = true;
+      state.modalFocusKey = "selection:cancel";
+      renderModal();
+      const outcome = await performSelectAllResolved({ closeDialog: true });
+      state.selectionBusy = false;
+      if (outcome.kind === "selected") {
+        if (state.selectionDialog) closeSelectionDialog({ restoreFocus: false });
+        focusActiveOrView();
+      }
+      return;
+    }
+    if (dialog.kind === "loaded-subset") {
+      const workspace = state.workspace;
+      const nodes = workspace && Array.isArray(workspace.nodes) ? workspace.nodes.slice() : [];
+      const scope = {
+        kind: "loaded",
+        query: workspace ? workspace.query : "",
+        filter: state.filterText || "",
+        label: workspace ? workspace.label : "",
+        snapshotRevision: workspace ? workspace.snapshotRevision || workspace.knownRevision || null : null,
+        fileRevisions: (() => {
+          const map = {};
+          for (const file of workspace && Array.isArray(workspace.files) ? workspace.files : []) {
+            if (file && file.path && file.revision) map[file.path] = String(file.revision);
+          }
+          return map;
+        })(),
+        total: nodes.length,
+      };
+      closeSelectionDialog({ restoreFocus: false });
+      applySelectionFromNodes(nodes, scope);
+      state.selectionBusy = false;
+      focusActiveOrView();
+      announce(`Selected the ${nodes.length} loaded results only.`);
+    }
+  }
+
+  function ensureBulkModalLayer() {
+    if (!engine) return;
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+      engine.updateTopLayerData({ pending: Boolean(state.bulkPending) });
+      return;
+    }
+    if (top && top.kind === "modal") engine.closeLayer({ restoreFocus: false });
+    engine.openLayer({
+      kind: "modal",
+      scope: "modal",
+      returnTarget: currentReturnTarget(),
+      data: { modalKind: "bulk", pending: false },
+    });
+  }
+
+  function syncBulkModalPending(pending) {
+    if (!engine || typeof engine.updateTopLayerData !== "function") return;
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+      engine.updateTopLayerData({ pending: Boolean(pending) });
+    }
+  }
+
+  function captureBulkContext() {
+    const workspace = state.workspace;
+    const targets = orderedSelectedTargets().map((target) => ({
+      ...target,
+      node: target.node ? { ...target.node } : null,
+      meta: target.meta ? { ...target.meta } : null,
+    }));
+    const fileRevisions = {};
+    for (const target of targets) {
+      if (target.path && target.revision) fileRevisions[target.path] = String(target.revision);
+    }
+    return {
+      targets,
+      selectionIds: state.selectedKeys.slice(),
+      order: orderedSelectionIds(),
+      scopeLabel: selectionScopeDescription(workspace),
+      fileRevisions,
+      snapshotRevision: workspace
+        ? workspace.snapshotRevision || workspace.knownRevision || null
+        : null,
+    };
+  }
+
+  function openBulkActionDialog(actionId) {
+    const bulk = Modules.bulk;
+    if (!bulk) return { kind: "disabled", reason: "Bulk actions are not available." };
+    const action = bulk.action(actionId);
+    const reason = bulkActionDisabledReason(action);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.bulkPending) return { kind: "blocked" };
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false });
+    const context = captureBulkContext();
+    if (context.targets.length === 0) {
+      const message = "Select at least one task first.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const today = (state.workspace && state.workspace.today) || localIsoDate();
+    const dialog = {
+      token: ++state.bulkSeq,
+      actionId: action.id,
+      phase: action.requiresInput ? "pick" : "previewing",
+      value: bulk.initialValue(action, context.targets),
+      error: null,
+      errorMessage: "",
+      staleMessage: "",
+      today,
+      targets: context.targets,
+      selectionIds: context.selectionIds,
+      scopeLabel: context.scopeLabel,
+      fileRevisions: context.fileRevisions,
+      snapshotRevision: context.snapshotRevision,
+      preview: null,
+      receipts: null,
+      batchResult: null,
+      stopped: false,
+      confirmIdentity: false,
+      savingVisible: false,
+      composing: false,
+      uncertain: false,
+      refreshFailed: false,
+      historyEntryId: null,
+      historyOutcome: null,
+    };
+    state.bulkDialog = dialog;
+    state.modalFocusKey = action.requiresInput ? "bulk:input" : "bulk:cancel";
+    ensureBulkModalLayer();
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+    if (action.requiresInput) {
+      modeFocusInput("bulk-input");
+      return { kind: "dialog", phase: "pick", dialog };
+    }
+    return runBulkPreview(dialog);
+  }
+
+  function modeFocusInput(id) {
+    if (!modalRoot || typeof modalRoot.querySelector !== "function") return;
+    const input = modalRoot.querySelector(`#${id}`);
+    if (input && typeof input.focus === "function") input.focus();
+  }
+
+  async function runBulkPreview(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    const bulk = Modules.bulk;
+    const action = bulk ? bulk.action(dialog.actionId) : null;
+    if (!action) return { kind: "disabled", reason: "Bulk action is not registered." };
+    if (action.requiresInput) {
+      const validation = bulk.validateInput(action, dialog.value, {
+        today: dialog.today || (state.workspace && state.workspace.today) || localIsoDate(),
+      });
+      if (!validation.ok) {
+        dialog.error = validation.error;
+        dialog.errorMessage = "";
+        state.modalFocusKey = "bulk:input";
+        renderModal();
+        announce(validation.error);
+        return { kind: "validation", error: validation.error };
+      }
+      dialog.value = validation.value;
+    }
+    const token = ++state.bulkSeq;
+    dialog.token = token;
+    dialog.phase = "previewing";
+    dialog.error = null;
+    dialog.errorMessage = "";
+    dialog.staleMessage = "";
+    dialog.confirmIdentity = false;
+    state.modalFocusKey = "bulk:cancel";
+    renderModal();
+    const targets = dialog.targets.slice();
+    const previews = await Promise.all(
+      targets.map(async (target) => {
+        try {
+          const item = bulk.buildItem(action, target, dialog.value);
+          const preview = await rpc("command.preview", {
+            command: action.command,
+            params: item.params,
+          });
+          return { target, item, preview };
+        } catch (error) {
+          const info =
+            error instanceof RpcFailure
+              ? { code: error.code, message: error.message, data: error.data || null }
+              : {
+                  code: null,
+                  message: error && error.message ? error.message : "Preview request failed.",
+                  transport: true,
+                };
+          return { target, item: null, error: info };
+        }
+      })
+    );
+    if (state.bulkDialog !== dialog || dialog.token !== token) return { kind: "ignored" };
+    const stale = previews.find((entry) => entry.error && entry.error.code === -32003);
+    if (stale) {
+      const message =
+        "This file changed since the preview. Nothing was written. Reload latest to preview fresh bytes, or cancel.";
+      dialog.phase = "stale";
+      dialog.staleMessage = message;
+      dialog.errorMessage = "";
+      if (state.bulkDialog === dialog) {
+        setStale(message);
+        announceAssertive(message);
+        renderModal();
+        updatePagedControls();
+        syncEngineState();
+      }
+      return { kind: "stale", error: stale.error };
+    }
+    const summary = bulk.combinePreview(
+      action,
+      targets,
+      previews.map((entry) => ({
+        target: entry.target,
+        preview: entry.preview || null,
+        error: entry.error || null,
+      }))
+    );
+    dialog.preview = summary;
+    dialog.phase = "preview";
+    dialog.error = null;
+    dialog.errorMessage = "";
+    dialog.staleMessage = "";
+    state.modalFocusKey = "bulk:cancel";
+    const counts = summary.counts;
+    renderModal();
+    announce(
+      `Preview ready: ${counts.changed} changed, ${counts.unchanged} unchanged, ${counts.refused} refused.`
+    );
+    return { kind: "preview", preview: summary };
+  }
+
+  function bulkPreviewApplyDisabledReason(dialog) {
+    if (!dialog) return "Preview the selection before applying.";
+    const bulk = Modules.bulk;
+    const action = bulk ? bulk.action(dialog.actionId) : null;
+    if (!action) return "Bulk action is not registered.";
+    if (state.bulkPending) return "A bulk action is already in progress; wait for its receipt.";
+    if (dialog.phase === "stale") return "Reload latest before applying; nothing was written.";
+    if (dialog.phase !== "preview" || !dialog.preview) {
+      return "Preview the entire selection before applying.";
+    }
+    const preview = dialog.preview;
+    if (preview.counts.refused > 0) {
+      const noun = preview.counts.refused === 1 ? "item" : "items";
+      return `Preview refused for ${preview.counts.refused} ${noun}; resolve or remove refused items before applying. Nothing has been written.`;
+    }
+    if (!preview.changed || preview.counts.changed === 0) {
+      return "No changes to apply; every selected item already matches this preview.";
+    }
+    if (preview.requiresIdentityConfirm && !dialog.confirmIdentity) {
+      return `Confirm the ${action.label.toLowerCase()} identity summary (${preview.targetCount} ${preview.targetCount === 1 ? "task" : "tasks"}) before applying.`;
+    }
+    return bulkActionDisabledReason(action);
+  }
+
+  function handleBulkApplied(dialog, action, result) {
+    if (!dialog || state.bulkDialog !== dialog) return;
+    const bulk = Modules.bulk;
+    const receipts = bulk.receiptsFromBatch(dialog.targets, result || {});
+    dialog.receipts = receipts;
+    dialog.batchResult = result || {};
+    dialog.stopped = Boolean(result && result.stopped);
+    const unresolved = receipts
+      .filter((receipt) => receipt.status !== "applied")
+      .map((receipt) => receipt.id);
+    const previousOrder = orderedSelectionIds();
+    const keepOrder = previousOrder.filter((id) => unresolved.includes(id));
+    setSelectionIds(unresolved, { keepOrder: true, order: keepOrder });
+    if (unresolved.length === 0) {
+      state.selectionOrder = [];
+      state.selectionMeta = new Map();
+      state.selectionScope = null;
+      state.anchorKey = null;
+    }
+    const files = bulk.combineBatchFiles(result && result.results ? result.results : []);
+    if (result && result.changed !== false && files.length > 0) {
+      const label = bulk.historyLabel(action, receipts);
+      const outcome = recordAppliedMutation(
+        "batch.apply",
+        {
+          changed: true,
+          files,
+          undo_token: result.undo_token,
+        },
+        {
+          label,
+          targetId: dialog.targets[0] ? dialog.targets[0].id : null,
+          delete: action.command === "node.delete",
+          destructive: Boolean(action.destructive || action.command === "node.delete"),
+        }
+      );
+      dialog.historyEntryId = outcome && outcome.entry ? outcome.entry.id : null;
+      dialog.historyOutcome = outcome || null;
+    } else {
+      dialog.historyEntryId = null;
+      dialog.historyOutcome = null;
+    }
+    refreshPagedSelectionDom();
+    renderSelectionToolbar();
+    updatePagedControls();
+    syncEngineState();
+  }
+
+  function handleBulkDispatchState(dialog, action, feedback) {
+    const phase = feedback.phase;
+    const current = state.bulkDialog === dialog;
+    if (!current) return;
+    if (phase === "pending" || phase === "saving") {
+      if (state.bulkPending) state.bulkPending.saving = phase === "saving";
+      dialog.phase = "applying";
+      dialog.savingVisible = phase === "saving";
+      state.modalFocusKey = "bulk:heading";
+      renderModal();
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "acknowledged") {
+      dialog.phase = "refreshing";
+      dialog.savingVisible = false;
+      if (state.bulkPending) state.bulkPending.saving = false;
+      state.modalFocusKey = "bulk:heading";
+      renderModal();
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "confirmed") {
+      const result = feedback.result || dialog.batchResult || {};
+      const receipts = dialog.receipts || Modules.bulk.receiptsFromBatch(dialog.targets, result);
+      dialog.receipts = receipts;
+      const counts = Modules.bulk.countReceipts(receipts);
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const stopped = Boolean(dialog.stopped || (result && result.stopped));
+      const staleRejected =
+        counts.staleRejected > 0 || receipts.some((receipt) => receipt.code === -32003);
+      const conflictStopped = stopped && staleRejected;
+      if (conflictStopped && counts.applied === 0) {
+        dialog.phase = "stale";
+        dialog.staleMessage =
+          "Batch refused; files changed or a target is stale. Nothing was written. Selection and preview were preserved. Reload latest to preview fresh bytes.";
+        state.modalFocusKey = "bulk:reload";
+        setStale(dialog.staleMessage);
+        announceAssertive(dialog.staleMessage);
+        renderModal();
+      } else {
+        dialog.phase = "result";
+        if (conflictStopped) {
+          const message = `Batch stopped: ${counts.applied} applied, ${counts.rejected} rejected, ${counts.unattempted} not attempted. Applied items were not replayed; unresolved items stay selected. Reload before retrying.`;
+          dialog.staleMessage = message;
+          setStale(message);
+          announceAssertive(message);
+        } else if (counts.rejected > 0 || counts.unattempted > 0 || counts.unknown > 0) {
+          const message = `Batch result: ${counts.applied} applied, ${counts.rejected} rejected, ${counts.unattempted} not attempted, ${counts.unknown} unknown. Unresolved items stay selected.`;
+          dialog.staleMessage = counts.unknown > 0 ? message : "";
+          if (counts.unknown > 0) {
+            setStale(message);
+            announceAssertive(message);
+          } else {
+            announce(message);
+          }
+        } else {
+          const message = `Applied ${counts.changed} ${counts.changed === 1 ? "change" : "changes"} to ${counts.applied} ${counts.applied === 1 ? "task" : "tasks"}${counts.unchanged ? ` (${counts.unchanged} unchanged)` : ""}.`;
+          dialog.staleMessage = "";
+          announce(message);
+        }
+        if (dialog.historyEntryId) {
+          showLifecycleToast({
+            title: Modules.bulk.historyLabel(action, receipts),
+            body: `${counts.applied} ${counts.applied === 1 ? "task" : "tasks"} applied`,
+            actionLabel: "Undo",
+            historyEntryId: dialog.historyEntryId,
+          });
+        }
+        state.modalFocusKey =
+          dialog.staleMessage || dialog.uncertain || dialog.refreshFailed
+            ? dialog.historyEntryId
+              ? "bulk:undo"
+              : "bulk:reload"
+            : dialog.historyEntryId
+              ? "bulk:undo"
+              : "bulk:close";
+        renderModal();
+      }
+      syncBulkModalPending(false);
+      if (engine && typeof engine.updateTopLayerData === "function") {
+        const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+        if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+          engine.updateTopLayerData({ pending: false });
+        }
+      }
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "stale" || phase === "retry-conflict") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      dialog.phase = "stale";
+      dialog.receipts = null;
+      dialog.staleMessage =
+        phase === "stale"
+          ? "This file changed; the batch was refused with nothing written. Selection and preview were preserved. Reload latest to preview fresh bytes."
+          : "Batch refused by a retry conflict; reload before trying again. Nothing was written.";
+      state.modalFocusKey = "bulk:reload";
+      setStale(dialog.staleMessage);
+      announceAssertive(dialog.staleMessage);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "uncertain") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const message =
+        "We couldn’t confirm the batch. Check the file before trying again. Reload to check; selection stays preserved and nothing is replayed automatically.";
+      dialog.phase = "result";
+      dialog.uncertain = true;
+      dialog.staleMessage = message;
+      dialog.receipts = Modules.bulk.unknownReceipts(dialog.targets, message);
+      dialog.historyEntryId = null;
+      state.modalFocusKey = "bulk:reload";
+      if (feedback.error && feedback.error.transport) {
+        state.connected = false;
+        setStatus("Disconnected: network error");
+        setStale(
+          `Disconnected during the batch; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+        );
+      } else {
+        setStatus("Connected — uncertain batch");
+        setStale(message);
+      }
+      announceAssertive(message);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "refresh-failed") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const result = feedback.result || dialog.batchResult || {};
+      if (!dialog.receipts) {
+        dialog.receipts = Modules.bulk.receiptsFromBatch(dialog.targets, result);
+      }
+      dialog.phase = "result";
+      dialog.refreshFailed = true;
+      const message =
+        "Batch accepted, but reloading the vault failed. Reload before editing again; receipts show only the service response.";
+      dialog.staleMessage = message;
+      state.modalFocusKey = "bulk:reload";
+      setStatus(state.connected ? "Connected — reload failed" : "Disconnected: reload failed");
+      setStale(message);
+      announceAssertive(message);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+      return;
+    }
+    if (phase === "failed") {
+      state.bulkPending = null;
+      refreshPagedSelectionDom();
+      dialog.refreshing = false;
+      dialog.savingVisible = false;
+      const error = feedback.error || {};
+      const detail = error.message || "unknown error";
+      const message = `Batch refused: ${detail}`;
+      dialog.errorMessage = message;
+      if (error.transport) {
+        state.connected = false;
+        setStatus(`Disconnected: ${detail}`);
+        setStale(
+          "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+        );
+      } else if (error.code === -32003) {
+        dialog.phase = "stale";
+        dialog.staleMessage = `${message}. Nothing was written. Selection and preview were preserved.`;
+        setStatus("Connected — stale batch");
+        setStale(dialog.staleMessage);
+      } else {
+        dialog.phase = dialog.preview ? "preview" : "pick";
+        state.modalFocusKey = dialog.preview ? "bulk:cancel" : "bulk:input";
+        setStatus("Connected — batch failed");
+      }
+      announceAssertive(message);
+      renderModal();
+      syncBulkModalPending(false);
+      updatePagedControls();
+      syncEngineState();
+    }
+  }
+
+  async function refreshPagedAfterBulk(dialog) {
+    const route = state.route || {};
+    let ok = true;
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+    } else if (route.kind === "detail" || route.kind === "key") {
+      ok = (await loadDetailTarget({ id: route.orgId, key: route.key }, { reload: true })) && ok;
+    }
+    if (state.peekOpen && currentPeekFrame()) {
+      ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+    }
+    if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+    state.connected = true;
+    setStatus("Connected");
+    if (!state.stale) setStale(null);
+    refreshSelectionMetaFromNodes(currentNodes());
+    return state.workspace || state.detail || true;
+  }
+
+  function restoreBulkFocus(dialog) {
+    if (!isPaged()) return;
+    if (state.peekOpen && currentPeekFrame()) return;
+    const route = state.route || {};
+    if (route.kind === "detail" || route.kind === "key") {
+      focusActiveOrView();
+      return;
+    }
+    const node = selectedNode();
+    if (node && focusNodeByKey(nodeKey(node))) return;
+    const entries = visibleEntries();
+    if (entries.length > 0) {
+      state.selectedKey = entries[0].key;
+      if (editTitle && !titleEditorActive()) editTitle.value = entries[0].node.title || "";
+      refreshSelectionSurface();
+      if (focusNodeByKey(entries[0].key)) return;
+    }
+    focusActiveOrView();
+  }
+
+  function closeBulkDialog(options) {
+    const config = options || {};
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return false;
+    }
+    const dialog = state.bulkDialog;
+    if (!dialog) return false;
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine && config.closeLayer !== false) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    updatePagedControls();
+    syncEngineState();
+    if (config.restoreFocus !== false) restoreBulkFocus(dialog);
+    return true;
+  }
+
+  function startBulkDialogFromSaved(saved) {
+    if (!saved || !Modules.bulk) return null;
+    const action = Modules.bulk.action(saved.actionId);
+    if (!action) return null;
+    const reason = bulkActionDisabledReason(action);
+    if (reason) {
+      announce(reason);
+      return null;
+    }
+    const context = captureBulkContext();
+    if (context.targets.length === 0) {
+      announce("The previous selection no longer matches this view.");
+      return null;
+    }
+    const dialog = {
+      token: ++state.bulkSeq,
+      actionId: action.id,
+      phase: "previewing",
+      value: saved.value,
+      error: null,
+      errorMessage: "",
+      staleMessage: "",
+      today: (state.workspace && state.workspace.today) || localIsoDate(),
+      targets: context.targets,
+      selectionIds: context.selectionIds,
+      scopeLabel: context.scopeLabel,
+      fileRevisions: context.fileRevisions,
+      snapshotRevision: context.snapshotRevision,
+      preview: null,
+      receipts: null,
+      batchResult: null,
+      stopped: false,
+      confirmIdentity: false,
+      savingVisible: false,
+      composing: false,
+      uncertain: false,
+      refreshFailed: false,
+      historyEntryId: null,
+      historyOutcome: null,
+    };
+    state.bulkDialog = dialog;
+    state.modalFocusKey = "bulk:cancel";
+    ensureBulkModalLayer();
+    renderModal();
+    syncBackgroundInert();
+    return runBulkPreview(dialog);
+  }
+
+  async function reloadBulkAfterStale(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return { kind: "blocked" };
+    }
+    const saved = { actionId: dialog.actionId, value: dialog.value };
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    const ok = await reloadCurrentRoute();
+    if (!ok) {
+      announce("Reload failed; selection was kept and no bytes were written.");
+      return { kind: "reload-failed" };
+    }
+    const outcome = startBulkDialogFromSaved(saved);
+    if (outcome && typeof outcome.then === "function") return outcome;
+    return { kind: "reloaded" };
+  }
+
+  async function reloadBulkAfterResult(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return { kind: "blocked" };
+    }
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
+    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    syncBackgroundInert();
+    if (engine) {
+      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "modal" && top.data && top.data.modalKind === "bulk") {
+        engine.closeLayer({ restoreFocus: false });
+      }
+    }
+    const ok = await reloadCurrentRoute();
+    if (ok) {
+      announce("Reloaded current vault. Review selection before starting a new preview.");
+      restoreBulkFocus(null);
+    }
+    return { kind: ok ? "reloaded" : "reload-failed" };
+  }
+
+  async function applyBulkDialog(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    const reason = bulkPreviewApplyDisabledReason(dialog);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const action = Modules.bulk.action(dialog.actionId);
+    if (!action) return { kind: "disabled", reason: "Bulk action is not registered." };
+    if (!state.retryScope) {
+      const message = "Bulk actions require a retry scope; reload before trying again.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const items = dialog.targets.map((target) =>
+      Modules.bulk.buildItem(action, target, dialog.value)
+    );
+    const pendingRef = {
+      actionId: action.id,
+      ids: dialog.targets.map((target) => target.id),
+      saving: false,
+      token: dialog.token,
+    };
+    state.bulkPending = pendingRef;
+    dialog.phase = "applying";
+    dialog.receipts = null;
+    dialog.batchResult = null;
+    dialog.staleMessage = "";
+    dialog.errorMessage = "";
+    dialog.savingVisible = false;
+    state.modalFocusKey = "bulk:heading";
+    ensureBulkModalLayer();
+    renderModal();
+    syncBulkModalPending(true);
+    refreshPagedSelectionDom();
+    updatePagedControls();
+    syncEngineState();
+    const dispatchKey = "bulk:batch";
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch({
+        command: "batch.apply",
+        key: dispatchKey,
+        targetId: "bulk",
+        preview: false,
+        retryScope: state.retryScope,
+        params: { items },
+        actorLabel: "browser-preview",
+        onApplied: ({ result }) => {
+          handleBulkApplied(dialog, action, result);
+        },
+        refresh: async () => refreshPagedAfterBulk(dialog),
+        onState: (feedback) => handleBulkDispatchState(dialog, action, feedback),
+      });
+    } catch (error) {
+      const errorInfo = {
+        transport: true,
+        message: error && error.message ? error.message : "network error",
+      };
+      outcome = { kind: "failed", stage: "apply", error: errorInfo };
+      handleBulkDispatchState(dialog, action, { phase: "failed", stage: "apply", error: errorInfo });
+    }
+    if (state.bulkPending === pendingRef) state.bulkPending = null;
+    syncBulkModalPending(false);
+    refreshPagedSelectionDom();
+    renderSelectionToolbar();
+    updatePagedControls();
+    syncEngineState();
+    if (outcome && outcome.kind === "suppressed") {
+      state.bulkPending = null;
+      announce("A bulk action is already in progress.");
+      return outcome;
+    }
+    if (outcome && outcome.kind === "blocked") {
+      const message =
+        "We couldn’t confirm the previous batch. Check the file before trying again; reload before resubmitting.";
+      dialog.phase = "result";
+      dialog.uncertain = true;
+      dialog.staleMessage = message;
+      dialog.receipts = dialog.receipts || Modules.bulk.unknownReceipts(dialog.targets, message);
+      setStale(message);
+      announceAssertive(message);
+      renderModal();
+      updatePagedControls();
+      syncEngineState();
+      return outcome;
+    }
+    return outcome;
+  }
+
+  async function submitBulkPicker(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    if (dialog.composing) return { kind: "composing" };
+    if (dialog.phase !== "pick") return { kind: "noop" };
+    return runBulkPreview(dialog);
+  }
+
+  function confirmBulkIdentity(dialog, checked) {
+    if (!dialog || state.bulkDialog !== dialog) return;
+    dialog.confirmIdentity = Boolean(checked);
+    renderModal();
+  }
+
+  function undoBulkResult(dialog) {
+    if (!dialog || state.bulkDialog !== dialog) return;
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for the receipt.");
+      return;
+    }
+    const entryId = dialog.historyEntryId;
+    const top = historyStore ? historyStore.peekUndo() : null;
+    if (!entryId || !top || String(top.id) !== String(entryId)) {
+      announce("That batch is no longer the latest undo step.");
+      return;
+    }
+    closeBulkDialog({ restoreFocus: false });
+    executeHistoryStep("undo");
+  }
+
   function isPaged() {
     return state.mode === "paged";
   }
@@ -473,6 +2391,11 @@ function createApp(options) {
   }
 
   function contextNode() {
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      if (frame.model && frame.model.node) return frame.model.node;
+      if (frame.node) return frame.node;
+    }
     const node = selectedNode();
     if (node) return node;
     if (
@@ -550,6 +2473,16 @@ function createApp(options) {
     return caps.editing === true && methods.includes("mutations.retry_scope");
   }
 
+  function pagedBulkBaseEnabled() {
+    if (!pagedEditingScopeAvailable()) return false;
+    const methods = capabilityMethods();
+    return methods.includes("command.preview") && methods.includes("batch.apply");
+  }
+
+  function pagedBulkMethodEnabled(method) {
+    return pagedBulkBaseEnabled() && typeof method === "string" && capabilityMethods().includes(method);
+  }
+
   function pagedTitleEditingEnabled() {
     if (!pagedEditingScopeAvailable()) return false;
     const caps = state.capabilities || {};
@@ -592,7 +2525,10 @@ function createApp(options) {
       return (
         pagedWritableService() ||
         pagedEditingCapabilityEnabled() ||
-        pagedStructureEditingEnabled()
+        pagedStructureEditingEnabled() ||
+        pagedTreeEditingEnabled() ||
+        pagedBulkBaseEnabled() ||
+        pagedBoardEditingEnabled()
       );
     }
     return Boolean(state.snapshot && state.snapshot.editing);
@@ -628,6 +2564,76 @@ function createApp(options) {
     return Boolean(state.snapshot && state.snapshot.editing && state.retryScope);
   }
 
+  const TREE_COMMAND_METHODS = Object.freeze([
+    "node.delete_subtree",
+    "node.duplicate_subtree",
+    "node.delete",
+  ]);
+
+  function pagedTreeMethodsAvailable() {
+    const methods = capabilityMethods();
+    return TREE_COMMAND_METHODS.some((method) => methods.includes(method));
+  }
+
+  function pagedTreeEditingEnabled() {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    return (
+      caps.editing === true &&
+      capabilityMethods().includes("mutations.retry_scope") &&
+      pagedTreeMethodsAvailable()
+    );
+  }
+
+  function treeMethodEnabled(method) {
+    if (isConflictsRoute() || !isPaged() || !state.retryScope) return false;
+    const caps = state.capabilities || {};
+    if (caps.editing !== true) return false;
+    if (!capabilityMethods().includes("mutations.retry_scope")) return false;
+    return capabilityMethods().includes(method);
+  }
+
+  function pagedBoardMethodsAvailable() {
+    const methods = capabilityMethods();
+    return (
+      methods.includes("node.set_workflow_state") || methods.includes("node.set_rank")
+    );
+  }
+
+  function pagedBoardEditingEnabled() {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    return (
+      caps.editing === true &&
+      capabilityMethods().includes("mutations.retry_scope") &&
+      pagedBoardMethodsAvailable()
+    );
+  }
+
+  function fallbackBoardEditingEnabled() {
+    if (isConflictsRoute()) return false;
+    if (!state.snapshot || !state.snapshot.editing || !state.retryScope) return false;
+    const methods = capabilityMethods();
+    if (methods.length === 0) return false;
+    return (
+      methods.includes("node.set_workflow_state") || methods.includes("node.set_rank")
+    );
+  }
+
+  function boardEditingEnabled() {
+    return isPaged() ? pagedBoardEditingEnabled() : fallbackBoardEditingEnabled();
+  }
+
+  function boardMethodEnabled(method) {
+    if (isConflictsRoute() || !state.retryScope) return false;
+    const methods = capabilityMethods();
+    if (methods.length === 0) return false;
+    if (isPaged()) {
+      return pagedBoardEditingEnabled() && methods.includes(method);
+    }
+    return fallbackBoardEditingEnabled() && methods.includes(method);
+  }
+
   function structureMethodEnabled(method) {
     if (isConflictsRoute() || !state.retryScope) return false;
     if (isPaged()) {
@@ -646,7 +2652,10 @@ function createApp(options) {
     if (pagedFieldEditingEnabled()) parts.push("field editing");
     if (pagedCompleteEnabled()) parts.push("task completion");
     if (pagedStructureEditingEnabled()) parts.push("structure edits");
+    if (pagedTreeEditingEnabled()) parts.push("subtree edits");
+    if (pagedBulkBaseEnabled()) parts.push("bulk actions");
     if (pagedCaptureServiceEnabled()) parts.push("capture/New task");
+    if (pagedBoardEditingEnabled()) parts.push("board moves");
     if (parts.length === 0) return "read-only S1";
     if (parts.length === 1) return parts[0];
     return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
@@ -662,6 +2671,9 @@ function createApp(options) {
         state.saveViewModal ||
         state.structurePicker ||
         state.completeConfirm ||
+        state.deleteConfirm ||
+        state.bulkDialog ||
+        state.selectionDialog ||
         state.keymapDialogs.length > 0 ||
         composerOpen()
     );
@@ -774,6 +2786,9 @@ function createApp(options) {
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before creating tasks.";
     }
+    if (state.boardPending || state.structurePending || state.treePending || state.lifecyclePending || state.bulkPending) {
+      return "Wait for the active edit to finish before creating tasks.";
+    }
     if (!state.retryScope) {
       return "Task creation is unavailable: the service did not provide a retry scope.";
     }
@@ -781,6 +2796,43 @@ function createApp(options) {
       return isPaged()
         ? "Task capture and creation are not available from this service yet."
         : "Task composer is not available from this service yet.";
+    }
+    return null;
+  }
+
+  function relativeCreateDisabledReason() {
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: creating tasks is not available.";
+    }
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      const methods = Array.isArray(caps.methods) ? caps.methods : [];
+      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+        return "Vault is read-only; creating tasks is disabled.";
+      }
+    } else if (!(state.snapshot && state.snapshot.editing)) {
+      return "Vault is read-only; creating tasks is disabled.";
+    }
+    if (!state.connected) {
+      return "Reconnect and reload before creating tasks.";
+    }
+    if (state.stale) {
+      return "Reload the stale view before creating tasks.";
+    }
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before creating tasks.";
+    }
+    if (titleEditorActive()) {
+      return "Finish or cancel title editing before creating a task.";
+    }
+    if (state.boardPending || state.structurePending || state.treePending || state.lifecyclePending || state.bulkPending) {
+      return "Wait for the active edit to finish before creating a task.";
+    }
+    if (!state.retryScope) {
+      return "Task creation is unavailable: the service did not provide a retry scope.";
+    }
+    if (!captureCreateAvailable("node.create")) {
+      return "Creating sibling and sub-tasks requires node.create from this service.";
     }
     return null;
   }
@@ -822,6 +2874,10 @@ function createApp(options) {
     if (state.historyPending) return `${title} is already in progress.`;
     if (titleSavePending()) return "Wait for the current save before changing history.";
     if (state.structurePending) return "Wait for the current structure edit before changing history.";
+    if (state.treePending) return "Wait for the current subtree edit before changing history.";
+    if (state.boardPending) return "Wait for the current board move before changing history.";
+    if (state.lifecyclePending) return "Wait for the active status change before changing history.";
+    if (state.bulkPending) return "Wait for the active bulk action before changing history.";
     const pending = commandDispatcher.getState("history");
     if (pending && pending.phase === "uncertain" && !pending.reconciled) {
       return `Reload before retrying the uncertain ${direction}.`;
@@ -1028,6 +3084,8 @@ function createApp(options) {
     clearLifecycleFeedback();
     dismissLifecycleToast();
     commandDispatcher.forgetRetry("history");
+    if (isPaged()) setTitleFeedback("");
+    clearComposerFeedback();
     const outcome = historyStore.record({
       command: commandId,
       label,
@@ -1035,9 +3093,10 @@ function createApp(options) {
       files: result.files,
       undo_token: result.undo_token,
       destructive: Boolean(command && command.destructive) || Boolean(config.destructive),
-      delete: commandId === "node.delete" || Boolean(config.delete),
+      delete: commandId === "node.delete" || commandId === "node.delete_subtree" || Boolean(config.delete),
     });
     handleHistoryEviction(outcome);
+    broadcastVaultChanged();
     syncEngineState();
     return outcome;
   }
@@ -1045,6 +3104,8 @@ function createApp(options) {
   function syncHistoryForVault() {
     const key = vaultIdentity();
     if (state.historyVaultKey !== null && state.historyVaultKey !== key) {
+      state.boardWorkflowFiles = [];
+      state.boardWorkflowVault = null;
       historyStore.reset();
       state.historyPending = false;
       state.historyNotice = "";
@@ -2334,6 +4395,28 @@ function createApp(options) {
     }
   }
 
+  function broadcastVaultChanged() {
+    if (!draftChannel || typeof vaultIdentity !== "function") return;
+    try {
+      draftChannel.postMessage({ type: "vault-changed", vault: vaultIdentity() });
+    } catch (error) {
+      // Cross-tab stale hints are best effort; revision-checked writes remain authoritative.
+    }
+  }
+
+  function markStaleFromAnotherTab() {
+    if (!state.attempted || state.stale) return;
+    state.editNotice = "";
+    preserveEditorDraftOnExternalChange();
+    setStale(
+      "The vault changed in another tab. Reload to show current data; the views below may be stale."
+    );
+    if (state.connected) setStatus("Connected — vault changed");
+    updatePagedControls();
+    updateEditPanel();
+    syncEngineState();
+  }
+
   function sameBaseRevisions(left, right) {
     const leftEntries = Object.entries(left || {}).sort(([a], [b]) => a.localeCompare(b));
     const rightEntries = Object.entries(right || {}).sort(([a], [b]) => a.localeCompare(b));
@@ -2829,15 +4912,26 @@ function createApp(options) {
     if (current.destination) fields.destination = String(current.destination);
     if (current.stateValue) fields.state = String(current.stateValue);
     if (current.priority) fields.priority = String(current.priority);
+    if (current.relative) {
+      if (current.relative.intent) fields.intent = String(current.relative.intent);
+      fields.placement = current.relative.placement;
+      if (current.relative.anchorId) fields.anchor_id = String(current.relative.anchorId);
+      if (current.relative.anchorTitle) fields.anchor_title = String(current.relative.anchorTitle);
+      if (current.relative.anchorPath) fields.anchor_path = String(current.relative.anchorPath);
+      if (current.relative.anchorLevel) fields.anchor_level = String(current.relative.anchorLevel);
+      if (current.relative.anchorState) fields.anchor_state = String(current.relative.anchorState);
+      if (current.relative.anchorTerminal) fields.anchor_terminal = "true";
+    }
     return fields;
   }
 
   function captureDraftHasContent(composer) {
     const current = composer || state.composer;
     if (!current) return false;
+    const baselineState = current.defaultStateValue || "";
     return Boolean(
       String(current.title || "").length > 0 ||
-        current.stateValue ||
+        (current.stateValue && current.stateValue !== baselineState) ||
         current.priority
     );
   }
@@ -3114,12 +5208,12 @@ function createApp(options) {
         applyCaptureDraftToComposer(draft);
         return;
       }
-      openComposer({
+      const opened = openComposer({
         draft,
         source: "draft",
         returnTarget: currentReturnTarget(),
       });
-      announce("Capture draft resumed.");
+      if (opened) announce("Capture draft resumed.");
       return;
     }
     announce("Capture drafts are stored locally and resume explicitly from the composer or Drafts list.");
@@ -3254,8 +5348,16 @@ function createApp(options) {
 
   function handleDraftBroadcast(event) {
     const data = event && event.data;
-    if (!data || data.type !== "drafts-changed") return;
-    refreshDraftsAfterExternalChange();
+    if (!data) return;
+    if (data.type === "drafts-changed") {
+      refreshDraftsAfterExternalChange();
+      return;
+    }
+    if (data.type === "vault-changed") {
+      if (typeof data.vault !== "string" || !data.vault) return;
+      if (data.vault !== vaultIdentity()) return;
+      markStaleFromAnotherTab();
+    }
   }
 
   function sidebarStorageKey(vault) {
@@ -3837,6 +5939,9 @@ function createApp(options) {
   }
 
   function setStale(message) {
+    if (message && (state.drag || state.dragPending)) {
+      cancelDrag({ announce: false });
+    }
     if (message) setTitleFeedback("");
     state.stale = Boolean(message);
     state.staleReason = message || "";
@@ -4140,10 +6245,14 @@ function createApp(options) {
       if (node) nodes.push(node);
     }
     if (layout === "board") {
-      return ExpDom.boardColumn(
+      const columnLabel =
+        section.label === null || section.label === undefined
+          ? activeLabel || "Tasks"
+          : String(section.label);
+      const column = ExpDom.boardColumn(
         doc,
         {
-          label: section.label === null || section.label === undefined ? "Tasks" : section.label,
+          label: columnLabel,
           count: nodes.length,
           emptyText: "No tasks",
           renderItem: (model, itemIndex) => {
@@ -4158,7 +6267,12 @@ function createApp(options) {
               const cardButton = findByClass(card, "exp-board-card");
               if (cardButton) {
                 state.nodeButtons.set(nodeKey(node), cardButton);
-                attachNodeDrag(cardButton, node, { handle: cardButton, visual: card });
+                attachBoardDrag(card, node, {
+                  handle: cardButton,
+                  visual: card,
+                  columnLabel,
+                });
+                cardButton.setAttribute("data-draggable", String(boardDragReady(node)));
               }
             }
             return card;
@@ -4171,6 +6285,8 @@ function createApp(options) {
           ),
         }
       );
+      column.setAttribute("data-board-column", columnLabel);
+      return column;
     }
     const wrapper = element("section", "exp-group");
     const label = section.label === null || section.label === undefined ? null : String(section.label);
@@ -4272,6 +6388,7 @@ function createApp(options) {
         board.append(renderSection(section, active.layout, active.label));
       }
       view.append(board);
+      syncBoardPendingDom();
       syncEngineState();
       return;
     }
@@ -4317,6 +6434,24 @@ function createApp(options) {
     }
     if (state.structurePending) {
       return "Wait for the current structure edit to finish before editing.";
+    }
+    if (state.boardPending) {
+      return "Wait for the current board move to finish before editing.";
+    }
+    if (state.treePending) {
+      return "Wait for the current subtree edit to finish before editing.";
+    }
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before editing.";
+    }
+    if (state.bulkPending) {
+      return "Wait for the active bulk action to finish before editing.";
+    }
+    if (composerPending()) {
+      return "Wait for the active capture to finish before editing.";
+    }
+    if (state.composer && state.composer.open !== false) {
+      return "Finish or cancel the active capture before editing.";
     }
     if (isPaged() && !pagedTitleEditingEnabled()) {
       if (state.capabilities && state.capabilities.editing === true) {
@@ -5479,9 +7614,12 @@ function createApp(options) {
       quickOpen: false,
       goRoutes: false,
       create: !conflictsRoute && captureCreateAnyAvailable(),
+      createTask:
+        !conflictsRoute &&
+        (captureCreateAvailable("node.create") || !state.snapshot || !state.snapshot.editing),
       template: false,
       settings: false,
-      workflow: false,
+      workflow: !conflictsRoute && workflowEditingEnabled(),
       complete: false,
       priority: false,
       scheduled: false,
@@ -5493,11 +7631,13 @@ function createApp(options) {
       links: false,
       relate: false,
       move: structureMethodEnabled("node.set_parent"),
-      rank: false,
+      rank: fallbackBoardEditingEnabled() && boardMethodEnabled("node.set_rank"),
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
-      delete: false,
+      delete: !conflictsRoute && isPaged() && treeMethodEnabled("node.delete_subtree"),
+      duplicate: !conflictsRoute && isPaged() && treeMethodEnabled("node.duplicate_subtree"),
+      copyText: !conflictsRoute,
       archive: false,
       triage: false,
       inbox: false,
@@ -5507,6 +7647,7 @@ function createApp(options) {
       detail: false,
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
       exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
+      bulk: false,
     };
   }
 
@@ -5592,6 +7733,8 @@ function createApp(options) {
         editorPending: false,
         dragging: false,
         lifecyclePending: false,
+        bulkPending: false,
+        bulkReasons: {},
       });
       engine.setView({
         viewId: "conflicts",
@@ -5610,9 +7753,22 @@ function createApp(options) {
     const active = activeViewEntry();
     const entries = visibleEntries();
     const visibleIds = entries.map((entry) => entry.id);
-    const selected = state.selectedKeys.filter((id) => visibleIds.includes(id));
-    state.selectedKeys = selected;
-    if (state.anchorKey && !visibleIds.includes(state.anchorKey)) {
+    const pagedSelection = isPaged();
+    const selected = pagedSelection
+      ? state.selectedKeys.slice()
+      : state.selectedKeys.filter((id) => visibleIds.includes(id));
+    if (!pagedSelection) state.selectedKeys = selected;
+    if (pagedSelection) {
+      refreshSelectionMetaFromNodes(currentNodes());
+      if (state.selectedKeys.length === 0) {
+        state.selectionOrder = [];
+        state.selectionMeta = new Map();
+        state.selectionScope = null;
+        state.anchorKey = null;
+      } else if (state.anchorKey && !state.selectedKeys.includes(state.anchorKey)) {
+        state.anchorKey = state.selectedKeys[0];
+      }
+    } else if (state.anchorKey && !visibleIds.includes(state.anchorKey)) {
       state.anchorKey = selected.length > 0 ? selected[0] : null;
     }
     const node = contextNode();
@@ -5676,10 +7832,25 @@ function createApp(options) {
       historyPending: state.historyPending,
       viewDirty: dirty,
       filterOpen: Boolean(paged && state.filterText.trim()),
-      frozenTargets: Boolean(state.structurePending),
-      editorPending: titleSavePending() || composerPending() || Boolean(state.structurePending),
+      frozenTargets: Boolean(
+        state.structurePending ||
+          state.boardPending ||
+          state.treePending ||
+          state.bulkPending
+      ),
+      editorPending:
+        titleSavePending() ||
+        composerPending() ||
+        Boolean(
+          state.structurePending ||
+            state.boardPending ||
+            state.treePending ||
+            state.bulkPending
+        ),
       dragging: Boolean(state.drag),
       lifecyclePending: Boolean(state.lifecyclePending),
+      bulkPending: Boolean(state.bulkPending),
+      bulkReasons: paged ? buildBulkReasons() : {},
     });
     engine.setView({
       viewId: active && (paged ? Boolean(state.workspace) : state.snapshot) ? active.id : null,
@@ -5693,9 +7864,21 @@ function createApp(options) {
       targetKind,
       hasView,
     });
+    syncBoardDraggableDom();
     syncInlineTitleEditorDom();
     syncFieldEditorDom();
     updateAllFieldFeedbackDom();
+    renderSelectionToolbar();
+  }
+
+  function syncBoardDraggableDom() {
+    if (!isPaged() || currentLayout() !== "board") return;
+    const byKey = new Map(currentNodes().map((node) => [nodeKey(node), node]));
+    for (const [key, button] of state.nodeButtons) {
+      if (!button || !button.classList || !button.classList.contains("exp-board-card")) continue;
+      const node = byKey.get(key);
+      if (node) button.setAttribute("data-draggable", String(boardDragReady(node)));
+    }
   }
 
   function announce(message) {
@@ -5916,14 +8099,52 @@ function createApp(options) {
         updateEditPanel();
         return focusNodeByKey(entry.key);
       }
-      if (locator.fallback === "heading" && viewTitle) {
-        if (
-          typeof viewTitle.getAttribute === "function" &&
-          viewTitle.getAttribute("tabindex") === null
-        ) {
-          viewTitle.setAttribute("tabindex", "-1");
+      if (locator.fallback === "heading") {
+        if (locator.surface === "detail" && view) {
+          const detailHeading = findDescendant(
+            view,
+            (node) => node.classList && node.classList.contains("exp-detail-title")
+          );
+          if (detailHeading) {
+            if (
+              typeof detailHeading.getAttribute === "function" &&
+              detailHeading.getAttribute("tabindex") === null
+            ) {
+              detailHeading.setAttribute("tabindex", "-1");
+            }
+            if (focusLiveElement(detailHeading)) return true;
+          }
+        } else if (locator.surface === "peek" && peekRegion) {
+          const panel = findDescendant(
+            peekRegion,
+            (node) => node.classList && node.classList.contains("exp-peek")
+          );
+          const peekHeading = panel
+            ? findDescendant(
+                panel,
+                (node) => node.classList && node.classList.contains("exp-peek-title")
+              )
+            : null;
+          const target = peekHeading || panel;
+          if (target) {
+            if (
+              typeof target.getAttribute === "function" &&
+              target.getAttribute("tabindex") === null
+            ) {
+              target.setAttribute("tabindex", "-1");
+            }
+            if (focusLiveElement(target)) return true;
+          }
         }
-        if (focusLiveElement(viewTitle)) return true;
+        if (viewTitle) {
+          if (
+            typeof viewTitle.getAttribute === "function" &&
+            viewTitle.getAttribute("tabindex") === null
+          ) {
+            viewTitle.setAttribute("tabindex", "-1");
+          }
+          if (focusLiveElement(viewTitle)) return true;
+        }
       }
       if (locator.fallback === "primaryAction" && connectButton) {
         if (focusLiveElement(connectButton)) return true;
@@ -6252,9 +8473,22 @@ function createApp(options) {
       const node = byKey.get(key);
       if (!node) continue;
       const active = key === state.selectedKey;
-      const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
+      const nodeId = Modules.workspace.nodeId(node);
+      const checked = state.selectedKeys.includes(nodeId);
       const container = button.parentNode;
+      const pending = Boolean(
+        state.bulkPending &&
+          Array.isArray(state.bulkPending.ids) &&
+          state.bulkPending.ids.includes(nodeId)
+      );
+      button.setAttribute("data-pending", String(pending));
+      button.setAttribute("aria-busy", String(pending));
+      if (container && typeof container.setAttribute === "function") {
+        container.setAttribute("data-pending", String(pending));
+        container.setAttribute("aria-busy", String(pending));
+      }
       if (button.classList.contains("exp-board-card")) {
+        button.setAttribute("data-draggable", String(boardDragReady(node)));
         if (container) {
           container.setAttribute("data-selected", String(checked));
           const checkbox = container.children[0];
@@ -6340,7 +8574,11 @@ function createApp(options) {
     if (anchorIndex < 0 || activeIndex < 0) return false;
     const start = Math.min(anchorIndex, activeIndex);
     const end = Math.max(anchorIndex, activeIndex);
-    state.selectedKeys = entries.slice(start, end + 1).map((entry) => entry.id);
+    const chosen = entries.slice(start, end + 1);
+    for (const entry of chosen) rememberSelectionNode(entry.node);
+    const ids = chosen.map((entry) => entry.id);
+    state.selectionScope = null;
+    setSelectionIds(ids, { anchorId, scope: null });
     return true;
   }
 
@@ -6490,8 +8728,7 @@ function createApp(options) {
       return;
     }
     state.activeView = candidate.id;
-    state.selectedKeys = [];
-    state.anchorKey = null;
+    clearSelectionState();
     renderTabs();
     renderView();
     updateEditPanel();
@@ -7135,15 +9372,16 @@ function createApp(options) {
 
   function structureTargetNode(target) {
     if (target && target.nodeKey) {
-      const found = currentNodes().find((node) => nodeKey(node) === target.nodeKey);
+      const found = treeNodeByKey(target.nodeKey);
       if (found) return found;
     }
-    const activeId = target && target.activeId ? String(target.activeId) : "";
+    const activeId =
+      target && (target.activeId || (Array.isArray(target.ids) ? target.ids[0] : null));
     if (activeId) {
-      const found = currentNodes().find((node) => itemId(node) === activeId);
+      const found = findNodeById(String(activeId));
       if (found) return found;
     }
-    return selectedNode();
+    return contextNode() || selectedNode();
   }
 
   function structureCommandLabel(commandId) {
@@ -7238,6 +9476,11 @@ function createApp(options) {
       return null;
     }
     const title = node.title || "(untitled)";
+    const surface = isPaged() ? workflowTargetSurface(node) : "view";
+    const returnTarget =
+      surface === "detail" || surface === "peek"
+        ? workflowSurfaceReturnTarget(node, surface)
+        : currentReturnTarget();
     state.structurePicker = {
       commandId,
       nodeId: String(node.id),
@@ -7248,12 +9491,13 @@ function createApp(options) {
           ? `Move “${title}” under`
           : `Reorder “${title}” in ${node.path}`,
       options,
+      returnTarget,
     };
     if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
       engine.openLayer({
         kind: "modal",
         scope: "modal",
-        returnTarget: currentReturnTarget(),
+        returnTarget,
         data: { modalKind: "structure" },
       });
     }
@@ -7277,8 +9521,15 @@ function createApp(options) {
       selectedIds: state.selectedKeys.slice(),
       count: 1,
     };
+    const returnTarget = picker.returnTarget || null;
+    const returnSurface = returnTarget ? returnTarget.surface : null;
+    const surfacePicker = returnSurface === "detail" || returnSurface === "peek";
     closeModal({ restoreFocus: true, closeLayer: true });
-    focusNodeByKey(picker.nodeKey);
+    if (surfacePicker) {
+      restoreWorkflowSurfaceFocus(returnSurface, picker.nodeId);
+    } else {
+      focusNodeByKey(picker.nodeKey);
+    }
     return dispatchPointerCommand(picker.commandId, target, option.args);
   }
 
@@ -7356,6 +9607,881 @@ function createApp(options) {
     modalRoot.append(layer);
   }
 
+  function buildTreeInfo(node, surface, model, keyOverride) {
+    if (!node) return null;
+    const nodeId = node.id ? String(node.id) : "";
+    return {
+      node,
+      nodeId,
+      nodeKey: keyOverride || nodeKey(node),
+      path: node.path || "",
+      revision: revisionForNode(node, "auto"),
+      surface: surface || (isPaged() ? currentLayout() : "list"),
+      title: node.title || "(untitled)",
+      model: model || null,
+    };
+  }
+
+  function treeInfoForNode(node, surface, model) {
+    return buildTreeInfo(node, surface || (isPaged() ? currentLayout() : "list"), model, nodeKey(node));
+  }
+
+  function treeNodeByKey(key) {
+    if (!key) return null;
+    const fromView = currentNodes().find((node) => node && nodeKey(node) === key);
+    if (fromView) return fromView;
+    const detailNode =
+      state.detail && state.detail.model && state.detail.model.node
+        ? state.detail.model.node
+        : null;
+    if (detailNode && nodeKey(detailNode) === key) return detailNode;
+    for (let index = pagedFrames().length - 1; index >= 0; index -= 1) {
+      const frame = pagedFrames()[index];
+      if (frame && frame.model && frame.model.node && nodeKey(frame.model.node) === key) {
+        return frame.model.node;
+      }
+      if (frame && frame.node && nodeKey(frame.node) === key) return frame.node;
+    }
+    const fallback = nodesForDraftLookup().find((node) => node && nodeKey(node) === key);
+    return fallback || null;
+  }
+
+  function treeTargetInfo(target, config) {
+    const args = (config && config.args) || {};
+    const hasExplicitNodeId =
+      Object.prototype.hasOwnProperty.call(args, "nodeId") &&
+      args.nodeId !== null &&
+      args.nodeId !== undefined;
+    const hasExplicitLegacyId =
+      Object.prototype.hasOwnProperty.call(args, "id") &&
+      args.id !== null &&
+      args.id !== undefined;
+    const hasExplicitKey =
+      Object.prototype.hasOwnProperty.call(args, "nodeKey") &&
+      typeof args.nodeKey === "string" &&
+      args.nodeKey.length > 0;
+    if (hasExplicitNodeId || hasExplicitLegacyId) {
+      const explicitId = String(hasExplicitNodeId ? args.nodeId : args.id);
+      if (!explicitId) return null;
+      const node = findNodeById(explicitId);
+      if (!node) return null;
+      const detailModel =
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node &&
+        String(state.detail.model.node.id || "") === explicitId
+          ? state.detail.model
+          : null;
+      const frame = pagedFrames().find(
+        (candidate) =>
+          candidate &&
+          candidate.model &&
+          candidate.model.node &&
+          String(candidate.model.node.id || "") === explicitId
+      );
+      if (frame) return buildTreeInfo(node, "peek", frame.model, frame.nodeKey);
+      if (detailModel) return buildTreeInfo(node, "detail", detailModel);
+      return buildTreeInfo(
+        node,
+        isPaged() ? currentLayout() : "list",
+        null,
+        nodeKey(node)
+      );
+    }
+    if (hasExplicitKey) {
+      const explicitKey = String(args.nodeKey);
+      const node = treeNodeByKey(explicitKey);
+      if (!node) return null;
+      const detailModel =
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node &&
+        nodeKey(state.detail.model.node) === explicitKey
+          ? state.detail.model
+          : null;
+      const frame = pagedFrames().find(
+        (candidate) =>
+          candidate &&
+          ((candidate.model &&
+            candidate.model.node &&
+            nodeKey(candidate.model.node) === explicitKey) ||
+            (candidate.node && nodeKey(candidate.node) === explicitKey))
+      );
+      if (frame) {
+        const model =
+          frame.model && frame.model.node && nodeKey(frame.model.node) === explicitKey
+            ? frame.model
+            : null;
+        return buildTreeInfo(node, "peek", model, explicitKey);
+      }
+      if (detailModel) return buildTreeInfo(node, "detail", detailModel, explicitKey);
+      return buildTreeInfo(
+        node,
+        isPaged() ? currentLayout() : "list",
+        null,
+        explicitKey
+      );
+    }
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      if (frame.model && frame.model.node) {
+        return buildTreeInfo(frame.model.node, "peek", frame.model, frame.nodeKey);
+      }
+      if (frame.node) return buildTreeInfo(frame.node, "peek", null, frame.nodeKey);
+    }
+    const route = state.route || {};
+    if (
+      isPaged() &&
+      (route.kind === "detail" || route.kind === "key") &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node
+    ) {
+      return buildTreeInfo(state.detail.model.node, "detail", state.detail.model);
+    }
+    const node = selectedNode() || contextNode();
+    if (!node) return null;
+    return buildTreeInfo(node, isPaged() ? currentLayout() : "list", null, nodeKey(node));
+  }
+
+  function treeUnavailableReason(method, info) {
+    if (isConflictsRoute()) return "Read-only conflicts view: that action is not available.";
+    if (!state.connected) return "Not connected to the local service.";
+    if (!isPaged()) {
+      return "Subtree delete and duplicate are available on paged task views.";
+    }
+    const caps = state.capabilities || {};
+    if (caps.editing !== true || !vaultEditingAllowed()) return "Vault is read-only.";
+    if (!state.retryScope) {
+      return "Subtree editing is unavailable: the service did not provide a retry scope.";
+    }
+    if (!treeMethodEnabled(method)) {
+      return `Unsupported: this service does not provide ${method}.`;
+    }
+    if (state.stale) return "The view is stale; reload before changing the vault.";
+    if (titleEditorActive()) return "Finish or cancel the active edit before changing the vault.";
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.treePending) return "A subtree edit is already in progress.";
+    if (state.boardPending) return "Wait for the active board move to finish before changing the vault.";
+    if (state.structurePending) return "Wait for the active structure edit to finish before changing the vault.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before changing the vault.";
+    if (titleSavePending() || fieldSavePending() || composerPending()) {
+      return "Wait for the current save before changing the vault.";
+    }
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before changing the vault.";
+    }
+    if (!info || !info.node) return "Select a task before changing its subtree.";
+    if (!info.nodeId) {
+      return "This node has no Org ID; subtree edits are unsupported and no changes were written.";
+    }
+    if (!info.path || !info.revision) return "Cannot find the file revision for this node.";
+    return null;
+  }
+
+  function treeCommandLabel(kind, count) {
+    if (kind === "delete") {
+      return count > 1 ? "Delete subtree" : "Delete task";
+    }
+    return "Duplicate task";
+  }
+
+  function setTreePending(pending) {
+    state.treePending = pending;
+    updatePagedControls();
+    syncEngineState();
+  }
+
+  async function executeDeleteSubtree(target, config) {
+    if (titleEditorActive()) {
+      const reason = "Finish or cancel the active edit before changing the vault.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const info = treeTargetInfo(target, config);
+    const method = treeMethodEnabled("node.delete_subtree")
+      ? "node.delete_subtree"
+      : treeMethodEnabled("node.delete")
+        ? "node.delete"
+        : "node.delete_subtree";
+    const reason = treeUnavailableReason(method, info);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    setTreePending({ kind: "delete", nodeId: info.nodeId, phase: "preview" });
+    clearLifecycleFeedback();
+    const params = {
+      id: info.nodeId,
+      expected_revisions: { [info.path]: info.revision },
+    };
+    let preview;
+    try {
+      preview = await rpc("command.preview", { command: method, params });
+    } catch (error) {
+      state.treePending = null;
+      updatePagedControls();
+      syncEngineState();
+      if (error instanceof RpcFailure) {
+        if (error.code === -32003) {
+          const message =
+            "Delete refused; this file changed. Reload before editing. Nothing was changed.";
+          setStale(message);
+          setLifecycleFeedback(message, "danger");
+          announceAssertive(message);
+          return { kind: "stale", error };
+        }
+        if (error.code === -32601) {
+          const message = `Unsupported: this service does not provide ${method}.`;
+          setLifecycleFeedback(message, "danger");
+          announce(message);
+          return { kind: "disabled", reason: message };
+        }
+        const message = `Delete refused: ${error.message}`;
+        setLifecycleFeedback(message, "danger");
+        announce(message);
+        announceAssertive(message);
+        return { kind: "failed", error };
+      }
+      state.connected = false;
+      const detail = error && error.message ? error.message : "network error";
+      setStatus(`Disconnected: ${detail}`);
+      setStale(
+        "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+      );
+      const message = "We couldn’t confirm the delete preview. Check the file before trying again.";
+      setLifecycleFeedback(message, "danger");
+      announceAssertive(message);
+      return { kind: "failed", error };
+    }
+    const count = Number(preview && preview.deleted_count) || 1;
+    const pending = {
+      kind: "delete",
+      method,
+      nodeId: info.nodeId,
+      nodeKey: info.nodeKey,
+      path: info.path,
+      revision: info.revision,
+      title: info.title,
+      surface: info.surface,
+      target: info,
+      params,
+      preview: preview || null,
+      count,
+      risky: Boolean(preview && preview.risky),
+      large: Boolean(preview && preview.large),
+      requiresConfirmation: Boolean(preview && preview.requires_confirmation),
+      deletedTitles: Array.isArray(preview && preview.deleted_titles)
+        ? preview.deleted_titles
+        : [info.title],
+      deletedIds: Array.isArray(preview && preview.deleted_ids) ? preview.deleted_ids : [],
+      titlesTruncated: Boolean(preview && preview.titles_truncated),
+    };
+    state.treePending = null;
+    state.deleteConfirm = pending;
+    state.modalFocusKey = "delete:cancel";
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: currentReturnTarget(),
+        data: { modalKind: "delete-confirm", targetId: info.nodeId },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    updatePagedControls();
+    syncEngineState();
+    const warning =
+      pending.large
+        ? ` Large selection: ${count} nodes.`
+        : pending.risky
+          ? " Risky selection: this subtree has descendants or internal links."
+          : "";
+    announce(
+      `Delete “${pending.title}” (${count} ${count === 1 ? "node" : "nodes"})?${warning} Review the preview and confirm.`
+    );
+    return { kind: "confirm-required", targetId: info.nodeId, pending };
+  }
+
+  function resolveDeleteConfirm(confirmed) {
+    const pending = state.deleteConfirm;
+    if (!pending) return undefined;
+    state.deleteConfirm = null;
+    state.modalFocusKey = null;
+    if (modalRoot) modalRoot.replaceChildren();
+    if (
+      engine &&
+      engine.topLayer() &&
+      engine.topLayer().kind === "modal" &&
+      engine.topLayer().data &&
+      engine.topLayer().data.modalKind === "delete-confirm"
+    ) {
+      engine.closeLayer({ restoreFocus: !confirmed });
+    }
+    syncBackgroundInert();
+    updatePagedControls();
+    syncEngineState();
+    if (!confirmed) {
+      announce("Delete cancelled.");
+      focusNodeByKey(pending.nodeKey);
+      return { kind: "cancelled" };
+    }
+    return performDeleteSubtree(pending);
+  }
+
+  function treeFeedbackHandler(kind, info, onConfirmed) {
+    const label = treeCommandLabel(kind, info.count || 1);
+    const done = kind === "delete" ? "Deleted" : "Duplicated";
+    const noun = kind === "delete" ? "delete" : "duplicate";
+    return (feedback) => {
+      const phase = feedback && feedback.phase;
+      if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
+        const surface = {
+          kind,
+          nodeId: info.nodeId,
+          phase,
+          saving: phase === "saving",
+        };
+        state.treePending = surface;
+        if (phase === "saving") setLifecycleFeedback("Saving…", "info");
+        else if (phase === "acknowledged") {
+          setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+        }
+        updatePagedControls();
+        syncEngineState();
+        return;
+      }
+      setTreePending(null);
+      if (phase === "confirmed") {
+        if (onConfirmed) onConfirmed(feedback);
+        return;
+      }
+      if (phase === "stale") {
+        const message = `${label} refused; this file changed. Reload before editing. Nothing was changed.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus(`Connected — stale ${kind}`);
+        announce(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        const message = `${label} refused by a retry conflict; reload before trying again. Nothing was changed.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — retry conflict");
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "uncertain") {
+        const message = `We couldn’t confirm the ${noun}. Check the file before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        announceAssertive(message);
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during ${noun}; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus(`Connected — uncertain ${noun}`);
+          setStale(
+            `${label} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        syncEngineState();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        const message = `${done} task, but reloading the vault failed. Reconnect and reload before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        setStatus(state.connected ? "Connected — reload failed" : "Disconnected: reload failed");
+        setStale(message);
+        announceAssertive(message);
+        syncEngineState();
+        return;
+      }
+      if (phase === "failed") {
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "unknown error";
+        const message = `${label} refused: ${detail}`;
+        setLifecycleFeedback(message, "danger");
+        announceAssertive(message);
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else {
+          setStatus(`Connected — ${kind} failed`);
+        }
+        syncEngineState();
+      }
+    };
+  }
+
+  function showTreeUndoToast(title, body, recordedEntryId) {
+    if (!recordedEntryId) return;
+    showLifecycleToast({
+      title,
+      body,
+      actionLabel: "Undo",
+      historyEntryId: recordedEntryId,
+    });
+  }
+
+  async function refreshAfterTreeDelete(pending) {
+    const route = state.route || {};
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      let ok = true;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+      if (state.peekOpen && currentPeekFrame()) {
+        const frame = currentPeekFrame();
+        if (
+          frame.identity &&
+          frame.identity.id &&
+          String(frame.identity.id) === String(pending.nodeId)
+        ) {
+          closePeek({ restoreFocus: false, closeLayer: false });
+        } else {
+          const detailOk = await loadPeekDetailFrame(frame, { reload: true });
+          if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
+        }
+      }
+      if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+      state.connected = true;
+      setStatus("Connected");
+      if (!state.stale) setStale(null);
+      return state.workspace || true;
+    }
+    if (route.kind === "detail" || route.kind === "key") {
+      const returnView = state.returnView || null;
+      const targetUrl = returnView && returnView.url ? returnView.url : "/tasks";
+      const selectedId = returnView && returnView.selectedId ? returnView.selectedId : null;
+      const beforeIds = entriesFromWorkspace(state.workspace).map((entry) => entry.id);
+      const removedId = String(pending.nodeId || selectedId || "");
+      state.returnView = null;
+      if (selectedId) state.pendingSelectId = selectedId;
+      await navigate(targetUrl, { replace: true });
+      const entries = visibleEntries();
+      const restored = selectedId
+        ? entries.find((entry) => entry.id === selectedId)
+        : null;
+      let entry = restored || null;
+      if (!entry) {
+        const survivingIds = entries.map((candidate) => candidate.id);
+        const neighborId = removedId
+          ? Modules.workspace.neighborAfterRemoval(beforeIds, survivingIds, removedId)
+          : null;
+        entry =
+          (neighborId && entries.find((candidate) => candidate.id === neighborId)) ||
+          entries[0] ||
+          null;
+      }
+      if (entry) {
+        state.selectedKey = entry.key;
+        if (editTitle && !titleEditorActive()) editTitle.value = entry.node.title || "";
+        refreshSelectionSurface();
+        focusNodeByKey(entry.key);
+      }
+      syncEngineState();
+      return state.workspace || true;
+    }
+    const ok = await reloadCurrentRoute();
+    if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
+    return true;
+  }
+
+  async function performDeleteSubtree(pending) {
+    const label = treeCommandLabel("delete", pending.count);
+    let recordedEntryId = null;
+    const params = { ...pending.params };
+    const dispatchKey = `node.delete_subtree:${pending.nodeId}`;
+    const outcome = await commandDispatcher.dispatch({
+      command: pending.method,
+      key: dispatchKey,
+      targetId: pending.nodeId,
+      retryScope: state.retryScope,
+      params,
+      actorLabel: "browser-preview",
+      preview: false,
+      onApplied: ({ result }) => {
+        const recorded = recordAppliedMutation(
+          pending.method,
+          {
+            ...result,
+            files: normalizeFieldResultFiles(result, pending.path, pending.revision),
+          },
+          {
+            targetId: pending.nodeId,
+            label,
+            delete: true,
+            destructive: true,
+          }
+        );
+        if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
+      },
+      refresh: async () => {
+        await refreshAfterTreeDelete(pending);
+        return true;
+      },
+      onState: treeFeedbackHandler("delete", pending, (feedback) => {
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        if (unchanged) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const count = Number(feedback.result && feedback.result.deleted_count) || pending.count;
+        const message = `Deleted “${pending.title}”.`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        showTreeUndoToast(
+          `Deleted “${pending.title}”`,
+          count > 1 ? `${count} nodes removed` : "",
+          recordedEntryId
+        );
+      }),
+    });
+    if (outcome.kind === "blocked") {
+      setTreePending(null);
+      const message = "We couldn’t confirm the previous delete. Check the file before trying again.";
+      setLifecycleFeedback(message, "danger");
+      setStale(
+        `Delete outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      announce("A subtree edit is already in progress.");
+      return outcome;
+    }
+    setTreePending(null);
+    return outcome;
+  }
+
+  async function executeDuplicateSubtree(target, config) {
+    if (titleEditorActive()) {
+      const reason = "Finish or cancel the active edit before changing the vault.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const info = treeTargetInfo(target, config);
+    const unavailable = treeUnavailableReason("node.duplicate_subtree", info);
+    if (unavailable) {
+      announce(unavailable);
+      return { kind: "disabled", reason: unavailable };
+    }
+    const args = (config && config.args) || {};
+    const placement =
+      typeof args.placement === "string" && args.placement
+        ? args.placement
+        : "after";
+    if (!["after", "before", "last_child"].includes(placement)) {
+      const reason = "Duplicate placement must be after, before or last_child.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const anchorId =
+      typeof args.anchorId === "string" && args.anchorId
+        ? args.anchorId
+        : typeof args.anchor_id === "string" && args.anchor_id
+          ? args.anchor_id
+          : null;
+    const params = {
+      id: info.nodeId,
+      placement,
+      expected_revisions: { [info.path]: info.revision },
+    };
+    if (anchorId) params.anchor_id = anchorId;
+    const label = treeCommandLabel("duplicate", 1);
+    let createdId = null;
+    let recordedEntryId = null;
+    clearLifecycleFeedback();
+    const pendingInfo = {
+      kind: "duplicate",
+      nodeId: info.nodeId,
+      nodeKey: info.nodeKey,
+      path: info.path,
+      revision: info.revision,
+      title: info.title,
+      count: 1,
+    };
+    const dispatchKey = `node.duplicate_subtree:${info.nodeId}`;
+    const outcome = await commandDispatcher.dispatch({
+      command: "node.duplicate_subtree",
+      key: dispatchKey,
+      fingerprintKey: `${placement}:${anchorId || info.nodeId}`,
+      targetId: info.nodeId,
+      retryScope: state.retryScope,
+      params,
+      actorLabel: "browser-preview",
+      preview: true,
+      onApplied: ({ result, preview }) => {
+        createdId =
+          (result && result.new_id) ||
+          (preview && preview.new_id) ||
+          null;
+        const recorded = recordAppliedMutation(
+          "node.duplicate_subtree",
+          {
+            ...result,
+            files: normalizeFieldResultFiles(result, info.path, info.revision),
+          },
+          {
+            targetId: info.nodeId,
+            label,
+          }
+        );
+        if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
+      },
+      refresh: async () => {
+        await refreshAfterTreeDuplicate(pendingInfo, createdId);
+        return true;
+      },
+      onState: treeFeedbackHandler("duplicate", pendingInfo, (feedback) => {
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        if (unchanged) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const newId =
+          (feedback.result && feedback.result.new_id) ||
+          (feedback.preview && feedback.preview.new_id) ||
+          createdId;
+        const count = Number(feedback.result && feedback.result.copied_count) || 1;
+        const message = `Duplicated “${info.title}”.`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        showTreeUndoToast(
+          `Duplicated “${info.title}”`,
+          `${count} ${count === 1 ? "node" : "nodes"} copied${newId ? ` · ${newId}` : ""}`,
+          recordedEntryId
+        );
+      }),
+    });
+    if (outcome.kind === "blocked") {
+      setTreePending(null);
+      const message =
+        "We couldn’t confirm the previous duplicate. Check the file before trying again.";
+      setLifecycleFeedback(message, "danger");
+      setStale(
+        `Duplicate outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      announce("A duplicate is already in progress.");
+      return outcome;
+    }
+    setTreePending(null);
+    return outcome;
+  }
+
+  async function refreshAfterTreeDuplicate(pending, createdId) {
+    const route = state.route || {};
+    state.lastRefreshFailure = null;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      let ok = true;
+      if (spec) {
+        ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      }
+      if (state.peekOpen && currentPeekFrame()) {
+        const detailOk = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+        if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
+      }
+      if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+      state.connected = true;
+      setStatus("Connected");
+      if (!state.stale) setStale(null);
+      if (createdId) {
+        const selected = restoreSelectionToNodeId(createdId);
+        if (!selected) {
+          announce("The created copy is outside the current view.");
+          if (state.workspace && currentNodes().length === 0) {
+            focusActiveOrView();
+          } else {
+            const node = currentNodes().find((candidate) => itemId(candidate) === pending.nodeId);
+            if (node) {
+              state.selectedKey = nodeKey(node);
+              refreshSelectionSurface();
+              focusNodeByKey(state.selectedKey);
+            }
+          }
+        }
+      }
+      return state.workspace || true;
+    }
+    if (route.kind === "detail" || route.kind === "key") {
+      if (createdId) {
+        await navigate(Modules.workspace.idPath(createdId), { replace: true });
+        return state.detail || state.workspace || true;
+      }
+      const ok = await reloadCurrentRoute();
+      if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
+      return true;
+    }
+    const ok = await reloadCurrentRoute();
+    if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
+    return true;
+  }
+
+  function executeCopyTaskText(target, config) {
+    if (isConflictsRoute()) {
+      announce("Read-only conflicts view: that action is not available.");
+      return { kind: "unavailable" };
+    }
+    const info = treeTargetInfo(target, config);
+    if (!info || !info.node) {
+      announce("Select a task before copying text.");
+      return { kind: "unavailable" };
+    }
+    const node = info.node;
+    const lines = [info.title];
+    const meta = [];
+    if (node.exp_key) meta.push(String(node.exp_key));
+    if (node.keyword) meta.push(String(node.keyword));
+    if (info.nodeId) meta.push(info.nodeId);
+    if (node.path) meta.push(`${node.path}:${node.line || 0}`);
+    if (meta.length > 0) lines.push(meta.join(" · "));
+    if (info.nodeId && win && win.location && win.location.origin) {
+      lines.push(`${win.location.origin}${Modules.workspace.idPath(info.nodeId)}`);
+    }
+    const text = lines.join("\n");
+    copyText(text, "Task text");
+    return { kind: "copied", text };
+  }
+
+  function buildDeleteConfirmDialog(registerFocus) {
+    const pending = state.deleteConfirm;
+    const count = Number(pending.count) || 1;
+    const dialog = element("div", "exp-picker exp-confirm-dialog exp-delete-confirm");
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", "delete-confirm-title");
+    dialog.setAttribute("aria-describedby", "delete-confirm-message");
+    dialog.setAttribute("data-width", "620");
+    const heading = element(
+      "h2",
+      "exp-detail-heading",
+      count > 1 ? "Delete task and sub-tasks?" : "Delete task?"
+    );
+    heading.setAttribute("id", "delete-confirm-title");
+    dialog.append(heading);
+    const message = element(
+      "p",
+      "exp-field-hint",
+      `Delete “${pending.title}” and ${count - 1} descendant${count - 1 === 1 ? "" : "s"} from ${pending.path}? This removes the selected subtree. You can undo until history is evicted.`
+    );
+    message.setAttribute("id", "delete-confirm-message");
+    dialog.append(message);
+    const flags = [];
+    if (pending.large) flags.push(`Large selection: ${count} nodes.`);
+    if (pending.risky) flags.push("Risky selection: descendants or internal id links are affected.");
+    if (flags.length > 0) {
+      const warning = element("p", "exp-banner exp-banner-warning exp-delete-warning", flags.join(" "));
+      warning.setAttribute("role", "status");
+      dialog.append(warning);
+    }
+    const preview = pending.preview;
+    const files = preview && Array.isArray(preview.files) ? preview.files : [];
+    if (files.length > 0) {
+      const previewBox = element("div", "exp-delete-preview");
+      previewBox.setAttribute("aria-label", "Exact byte preview");
+      for (const file of files) {
+        previewBox.append(
+          element(
+            "p",
+            "exp-field-hint exp-delete-preview-path",
+            `${file.path} · ${file.changed === false ? "unchanged" : "changed"}`
+          )
+        );
+        const hunks = Array.isArray(file.hunks) ? file.hunks : [];
+        for (const hunk of hunks) {
+          const hunkBox = element("div", "exp-diff-hunk");
+          const before = element("pre", "exp-diff-before", String(hunk.before || ""));
+          before.setAttribute("aria-label", "Removed bytes");
+          hunkBox.append(before);
+          if (hunk.after) {
+            const after = element("pre", "exp-diff-after", String(hunk.after));
+            after.setAttribute("aria-label", "Added bytes");
+            hunkBox.append(after);
+          }
+          previewBox.append(hunkBox);
+        }
+      }
+      dialog.append(previewBox);
+    }
+    if (Array.isArray(pending.deletedTitles) && pending.deletedTitles.length > 0) {
+      const list = element("ul", "exp-subtask-list exp-delete-list");
+      for (const title of pending.deletedTitles) list.append(element("li", "", String(title)));
+      if (pending.titlesTruncated || count > pending.deletedTitles.length) {
+        list.append(
+          element(
+            "li",
+            "exp-more-label",
+            `+${Math.max(0, count - pending.deletedTitles.length)} more`
+          )
+        );
+      }
+      dialog.append(list);
+    }
+    const actions = element("div", "exp-form-actions exp-modal-actions");
+    const cancel = registerFocus(
+      element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+      "delete:cancel"
+    );
+    cancel.type = "button";
+    cancel.setAttribute("id", "delete-confirm-cancel");
+    cancel.addEventListener("click", () => resolveDeleteConfirm(false));
+    const accept = registerFocus(
+      element(
+        "button",
+        "exp-btn exp-btn-danger exp-btn-sm",
+        count > 1 ? "Delete subtree" : "Delete task"
+      ),
+      "delete:confirm"
+    );
+    accept.type = "button";
+    accept.setAttribute("id", "delete-confirm-accept");
+    accept.addEventListener("click", () => resolveDeleteConfirm(true));
+    actions.append(cancel, accept);
+    dialog.append(actions);
+    return dialog;
+  }
+
   async function executeStructureCommand(commandId, target, config) {
     if (!registry || !Modules.commands) return undefined;
     if (titleEditorActive()) {
@@ -7368,6 +10494,21 @@ function createApp(options) {
     }
     if (state.historyPending) {
       const reason = "Wait for the active undo/redo step to finish before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.boardPending || state.treePending || state.lifecyclePending || state.bulkPending) {
+      const reason = "Wait for the active edit to finish before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (titleSavePending() || fieldSavePending()) {
+      const reason = "Wait for the current save before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (composerPending() || composerOpen()) {
+      const reason = "Wait for the active capture to finish before changing structure.";
       announce(reason);
       return { kind: "disabled", reason };
     }
@@ -7550,6 +10691,14 @@ function createApp(options) {
         announceAssertive(message);
       }
       finish();
+      if (phase !== "pending" && phase !== "saving" && phase !== "acknowledged" && phase !== "confirmed") {
+        if (isPaged()) {
+          const surface = workflowTargetSurface(node);
+          if (surface === "detail" || surface === "peek") {
+            restoreWorkflowSurfaceFocus(surface, nodeId);
+          }
+        }
+      }
     };
     const outcome = await commandDispatcher.dispatch({
       command: commandId,
@@ -7562,9 +10711,16 @@ function createApp(options) {
       },
       refresh: async () => {
         if (isPaged()) {
-          await refreshPagedAfterTitleEdit("row", nodeId);
-          restoreSelectionToNodeId(nodeId);
-          return state.workspace || true;
+          const surface = workflowTargetSurface(node);
+          await refreshPagedAfterTitleEdit(surface === "view" ? "row" : surface, nodeId);
+          if (surface === "detail") {
+            restoreLifecycleFocus({ surface: "detail", nodeId });
+          } else if (surface === "peek") {
+            restoreLifecycleFocus({ surface: "peek", nodeId });
+          } else {
+            restoreSelectionToNodeId(nodeId);
+          }
+          return state.workspace || state.detail || true;
         }
         await refreshSnapshot();
         restoreSelectionToNodeId(nodeId);
@@ -7581,6 +10737,12 @@ function createApp(options) {
       );
       announceAssertive(message);
       finish();
+      if (isPaged()) {
+        const surface = workflowTargetSurface(node);
+        if (surface === "detail" || surface === "peek") {
+          restoreWorkflowSurfaceFocus(surface, nodeId);
+        }
+      }
       return outcome;
     }
     if (outcome.kind === "suppressed") {
@@ -7590,6 +10752,928 @@ function createApp(options) {
       return outcome;
     }
     state.structurePending = false;
+    finish();
+    return outcome;
+  }
+
+  function boardColumnLabelFor(section) {
+    if (section && section.label !== null && section.label !== undefined) {
+      return String(section.label);
+    }
+    const active = activeViewEntry();
+    return active && active.label ? String(active.label) : "Tasks";
+  }
+
+  function boardMoveColumns() {
+    return currentSections().map((section) => ({
+      label: boardColumnLabelFor(section),
+      nodes: Array.isArray(section.nodes) ? section.nodes.filter(Boolean) : [],
+    }));
+  }
+
+  function mergeBoardWorkflowMetadata(files) {
+    const vault = vaultIdentity();
+    if (state.boardWorkflowVault !== vault) {
+      state.boardWorkflowVault = vault;
+      state.boardWorkflowFiles = [];
+    }
+    const byPath = new Map(
+      (Array.isArray(state.boardWorkflowFiles) ? state.boardWorkflowFiles : [])
+        .filter((file) => file && typeof file.path === "string" && file.path)
+        .map((file) => [file.path, file])
+    );
+    for (const file of Array.isArray(files) ? files : []) {
+      if (!file || typeof file.path !== "string" || !file.path) continue;
+      const existing = byPath.get(file.path) || { path: file.path };
+      const next = { ...existing, ...file };
+      for (const key of ["capture_state", "active_states", "terminal_states", "workflow_supported"]) {
+        if (!Object.prototype.hasOwnProperty.call(file, key) && Object.prototype.hasOwnProperty.call(existing, key)) {
+          next[key] = existing[key];
+        }
+      }
+      byPath.set(file.path, next);
+    }
+    state.boardWorkflowFiles = Array.from(byPath.values()).sort((left, right) =>
+      left.path < right.path ? -1 : left.path > right.path ? 1 : 0
+    );
+    return state.boardWorkflowFiles;
+  }
+
+  function boardFiles() {
+    const raw = isPaged()
+      ? state.workspace && Array.isArray(state.workspace.files)
+        ? state.workspace.files
+        : []
+      : state.snapshot && Array.isArray(state.snapshot.files)
+        ? state.snapshot.files
+        : [];
+    const merged = new Map();
+    for (const file of Array.isArray(state.boardWorkflowFiles) ? state.boardWorkflowFiles : []) {
+      if (file && file.path) merged.set(file.path, { ...file });
+    }
+    for (const file of raw) {
+      if (!file || !file.path) continue;
+      const existing = merged.get(file.path) || { path: file.path };
+      const next = { ...existing, ...file };
+      for (const key of ["capture_state", "active_states", "terminal_states", "workflow_supported"]) {
+        if (!Object.prototype.hasOwnProperty.call(file, key) && Object.prototype.hasOwnProperty.call(existing, key)) {
+          next[key] = existing[key];
+        }
+      }
+      merged.set(file.path, next);
+    }
+    return Array.from(merged.values());
+  }
+
+  function boardViewPartial() {
+    if (state.filterText && state.filterText.trim()) return true;
+    const workspace = state.workspace;
+    if (workspace) {
+      if (workspace.hasMore) return true;
+      if (
+        Number.isFinite(Number(workspace.total)) &&
+        Number.isFinite(Number(workspace.returned)) &&
+        Number(workspace.returned) < Number(workspace.total)
+      ) {
+        return true;
+      }
+    }
+    return currentSections().some((section) => {
+      const total = Number(section.total);
+      return Number.isFinite(total) && total > (Array.isArray(section.nodes) ? section.nodes.length : 0);
+    });
+  }
+
+  function boardOrderingInfo() {
+    const display = state.display || Modules.workspace.defaultDisplay();
+    const explicit = display.sort || (state.workspace && state.workspace.spec && state.workspace.spec.sort) || null;
+    if (!explicit) return { nonManual: false, label: null };
+    const entry = (Modules.workspace.DISPLAY_SORT_OPTIONS || []).find((option) => option.value === explicit);
+    return { nonManual: true, label: entry ? entry.label : String(explicit) };
+  }
+
+  function boardRevisionForPath(path) {
+    const target = String(path || "");
+    if (!target) return null;
+    const files = boardFiles();
+    const file = Array.isArray(files) ? files.find((entry) => entry && entry.path === target) : null;
+    if (file && file.revision) return String(file.revision);
+    return currentRevisionForPath(target);
+  }
+
+  function boardPlanFor(node, options) {
+    const config = options || {};
+    const ordering = boardOrderingInfo();
+    const columns = boardMoveColumns();
+    return Modules.workspace.boardMovePlan({
+      node,
+      columns,
+      destinationLabel: config.destinationLabel,
+      sourceColumnLabel: config.sourceColumnLabel,
+      insertionIndex: config.insertionIndex,
+      explicitState: config.explicitState,
+      files: boardFiles(),
+      viewNodes: currentNodes(),
+      filtered: Boolean(state.filterText && state.filterText.trim()),
+      partial: boardViewPartial(),
+      orderingNonManual: ordering.nonManual,
+      orderingLabel: ordering.label,
+      revisionForPath: boardRevisionForPath,
+    });
+  }
+
+  function boardTargetNode(target) {
+    if (target && typeof target.nodeKey === "string" && target.nodeKey) {
+      const found = currentNodes().find((node) => nodeKey(node) === target.nodeKey);
+      if (found) return found;
+    }
+    if (target && typeof target.node === "object" && target.node) return target.node;
+    const activeId =
+      (target && target.activeId) ||
+      (target && Array.isArray(target.ids) && target.ids.length > 0 ? target.ids[0] : null) ||
+      "";
+    if (activeId) {
+      const found = currentNodes().find((node) => itemId(node) === String(activeId));
+      if (found) return found;
+    }
+    return selectedNode();
+  }
+
+  function boardMethodUnavailableReason(method, node) {
+    if (isConflictsRoute()) return "Read-only conflicts view: board moves are not available.";
+    if (!state.connected) return "Not connected to the local service.";
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      if (caps.editing !== true) return "Vault is read-only.";
+    } else if (!(state.snapshot && state.snapshot.editing)) {
+      return "Vault is read-only.";
+    }
+    if (!boardEditingEnabled()) {
+      return "Board moves are not available from this service yet.";
+    }
+    if (!state.retryScope) {
+      return "Board moves are unavailable: the service did not provide a retry scope.";
+    }
+    if (state.stale) return "The view is stale; reload before moving cards.";
+    if (state.boardPending) return "A board move is already in progress.";
+    if (titleEditorActive()) return "Finish or cancel title editing before moving cards.";
+    if (state.structurePending) return "Wait for the current structure edit to finish before moving cards.";
+    if (state.treePending) return "Wait for the current subtree edit to finish before moving cards.";
+    if (state.lifecyclePending) return "Wait for the active status change to finish before moving cards.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before moving cards.";
+    if (state.historyPending) return "Wait for the active undo/redo step to finish before moving cards.";
+    if (!node) return "Select a card before moving it.";
+    if (!node.id || !String(node.id).trim()) {
+      return "This card has no Org ID; board moves are unsupported and no changes were written.";
+    }
+    if (state.selectedKeys.length > 1) {
+      return "Board moves support one card at a time; select one card.";
+    }
+    if (method && !boardMethodEnabled(method)) {
+      if (method === "node.set_workflow_state") {
+        return "Status changes are not available from this service yet.";
+      }
+      if (method === "node.set_rank") {
+        return "Rank changes are not available from this service yet.";
+      }
+      return "This board move is not available from this service yet.";
+    }
+    return null;
+  }
+
+  function boardDragReady(node) {
+    if (!node || currentLayout() !== "board") return false;
+    if (state.drag || state.dragPending) return false;
+    if (state.boardPending || state.structurePending || state.historyPending) return false;
+    return !boardMethodUnavailableReason(null, node);
+  }
+
+  function clearBoardPendingDom() {
+    const tracked = state.boardPendingElements || [];
+    for (const entry of tracked) {
+      if (entry.root && typeof entry.root.setAttribute === "function") {
+        entry.root.setAttribute("data-pending", "false");
+        entry.root.setAttribute("aria-busy", "false");
+      }
+      if (entry.card && typeof entry.card.setAttribute === "function") {
+        entry.card.setAttribute("data-pending", "false");
+        entry.card.setAttribute("aria-busy", "false");
+      }
+      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
+    }
+    state.boardPendingElements = [];
+  }
+
+  function syncBoardPendingDom() {
+    clearBoardPendingDom();
+    const pending = state.boardPending;
+    if (!pending || currentLayout() !== "board") return;
+    const node = currentNodes().find(
+      (candidate) => candidate && candidate.id && String(candidate.id) === String(pending.nodeId || "")
+    );
+    if (!node) return;
+    const card = state.nodeButtons.get(nodeKey(node));
+    if (!card) return;
+    const root = card.parentNode || card;
+    root.setAttribute("data-pending", "true");
+    root.setAttribute("aria-busy", "true");
+    card.setAttribute("data-pending", "true");
+    card.setAttribute("aria-busy", "true");
+    const label = element(
+      "span",
+      "exp-lifecycle-pending exp-board-move-pending",
+      pending.saving ? "Saving…" : "Moving…"
+    );
+    label.setAttribute("role", "status");
+    label.setAttribute("aria-live", "polite");
+    label.setAttribute("data-board-move-pending-id", String(pending.nodeId || ""));
+    root.append(label);
+    state.boardPendingElements.push({ root, card, parent: root, label });
+  }
+
+  function updateBoardPendingDom() {
+    syncBoardPendingDom();
+    syncEngineState();
+  }
+
+  function openBoardPicker(commandId, node, heading, options, returnTarget) {
+    if (!modalRoot || !node) return null;
+    if (!Array.isArray(options) || options.length === 0) {
+      announce("No board move options are available for this card.");
+      return null;
+    }
+    const resolvedReturnTarget = returnTarget || currentReturnTarget();
+    state.structurePicker = {
+      kind: "board",
+      commandId,
+      nodeId: String(node.id || ""),
+      nodeKey: nodeKey(node),
+      title: node.title || "(untitled)",
+      heading,
+      options,
+      returnTarget: resolvedReturnTarget,
+    };
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: resolvedReturnTarget,
+        data: { modalKind: "board-move" },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    const first = findElementByFocusKey(modalRoot, "structure:option-0");
+    if (first && typeof first.focus === "function") first.focus();
+    return state.structurePicker;
+  }
+
+  function boardStateContext(node) {
+    const info = Modules.workspace.boardStateOptions(node, boardFiles(), currentNodes());
+    if (!info.ok) return info;
+    const columns = boardMoveColumns();
+    const categoryBoard = Modules.workspace.isStandardCategoryBoard(columns);
+    return { ...info, columns, categoryBoard };
+  }
+
+  function executeBoardStateChoice(node, chosenState) {
+    if (!node || !chosenState) {
+      return { kind: "disabled", reason: "Choose a status before moving the card." };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Board moves support one card at a time; select one card.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    if (String(chosenState) === String(node.keyword || "")) {
+      announce(`Already in ${chosenState}.`);
+      return { kind: "noop", reason: `Already in ${chosenState}.` };
+    }
+    const context = boardStateContext(node);
+    if (!context.ok) {
+      announce(context.reason);
+      return { kind: "disabled", reason: context.reason };
+    }
+    let destinationLabel;
+    if (context.categoryBoard) {
+      destinationLabel = Modules.workspace.categoryForState(
+        chosenState,
+        context.workflow || {}
+      );
+      if (!context.columns.some((column) => column.label === destinationLabel)) {
+        const reason = `No ${destinationLabel} column is visible in this board.`;
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+    } else {
+      destinationLabel = String(chosenState);
+      if (!context.columns.some((column) => column.label === destinationLabel)) {
+        const reason = `No ${destinationLabel} column is visible in this board.`;
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+    }
+    const sourceColumn = context.columns.find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    let insertionIndex;
+    if (sourceColumn && sourceColumn.label === destinationLabel) {
+      const sourceIndex = sourceColumn.nodes.findIndex(
+        (candidate) => nodeKey(candidate) === nodeKey(node)
+      );
+      insertionIndex = Math.max(0, sourceIndex);
+    } else {
+      const destination = context.columns.find((column) => column.label === destinationLabel);
+      insertionIndex = destination ? destination.nodes.length : 0;
+    }
+    const plan = boardPlanFor(node, {
+      destinationLabel,
+      sourceColumnLabel: sourceColumn ? sourceColumn.label : null,
+      explicitState: String(chosenState),
+      insertionIndex,
+    });
+    return executeBoardMovePlan(plan, { source: "key" });
+  }
+
+  function executeBoardStateCommand(target, config) {
+    if (currentLayout() !== "board") {
+      const reason = "Status changes are available from the Board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = boardTargetNode(target);
+    const args = (config && config.args) || {};
+    const reason = boardMethodUnavailableReason("node.set_workflow_state", node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (typeof args.state === "string" && args.state) {
+      return executeBoardStateChoice(node, args.state);
+    }
+    const context = boardStateContext(node);
+    if (!context.ok) {
+      announce(context.reason);
+      return { kind: "disabled", reason: context.reason };
+    }
+    const heading = `Move “${node.title || "(untitled)"}” to status`;
+    const options = context.states.map((state) => ({
+      id: state,
+      label: state === node.keyword ? `${state} (current)` : state,
+      args: { state },
+    }));
+    return openBoardPicker("node.set_workflow_state", node, heading, options);
+  }
+
+  function executeBoardRankCommand(target, config) {
+    if (currentLayout() !== "board") {
+      const reason = "Rank changes are available from the Board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = boardTargetNode(target);
+    const args = (config && config.args) || {};
+    const reason = boardMethodUnavailableReason("node.set_rank", node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Reorder is disabled for multi-selection; select one card.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const columns = boardMoveColumns();
+    const sourceColumn = columns.find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    if (!sourceColumn) {
+      const message = "This card is not in a visible board column.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const sourceIndex = sourceColumn.nodes.findIndex(
+      (candidate) => nodeKey(candidate) === nodeKey(node)
+    );
+    const remaining = sourceColumn.nodes.filter(
+      (candidate) => nodeKey(candidate) !== nodeKey(node)
+    );
+    const direction = args.direction === "up" ? -1 : args.direction === "down" ? 1 : 0;
+    if (direction === 0 && args.placement !== "top" && args.placement !== "bottom") {
+      const title = node.title || "(untitled)";
+      const options = [
+        {
+          id: "top",
+          label: `Move to top of ${sourceColumn.label}`,
+          args: { placement: "top" },
+        },
+        {
+          id: "bottom",
+          label: `Move to bottom of ${sourceColumn.label}`,
+          args: { placement: "bottom" },
+        },
+      ];
+      return openBoardPicker(
+        "node.set_rank",
+        node,
+        `Reorder “${title}” in ${sourceColumn.label}`,
+        options
+      );
+    }
+    let insertionIndex;
+    if (args.placement === "top") insertionIndex = 0;
+    else if (args.placement === "bottom") insertionIndex = remaining.length;
+    else {
+      const targetIndex = sourceIndex + direction;
+      if (targetIndex < 0 || targetIndex >= sourceColumn.nodes.length) {
+        const message =
+          direction < 0
+            ? "Already first in this column."
+            : "Already last in this column.";
+        announce(message);
+        return { kind: "disabled", reason: message };
+      }
+      insertionIndex = targetIndex;
+    }
+    if (insertionIndex < 0) insertionIndex = 0;
+    if (insertionIndex > remaining.length) insertionIndex = remaining.length;
+    const plan = boardPlanFor(node, {
+      destinationLabel: sourceColumn.label,
+      sourceColumnLabel: sourceColumn.label,
+      insertionIndex,
+    });
+    return executeBoardMovePlan(plan, { source: "key" });
+  }
+
+  function executeBoardColumnMove(delta, target, config) {
+    if (currentLayout() !== "board") {
+      const reason = "Board column moves are available from the Board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = boardTargetNode(target);
+    const reason = boardMethodUnavailableReason("node.set_workflow_state", node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Board moves support one card at a time; select one card.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const columns = boardMoveColumns();
+    const sourceIndex = columns.findIndex((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    if (sourceIndex < 0) {
+      const message = "This card is not in a visible board column.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const destinationIndex = sourceIndex + (delta < 0 ? -1 : 1);
+    if (destinationIndex < 0 || destinationIndex >= columns.length) {
+      const message = delta < 0 ? "No column to the left." : "No column to the right.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const sourceColumn = columns[sourceIndex];
+    const destination = columns[destinationIndex];
+    const insertionIndex = destination.nodes.length;
+    const plan = boardPlanFor(node, {
+      destinationLabel: destination.label,
+      sourceColumnLabel: sourceColumn.label,
+      insertionIndex,
+    });
+    return executeBoardMovePlan(plan, { source: "key" });
+  }
+
+  function boardHistoryFiles(result, preview) {
+    if (result && Array.isArray(result.files) && result.files.length > 0) {
+      return result.files;
+    }
+    const byPath = new Map();
+    const addFile = (file) => {
+      if (!file || typeof file.path !== "string" || !file.path) return;
+      const existing = byPath.get(file.path);
+      const before =
+        file.before_revision !== undefined
+          ? String(file.before_revision)
+          : file.revision !== undefined
+            ? String(file.revision)
+            : "";
+      const after =
+        file.after_revision !== undefined
+          ? String(file.after_revision)
+          : file.revision !== undefined
+            ? String(file.revision)
+            : "";
+      if (!existing) {
+        byPath.set(file.path, {
+          path: file.path,
+          before_revision: before,
+          after_revision: after,
+          changed: file.changed !== false,
+        });
+        return;
+      }
+      if (after) existing.after_revision = after;
+      if (before && !existing.before_revision) existing.before_revision = before;
+      if (file.changed !== false) existing.changed = true;
+    };
+    if (result && Array.isArray(result.results)) {
+      for (const item of result.results) {
+        const itemResult = item && item.result;
+        if (itemResult && Array.isArray(itemResult.files)) {
+          for (const file of itemResult.files) addFile(file);
+        }
+      }
+    }
+    if (byPath.size === 0 && preview) {
+      if (Array.isArray(preview.files)) {
+        for (const file of preview.files) addFile(file);
+      }
+      if (Array.isArray(preview.previews)) {
+        for (const entry of preview.previews) {
+          if (entry && entry.preview && Array.isArray(entry.preview.files)) {
+            for (const file of entry.preview.files) addFile(file);
+          }
+        }
+      }
+    }
+    return Array.from(byPath.values());
+  }
+
+  function boardBatchFailure(result) {
+    if (!result || !Array.isArray(result.results)) return null;
+    for (const item of result.results) {
+      if (item && item.status === "rejected" && item.error) return item.error;
+    }
+    return null;
+  }
+
+  async function refreshBoardAfterMove(nodeId, plan) {
+    const beforeColumns = boardMoveColumns();
+    const sourceColumn = beforeColumns.find((column) =>
+      column.nodes.some((candidate) => String(candidate.id || "") === String(nodeId))
+    );
+    const beforeGroupIds = sourceColumn
+      ? sourceColumn.nodes.map((candidate) => String(candidate.id || nodeKey(candidate)))
+      : [];
+    if (isPaged()) {
+      state.boardMoveRefreshSilent = true;
+      try {
+        await refreshPagedAfterTitleEdit("row", nodeId);
+      } finally {
+        state.boardMoveRefreshSilent = false;
+      }
+      const target = currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
+      );
+      if (target) {
+        restoreSelectionToNodeId(nodeId);
+        if (!focusNodeByKey(nodeKey(target))) focusActiveOrView();
+        syncEngineState();
+        return { ok: true, movedOut: false };
+      }
+      const entries = entriesFromWorkspace(state.workspace);
+      const afterIds = entries.map((entry) => entry.id);
+      const neighborId = Modules.workspace.neighborAfterRemoval(beforeGroupIds, afterIds, String(nodeId));
+      const neighbor = neighborId ? entries.find((entry) => entry.id === neighborId) : null;
+      state.selectedKey = neighbor ? neighbor.key : entries.length > 0 ? entries[0].key : null;
+      refreshPagedSelectionDom();
+      updatePagedControls();
+      if (state.selectedKey && focusNodeByKey(state.selectedKey)) {
+        // Focus moved to the surviving neighbor.
+      } else {
+        focusActiveOrView();
+      }
+      syncEngineState();
+      return { ok: true, movedOut: true };
+    }
+    await refreshSnapshot();
+    const target = currentNodes().find(
+      (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
+    );
+    if (target) {
+      state.selectedKey = nodeKey(target);
+      refreshSelectionSurface();
+      if (!focusNodeByKey(state.selectedKey)) focusActiveOrView();
+      syncEngineState();
+      return { ok: true, movedOut: false };
+    }
+    const entries = visibleEntries();
+    const afterIds = entries.map((entry) => entry.id);
+    const neighborId = Modules.workspace.neighborAfterRemoval(beforeGroupIds, afterIds, String(nodeId));
+    const neighbor = neighborId ? entries.find((entry) => entry.id === neighborId) : null;
+    state.selectedKey = neighbor ? neighbor.key : entries.length > 0 ? entries[0].key : null;
+    refreshSelectionSurface();
+    if (state.selectedKey && focusNodeByKey(state.selectedKey)) {
+      // Focus moved to the surviving neighbor.
+    } else {
+      focusActiveOrView();
+    }
+    syncEngineState();
+    return { ok: true, movedOut: true };
+  }
+
+  async function executeBoardMovePlan(plan, options) {
+    if (!plan) {
+      const reason = "Select a card before moving it.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (plan.kind === "noop") {
+      announce(plan.reason || "No change; the card stays in place.");
+      return plan;
+    }
+    if (plan.kind === "disabled") {
+      const reason = plan.reason || "That board move is not available.";
+      state.editNotice = reason;
+      announce(reason);
+      return plan;
+    }
+    if (state.boardPending) {
+      announce("A board move is already in progress.");
+      return { kind: "suppressed" };
+    }
+    if (state.selectedKeys.length > 1) {
+      const message = "Board moves support one card at a time; select one card.";
+      state.editNotice = message;
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const node = plan.node;
+    const nodeId = String(node.id);
+    for (const command of plan.commands) {
+      const reason = boardMethodUnavailableReason(command.method, node);
+      if (reason) {
+        state.editNotice = reason;
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+    }
+    const label = plan.stateChanged ? "Move task" : "Reorder task";
+    const dispatchKey = `board:${nodeId}`;
+    const pendingRef = {
+      nodeId,
+      key: dispatchKey,
+      label,
+      plan,
+      saving: false,
+      movedOut: false,
+    };
+    state.boardPending = pendingRef;
+    updateBoardPendingDom();
+    clearLifecycleFeedback();
+    dismissLifecycleToast();
+    state.editNotice = "";
+    const finish = () => {
+      updatePagedControls();
+      updateEditPanel();
+      syncEngineState();
+    };
+    const settlePending = () => {
+      if (state.boardPending === pendingRef) state.boardPending = null;
+      syncBoardPendingDom();
+    };
+    const onState = (feedback) => {
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
+        state.boardPending = pendingRef;
+        pendingRef.saving = phase === "saving";
+        if (phase === "acknowledged") {
+          setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+          setStatus("Connected — saving board move");
+        }
+        updateBoardPendingDom();
+        return;
+      }
+      state.boardPending = null;
+      syncBoardPendingDom();
+      if (phase === "confirmed") {
+        const result = feedback.result || {};
+        const failure = boardBatchFailure(result);
+        if (failure) {
+          if (failure.code === -32003) {
+            const message =
+              "Move refused; this file changed. Reload before editing. Nothing was changed.";
+            state.editNotice = message;
+            setLifecycleFeedback(message, "danger");
+            setStale(message);
+            setStatus("Connected — stale board move");
+            announce(message);
+            announceAssertive(message);
+          } else {
+            const detail = failure.message || "unknown error";
+            const message = `${label} refused: ${detail}`;
+            state.editNotice = message;
+            setLifecycleFeedback(message, "danger");
+            if (state.connected) setStatus(`Connected — ${label.toLowerCase()} failed`);
+            announce(message);
+            announceAssertive(message);
+          }
+          finish();
+          return;
+        }
+        if (result.changed === false) {
+          const message = "No change; the card stayed in place.";
+          state.editNotice = message;
+          setLifecycleFeedback(message, "info");
+          announce(message);
+          finish();
+          return;
+        }
+        const baseMessage = plan.stateChanged
+          ? `Moved “${plan.title}” to ${plan.destinationColumnLabel}.`
+          : `Reordered “${plan.title}” in ${plan.destinationColumnLabel}.`;
+        const message = pendingRef.movedOut
+          ? `${baseMessage} Moved out of this view.`
+          : baseMessage;
+        state.editNotice = message;
+        setLifecycleFeedback(message, "success");
+        if (state.connected) setStatus("Connected");
+        announce(message);
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
+        showLifecycleToast({
+          title: plan.stateChanged ? `Moved “${plan.title}”` : `Reordered “${plan.title}”`,
+          body: plan.stateChanged
+            ? `State → ${plan.targetState}`
+            : plan.rank
+              ? `Rank ${plan.rank}`
+              : plan.normalized
+                ? "Ranks recomputed"
+                : "",
+          actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
+        });
+        finish();
+        return;
+      }
+      if (phase === "stale") {
+        const message =
+          "Move refused; this file changed. Reload before editing. Nothing was changed.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — stale board move");
+        announce(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        const message =
+          "Move refused by a retry conflict; reload before trying again. Nothing was changed.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — retry conflict");
+        announce(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "uncertain") {
+        const message = "We couldn’t confirm the move. Check the file before trying again.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during board move; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus("Connected — uncertain move");
+          setStale(
+            `Board move outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        announce(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        const message =
+          "Move completed, but reloading the vault failed. Reconnect and reload before trying again.";
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        if (transport || !state.connected) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale(message);
+        announceAssertive(message);
+        finish();
+        return;
+      }
+      if (phase === "failed") {
+        const error = feedback.error || {};
+        const detail = error.message || "unknown error";
+        const message = `${label} refused: ${detail}`;
+        state.editNotice = message;
+        setLifecycleFeedback(message, "danger");
+        if (error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else if (state.connected) {
+          setStatus(`Connected — ${label.toLowerCase()} failed`);
+        }
+        announce(message);
+        announceAssertive(message);
+        finish();
+      }
+    };
+    const intent = {
+      command: plan.commands[0].method,
+      params: plan.commands[0].params,
+      key: dispatchKey,
+      targetId: nodeId,
+      retryScope: state.retryScope,
+      actorLabel: "browser-preview",
+      onApplied: ({ result, preview }) => {
+        const files = boardHistoryFiles(result, preview);
+        recordAppliedMutation(plan.commands[0].method, { ...result, files }, { targetId: nodeId, label });
+      },
+      refresh: async () => {
+        const info = await refreshBoardAfterMove(nodeId, plan);
+        if (info && info.movedOut) pendingRef.movedOut = true;
+        if (!info || info.ok === false) throw new Error("refresh failed");
+        return isPaged() ? state.workspace || true : state.snapshot || true;
+      },
+      onState,
+    };
+    if (plan.commands.length > 1) {
+      intent.command = "batch.apply";
+      intent.params = {
+        items: plan.commands.map((command) => ({
+          method: command.method,
+          params: command.params,
+        })),
+      };
+      intent.previewRequest = async ({ rpc: call }) => {
+        const previews = [];
+        for (const command of plan.commands) {
+          const response = await call("command.preview", {
+            command: command.method,
+            params: command.params,
+          });
+          previews.push({ method: command.method, preview: response });
+        }
+        const changed = previews.some((entry) => !entry.preview || entry.preview.changed !== false);
+        const files = [];
+        for (const entry of previews) {
+          if (entry.preview && Array.isArray(entry.preview.files)) {
+            files.push(...entry.preview.files);
+          }
+        }
+        return { changed, previews, files };
+      };
+    }
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch(intent);
+    } finally {
+      if (state.boardPending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
+        settlePending();
+        finish();
+      }
+    }
+    if (outcome.kind === "blocked") {
+      state.boardPending = null;
+      syncBoardPendingDom();
+      const message = "We couldn’t confirm the previous move. Check the file before trying again.";
+      state.editNotice = message;
+      setLifecycleFeedback(message, "danger");
+      setStale(
+        `Board move outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      finish();
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      if (commandDispatcher.isPending(dispatchKey)) state.boardPending = pendingRef;
+      else state.boardPending = null;
+      syncBoardPendingDom();
+      announce("A board move is already in progress.");
+      finish();
+      return outcome;
+    }
+    state.boardPending = null;
+    syncBoardPendingDom();
     finish();
     return outcome;
   }
@@ -7787,6 +11871,437 @@ function createApp(options) {
     });
   }
 
+  function boardCardWrapperFor(node) {
+    const card = state.nodeButtons.get(nodeKey(node));
+    if (!card) return null;
+    const parent = card.parentNode;
+    if (parent && parent.classList && parent.classList.contains("exp-card-wrap")) {
+      return parent;
+    }
+    return card;
+  }
+
+  function boardColumnAncestorForDrag(element) {
+    let current = element;
+    let cardElement = null;
+    let columnElement = null;
+    let guard = 0;
+    while (current && guard < 40) {
+      if (typeof current.getAttribute === "function") {
+        if (!cardElement && current.getAttribute("data-drag-node-key")) {
+          cardElement = current;
+        }
+        if (current.getAttribute("data-board-column") !== null) {
+          columnElement = current;
+          break;
+        }
+      }
+      current = current.parentNode || null;
+      guard += 1;
+    }
+    return { cardElement, columnElement };
+  }
+
+  function boardMoveChild(parent, child, index) {
+    if (!parent || !child) return;
+    if (typeof parent.insertBefore === "function") {
+      const children = parent.children;
+      const reference =
+        children && index >= 0 && index < children.length ? children[index] : null;
+      if (reference !== child) {
+        try {
+          parent.insertBefore(child, reference);
+          return;
+        } catch (error) {
+          // Fall back to direct child-list updates in minimal DOM hosts.
+        }
+      } else {
+        return;
+      }
+    }
+    const list = Array.isArray(parent.children) ? parent.children.slice() : [];
+    const existing = list.indexOf(child);
+    if (existing >= 0) list.splice(existing, 1);
+    const target = Math.max(0, Math.min(list.length, Number(index) || 0));
+    list.splice(target, 0, child);
+    if (Array.isArray(parent.children)) {
+      parent.children.length = 0;
+      for (const item of list) {
+        if (item && typeof item === "object") item.parentNode = parent;
+        parent.children.push(item);
+      }
+    }
+  }
+
+  function setDropIndicatorVisible(indicator, visible) {
+    if (!indicator) return;
+    if (typeof indicator.setAttribute === "function") {
+      if (visible) indicator.removeAttribute("hidden");
+      else indicator.setAttribute("hidden", "");
+    }
+    indicator.hidden = !visible;
+  }
+
+  function clearBoardDragTarget(session) {
+    if (!session) return;
+    const target = session.boardTarget;
+    if (target && target.columnElement) {
+      if (typeof target.columnElement.removeAttribute === "function") {
+        target.columnElement.removeAttribute("data-drop-target");
+        target.columnElement.removeAttribute("data-drop-insertion-index");
+      }
+      if (target.columnElement.classList && typeof target.columnElement.classList.remove === "function") {
+        target.columnElement.classList.remove("is-drop-target");
+      }
+      if (target.indicator) {
+        setDropIndicatorVisible(target.indicator, false);
+        if (typeof target.indicator.removeAttribute === "function") {
+          target.indicator.removeAttribute("data-insertion-index");
+          target.indicator.removeAttribute("data-before-key");
+          target.indicator.removeAttribute("data-after-key");
+          target.indicator.removeAttribute("data-drop-column");
+        }
+      }
+    }
+    session.boardTarget = null;
+    session.boardPlan = null;
+  }
+
+  function positionBoardIndicator(columnElement, columnNodes, sourceKey, insertionIndex) {
+    const cards = findDescendant(
+      columnElement,
+      (node) => node && node.classList && node.classList.contains("exp-board-cards")
+    );
+    const indicator = findDescendant(
+      columnElement,
+      (node) => node && node.classList && node.classList.contains("exp-drop-indicator")
+    );
+    if (!cards || !indicator) return;
+    const remaining = columnNodes.filter((candidate) => nodeKey(candidate) !== sourceKey);
+    const wrappers = remaining
+      .map((candidate) => boardCardWrapperFor(candidate))
+      .filter(Boolean);
+    let childIndex = 0;
+    if (wrappers.length === 0) {
+      childIndex = 0;
+    } else if (insertionIndex < wrappers.length) {
+      const wrapper = wrappers[Math.max(0, insertionIndex)];
+      const list = Array.isArray(cards.children) ? cards.children : Array.from(cards.children || []);
+      const index = list.indexOf(wrapper);
+      childIndex = index >= 0 ? index : 0;
+    } else {
+      const last = wrappers[wrappers.length - 1];
+      const list = Array.isArray(cards.children) ? cards.children : Array.from(cards.children || []);
+      const index = list.indexOf(last);
+      childIndex = index >= 0 ? index + 1 : list.length;
+    }
+    boardMoveChild(cards, indicator, childIndex);
+    const before =
+      insertionIndex < remaining.length ? remaining[insertionIndex] : null;
+    const after = insertionIndex > 0 ? remaining[insertionIndex - 1] : null;
+    indicator.setAttribute("data-insertion-index", String(insertionIndex));
+    if (before && before.id) indicator.setAttribute("data-before-key", String(before.id));
+    else if (before) indicator.setAttribute("data-before-key", nodeKey(before));
+    else indicator.removeAttribute("data-before-key");
+    if (after && after.id) indicator.setAttribute("data-after-key", String(after.id));
+    else if (after) indicator.setAttribute("data-after-key", nodeKey(after));
+    else indicator.removeAttribute("data-after-key");
+    setDropIndicatorVisible(indicator, true);
+  }
+
+  function boardDragTargetForEvent(session, event) {
+    let element = null;
+    if (typeof doc.elementFromPoint === "function") {
+      try {
+        element = doc.elementFromPoint(Number(event.clientX) || 0, Number(event.clientY) || 0);
+      } catch (error) {
+        element = null;
+      }
+    }
+    if (!element && event && event.target && typeof event.target === "object") {
+      element = event.target;
+    }
+    if (!element) return null;
+    const { cardElement, columnElement } = boardColumnAncestorForDrag(element);
+    if (!columnElement) return null;
+    const columnLabel =
+      typeof columnElement.getAttribute === "function"
+        ? columnElement.getAttribute("data-board-column")
+        : null;
+    if (columnLabel === null || columnLabel === undefined) return null;
+    const columns = boardMoveColumns();
+    const column = columns.find((candidate) => candidate.label === String(columnLabel));
+    if (!column) return null;
+    const sourceKey = nodeKey(session.node);
+    const remaining = column.nodes.filter((candidate) => nodeKey(candidate) !== sourceKey);
+    const targetKey =
+      cardElement && typeof cardElement.getAttribute === "function"
+        ? cardElement.getAttribute("data-drag-node-key")
+        : null;
+    const pointerY = Number(event.clientY) || 0;
+    if (targetKey === sourceKey) {
+      const originalIndex = column.nodes.findIndex((candidate) => nodeKey(candidate) === sourceKey);
+      return {
+        columnElement,
+        columnLabel: column.label,
+        columnNodes: column.nodes,
+        targetKey,
+        insertionIndex: Math.max(0, Math.min(remaining.length, originalIndex < 0 ? remaining.length : originalIndex)),
+      };
+    }
+    if (targetKey) {
+      const targetNode = remaining.find((candidate) => nodeKey(candidate) === targetKey);
+      if (targetNode) {
+        const index = remaining.indexOf(targetNode);
+        const wrapper = boardCardWrapperFor(targetNode);
+        const rect =
+          wrapper && typeof wrapper.getBoundingClientRect === "function"
+            ? wrapper.getBoundingClientRect()
+            : null;
+        if (rect && Number.isFinite(Number(rect.top))) {
+          const top = Number(rect.top) || 0;
+          const height =
+            Number.isFinite(Number(rect.height)) && Number(rect.height) > 0
+              ? Number(rect.height)
+              : Number.isFinite(Number(rect.bottom)) && Number(rect.bottom) > top
+                ? Number(rect.bottom) - top
+                : 0;
+          if (height > 0) {
+            return {
+              columnElement,
+              columnLabel: column.label,
+              columnNodes: column.nodes,
+              targetKey,
+              insertionIndex: pointerY > top + height / 2 ? index + 1 : index,
+            };
+          }
+        }
+        return {
+          columnElement,
+          columnLabel: column.label,
+          columnNodes: column.nodes,
+          targetKey,
+          insertionIndex: pointerY > 0 ? index + 1 : index,
+        };
+      }
+    }
+    for (let index = 0; index < remaining.length; index += 1) {
+      const wrapper = boardCardWrapperFor(remaining[index]);
+      const rect =
+        wrapper && typeof wrapper.getBoundingClientRect === "function"
+          ? wrapper.getBoundingClientRect()
+          : null;
+      if (!rect || !Number.isFinite(Number(rect.top))) continue;
+      const top = Number(rect.top) || 0;
+      const height =
+        Number.isFinite(Number(rect.height)) && Number(rect.height) > 0
+          ? Number(rect.height)
+          : Number.isFinite(Number(rect.bottom)) && Number(rect.bottom) > top
+            ? Number(rect.bottom) - top
+            : 0;
+      if (height > 0 && pointerY < top + height / 2) {
+        return {
+          columnElement,
+          columnLabel: column.label,
+          columnNodes: column.nodes,
+          targetKey: nodeKey(remaining[index]),
+          insertionIndex: index,
+        };
+      }
+    }
+    return {
+      columnElement,
+      columnLabel: column.label,
+      columnNodes: column.nodes,
+      targetKey: remaining.length > 0 ? nodeKey(remaining[remaining.length - 1]) : null,
+      insertionIndex: remaining.length,
+    };
+  }
+
+  function updateBoardDragTarget(session, event) {
+    const target = boardDragTargetForEvent(session, event);
+    if (!target) {
+      session.boardNoop = false;
+      clearBoardDragTarget(session);
+      return;
+    }
+    const sourceColumn = boardMoveColumns().find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(session.node))
+    );
+    const plan = boardPlanFor(session.node, {
+      destinationLabel: target.columnLabel,
+      sourceColumnLabel: sourceColumn ? sourceColumn.label : session.sourceColumnLabel,
+      insertionIndex: target.insertionIndex,
+    });
+    if (plan.kind === "disabled") {
+      session.boardNoop = false;
+      clearBoardDragTarget(session);
+      if (session.lastAnnouncement !== plan.reason) {
+        session.lastAnnouncement = plan.reason;
+        announce(plan.reason);
+      }
+      return;
+    }
+    if (plan.kind === "noop") {
+      session.boardNoop = true;
+      clearBoardDragTarget(session);
+      if (session.lastAnnouncement !== plan.reason) {
+        session.lastAnnouncement = plan.reason;
+        announce(plan.reason);
+      }
+      return;
+    }
+    session.boardNoop = false;
+    const previous = session.boardTarget;
+    if (
+      previous &&
+      previous.columnElement === target.columnElement &&
+      previous.insertionIndex === target.insertionIndex &&
+      previous.planKey === plan.summary
+    ) {
+      return;
+    }
+    if (previous && previous.columnElement && previous.columnElement !== target.columnElement) {
+      if (typeof previous.columnElement.removeAttribute === "function") {
+        previous.columnElement.removeAttribute("data-drop-target");
+        previous.columnElement.removeAttribute("data-drop-insertion-index");
+      }
+      if (previous.columnElement.classList && typeof previous.columnElement.classList.remove === "function") {
+        previous.columnElement.classList.remove("is-drop-target");
+      }
+      if (previous.indicator) setDropIndicatorVisible(previous.indicator, false);
+    }
+    const indicator = findDescendant(
+      target.columnElement,
+      (node) => node && node.classList && node.classList.contains("exp-drop-indicator")
+    );
+    target.columnElement.setAttribute("data-drop-target", "true");
+    target.columnElement.setAttribute("data-drop-insertion-index", String(target.insertionIndex));
+    if (target.columnElement.classList && typeof target.columnElement.classList.add === "function") {
+      target.columnElement.classList.add("is-drop-target");
+    }
+    if (indicator) {
+      indicator.setAttribute("data-drop-column", target.columnLabel);
+    }
+    positionBoardIndicator(
+      target.columnElement,
+      target.columnNodes,
+      nodeKey(session.node),
+      target.insertionIndex
+    );
+    session.boardTarget = {
+      columnElement: target.columnElement,
+      columnLabel: target.columnLabel,
+      indicator,
+      insertionIndex: target.insertionIndex,
+      planKey: plan.summary,
+    };
+    session.boardPlan = plan;
+    const message = plan.summary.replace(/^(Move|Reorder)\b/, (match) =>
+      match === "Move" ? "Drop to move" : "Drop to reorder"
+    );
+    if (session.lastAnnouncement !== message) {
+      session.lastAnnouncement = message;
+      announce(message);
+    }
+  }
+
+  function cancelTouchLongPress(session) {
+    if (!session || session.touchTimer === null || session.touchTimer === undefined) return;
+    clearScheduledTimeout(session.touchTimer);
+    session.touchTimer = null;
+  }
+
+  function attachBoardDrag(visual, node, options) {
+    if (!visual || typeof visual.addEventListener !== "function") return;
+    const config = options || {};
+    const handle = config.handle || visual;
+    if (!handle || typeof handle.addEventListener !== "function") return;
+    if (typeof visual.setAttribute === "function") {
+      visual.setAttribute("data-drag-node-key", nodeKey(node));
+    }
+    if (typeof handle.setAttribute === "function") {
+      handle.setAttribute("data-drag-node-key", nodeKey(node));
+    }
+    handle.addEventListener("pointerdown", (event) => {
+      if (!event || (typeof event.button === "number" && event.button !== 0)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!boardDragReady(node)) return;
+      if (state.dragPending || state.drag) return;
+      const sourceColumn = boardMoveColumns().find((column) =>
+        column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+      );
+      const isTouch = event.pointerType === "touch";
+      const session = {
+        kind: "board",
+        node,
+        visual,
+        card: handle,
+        handle,
+        sourceColumnLabel: sourceColumn ? sourceColumn.label : null,
+        startX: Number(event.clientX) || 0,
+        startY: Number(event.clientY) || 0,
+        active: false,
+        pointerId: event.pointerId,
+        isTouch,
+        touchActivated: false,
+        touchTimer: null,
+        boardTarget: null,
+        boardPlan: null,
+        boardNoop: false,
+        lastAnnouncement: "",
+        cleanup: null,
+      };
+      const onMove = (moveEvent) => handleDragMove(session, moveEvent);
+      const onUp = (upEvent) => {
+        teardownDragListeners(session);
+        if (session.active) finishDrag(session, upEvent);
+      };
+      const onCancel = () => {
+        teardownDragListeners(session);
+        if (session.active) cancelDrag({ announce: true });
+        else if (state.dragPending === session) state.dragPending = null;
+      };
+      session.cleanup = () => {
+        cancelTouchLongPress(session);
+        if (typeof doc.removeEventListener === "function") {
+          doc.removeEventListener("pointermove", onMove);
+          doc.removeEventListener("pointerup", onUp);
+          doc.removeEventListener("pointercancel", onCancel);
+        }
+        if (state.dragPending === session) state.dragPending = null;
+        if (typeof handle.releasePointerCapture === "function" && event.pointerId !== undefined) {
+          try {
+            handle.releasePointerCapture(event.pointerId);
+          } catch (error) {
+            // Pointer capture is best effort in minimal DOM hosts.
+          }
+        }
+      };
+      state.dragPending = session;
+      if (typeof doc.addEventListener === "function") {
+        doc.addEventListener("pointermove", onMove);
+        doc.addEventListener("pointerup", onUp);
+        doc.addEventListener("pointercancel", onCancel);
+      }
+      if (typeof handle.setPointerCapture === "function" && event.pointerId !== undefined) {
+        try {
+          handle.setPointerCapture(event.pointerId);
+        } catch (error) {
+          // Pointer capture is best effort in minimal DOM hosts.
+        }
+      }
+      if (isTouch) {
+        session.touchTimer = scheduleTimeout(() => {
+          session.touchTimer = null;
+          if (state.dragPending !== session || session.active) return;
+          session.touchActivated = true;
+          beginDrag(session, event);
+        }, 300);
+      }
+    });
+  }
+
   function teardownDragListeners(session) {
     if (!session) return;
     if (typeof session.cleanup === "function") session.cleanup();
@@ -7796,9 +12311,20 @@ function createApp(options) {
   function teardownDrag(session) {
     if (!session) return;
     teardownDragListeners(session);
+    if (session.kind === "board") clearBoardDragTarget(session);
     if (session.visual && typeof session.visual.removeAttribute === "function") {
       session.visual.removeAttribute("data-dragging");
       session.visual.removeAttribute("data-slot-height");
+      if (session.visual.classList && typeof session.visual.classList.remove === "function") {
+        session.visual.classList.remove("is-dragging");
+      }
+    }
+    if (session.card && session.card !== session.visual && typeof session.card.removeAttribute === "function") {
+      session.card.removeAttribute("data-dragging");
+      session.card.removeAttribute("data-slot-height");
+      if (session.card.classList && typeof session.card.classList.remove === "function") {
+        session.card.classList.remove("is-dragging");
+      }
     }
     if (session.targetVisual && typeof session.targetVisual.removeAttribute === "function") {
       session.targetVisual.removeAttribute("data-drop-target");
@@ -7826,13 +12352,22 @@ function createApp(options) {
         ? Math.round(rect.height)
         : Number(session.visual.clientHeight) || Number(session.visual.offsetHeight) || 0;
       session.visual.setAttribute("data-slot-height", String(height));
+      if (session.card && session.card !== session.visual && typeof session.card.setAttribute === "function") {
+        session.card.setAttribute("data-dragging", "true");
+        session.card.setAttribute("data-slot-height", String(height));
+      }
       if (session.visual.classList && typeof session.visual.classList.add === "function") {
         session.visual.classList.add("is-dragging");
+      }
+      if (session.card && typeof session.card.classList === "object" && typeof session.card.classList.add === "function") {
+        session.card.classList.add("is-dragging");
       }
     }
     if (engine) syncEngineState();
     announce(
-      `Dragging ${session.node.title || "(untitled)"}. Drop on another item in the same file to reorder or move. Esc cancels.`
+      session.kind === "board"
+        ? `Dragging “${session.node.title || "(untitled)"}”. Drop on a column to move. Esc cancels.`
+        : `Dragging ${session.node.title || "(untitled)"}. Drop on another item in the same file to reorder or move. Esc cancels.`
     );
   }
 
@@ -7958,10 +12493,18 @@ function createApp(options) {
     if (!session.active) {
       const dx = (Number(event.clientX) || 0) - session.startX;
       const dy = (Number(event.clientY) || 0) - session.startY;
+      if (session.isTouch) {
+        if (Math.sqrt(dx * dx + dy * dy) >= 4) cancelTouchLongPress(session);
+        return;
+      }
       if (Math.sqrt(dx * dx + dy * dy) < 4) return;
       beginDrag(session, event);
     }
     if (typeof event.preventDefault === "function") event.preventDefault();
+    if (session.kind === "board") {
+      updateBoardDragTarget(session, event);
+      return;
+    }
     const target = dragTargetForEvent(event);
     if (!target || target.node === session.node) {
       clearDragTarget(session);
@@ -7989,6 +12532,24 @@ function createApp(options) {
   }
 
   function finishDrag(session, event) {
+    if (session && session.kind === "board") {
+      const plan = session.boardPlan;
+      const source = session.node;
+      const sourceKey = nodeKey(source);
+      teardownDrag(session);
+      armPostDragClickSuppression();
+      if (plan && plan.kind === "move") {
+        executeBoardMovePlan(plan, { source: "drag" });
+        return;
+      }
+      if (session.boardNoop) {
+        announce("No change; the card stays in place.");
+      } else {
+        announce("Drag cancelled.");
+      }
+      focusNodeByKey(sourceKey);
+      return;
+    }
     const plan = session.plan;
     const source = session.node;
     const sourceKey = nodeKey(source);
@@ -8033,6 +12594,7 @@ function createApp(options) {
   async function executeHistoryStep(direction) {
     dismissLifecycleToast();
     clearLifecycleFeedback();
+    clearComposerFeedback();
     const reason = historyDisabledReason(direction);
     if (reason) {
       announce(reason);
@@ -8181,6 +12743,7 @@ function createApp(options) {
       params: {},
       actorLabel: "browser-preview",
       onApplied: ({ result }) => {
+        if (!result || result.changed !== false) broadcastVaultChanged();
         const matches = Boolean(
           HistoryApi && HistoryApi.matchesHistoryResponse(entry, result, direction)
         );
@@ -8292,6 +12855,15 @@ function createApp(options) {
     if (titleEditorActive()) return "Finish or cancel the active edit before changing status.";
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.boardPending) return "Wait for the active board move to finish before changing status.";
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing status.";
+    }
+    if (state.treePending) return "Wait for the active subtree edit to finish before changing status.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before changing status.";
+    if (composerPending() || composerOpen()) {
+      return "Wait for the active capture to finish before changing status.";
     }
     if (titleSavePending()) return "Wait for the current save before changing status.";
     if (!String(targetId || "").trim()) {
@@ -8951,6 +13523,793 @@ function createApp(options) {
     return performLifecycle(effectiveIntent, target, resolution, {});
   }
 
+  function workflowEditingEnabled() {
+    if (isConflictsRoute()) return false;
+    const methods = capabilityMethods();
+    if (!methods.includes("node.set_workflow_state")) return false;
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      return caps.editing === true && methods.includes("mutations.retry_scope");
+    }
+    return Boolean(state.snapshot && state.snapshot.editing);
+  }
+
+  function workflowSurfaceReturnTarget(node, surface) {
+    return {
+      surface,
+      viewId: (activeViewEntry() && activeViewEntry().id) || null,
+      triggerId: `${surface}-state-trigger`,
+      fieldId: null,
+      fallbackOrder: ["heading", "next", "previous", "first", "primaryAction"],
+    };
+  }
+
+  function workflowTargetSurface(node) {
+    if (!isPaged()) return "view";
+    if (state.peekOpen && currentPeekFrame()) {
+      const frameNode = currentPeekFrame().model && currentPeekFrame().model.node;
+      if (
+        frameNode &&
+        node &&
+        (String(frameNode.id || "") === String(node.id || "") ||
+          nodeKey(frameNode) === nodeKey(node))
+      ) {
+        return "peek";
+      }
+    }
+    const route = state.route || {};
+    if (
+      (route.kind === "detail" || route.kind === "key") &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node
+    ) {
+      const detailNode = state.detail.model.node;
+      if (
+        node &&
+        (String(detailNode.id || "") === String(node.id || "") ||
+          nodeKey(detailNode) === nodeKey(node))
+      ) {
+        return "detail";
+      }
+    }
+    return "view";
+  }
+
+  function workflowTargetNode(target) {
+    const explicitKey =
+      target && typeof target.nodeKey === "string" && target.nodeKey
+        ? target.nodeKey
+        : null;
+    const explicitId =
+      target &&
+      (typeof target.activeId === "string" && target.activeId
+        ? target.activeId
+        : Array.isArray(target.ids) && target.ids[0]
+          ? String(target.ids[0])
+          : "");
+    if (explicitKey || explicitId) {
+      const candidates = [];
+      if (isPaged()) {
+        if (state.peekOpen && currentPeekFrame()) {
+          const frame = currentPeekFrame();
+          if (frame.model && frame.model.node) candidates.push(frame.model.node);
+          if (frame.node) candidates.push(frame.node);
+        }
+        const route = state.route || {};
+        if (
+          (route.kind === "detail" || route.kind === "key") &&
+          state.detail &&
+          state.detail.model &&
+          state.detail.model.node
+        ) {
+          candidates.push(state.detail.model.node);
+        }
+      }
+      for (const node of currentNodes()) candidates.push(node);
+      for (let index = pagedFrames().length - 1; index >= 0; index -= 1) {
+        const frame = pagedFrames()[index];
+        if (frame && frame.model && frame.model.node) candidates.push(frame.model.node);
+        if (frame && frame.node) candidates.push(frame.node);
+      }
+      if (state.detail && state.detail.model && state.detail.model.node) {
+        candidates.push(state.detail.model.node);
+      }
+      for (const candidate of candidates) {
+        if (!candidate) continue;
+        if (explicitKey && nodeKey(candidate) === explicitKey) return candidate;
+        if (explicitId && String(candidate.id || "") === explicitId) return candidate;
+      }
+      const byKey = explicitKey ? treeNodeByKey(explicitKey) : null;
+      if (byKey) return byKey;
+      const byId = explicitId ? findNodeById(explicitId) : null;
+      if (byId) return byId;
+      return null;
+    }
+    if (isPaged()) {
+      if (state.peekOpen && currentPeekFrame()) {
+        const frame = currentPeekFrame();
+        if (frame.model && frame.model.node) return frame.model.node;
+        if (frame.node) return frame.node;
+      }
+      const route = state.route || {};
+      if (
+        (route.kind === "detail" || route.kind === "key") &&
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node
+      ) {
+        return state.detail.model.node;
+      }
+    }
+    return contextNode() || selectedNode();
+  }
+
+  function workflowModelForNode(node) {
+    if (!isPaged() || !node) return null;
+    return fieldSurfaceModel("peek", node) || fieldSurfaceModel("detail", node);
+  }
+
+  function workflowStateInfoFor(node) {
+    if (!node) {
+      return { ok: false, reason: "Select a task before changing status.", states: [] };
+    }
+    const model = workflowModelForNode(node);
+    if (model && model.workflow) {
+      const workflow = model.workflow;
+      const source = model.sourceText || node.path || "this file";
+      if (!workflow.supported) {
+        return {
+          ok: false,
+          reason: `Cannot change state: ${source} has an unsupported workflow declaration.`,
+          states: [],
+          workflow,
+        };
+      }
+      let states = [];
+      for (const value of [...(workflow.active || []), ...(workflow.terminal || [])]) {
+        const text = String(value || "");
+        if (text && !states.includes(text)) states.push(text);
+      }
+      if (states.length === 0 && node.keyword) states = [String(node.keyword)];
+      if (states.length === 0) {
+        return {
+          ok: false,
+          reason: `Cannot change state: ${source} declares no workflow states.`,
+          states: [],
+          workflow,
+        };
+      }
+      return { ok: true, states, workflow };
+    }
+    const viewNodes = currentNodes().slice();
+    if (!viewNodes.some((candidate) => candidate && nodeKey(candidate) === nodeKey(node))) {
+      viewNodes.push(node);
+    }
+    const files = boardFiles().slice();
+    const addFile = (entry) => {
+      if (!entry || !entry.path) return;
+      if (files.some((candidate) => candidate && candidate.path === entry.path)) return;
+      files.push(entry);
+    };
+    if (model && model.file) {
+      addFile({
+        ...model.file,
+        active_states: (model.workflow && model.workflow.active) || model.file.active_states,
+        terminal_states: (model.workflow && model.workflow.terminal) || model.file.terminal_states,
+        workflow_supported:
+          model.workflow && typeof model.workflow.supported === "boolean"
+            ? model.workflow.supported
+            : model.file.workflow_supported,
+      });
+    }
+    if (!isPaged() && state.snapshot && Array.isArray(state.snapshot.files)) {
+      for (const entry of state.snapshot.files) addFile(entry);
+    }
+    const info = Modules.workspace.boardStateOptions(node, files, viewNodes);
+    if (!info.ok) {
+      return {
+        ok: false,
+        reason: info.reason || "Cannot change status for this item.",
+        states: [],
+        workflow: info.workflow || null,
+      };
+    }
+    let states = Array.isArray(info.states) ? info.states.slice() : [];
+    if (states.length === 0 && node.keyword) states = [String(node.keyword)];
+    if (states.length === 0) {
+      return {
+        ok: false,
+        reason: `Cannot change state: ${node.path || "this file"} declares no workflow states.`,
+        states: [],
+        workflow: info.workflow || null,
+      };
+    }
+    return { ok: true, states, workflow: info.workflow || null };
+  }
+
+  function workflowStateUnavailableReason(node) {
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: changing status is not available.";
+    }
+    if (!state.connected) return "Not connected to the local service.";
+    if (isPaged()) {
+      const caps = state.capabilities || {};
+      const methods = capabilityMethods();
+      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
+        return "Vault is read-only; changing status is disabled.";
+      }
+      if (!methods.includes("node.set_workflow_state")) {
+        return "Status changes are not available: this service does not provide node.set_workflow_state.";
+      }
+    } else {
+      if (!(state.snapshot && state.snapshot.editing)) {
+        return "Vault is read-only; changing status is disabled.";
+      }
+      if (!capabilityMethods().includes("node.set_workflow_state")) {
+        return "Status changes are not available: this service does not provide node.set_workflow_state.";
+      }
+    }
+    if (!state.retryScope) {
+      return "Status changes are unavailable: the service did not provide a retry scope.";
+    }
+    if (state.stale) return "The view is stale; reload before changing the vault.";
+    if (titleEditorActive()) return "Finish or cancel the active edit before changing status.";
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before changing the vault.";
+    }
+    if (state.boardPending) return "Wait for the active board move to finish before changing status.";
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing status.";
+    }
+    if (state.treePending) return "Wait for the active subtree edit to finish before changing status.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before changing status.";
+    if (composerPending() || composerOpen()) {
+      return "Wait for the active capture to finish before changing status.";
+    }
+    if (titleSavePending()) return "Wait for the current save before changing status.";
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before changing status.";
+    }
+    if (!node) return "Select a task before changing status.";
+    if (!String(node.id || "").trim()) {
+      return "This item has no Org ID, so it cannot change status.";
+    }
+    if (node.archived) return "Cannot change status of an archived task.";
+    const kind = String(node.kind || "").toLowerCase();
+    if (kind === "note" || !String(node.keyword || "").trim()) {
+      return "Only tasks with a workflow state can change status.";
+    }
+    const stateInfo = workflowStateInfoFor(node);
+    if (!stateInfo.ok) return stateInfo.reason;
+    if (
+      !stateInfo.states.some(
+        (candidate) => String(candidate || "") !== String(node.keyword || "")
+      )
+    ) {
+      return "No other workflow states are available for this item.";
+    }
+    if (state.selectedKeys.length > 1) {
+      return "Status changes support one task at a time; select one task.";
+    }
+    if (!revisionForNode(node, workflowTargetSurface(node))) {
+      return "Cannot find the file revision for this item.";
+    }
+    return null;
+  }
+
+  function focusWorkflowTrigger(surface) {
+    if (surface !== "detail" && surface !== "peek") return false;
+    const root = surface === "peek" ? peekRegion : view;
+    const trigger = findDescendant(
+      root,
+      (candidate) =>
+        candidate &&
+        typeof candidate.getAttribute === "function" &&
+        candidate.getAttribute("data-workflow-trigger") === "true" &&
+        candidate.getAttribute("data-field-surface") === surface
+    );
+    return Boolean(trigger && focusLiveElement(trigger, { preventScroll: true }));
+  }
+
+  function restoreWorkflowSurfaceFocus(surface, nodeId) {
+    if (surface === "detail") {
+      if (focusWorkflowTrigger("detail")) return;
+      if (!view) return;
+      const heading = findDescendant(
+        view,
+        (node) => node.classList && node.classList.contains("exp-detail-title")
+      );
+      if (heading) {
+        if (typeof heading.setAttribute === "function") heading.setAttribute("tabindex", "-1");
+        if (focusLiveElement(heading, { preventScroll: true })) return;
+      }
+      if (!state.peekOpen) restoreLifecycleFocus({ surface: "detail", nodeId: String(nodeId || "") });
+      return;
+    }
+    if (surface === "peek") {
+      if (focusWorkflowTrigger("peek")) return;
+      restoreLifecycleFocus({ surface: "peek", nodeId: String(nodeId || "") });
+    }
+  }
+
+  async function refreshAfterWorkflowState(node, surface) {
+    const route = state.route || {};
+    state.lastRefreshFailure = null;
+    let ok = true;
+    const nodeId = String(node.id || "");
+    if (isPaged()) {
+      const viewRoute =
+        route.kind === "view" ||
+        route.kind === "query" ||
+        route.kind === "tag" ||
+        (route.kind === "my-work" && route.tab !== "activity") ||
+        route.kind === "saved-view";
+      if (viewRoute) {
+        const spec =
+          Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+          (state.workspace && state.workspace.spec) ||
+          null;
+        if (spec) {
+          ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        }
+      } else if (route.kind === "detail" || route.kind === "key") {
+        const target = route.kind === "key" ? { key: route.key } : { id: nodeId };
+        ok = (await loadDetailTarget(target, { reload: true })) && ok;
+      }
+      if (state.peekOpen && currentPeekFrame()) {
+        ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      }
+      if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+      state.connected = true;
+      setStatus("Connected");
+      if (!state.stale) setStale(null);
+      if (surface === "detail" || surface === "peek") {
+        restoreWorkflowSurfaceFocus(surface, nodeId);
+      } else {
+        const stillVisible = currentNodes().some(
+          (candidate) => candidate && String(candidate.id || "") === nodeId
+        );
+        if (stillVisible) restoreSelectionToNodeId(nodeId);
+      }
+      const stillVisible = currentNodes().some(
+        (candidate) => candidate && String(candidate.id || "") === nodeId
+      );
+      return { ok: true, movedOut: surface === "view" && !stillVisible };
+    }
+    await refreshSnapshot();
+    if (surface === "view") restoreSelectionToNodeId(nodeId);
+    return { ok: true, movedOut: false };
+  }
+
+  async function executeWorkflowStateChange(node, chosenState, options) {
+    const stateValue = String(chosenState || "").trim();
+    if (!stateValue) {
+      const reason = "Choose a workflow state before changing status.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (String(node.keyword || "") === stateValue) {
+      announce(`Already in ${stateValue}.`);
+      return { kind: "noop", reason: `Already in ${stateValue}.` };
+    }
+    const method = "node.set_workflow_state";
+    const reason = workflowStateUnavailableReason(node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const surface = workflowTargetSurface(node);
+    const nodeId = String(node.id || "");
+    const path = String(node.path || "");
+    const revision = revisionForNode(node, surface);
+    if (!path || !revision) {
+      const message = "Cannot find the file revision for this item.";
+      announce(message);
+      return { kind: "failed", reason: message };
+    }
+    const title = node.title || "(untitled)";
+    const params = {
+      id: nodeId,
+      state: stateValue,
+      expected_revisions: { [path]: revision },
+    };
+    const dispatchKey = `${method}:${nodeId}`;
+    const label = "Set status";
+    const pendingRef = {
+      method,
+      id: nodeId,
+      key: dispatchKey,
+      saving: false,
+      target: { surface, nodeId, node },
+    };
+    state.lifecyclePending = pendingRef;
+    updateLifecyclePendingDom(true, pendingRef.target);
+    clearLifecycleFeedback();
+    const settlePending = () => {
+      if (state.lifecyclePending === pendingRef) state.lifecyclePending = null;
+      updateLifecyclePendingDom(false, pendingRef.target);
+    };
+    let movedOut = false;
+    const onState = (feedback) => {
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving") {
+        state.lifecyclePending = pendingRef;
+        pendingRef.saving = phase === "saving";
+        updateLifecyclePendingDom(true, pendingRef.target);
+        if (phase === "saving") setLifecycleFeedback("Saving…", "info");
+        return;
+      }
+      if (phase === "acknowledged") {
+        state.lifecyclePending = pendingRef;
+        pendingRef.saving = false;
+        updateLifecyclePendingDom(true, pendingRef.target);
+        setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+        return;
+      }
+      if (phase === "confirmed") {
+        settlePending();
+        const result = feedback.result || {};
+        if (result.changed === false) {
+          setLifecycleFeedback("No change; reloaded current vault.", "info");
+          announce("No change.");
+          return;
+        }
+        const previous = result.previous_state || node.keyword || "";
+        const nextState = result.state || stateValue;
+        const message = `Moved “${title}” to ${nextState}.${movedOut ? " Moved out of this view." : ""}`;
+        setLifecycleFeedback(message, "success");
+        announce(message);
+        const topUndo = historyStore ? historyStore.peekUndo() : null;
+        showLifecycleToast({
+          title: `Moved “${title}”`,
+          body: previous && nextState ? `State ${previous} → ${nextState}` : "",
+          actionLabel: "Undo",
+          historyEntryId: topUndo ? topUndo.id : null,
+        });
+        return;
+      }
+      if (phase === "stale") {
+        settlePending();
+        const message =
+          "This file changed since this snapshot. Nothing was saved. Reload to continue.";
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — stale status change");
+        announce(message);
+        announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
+        syncEngineState();
+        return;
+      }
+      if (phase === "retry-conflict") {
+        settlePending();
+        const message = `${label} was refused by a retry conflict; reload before trying again.`;
+        setLifecycleFeedback(message, "danger");
+        setStale(message);
+        setStatus("Connected — status retry conflict");
+        announce(message);
+        announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
+        syncEngineState();
+        return;
+      }
+      if (phase === "uncertain") {
+        settlePending();
+        const message =
+          "We couldn’t confirm the status change. Check the file before trying again.";
+        setLifecycleFeedback(message, "danger");
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during status change; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus("Connected — uncertain status change");
+          setStale(
+            `${label} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        announce(message);
+        announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
+        syncEngineState();
+        return;
+      }
+      if (phase === "refresh-failed") {
+        settlePending();
+        const message =
+          "Status changed, but reloading the vault failed. Reconnect and reload before trying again.";
+        setLifecycleFeedback(message, "danger");
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        if (transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+        } else if (!state.connected) {
+          setStatus(`Disconnected: ${detail}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale(message);
+        announceAssertive(message);
+        restoreWorkflowSurfaceFocus(surface, nodeId);
+        syncEngineState();
+        return;
+      }
+      if (phase === "failed") {
+        settlePending();
+        const error = feedback.error || {};
+        const detail = error.message || "unknown error";
+        const message = `${label} failed: ${detail}`;
+        setLifecycleFeedback(message, "danger");
+        announce(message);
+        announceAssertive(message);
+        if (error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else {
+          setStatus("Connected — status change failed");
+        }
+        restoreWorkflowSurfaceFocus(surface, nodeId);
+        syncEngineState();
+      }
+    };
+    let outcome;
+    try {
+      outcome = await commandDispatcher.dispatch({
+        command: method,
+        key: dispatchKey,
+        targetId: nodeId,
+        retryScope: state.retryScope,
+        params,
+        actorLabel: "browser-preview",
+        onApplied: ({ result }) => {
+          recordAppliedMutation(
+            method,
+            {
+              ...result,
+              files: normalizeFieldResultFiles(result, path, revision),
+            },
+            { targetId: nodeId, label }
+          );
+        },
+        refresh: async () => {
+          const info = await refreshAfterWorkflowState(node, surface);
+          if (info && info.movedOut) movedOut = true;
+          return info && info.ok === false ? false : isPaged() ? state.workspace || state.detail || true : state.snapshot || true;
+        },
+        onState,
+      });
+    } finally {
+      if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
+        settlePending();
+      }
+    }
+    if (outcome.kind === "blocked") {
+      settlePending();
+      const message =
+        "We couldn’t confirm the previous status change. Check the file before trying again.";
+      reportLifecycleError(message);
+      restoreWorkflowSurfaceFocus(surface, nodeId);
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      announce("A status change is already in progress.");
+      return outcome;
+    }
+    settlePending();
+    return outcome;
+  }
+
+  function executeWorkflowStateCommand(target, config) {
+    const node = workflowTargetNode(target);
+    const reason = workflowStateUnavailableReason(node);
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const args = (config && config.args) || {};
+    if (typeof args.state === "string" && args.state) {
+      return executeWorkflowStateChange(node, args.state, {
+        source: (config && config.source) || "key",
+      });
+    }
+    const info = workflowStateInfoFor(node);
+    if (!info.ok) {
+      announce(info.reason);
+      return { kind: "disabled", reason: info.reason };
+    }
+    const current = String(node.keyword || "");
+    const options = info.states.map((state) => ({
+      id: state,
+      label: state === current ? `${state} (current)` : state,
+      args: { state },
+    }));
+    const surface = workflowTargetSurface(node);
+    const returnTarget =
+      surface === "detail" || surface === "peek"
+        ? workflowSurfaceReturnTarget(node, surface)
+        : currentReturnTarget();
+    return openBoardPicker(
+      "node.set_workflow_state",
+      node,
+      `Move “${node.title || "(untitled)"}” to status`,
+      options,
+      returnTarget
+    );
+  }
+
+  function buildWorkflowControl(node, surface, model) {
+    const reason = isPaged()
+      ? workflowStateUnavailableReason(node)
+      : state.snapshot && state.snapshot.editing
+        ? workflowStateUnavailableReason(node)
+        : "Vault is read-only; changing status is disabled.";
+    const labelText = Modules.workspace.stateLabel(node);
+    const label = "State";
+    const id = `${surface}-state-trigger`;
+    const trigger = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-property-trigger exp-workflow-trigger",
+      id,
+      "data-field-trigger": "state",
+      "data-workflow-trigger": "true",
+      "data-field-surface": surface,
+      "aria-label": reason
+        ? `${label}: ${labelText}. ${reason}`
+        : `Change state: ${labelText}`,
+      title: reason || "Change state (s)",
+      disabled: reason ? true : undefined,
+      on: {
+        click: (event) => {
+          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+          if (reason) {
+            announce(reason);
+            return;
+          }
+          dispatchPointerCommand(
+            "node.set_workflow_state",
+            {
+              kind: "nodes",
+              ids: [String(node.id || "")],
+              activeId: String(node.id || ""),
+              nodeKey: nodeKey(node),
+              selectedIds: state.selectedKeys.slice(),
+              count: 1,
+              surface,
+            },
+            {}
+          );
+        },
+      },
+    });
+    trigger.append(ExpDom.statusGlyph(doc, node, { size: 14 }));
+    trigger.append(ExpDom.h(doc, "span", { class: "exp-btn-label", text: labelText }));
+    return trigger;
+  }
+
+  function relativeCreateTargetNode(target, commandId) {
+    if (isPaged()) {
+      if (state.peekOpen && currentPeekFrame()) {
+        const frame = currentPeekFrame();
+        if (frame && frame.model && frame.model.node) return frame.model.node;
+      }
+      if (
+        state.route &&
+        (state.route.kind === "detail" || state.route.kind === "key") &&
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node
+      ) {
+        return state.detail.model.node;
+      }
+    }
+    const direct = structureTargetNode(target);
+    if (direct) return direct;
+    const context = contextNode();
+    if (context) return context;
+    return null;
+  }
+
+  function executeRelativeCreate(commandId, target, config) {
+    if (!registry || !Modules.commands || !Modules.composer) {
+      announce("Creating sibling tasks is not available from this service yet.");
+      return { kind: "disabled", reason: "Creating sibling tasks is not available from this service yet." };
+    }
+    const command = registry.get(commandId);
+    const status = command
+      ? Modules.commands.commandStatus(command, engine ? engine.getContext() : {})
+      : { enabled: false, reason: "This command is not registered." };
+    if (!status.enabled) {
+      const reason = status.reason || "Creating sibling tasks is not available.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const reason = relativeCreateDisabledReason();
+    if (reason) {
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = relativeCreateTargetNode(target, commandId);
+    if (!node) {
+      const message = "Select a task before creating a sibling or sub-task.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const path = String(node.path || "");
+    if (!path) {
+      const message = "Cannot determine the Org file for the selected item.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const isFileNode =
+      Number(node.level) <= 0 || String(node.kind || "").toLowerCase() === "file";
+    if (!isFileNode && !String(node.id || "").trim()) {
+      const message =
+        "The selected item has no Org ID; relative task creation requires an identified headline and no changes were written.";
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const intents = {
+      "task.createSiblingBelow": "sibling-below",
+      "task.createSiblingAbove": "sibling-above",
+      "task.createSubtask": "subtask",
+      "task.createSubtaskFromDetail": "subtask-detail",
+    };
+    const placements = {
+      "task.createSiblingBelow": "after",
+      "task.createSiblingAbove": "before",
+      "task.createSubtask": "last_child",
+      "task.createSubtaskFromDetail": "last_child",
+    };
+    const intent = intents[commandId];
+    const placement = isFileNode ? "end_of_file" : placements[commandId];
+    const anchorState = String(
+      node.keyword || (node.state && node.state.keyword) || ""
+    );
+    const anchorTerminal =
+      typeof node.is_terminal === "boolean"
+        ? node.is_terminal
+        : Boolean(node.state && node.state.isTerminal);
+    const file = relativeFileMetadata(path, isFileNode ? node : null);
+    if (
+      file &&
+      (file.workflow_supported === false ||
+        !Array.isArray(file.active_states) ||
+        file.active_states.length === 0)
+    ) {
+      const message =
+        file.workflow_supported === false
+          ? `Cannot create a task in ${path}: its workflow is unsupported; no changes were written.`
+          : `Cannot create a task in ${path}: its workflow declares no active state; no changes were written.`;
+      announce(message);
+      return { kind: "disabled", reason: message };
+    }
+    const relative = {
+      intent,
+      placement,
+      anchorId: isFileNode ? null : String(node.id),
+      anchorTitle: isFileNode ? node.title || path : node.title || "(untitled)",
+      anchorPath: path,
+      anchorLevel: Number(node.level) || 0,
+      anchorState,
+      anchorTerminal,
+    };
+    return openComposer({
+      source: config.source || "key",
+      returnTarget: config.source === "pointer" ? currentReturnTarget() : currentReturnTarget(),
+      relative,
+    });
+  }
+
   function executeCommand(commandId, target, options) {
     const config = options || {};
     const command = registry ? registry.get(commandId) : null;
@@ -9182,6 +14541,7 @@ function createApp(options) {
           announce(":query requires a query string.");
           return;
         }
+        if (!invalidateQueryScopedState("the view query changed")) return;
         state.filterText = rawQuery;
         const current = state.route;
         if (current && ["view", "query", "tag", "my-work", "saved-view"].includes(current.kind)) {
@@ -9200,6 +14560,10 @@ function createApp(options) {
         return;
       }
       case "modal.cancel": {
+        if (state.deleteConfirm) {
+          resolveDeleteConfirm(false);
+          return;
+        }
         if (state.structurePicker) {
           closeModal({
             restoreFocus: config.source !== "key",
@@ -9219,10 +14583,27 @@ function createApp(options) {
           });
           return;
         }
+        if (state.bulkDialog) {
+          if (state.bulkDialog.phase === "applying" || state.bulkDialog.phase === "refreshing") {
+            announce("A bulk action is in progress; wait for the receipt.");
+            return;
+          }
+          closeBulkDialog({
+            restoreFocus: true,
+            closeLayer: config.source !== "key",
+          });
+          return;
+        }
+        if (state.selectionDialog) {
+          closeSelectionDialog({ restoreFocus: true, closeLayer: config.source !== "key" });
+          return;
+        }
         const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
         if (top && top.kind === "picker" && top.data && top.data.menu) {
           if (top.data.menu === "view-export") {
             closeViewExportSubmenu({ closeLayer: false, restoreFocus: false, closeLayers: false });
+          } else if (top.data.menu === "context") {
+            closeContextMenu({ closeLayer: config.source !== "key", restoreFocus: true });
           } else {
             closeViewMenu({ closeLayer: false, closeLayers: false, restoreFocus: false });
           }
@@ -9390,8 +14771,7 @@ function createApp(options) {
           return;
         }
         state.activeView = viewId;
-        state.selectedKeys = [];
-        state.anchorKey = null;
+        clearSelectionState();
         renderTabs();
         renderView();
         updateEditPanel();
@@ -9470,6 +14850,11 @@ function createApp(options) {
         return;
       case "selection.toggle": {
         if (blockSelectionWhileEditing()) return;
+        if (state.bulkPending) {
+          const reason = "A bulk action is in progress; wait for its receipt.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
         const entries = visibleEntries();
         if (entries.length === 0) {
           announce("No items in this view.");
@@ -9482,20 +14867,35 @@ function createApp(options) {
           (config.args && config.args.count) || (target && target.count) || 1
         );
         const selected = state.selectedKeys.slice();
+        const previousCount = selected.length;
+        const order = (state.selectionOrder || []).slice();
         let touched = 0;
         for (let offset = 0; offset < count; offset += 1) {
           const entry = entries[start + offset];
           if (!entry) break;
           const index = selected.indexOf(entry.id);
-          if (index >= 0) selected.splice(index, 1);
-          else selected.push(entry.id);
+          if (index >= 0) {
+            selected.splice(index, 1);
+            const orderIndex = order.indexOf(entry.id);
+            if (orderIndex >= 0) order.splice(orderIndex, 1);
+            state.selectionMeta.delete(entry.id);
+          } else {
+            selected.push(entry.id);
+            if (!order.includes(entry.id)) order.push(entry.id);
+            rememberSelectionNode(entry.node);
+          }
           touched += 1;
         }
         if (touched === 0) return;
-        if (!state.anchorKey || state.selectedKeys.length === 0) {
-          state.anchorKey = entries[start].id;
-        }
-        state.selectedKeys = selected;
+        const nextAnchor =
+          !state.anchorKey || previousCount === 0 ? entries[start].id : state.anchorKey;
+        setSelectionIds(selected, {
+          keepOrder: true,
+          order: order.filter((id) => selected.includes(id)).concat(
+            selected.filter((id) => !order.includes(id))
+          ),
+          anchorId: nextAnchor,
+        });
         if (state.selectedKey === null) {
           state.selectedKey = entries[start].key;
           if (!titleEditorActive()) editTitle.value = entries[start].node.title;
@@ -9508,6 +14908,11 @@ function createApp(options) {
       }
       case "selection.range": {
         if (blockSelectionWhileEditing()) return;
+        if (state.bulkPending) {
+          const reason = "A bulk action is in progress; wait for its receipt.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
         const node = selectedNode();
         const anchor =
           state.anchorKey || (node ? itemId(node) : null);
@@ -9522,22 +14927,11 @@ function createApp(options) {
         return;
       }
       case "selection.selectAll": {
-        if (blockSelectionWhileEditing()) return;
-        const entries = visibleEntries();
-        if (entries.length > 200) {
-          announce("Select all requires confirmation for more than 200 items.");
-          return;
-        }
-        state.selectedKeys = entries.map((entry) => entry.id);
-        state.anchorKey = entries.length > 0 ? entries[0].id : null;
-        refreshSelectionSurface();
-        focusActiveOrView();
-        announce(`Selection: ${state.selectedKeys.length} items.`);
-        return;
+        return handleSelectAllCommand(config);
       }
       case "selection.clear": {
-        state.selectedKeys = [];
-        state.anchorKey = null;
+        clearSelectionState();
+        if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
         refreshSelectionSurface();
         focusActiveOrView();
         const fromEscape =
@@ -9555,7 +14949,10 @@ function createApp(options) {
           const node = selectedNode();
           const activeId = node ? itemId(node) : visibleEntries()[0] && visibleEntries()[0].id;
           if (activeId && !state.anchorKey) state.anchorKey = activeId;
-          if (activeId && state.selectedKeys.length === 0) state.selectedKeys = [activeId];
+          if (activeId && state.selectedKeys.length === 0) {
+            if (node) rememberSelectionNode(node);
+            setSelectionIds([activeId], { anchorId: activeId });
+          }
           announce("Visual mode.");
         } else {
           announce("Normal mode.");
@@ -9564,9 +14961,24 @@ function createApp(options) {
         focusActiveOrView();
         return;
       }
+      case "bulk.setStatus":
+      case "bulk.setPriority":
+      case "bulk.setTags":
+      case "bulk.setScheduled":
+      case "bulk.setDeadline":
+      case "bulk.setEffort":
+      case "bulk.setEnergy":
+      case "bulk.archive":
+      case "bulk.delete":
+        return openBulkActionDialog(commandId);
       case "selection.extendNext":
       case "selection.extendPrevious": {
         if (blockSelectionWhileEditing()) return;
+        if (state.bulkPending) {
+          const reason = "A bulk action is in progress; wait for its receipt.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
         const entries = visibleEntries();
         const index = currentIndex();
         if (index < 0 || entries.length === 0) return;
@@ -9583,11 +14995,39 @@ function createApp(options) {
         if (!focusNodeByKey(targetEntry.key)) focusActiveOrView();
         return;
       }
+      case "node.delete":
+        return executeDeleteSubtree(target, config);
+      case "node.duplicate_subtree":
+        return executeDuplicateSubtree(target, config);
+      case "clipboard.copyText":
+        return executeCopyTaskText(target, config);
       case "node.create":
         return openComposer({
           source: config.source || "key",
           returnTarget: currentReturnTarget(),
         });
+      case "task.createSiblingBelow":
+      case "task.createSiblingAbove":
+      case "task.createSubtask":
+      case "task.createSubtaskFromDetail":
+        return executeRelativeCreate(commandId, target, config);
+      case "node.set_workflow_state": {
+        const onTaskSurface =
+          isPaged() &&
+          (state.peekOpen ||
+            (state.route &&
+              (state.route.kind === "detail" || state.route.kind === "key")));
+        if (onTaskSurface || currentLayout() !== "board") {
+          return executeWorkflowStateCommand(target, config);
+        }
+        return executeBoardStateCommand(target, config);
+      }
+      case "node.set_rank":
+        return executeBoardRankCommand(target, config);
+      case "node.reorderColumnLeft":
+        return executeBoardColumnMove(-1, target, config);
+      case "node.reorderColumnRight":
+        return executeBoardColumnMove(1, target, config);
       case "node.edit_title":
         return executeEditTitle(target, config);
       case "node.edit_body":
@@ -9695,10 +15135,12 @@ function createApp(options) {
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
     const conflictsRoute = isConflictsRoute();
+    const board = pagedBoardEditingEnabled();
     const limitedWriting =
       pagedTitleEditingEnabled() ||
       pagedFieldEditingEnabled() ||
-      pagedStructureEditingEnabled();
+      pagedStructureEditingEnabled() ||
+      board;
     const captureService = pagedCaptureServiceEnabled();
     return {
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
@@ -9721,9 +15163,14 @@ function createApp(options) {
       quickOpen: false,
       goRoutes: true,
       create: !conflictsRoute && captureService,
+      createTask:
+        !conflictsRoute &&
+        (captureCreateAvailable("node.create") ||
+          !state.capabilities ||
+          state.capabilities.editing !== true),
       template: false,
       settings: true,
-      workflow: !limitedWriting,
+      workflow: !conflictsRoute && workflowEditingEnabled(),
       complete:
         !conflictsRoute &&
         (pagedCompleteEnabled() ||
@@ -9739,16 +15186,22 @@ function createApp(options) {
       links: !limitedWriting,
       relate: !limitedWriting,
       move: structureMethodEnabled("node.set_parent"),
-      rank: !limitedWriting,
+      rank: board ? boardMethodEnabled("node.set_rank") : !limitedWriting,
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
-      delete: !limitedWriting,
+      delete:
+        !conflictsRoute &&
+        (treeMethodEnabled("node.delete_subtree") ||
+          (treeMethodEnabled("node.delete") && !capabilityMethods().includes("node.delete_subtree"))),
+      duplicate: !conflictsRoute && treeMethodEnabled("node.duplicate_subtree"),
+      copyText: !conflictsRoute,
       archive: !limitedWriting,
       triage: !limitedWriting,
       inbox: !limitedWriting,
       fold: !conflictsRoute,
       bodyEdit: !conflictsRoute && pagedFieldCommandAvailable("node.edit_body"),
+      bulk: !conflictsRoute && pagedBulkBaseEnabled(),
       peek: true,
       detail: true,
     };
@@ -10455,6 +15908,11 @@ function createApp(options) {
 
   function applyViewFilter(value) {
     if (!isPaged()) return undefined;
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing the view filter.");
+      return undefined;
+    }
+    if (!invalidateQueryScopedState("the view filter changed")) return undefined;
     cancelFilterDebounce();
     const raw = String(value === undefined || value === null ? "" : value);
     state.filterText = raw;
@@ -10476,7 +15934,18 @@ function createApp(options) {
   function applyDisplayChange(nextDisplay, options) {
     if (!isPaged()) return undefined;
     const config = options || {};
-    state.display = Modules.workspace.normalizeDisplay(nextDisplay);
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing display options.");
+      return undefined;
+    }
+    const previous = Modules.workspace.normalizeDisplay(state.display);
+    const next = Modules.workspace.normalizeDisplay(nextDisplay);
+    const sortingChanged =
+      previous.group !== next.group ||
+      previous.sort !== next.sort ||
+      previous.direction !== next.direction;
+    if (sortingChanged && !invalidateQueryScopedState("grouping or sort changed")) return undefined;
+    state.display = next;
     persistDisplayOverride();
     if (config.closeModal !== false) closeModal({ restoreFocus: false });
     const shouldFocus = () =>
@@ -10573,6 +16042,92 @@ function createApp(options) {
     };
   }
 
+  function mergeSelectionAfterReload(candidateIds, entries, workspace) {
+    const files = new Map();
+    for (const file of Array.isArray(workspace && workspace.files) ? workspace.files : []) {
+      if (file && file.path && file.revision) files.set(String(file.path), String(file.revision));
+    }
+    const scope = state.selectionScope;
+    const scopeFiles =
+      scope && scope.fileRevisions && typeof scope.fileRevisions === "object"
+        ? { ...scope.fileRevisions }
+        : {};
+    for (const [path, revision] of files) scopeFiles[path] = revision;
+    const complete = !(workspace && (workspace.hasMore || workspace.nextCursor));
+    const byId = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (entry && entry.id) byId.set(String(entry.id), entry);
+    }
+    const merged = [];
+    const nextMeta = new Map();
+    const seen = new Set();
+    for (const raw of Array.isArray(candidateIds) ? candidateIds : []) {
+      const id = raw === undefined || raw === null ? "" : String(raw);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const existing = state.selectionMeta.get(id) || null;
+      const entry = byId.get(id);
+      if (entry && entry.node) {
+        const path = entry.node.path ? String(entry.node.path) : "";
+        const revision =
+          files.get(path) ||
+          scopeFiles[path] ||
+          (existing && existing.revision) ||
+          null;
+        merged.push(id);
+        nextMeta.set(id, selectionMetaForNode(entry.node, { revision }));
+        continue;
+      }
+      const existingNode = existing && existing.node ? existing.node : null;
+      const managed =
+        Boolean(existingNode && existingNode.id) &&
+        typeof existingNode.id === "string" &&
+        !String(existingNode.id).includes("\u0000");
+      if (!complete && existing && managed) {
+        const path =
+          existing.path || (existingNode.path ? String(existingNode.path) : "");
+        const revision =
+          files.get(path) ||
+          scopeFiles[path] ||
+          existing.revision ||
+          null;
+        nextMeta.set(id, {
+          ...existing,
+          path,
+          revision,
+          node: { ...existingNode },
+        });
+        merged.push(id);
+      }
+    }
+    const order = [];
+    for (const id of state.selectionOrder || []) {
+      if (merged.includes(id) && !order.includes(id)) order.push(id);
+    }
+    for (const id of merged) if (!order.includes(id)) order.push(id);
+    state.selectedKeys = merged;
+    state.selectionOrder = order;
+    state.selectionMeta = nextMeta;
+    if (merged.length === 0) {
+      state.selectionScope = null;
+    } else if (scope) {
+      scope.fileRevisions = scopeFiles;
+      if (scope.kind === "query") {
+        if (workspace && (workspace.snapshotRevision || workspace.knownRevision)) {
+          scope.snapshotRevision = workspace.snapshotRevision || workspace.knownRevision;
+        }
+        if (workspace && workspace.total !== undefined && workspace.total !== null) {
+          scope.total = Number(workspace.total) || scope.total;
+        }
+      }
+      state.selectionScope = scope;
+    }
+    if (state.anchorKey && !merged.includes(state.anchorKey)) {
+      state.anchorKey = merged.length > 0 ? merged[0] : null;
+    }
+    return merged;
+  }
+
   function reconcileReloadState(before, workspace) {
     const entries = entriesFromWorkspace(workspace);
     const files = Array.isArray(workspace.files) ? workspace.files : [];
@@ -10610,22 +16165,20 @@ function createApp(options) {
         }
       }
     }
-    const visibleIds = entries.map((entry) => itemId(entry.node));
-    const mergedChecked = [];
-    const seen = new Set();
-    for (const id of [...before.checkedIds, ...state.selectedKeys]) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (visibleIds.includes(id)) mergedChecked.push(id);
-    }
-    state.selectedKeys = mergedChecked;
-    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
-      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
-    }
+    const previouslyChecked = before.checkedIds.slice();
+    const mergedChecked = mergeSelectionAfterReload(
+      [...before.checkedIds, ...state.selectedKeys],
+      entries,
+      workspace
+    );
+    const prunedSelected = previouslyChecked.filter(
+      (id) => !mergedChecked.includes(id)
+    ).length;
     const outcome = {
       present: false,
       movedOut: false,
       reselect: false,
+      prunedSelected,
       peekReason,
       peekPopped,
       targetEntry: null,
@@ -10726,7 +16279,15 @@ function createApp(options) {
     if (reconcile && state.peekOpen) saveCurrentPeekScroll();
     const beforeReload = reconcile ? captureReloadState(existing) : null;
     const nodes = Modules.workspace.responseNodes(response);
+    const responseFiles = Array.isArray(response.files) ? response.files : [];
+    const workflowFiles = mergeBoardWorkflowMetadata(responseFiles);
     let sections = Modules.workspace.responseToSections(response);
+    if (
+      (spec.layout === "board" || response.layout === "board") &&
+      !Array.isArray(response.groups)
+    ) {
+      sections = Modules.workspace.boardSectionsForNodes(nodes, workflowFiles);
+    }
     if (spec.derived === "focus" && state.route && state.route.kind === "my-work") {
       const grouped = Modules.workspace.groupFocusNodes(nodes, response.today || localIsoDate());
       sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
@@ -10803,6 +16364,9 @@ function createApp(options) {
     state.viewError = null;
     state.filterError = null;
     state.viewLoading = false;
+    if (!reconcile && state.selectedKeys.length > 0) {
+      refreshSelectionMetaFromNodes(workspace.nodes);
+    }
     updateVaultFileRevisions(workspace.files);
     mergeCaptureFiles(workspace.files, workspace.nodes);
     refreshPagedDrafts();
@@ -10867,8 +16431,17 @@ function createApp(options) {
           }
         }
       }
-      if (reloadOutcome.movedOut) announce("Moved out of this view.");
-      else if (reloadOutcome.reselect) announce("The task source changed; reselect the task to continue.");
+      if (reloadOutcome.prunedSelected > 0) {
+        const count = reloadOutcome.prunedSelected;
+        announce(
+          `${count} selected ${count === 1 ? "item was" : "items were"} no longer in this view and pruned.`
+        );
+      }
+      if (reloadOutcome.movedOut && !state.boardMoveRefreshSilent) {
+        announce("Moved out of this view.");
+      } else if (reloadOutcome.reselect) {
+        announce("The task source changed; reselect the task to continue.");
+      }
     } else {
       if (state.pendingFocus) {
         state.pendingFocus = false;
@@ -11079,30 +16652,116 @@ function createApp(options) {
     }
   }
 
-  function togglePagedNodeSelection(node) {
+  function togglePagedNodeSelection(node, event) {
     if (!isPaged() || !node) return;
     if (blockSelectionWhileEditing()) return;
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt.");
+      return;
+    }
     const key = nodeKey(node);
     const id = Modules.workspace.nodeId(node);
     state.selectedKey = key;
     state.editNotice = "";
     setTitleFeedback("");
     if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+    const modifier = Boolean(event && (event.metaKey || event.ctrlKey));
+    const range = Boolean(event && event.shiftKey);
+    if (range) {
+      const entries = visibleEntries();
+      const anchorId = state.anchorKey && entries.some((entry) => entry.id === state.anchorKey)
+        ? state.anchorKey
+        : null;
+      if (anchorId) {
+        selectRange(anchorId, id);
+      } else {
+        rememberSelectionNode(node);
+        state.anchorKey = id;
+        setSelectionIds([id], { anchorId: id });
+      }
+      refreshSelectionSurface();
+      focusNodeByKey(key);
+      const noun = state.selectedKeys.length === 1 ? "item" : "items";
+      announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
+      return;
+    }
+    if (modifier) {
+      const selected = state.selectedKeys.slice();
+      const order = (state.selectionOrder || []).slice();
+      const index = selected.indexOf(id);
+      if (index >= 0) {
+        selected.splice(index, 1);
+        const orderIndex = order.indexOf(id);
+        if (orderIndex >= 0) order.splice(orderIndex, 1);
+        state.selectionMeta.delete(id);
+      } else {
+        selected.push(id);
+        if (!order.includes(id)) order.push(id);
+        rememberSelectionNode(node);
+      }
+      const anchorId =
+        !state.anchorKey || selected.length === 0 || state.selectedKeys.length === 0
+          ? id
+          : state.anchorKey;
+      setSelectionIds(selected, {
+        keepOrder: true,
+        order: order.filter((entryId) => selected.includes(entryId)).concat(
+          selected.filter((entryId) => !order.includes(entryId))
+        ),
+        anchorId,
+      });
+      refreshSelectionSurface();
+      focusNodeByKey(key);
+      const noun = state.selectedKeys.length === 1 ? "item" : "items";
+      announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
+      return;
+    }
     const selected = state.selectedKeys.slice();
+    const order = (state.selectionOrder || []).slice();
+    const previousCount = selected.length;
     const index = selected.indexOf(id);
-    if (index >= 0) selected.splice(index, 1);
-    else selected.push(id);
-    state.selectedKeys = selected;
-    if (!state.anchorKey) state.anchorKey = id;
+    if (index >= 0) {
+      selected.splice(index, 1);
+      const orderIndex = order.indexOf(id);
+      if (orderIndex >= 0) order.splice(orderIndex, 1);
+      state.selectionMeta.delete(id);
+    } else {
+      selected.push(id);
+      if (!order.includes(id)) order.push(id);
+      rememberSelectionNode(node);
+    }
+    const anchorId = !state.anchorKey || previousCount === 0 ? id : state.anchorKey;
+    setSelectionIds(selected, {
+      keepOrder: true,
+      order: order.filter((entryId) => selected.includes(entryId)).concat(
+        selected.filter((entryId) => !order.includes(entryId))
+      ),
+      anchorId,
+    });
     refreshSelectionSurface();
     focusNodeByKey(key);
     const noun = state.selectedKeys.length === 1 ? "item" : "items";
     announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
   }
 
+  function handlePagedRowOpen(node, event) {
+    if (!node) return;
+    if (event && (event.metaKey || event.ctrlKey || event.shiftKey)) {
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      togglePagedNodeSelection(node, event);
+      return;
+    }
+    selectNode(node);
+  }
+
   function renderPagedSection(section, layout, activeLabel) {
     const nodes = Array.isArray(section.nodes) ? section.nodes : [];
     if (layout === "board") {
+      const columnLabel =
+        section.label === null || section.label === undefined
+          ? activeLabel || "Tasks"
+          : String(section.label);
       const models = nodes.map((node) => {
         const key = nodeKey(node);
         const active = key === state.selectedKey;
@@ -11111,8 +16770,8 @@ function createApp(options) {
         model.rowState = active ? "peek-current" : checked ? "checked" : "rest";
         return model;
       });
-      return ExpDom.boardColumn(doc, {
-        label: section.label === null || section.label === undefined ? activeLabel || "Tasks" : String(section.label),
+      const column = ExpDom.boardColumn(doc, {
+        label: columnLabel,
         count: section.total !== undefined ? section.total : nodes.length,
         emptyText: "No tasks",
         items: models,
@@ -11120,8 +16779,8 @@ function createApp(options) {
           const node = nodes[itemIndex] || nodes[0];
           const card = ExpDom.boardCard(doc, model, {
             titleEditor: node ? inlineTitleEditorFor(node, "board-card") : null,
-            onOpen: node ? () => selectNode(node) : undefined,
-            onToggleSelect: node ? () => togglePagedNodeSelection(node) : undefined,
+            onOpen: node ? (item, event) => handlePagedRowOpen(node, event) : undefined,
+            onToggleSelect: node ? (item, event) => togglePagedNodeSelection(node, event) : undefined,
             onPeek: node ? () => togglePeekForNode(node) : undefined,
           });
           if (node) {
@@ -11129,12 +16788,19 @@ function createApp(options) {
             const cardButton = findByClass(card, "exp-board-card");
             if (cardButton) {
               state.nodeButtons.set(nodeKey(node), cardButton);
-              attachNodeDrag(cardButton, node, { handle: cardButton, visual: card });
+              attachBoardDrag(card, node, {
+                handle: cardButton,
+                visual: card,
+                columnLabel,
+              });
+              cardButton.setAttribute("data-draggable", String(boardDragReady(node)));
             }
           }
           return card;
         },
       });
+      column.setAttribute("data-board-column", columnLabel);
+      return column;
     }
     const wrapper = element("section", "exp-group");
     const label = section.label === null || section.label === undefined ? null : String(section.label);
@@ -11188,9 +16854,10 @@ function createApp(options) {
       rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
       titleEditor,
       fold: foldOptionFor(node, foldInfo),
-      onOpen: () => selectNode(node),
-      onToggleSelect: () => togglePagedNodeSelection(node),
+      onOpen: (item, event) => handlePagedRowOpen(node, event),
+      onToggleSelect: (item, event) => togglePagedNodeSelection(node, event),
       onPeek: () => togglePeekForNode(node),
+      onOverflow: () => openContextMenuForNode(node, { trigger: "menu" }),
     });
     if (layout === "outline") {
       const level = Math.min(Math.max(Number(node.level) || 1, 1), 6);
@@ -11425,6 +17092,7 @@ function createApp(options) {
       if (more) view.append(more);
     }
     syncLifecyclePendingDom();
+    syncBoardPendingDom();
     syncEngineState();
   }
 
@@ -11857,6 +17525,23 @@ function createApp(options) {
     }
     if (!state.connected) {
       return "Not connected to the local service.";
+    }
+    if (state.boardPending) return "Wait for the active board move to finish before editing.";
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before editing.";
+    }
+    if (state.treePending) return "Wait for the active subtree edit to finish before editing.";
+    if (state.lifecyclePending) {
+      return "Wait for the active status change to finish before editing.";
+    }
+    if (!ignorePending && state.bulkPending) {
+      return "Wait for the active bulk action to finish before editing.";
+    }
+    if (!ignorePending && (composerPending() || composerOpen())) {
+      return "Wait for the active capture to finish before editing.";
+    }
+    if (!ignorePending && titleSavePending() && !fieldSavePending()) {
+      return "Wait for the current save before editing.";
     }
     if (!node) {
       return "No managed task is selected.";
@@ -13254,6 +18939,17 @@ function createApp(options) {
     if (!isPaged()) return "Checklist toggling is available on paged task detail and Peek.";
     if (isConflictsRoute()) return "Read-only conflicts view: checklist toggling is unavailable.";
     if (state.historyPending) return "Wait for the active undo/redo step to finish before editing.";
+    if (state.boardPending) return "Wait for the active board move to finish before editing.";
+    if (state.structurePending) return "Wait for the active structure edit to finish before editing.";
+    if (state.treePending) return "Wait for the active subtree edit to finish before editing.";
+    if (state.lifecyclePending) return "Wait for the active status change to finish before editing.";
+    if (state.bulkPending) return "Wait for the active bulk action to finish before editing.";
+    if (composerPending() || composerOpen()) {
+      return "Wait for the active capture to finish before editing.";
+    }
+    if (titleSavePending() && !fieldSavePending()) {
+      return "Wait for the current save before editing.";
+    }
     if (!state.connected) return "Not connected to the local service.";
     if (!node) return "No managed task is selected.";
     if (!managedNodeId(node)) {
@@ -13365,6 +19061,7 @@ function createApp(options) {
 
   function fieldPropertiesList(model, node, surface) {
     const fieldsByLabel = {
+      State: "state",
       Priority: "priority",
       Labels: "tags",
       Scheduled: "scheduled",
@@ -13376,6 +19073,12 @@ function createApp(options) {
     return list.map((row) => {
       const field = fieldsByLabel[row && row.label];
       if (!field) return row;
+      if (field === "state") {
+        return {
+          label: row.label,
+          control: buildWorkflowControl(node, surface, model),
+        };
+      }
       return {
         label: row.label,
         control: buildFieldControl(field, node, surface, model),
@@ -13567,7 +19270,9 @@ function createApp(options) {
       refreshPagedDrafts();
       cleanupMatchingStoredDrafts();
       syncInlineEditorAuthoritativeState();
-      state.selectedKey = model.node ? nodeKey(model.node) : state.selectedKey;
+      if (!state.peekOpen || !currentPeekFrame()) {
+        state.selectedKey = model.node ? nodeKey(model.node) : state.selectedKey;
+      }
       state.detailLoading = false;
       if (target.key !== undefined && model.node && model.node.id) {
         const path = Modules.workspace.idPath(model.node.id);
@@ -14282,7 +19987,9 @@ function createApp(options) {
       const peek = Modules.workspace.peekModel(model);
       const descriptionSection = fieldDescriptionSection(model, model.node, "peek");
       const checklistReason = checklistUnavailableReason(model.node, "peek", model);
-      const peekProperties = (peek.properties || []).map((row) => {
+      const peekProperties = [
+        { label: "State", control: buildWorkflowControl(model.node, "peek", model) },
+        ...(peek.properties || []).map((row) => {
         if (!row || !row.label) return row;
         if (row.label === "Priority") {
           return { label: row.label, control: buildFieldControl("priority", model.node, "peek", model) };
@@ -14303,7 +20010,8 @@ function createApp(options) {
           return { label: row.label, control: buildFieldControl("energy", model.node, "peek", model) };
         }
         return row;
-      });
+        }),
+      ];
       panel = ExpDom.peekPanel(doc, {
         id: frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek",
         title: model.title,
@@ -14546,22 +20254,15 @@ function createApp(options) {
       if (targetEntry) status = "present";
       else status = selector.id ? "missing" : "reselect";
     }
-    const visibleIds = entries.map((entry) => itemId(entry.node));
-    const mergedChecked = [];
-    const seen = new Set();
     const candidateChecks = [
       ...(context && Array.isArray(context.checkedIds) ? context.checkedIds : []),
       ...state.selectedKeys,
     ];
-    for (const id of candidateChecks) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (visibleIds.includes(id)) mergedChecked.push(id);
-    }
-    state.selectedKeys = mergedChecked;
-    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
-      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
-    }
+    mergeSelectionAfterReload(
+      candidateChecks,
+      state.workspace ? entriesFromWorkspace(state.workspace) : entries,
+      state.workspace
+    );
     let focusEntry = null;
     let movedOut = false;
     let reselect = false;
@@ -15186,9 +20887,16 @@ function createApp(options) {
     state.displayModal = null;
     state.saveViewModal = null;
     state.structurePicker = null;
+    state.selectionDialog = null;
+    state.selectionBusy = false;
+    state.bulkDialog = null;
+    state.modalFocusKey = null;
     const hadConfirm = Boolean(state.completeConfirm);
     state.completeConfirm = null;
+    const hadDeleteConfirm = Boolean(state.deleteConfirm);
+    state.deleteConfirm = null;
     if (hadConfirm) announce("Completion cancelled.");
+    if (hadDeleteConfirm) announce("Delete cancelled.");
     if (modalRoot) modalRoot.replaceChildren();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
@@ -16803,6 +22511,89 @@ function createApp(options) {
     return null;
   }
 
+  function relativeFileMetadata(path, target) {
+    const direct = composerFileFor(path);
+    if (direct) return direct;
+    const fallback = fallbackCaptureEntries().find((entry) => entry.path === path);
+    if (fallback) return fallback;
+    if (!Modules.composer) return null;
+    const detailModel = state.detail && state.detail.model ? state.detail.model : null;
+    if (
+      detailModel &&
+      detailModel.raw &&
+      detailModel.raw.file &&
+      detailModel.raw.file.path === path
+    ) {
+      return Modules.composer.fileMetadata(detailModel.raw.file, []);
+    }
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      const frame = currentPeekFrame();
+      const model = frame && frame.model;
+      if (model && model.raw && model.raw.file && model.raw.file.path === path) {
+        return Modules.composer.fileMetadata(model.raw.file, []);
+      }
+    }
+    if (target && target.path === path && typeof target.active_states !== "undefined") {
+      return Modules.composer.fileMetadata(target, []);
+    }
+    return null;
+  }
+
+  function relativeWithAnchorMetadata(relative) {
+    if (!relative || relative.placement === "end_of_file" || relative.anchorState) {
+      return relative;
+    }
+    const anchorId = String(relative.anchorId || "");
+    if (!anchorId) return relative;
+    let node =
+      currentNodes().find(
+        (candidate) => candidate && candidate.id && String(candidate.id) === anchorId
+      ) || null;
+    if (
+      !node &&
+      state.detail &&
+      state.detail.model &&
+      state.detail.model.node &&
+      String(state.detail.model.node.id || "") === anchorId
+    ) {
+      node = state.detail.model.node;
+    }
+    if (
+      !node &&
+      isPaged() &&
+      state.peekOpen &&
+      currentPeekFrame() &&
+      currentPeekFrame().model &&
+      currentPeekFrame().model.node &&
+      String(currentPeekFrame().model.node.id || "") === anchorId
+    ) {
+      node = currentPeekFrame().model.node;
+    }
+    if (!node) return relative;
+    const anchorState = String(
+      node.keyword || (node.state && node.state.keyword) || ""
+    );
+    const anchorTerminal =
+      typeof node.is_terminal === "boolean"
+        ? node.is_terminal
+        : Boolean(node.state && node.state.isTerminal);
+    return { ...relative, anchorState, anchorTerminal };
+  }
+
+  function relativeComposerHeading(relative) {
+    if (!relative) return "New task";
+    if (relative.placement === "end_of_file") return "New task";
+    if (relative.intent === "sibling-below") return "New sibling below";
+    if (relative.intent === "sibling-above") return "New sibling above";
+    if (relative.intent === "subtask" || relative.intent === "subtask-detail") {
+      return "New sub-task";
+    }
+    if (relative.placement === "after") return "New sibling below";
+    if (relative.placement === "before") return "New sibling above";
+    if (relative.placement === "last_child") return "New sub-task";
+    return "New task";
+  }
+
   function preferredCapturePath() {
     const raw = loadDeviceData("capture", {});
     const prefs = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
@@ -17140,20 +22931,27 @@ function createApp(options) {
   function composerSummary(composer) {
     if (!Modules.composer) return { mode: "capture", keyword: null, valid: false, text: "" };
     const current = composer || state.composer || {};
+    const relative = current.relative || null;
     return Modules.composer.destinationSummary({
       destination: current.destination,
       file: composerFileFor(current.destination),
       stateValue: current.stateValue,
       priority: current.priority,
+      placement: relative ? relative.placement : null,
+      anchorTitle: relative ? relative.anchorTitle : "",
+      intent: relative ? relative.intent : null,
+      anchorState: relative ? relative.anchorState : "",
+      anchorTerminal: relative ? relative.anchorTerminal : false,
     });
   }
 
   function composerIsDirty() {
     const composer = state.composer;
     if (!composer) return false;
+    const baselineState = composer.defaultStateValue || "";
     return Boolean(
       String(composer.title || "").length > 0 ||
-        composer.stateValue ||
+        (composer.stateValue && composer.stateValue !== baselineState) ||
         composer.priority
     );
   }
@@ -17386,16 +23184,49 @@ function createApp(options) {
   }
 
   function applyCaptureDraftToComposer(draft) {
-    if (!composerOpen() || !draft) return;
+    if (!composerOpen() || !draft) return false;
     const composer = state.composer;
     const fields = draft.fields && typeof draft.fields === "object" ? draft.fields : {};
+    const relative = Modules.composer
+      ? relativeWithAnchorMetadata(Modules.composer.relativeFromFields(fields))
+      : null;
+    if (relative) {
+      const unavailable = relativeCreateDisabledReason();
+      if (unavailable) {
+        announce(unavailable);
+        return false;
+      }
+    }
     cancelCaptureDraftTimer();
+    composer.relative = relative;
+    composer.defaultStateValue = "";
     composer.title = typeof draft.content === "string" ? draft.content : "";
-    composer.stateValue = typeof fields.state === "string" ? fields.state : "";
     composer.priority = typeof fields.priority === "string" ? fields.priority : "";
-    if (typeof fields.destination === "string" && fields.destination) {
-      composer.destination = fields.destination;
-      composer.requestedDestination = fields.destination;
+    const destination =
+      relative && relative.anchorPath
+        ? relative.anchorPath
+        : typeof fields.destination === "string"
+          ? fields.destination
+          : "";
+    if (destination) {
+      composer.destination = destination;
+      composer.requestedDestination = destination;
+    }
+    if (typeof fields.state === "string" && fields.state) {
+      composer.stateValue = fields.state;
+    } else if (relative) {
+      const file = relativeFileMetadata(relative.anchorPath || destination, null);
+      composer.stateValue = Modules.composer
+        ? Modules.composer.relativeDefaultState({
+            file,
+            placement: relative.placement,
+            intent: relative.intent,
+            anchorState: relative.anchorState,
+            anchorTerminal: relative.anchorTerminal,
+          })
+        : "";
+    } else {
+      composer.stateValue = "";
     }
     composer.propertiesOpen = Boolean(composer.stateValue || composer.priority);
     composer.resumeDraftId = draft.id;
@@ -17412,6 +23243,7 @@ function createApp(options) {
     syncBackgroundInert();
     syncComposerLayer();
     announce("Capture draft resumed.");
+    return true;
   }
 
   function openComposer(options) {
@@ -17425,32 +23257,71 @@ function createApp(options) {
       blockSelectionWhileEditing("Finish or cancel title editing before creating a task.");
       return null;
     }
-    const unavailable = captureCreateDisabledReason();
+    const draft = config.draft || null;
+    const draftFields = draft && draft.fields && typeof draft.fields === "object" ? draft.fields : {};
+    const requestedRelative = relativeWithAnchorMetadata(
+      config.relative ||
+        (Modules.composer && draftFields.placement
+          ? Modules.composer.relativeFromFields(draftFields)
+          : null)
+    );
+    const unavailable = requestedRelative
+      ? relativeCreateDisabledReason()
+      : captureCreateDisabledReason();
     if (unavailable) {
       announce(unavailable);
       return null;
     }
-    const draft = config.draft || null;
     const returnTarget =
       config.returnTarget ||
       currentReturnTarget();
     const previous = doc.activeElement;
     state.composerSeq += 1;
     const preferred = preferredCapturePath();
+    const relative = requestedRelative
+      ? {
+          intent: requestedRelative.intent || null,
+          placement: requestedRelative.placement,
+          anchorId: requestedRelative.anchorId || null,
+          anchorTitle: requestedRelative.anchorTitle || "",
+          anchorPath: requestedRelative.anchorPath || "",
+          anchorLevel: Number(requestedRelative.anchorLevel) || (requestedRelative.placement === "end_of_file" ? 0 : 1),
+          anchorState: requestedRelative.anchorState || "",
+          anchorTerminal: Boolean(requestedRelative.anchorTerminal),
+        }
+      : null;
+    const relativeDestination = relative && relative.anchorPath ? relative.anchorPath : "";
+    const draftDestination =
+      typeof draftFields.destination === "string" && draftFields.destination
+        ? draftFields.destination
+        : "";
+    const destination = relativeDestination || draftDestination || preferred;
+    const relativeFile = relative
+      ? relativeFileMetadata(relativeDestination || destination, relative.targetFile || null)
+      : null;
+    const relativeState =
+      relative && Modules.composer
+        ? Modules.composer.relativeDefaultState({
+            file: relativeFile,
+            placement: relative.placement,
+            intent: relative.intent,
+            anchorState: relative.anchorState,
+            anchorTerminal: relative.anchorTerminal,
+          })
+        : "";
+    const stateValue =
+      typeof draftFields.state === "string" && draftFields.state
+        ? draftFields.state
+        : relativeState;
     const composer = {
       open: true,
       seq: state.composerSeq,
       title: draft && typeof draft.content === "string" ? draft.content : "",
-      destination:
-        draft && draft.fields && typeof draft.fields.destination === "string" && draft.fields.destination
-          ? draft.fields.destination
-          : preferred,
-      requestedDestination:
-        draft && draft.fields && typeof draft.fields.destination === "string" && draft.fields.destination
-          ? draft.fields.destination
-          : preferred,
-      stateValue:
-        draft && draft.fields && typeof draft.fields.state === "string" ? draft.fields.state : "",
+      destination,
+      requestedDestination: destination,
+      stateValue,
+      defaultStateValue: relative && !draft ? stateValue : "",
+      relative,
       priority:
         draft && draft.fields && typeof draft.fields.priority === "string"
           ? draft.fields.priority
@@ -17540,6 +23411,24 @@ function createApp(options) {
         composer.error = "";
       }
       reconcileComposerDestination(composer);
+      if (composer.relative && !draft && !composer.stateValue) {
+        const file =
+          composerFileFor(composer.destination) ||
+          relativeFileMetadata(composer.relative.anchorPath || composer.destination, null);
+        const defaultState = Modules.composer
+          ? Modules.composer.relativeDefaultState({
+              file,
+              placement: composer.relative.placement,
+              intent: composer.relative.intent,
+              anchorState: composer.relative.anchorState,
+              anchorTerminal: composer.relative.anchorTerminal,
+            })
+          : "";
+        if (defaultState) {
+          composer.stateValue = defaultState;
+          composer.defaultStateValue = defaultState;
+        }
+      }
       renderDrafts();
       if (composer.resumeDraftId) {
         const offered = (state.drafts || []).find(
@@ -17559,7 +23448,8 @@ function createApp(options) {
       syncBackgroundInert();
       syncComposerLayer();
     });
-    announce("New task composer. Title focused.");
+    const composerHeading = relativeComposerHeading(relative);
+    announce(`${composerHeading}. Title focused.`);
     return composer;
   }
 
@@ -17842,6 +23732,54 @@ function createApp(options) {
     updateComposerUi();
   }
 
+  function selectRelativeCreatedNode(id, title, path, keyword) {
+    let node = null;
+    if (id) {
+      node =
+        currentNodes().find(
+          (candidate) => candidate && candidate.id && String(candidate.id) === String(id)
+        ) || null;
+    }
+    if (!node) {
+      node =
+        currentNodes().find(
+          (candidate) =>
+            candidate &&
+            String(candidate.path || "") === String(path || "") &&
+            candidate.title === title &&
+            (!keyword || !candidate.keyword || candidate.keyword === keyword)
+        ) || null;
+    }
+    if (!node) return false;
+    const key = nodeKey(node);
+    state.selectedKey = key;
+    if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+    if (isPaged()) {
+      renderPagedView();
+      updatePagedControls();
+    } else {
+      renderView();
+      updateEditPanel();
+    }
+    syncEngineState();
+    focusNodeByKey(key);
+    return true;
+  }
+
+  function restoreRelativeInvokingFocus(sourceComposer) {
+    const composer = sourceComposer || {};
+    if (composer.returnTarget && restoreDomFocus(composer.returnTarget)) return;
+    if (composer.opener && typeof composer.opener.focus === "function") {
+      try {
+        composer.opener.focus();
+        if (doc.activeElement === composer.opener) return;
+      } catch (error) {
+        // Best effort focus restoration for minimal DOM hosts.
+      }
+    }
+    focusActiveOrView();
+  }
+
   function finalizeComposerConfirmed(feedback) {
     if (!composerOpen()) return;
     const composer = state.composer;
@@ -17866,10 +23804,27 @@ function createApp(options) {
     })));
     const title = submitted.title || composer.title;
     const mode = submitted.mode || "capture";
+    const wasRelative = Boolean(composer.relative);
     clearCaptureDraft();
-    closeComposer({ restoreFocus: true });
+    closeComposer({ restoreFocus: !wasRelative });
+    let selectedRelative = false;
+    if (wasRelative && changed && id) {
+      selectedRelative = selectRelativeCreatedNode(id, title, destination, keyword);
+    }
+    const route = state.route || {};
+    const openCreatedDetail =
+      wasRelative &&
+      changed &&
+      Boolean(id) &&
+      !selectedRelative &&
+      isPaged() &&
+      (route.kind === "detail" || route.kind === "key");
+    if (wasRelative && !selectedRelative && !openCreatedDetail) {
+      restoreRelativeInvokingFocus(composer);
+    }
     const nodes = currentNodes();
     const visible =
+      openCreatedDetail ||
       (id && nodes.some((node) => node.id && String(node.id) === String(id))) ||
       nodes.some(
         (node) =>
@@ -17906,15 +23861,36 @@ function createApp(options) {
         navigate("/tasks");
       };
     }
-    if (actionLabel) {
-      setComposerFeedback(message, { actionLabel, actionId, onAction });
-      announce(`${message} ${actionLabel}.`);
-    } else {
-      setComposerFeedback(message, {});
-      announce(message);
+    const present = () => {
+      const outcome = composer.historyOutcome || null;
+      const recordedHistory =
+        outcome && outcome.recorded && outcome.entry && outcome.entry.id;
+      if (wasRelative && changed && id && recordedHistory) {
+        showLifecycleToast({
+          title: `Created “${title}”`,
+          body: `In ${destination}${keyword ? ` · ${keyword}` : ""}`,
+          actionLabel: "Undo",
+          historyEntryId: outcome.entry.id,
+        });
+      }
+      if (actionLabel) {
+        setComposerFeedback(message, { actionLabel, actionId, onAction });
+        announce(`${message} ${actionLabel}.`);
+      } else {
+        setComposerFeedback(message, {});
+        announce(message);
+      }
+      updateShellControls();
+      if (isPaged()) updatePagedControls();
+    };
+    if (openCreatedDetail) {
+      Promise.resolve(navigate(Modules.workspace.idPath(id))).then(() => {
+        restoreLifecycleFocus({ surface: "detail", nodeId: String(id) });
+        present();
+      });
+      return;
     }
-    updateShellControls();
-    if (isPaged()) updatePagedControls();
+    present();
   }
 
   async function reloadComposerTarget() {
@@ -17967,12 +23943,18 @@ function createApp(options) {
       return { kind: "blocked" };
     }
     const file = composerFileFor(composer.destination);
+    const relative = composer.relative || null;
     const validation = Modules.composer.validateComposer({
       title: composer.title,
       destination: composer.destination,
       file,
       stateValue: composer.stateValue,
       priority: composer.priority,
+      placement: relative ? relative.placement : null,
+      anchorTitle: relative ? relative.anchorTitle : "",
+      intent: relative ? relative.intent : null,
+      anchorState: relative ? relative.anchorState : "",
+      anchorTerminal: relative ? relative.anchorTerminal : false,
     });
     if (!validation.ok) {
       if (validation.field === "title") composer.titleError = validation.error;
@@ -17985,7 +23967,14 @@ function createApp(options) {
       }
       return { kind: "validation", error: validation.error };
     }
-    const mode = validation.mode;
+    const mode = relative ? "managed" : validation.mode;
+    if (relative && validation.mode !== "managed") {
+      const message = "Relative task creation requires a declared active state and a managed node.create request.";
+      composer.error = message;
+      updateComposerUi();
+      announce(message);
+      return { kind: "validation", error: message };
+    }
     const command = mode === "managed" ? "node.create" : "inbox.capture";
     if (!captureCreateAvailable(command)) {
       const message =
@@ -18031,6 +24020,8 @@ function createApp(options) {
             priority: validation.priority,
             id,
             revision,
+            placement: composer.relative ? composer.relative.placement : null,
+            anchorId: composer.relative ? composer.relative.anchorId : null,
           })
         : Modules.composer.captureCommandParams({
             path: composer.destination,
@@ -18048,6 +24039,7 @@ function createApp(options) {
       priority: validation.priority,
       id,
       revision,
+      relative: composer.relative ? { ...composer.relative } : null,
     };
     composer.notice = "";
     composer.phase = "pending";
@@ -18084,7 +24076,7 @@ function createApp(options) {
                   changed: !result || result.changed !== false,
                 },
               ];
-        recordAppliedMutation(
+        composer.historyOutcome = recordAppliedMutation(
           command,
           { ...(result || {}), files },
           {
@@ -18094,6 +24086,19 @@ function createApp(options) {
         );
       },
       refresh: async () => {
+        if (
+          composer.relative &&
+          composer.managedId &&
+          isPaged() &&
+          state.route &&
+          (state.route.kind === "view" ||
+            state.route.kind === "query" ||
+            state.route.kind === "tag" ||
+            state.route.kind === "saved-view" ||
+            state.route.kind === "my-work")
+        ) {
+          state.pendingSelectId = composer.managedId;
+        }
         const refreshed = await refreshAfterComposer();
         return refreshed;
       },
@@ -18224,7 +24229,7 @@ function createApp(options) {
       return;
     }
     const header = element("div", "exp-display-header exp-composer-header");
-    const heading = element("h2", "exp-detail-heading", "New task");
+    const heading = element("h2", "exp-detail-heading", relativeComposerHeading(composer.relative));
     heading.setAttribute("id", "composer-heading");
     header.append(heading);
     const close = register(
@@ -18346,6 +24351,11 @@ function createApp(options) {
       composer.missingDestination = null;
       persistCapturePath(next);
       const file = composerFileFor(next);
+      if (composer.relative && composer.relative.anchorPath && next !== composer.relative.anchorPath) {
+        composer.relative = null;
+        composer.defaultStateValue = "";
+        composer.notice = `Relative position cleared; tasks will be added at the end of ${next}.`;
+      }
       if (composer.stateValue) {
         const active = file && Array.isArray(file.active_states) ? file.active_states : [];
         if (active.length > 0 && !active.includes(composer.stateValue)) {
@@ -18369,6 +24379,20 @@ function createApp(options) {
     missing.hidden = true;
     destinationRow.append(missing);
     body.append(destinationRow);
+    if (composer.relative) {
+      const position = element(
+        "p",
+        "exp-field-hint exp-composer-placement",
+        Modules.composer
+          ? Modules.composer.placementSummary({
+              placement: composer.relative.placement,
+              anchorTitle: composer.relative.anchorTitle,
+            })
+          : ""
+      );
+      position.setAttribute("id", "composer-placement");
+      body.append(position);
+    }
     const propertiesToggle = register(
       element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-composer-properties-toggle", ""),
       "composer:properties-toggle"
@@ -18397,7 +24421,15 @@ function createApp(options) {
           ? destinationFile.active_states.slice()
           : [];
       const defaultState = Modules.composer
-        ? Modules.composer.managedDefaultState(destinationFile)
+        ? composer.relative
+          ? Modules.composer.relativeDefaultState({
+              file: destinationFile,
+              placement: composer.relative.placement,
+              intent: composer.relative.intent,
+              anchorState: composer.relative.anchorState,
+              anchorTerminal: composer.relative.anchorTerminal,
+            })
+          : Modules.composer.managedDefaultState(destinationFile)
         : null;
       const stateLabel = element("label", "exp-field-label", "State");
       stateLabel.setAttribute("for", "composer-state");
@@ -18593,6 +24625,669 @@ function createApp(options) {
     return fallback || findElementByFocusKey(modalRoot, "composer:title") || null;
   }
 
+  function bulkPreviewDetailsNode(dialog) {
+    const preview = dialog.preview;
+    if (!preview) return null;
+    const wrapper = element("div", "exp-bulk-preview");
+    const counts = preview.counts || { changed: 0, unchanged: 0, refused: 0 };
+    const summary = element(
+      "p",
+      "exp-bulk-summary",
+      `${preview.targetCount} selected · ${counts.changed} changed · ${counts.unchanged} unchanged · ${counts.refused} refused · ${preview.changedFiles ? preview.changedFiles.length : 0} ${preview.changedFiles && preview.changedFiles.length === 1 ? "file" : "files"} affected`
+    );
+    summary.setAttribute("role", "status");
+    wrapper.append(summary);
+    if (dialog.scopeLabel) {
+      wrapper.append(element("p", "exp-field-hint exp-bulk-scope", `Scope: ${dialog.scopeLabel}`));
+    }
+    if (dialog.snapshotRevision) {
+      wrapper.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-revision",
+          `Targets frozen at view revision ${dialog.snapshotRevision}. Preview is read-only and writes no Org bytes.`
+        )
+      );
+    }
+    if (preview.destructive) {
+      wrapper.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-fallback-note",
+          "After applying, focus falls back to the next surviving task, group header or empty-view heading."
+        )
+      );
+    }
+    if (Array.isArray(preview.warnings) && preview.warnings.length > 0) {
+      const list = element("ul", "exp-bulk-warnings");
+      list.setAttribute("role", "list");
+      for (const warning of preview.warnings) list.append(element("li", "exp-field-error", String(warning)));
+      wrapper.append(list);
+    }
+    const targetsDetails = element("details", "exp-bulk-targets");
+    const targetsSummary = element(
+      "summary",
+      "",
+      `${preview.targetCount} selected ${preview.targetCount === 1 ? "target" : "targets"} and preview status`
+    );
+    targetsDetails.append(targetsSummary);
+    const targetList = element("ul", "exp-bulk-target-list");
+    for (const item of preview.items || []) {
+      const statusLabel =
+        item.status === "changed"
+          ? "changed"
+          : item.status === "unchanged"
+            ? "unchanged"
+            : "refused";
+      const line = `${item.title} (${item.id}) · ${item.path || "(unknown file)"} — ${statusLabel}${
+        item.reason ? `: ${item.reason}` : ""
+      }`;
+      const li = element("li", `exp-bulk-target exp-bulk-target-${item.status}`, line);
+      li.setAttribute("data-preview-status", item.status);
+      targetList.append(li);
+    }
+    targetsDetails.append(targetList);
+    wrapper.append(targetsDetails);
+    const filesWrap = element("div", "exp-bulk-files");
+    for (const file of preview.files || []) {
+      const section = element("section", "exp-bulk-file");
+      const heading = element("h3", "exp-bulk-file-heading", String(file.path || "(unknown file)"));
+      section.append(heading);
+      const predicted = file.after_revision
+        ? ` → predicted ${file.after_revision}`
+        : file.combinedMultiItem
+          ? " → predicted after revision shown per item (multi-item file preview)"
+          : "";
+      const meta = `${file.changed ? "changed" : "unchanged"} · revision ${file.revision || "unknown"}${predicted}`;
+      section.append(element("p", "exp-field-hint exp-bulk-file-meta", meta));
+      if (file.combinedMultiItem && Array.isArray(file.items) && file.items.length > 0) {
+        const itemRevisions = file.items
+          .map((entry) => `${entry.title || entry.id}: ${entry.after_revision || "unknown"}`)
+          .join("; ");
+        section.append(
+          element(
+            "p",
+            "exp-field-hint exp-bulk-file-item-revisions",
+            `${file.itemCount} items touch this file; per-item predicted revisions: ${itemRevisions}`
+          )
+        );
+      }
+      if (Array.isArray(file.hunks) && file.hunks.length > 0) {
+        for (const hunk of file.hunks) {
+          const hunkNode = element("div", "exp-bulk-hunk");
+          hunkNode.setAttribute("data-before-start", String(hunk.before_start === undefined ? "" : hunk.before_start));
+          hunkNode.setAttribute("data-before-end", String(hunk.before_end === undefined ? "" : hunk.before_end));
+          hunkNode.setAttribute("data-item-id", String(hunk.itemId || ""));
+          hunkNode.append(
+            element(
+              "p",
+              "exp-field-hint exp-bulk-hunk-location",
+              `${hunk.itemTitle || hunk.itemId || "item"} · replace bytes ${hunk.before_start}–${hunk.before_end} with ${hunk.after_start}–${hunk.after_end}`
+            )
+          );
+          const beforeText = String(hunk.before === undefined || hunk.before === null ? "" : hunk.before);
+          const afterText = String(hunk.after === undefined || hunk.after === null ? "" : hunk.after);
+          const hunkSideLines = (text) => {
+            if (!text) return [];
+            const parts = text.split("\n");
+            if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+            return parts;
+          };
+          const lines = [];
+          for (const line of hunkSideLines(beforeText)) lines.push(`-${line}`);
+          for (const line of hunkSideLines(afterText)) lines.push(`+${line}`);
+          const pre = element("pre", "exp-bulk-hunk-diff", lines.join("\n"));
+          pre.setAttribute("aria-label", "Exact preview replacement");
+          hunkNode.append(pre);
+          section.append(hunkNode);
+        }
+      } else if (file.changed) {
+        section.append(element("p", "exp-field-hint", "File revision changes without line hunks."));
+      }
+      filesWrap.append(section);
+    }
+    if ((preview.files || []).length === 0) {
+      filesWrap.append(element("p", "exp-field-hint", "No files are affected by this preview."));
+    }
+    wrapper.append(filesWrap);
+    return wrapper;
+  }
+
+  function buildSelectionDialogContent(registerFocus) {
+    const dialog = state.selectionDialog;
+    if (!dialog) return null;
+    const node = element("div", "exp-picker exp-bulk-dialog exp-selection-dialog");
+    node.id = "selection-scope-dialog";
+    node.setAttribute("role", "alertdialog");
+    node.setAttribute("aria-modal", "true");
+    node.setAttribute("data-kind", dialog.kind);
+    const isConfirm = dialog.kind === "confirm-scope";
+    node.setAttribute("aria-labelledby", isConfirm ? "selection-scope-title" : "selection-loaded-title");
+    node.setAttribute("aria-describedby", isConfirm ? "selection-scope-message" : "selection-loaded-message");
+    node.setAttribute("data-width", "460");
+    const heading = element(
+      "h2",
+      "exp-detail-heading",
+      isConfirm
+        ? `Select all ${dialog.total} results?`
+        : `Select only the ${dialog.loadedCount} loaded results?`
+    );
+    heading.id = isConfirm ? "selection-scope-title" : "selection-loaded-title";
+    node.append(heading);
+    const message = element(
+      "p",
+      "exp-field-hint",
+      isConfirm
+        ? `This selects all ${dialog.total} results in ${dialog.scopeLabel}, including unloaded pages, at one vault revision. Hidden archived or out-of-filter tasks are not selected. ${
+            dialog.loadedCount < dialog.total
+              ? `${dialog.loadedCount} results are currently loaded; remaining pages will be resolved read-only before selection.`
+              : ""
+          }`
+        : `Could not resolve all ${dialog.total} matching results at one revision: ${dialog.reason} Select only the ${dialog.loadedCount} loaded results instead? Unloaded and out-of-scope tasks will not be selected.`
+    );
+    message.id = isConfirm ? "selection-scope-message" : "selection-loaded-message";
+    node.append(message);
+    const actions = element("div", "exp-form-actions exp-modal-actions");
+    const cancel = registerFocus(
+      element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+      isConfirm ? "selection:cancel" : "selection:loaded-cancel"
+    );
+    cancel.type = "button";
+    cancel.id = isConfirm ? "selection-scope-cancel" : "selection-loaded-cancel";
+    cancel.addEventListener("click", () => confirmSelectionDialog(false));
+    const accept = registerFocus(
+      element(
+        "button",
+        "exp-btn exp-btn-primary exp-btn-sm",
+        dialog.busy
+          ? "Resolving…"
+          : isConfirm
+            ? `Select all ${dialog.total} results`
+            : `Select ${dialog.loadedCount} loaded`
+      ),
+      isConfirm ? "selection:confirm" : "selection:loaded-confirm"
+    );
+    accept.type = "button";
+    accept.id = isConfirm ? "selection-scope-confirm" : "selection-loaded-confirm";
+    if (dialog.busy) {
+      accept.disabled = true;
+      accept.setAttribute("disabled", "");
+      accept.setAttribute("aria-disabled", "true");
+      accept.setAttribute("data-pending", "true");
+      accept.setAttribute("aria-busy", "true");
+    } else {
+      accept.addEventListener("click", () => confirmSelectionDialog(true));
+    }
+    actions.append(cancel, accept);
+    node.append(actions);
+    return node;
+  }
+
+  function buildBulkDialogContent(registerFocus) {
+    const dialog = state.bulkDialog;
+    if (!dialog || !Modules.bulk) return null;
+    const bulk = Modules.bulk;
+    const action = bulk.action(dialog.actionId);
+    if (!action) return null;
+    const targets = dialog.targets || [];
+    const count = targets.length;
+    const noun = count === 1 ? "task" : "tasks";
+    const phase = dialog.phase;
+    const dialogNode = element("div", "exp-picker exp-bulk-dialog");
+    dialogNode.id = "bulk-dialog";
+    dialogNode.setAttribute("role", "dialog");
+    dialogNode.setAttribute("aria-modal", "true");
+    dialogNode.setAttribute("aria-labelledby", "bulk-dialog-title");
+    dialogNode.setAttribute("data-phase", phase);
+    dialogNode.setAttribute("data-action-id", action.id);
+    if (action.destructive || action.command === "node.delete") {
+      dialogNode.classList.add("exp-bulk-destructive");
+    }
+    let title = bulk.actionHeading(action, targets);
+    if (phase === "previewing") title = `Previewing ${action.label.toLowerCase()} for ${count} ${noun}`;
+    if (phase === "applying" || phase === "refreshing") {
+      title = `Applying ${action.label.toLowerCase()} to ${count} ${noun}`;
+    }
+    if (phase === "result") {
+      const receiptCounts = bulk.countReceipts(dialog.receipts || []);
+      title =
+        receiptCounts.unknown > 0
+          ? "Batch outcome uncertain"
+          : receiptCounts.rejected > 0 || receiptCounts.unattempted > 0
+            ? "Batch stopped with receipts"
+            : `${action.label} applied`;
+    }
+    const heading = element("h2", "exp-detail-heading", title);
+    heading.id = "bulk-dialog-title";
+    heading.setAttribute("tabindex", "-1");
+    registerFocus(heading, "bulk:heading");
+    dialogNode.append(heading);
+    const statusMessage = dialog.errorMessage || dialog.staleMessage || "";
+    if (statusMessage && phase !== "result") {
+      const alert = element(
+        "p",
+        "exp-field-error exp-bulk-status-message",
+        statusMessage
+      );
+      alert.id = "bulk-status-message";
+      alert.setAttribute("role", "alert");
+      alert.setAttribute("aria-live", "assertive");
+      dialogNode.append(alert);
+    }
+    if (phase === "pick") {
+      const current = bulk.currentValues(action, targets);
+      const currentLine = element(
+        "p",
+        "exp-field-hint exp-bulk-current",
+        `Current: ${current.text}`
+      );
+      if (current.mixed) {
+        currentLine.setAttribute("data-mixed", "true");
+        currentLine.append(element("span", "exp-bulk-mixed", " · Mixed"));
+      }
+      dialogNode.append(currentLine);
+      const fieldLabel = element("label", "exp-field-label", action.label);
+      fieldLabel.setAttribute("for", "bulk-input");
+      dialogNode.append(fieldLabel);
+      let input;
+      if (action.kind === "choice" || action.kind === "status") {
+        input = element("select", "exp-input exp-bulk-input");
+        input.id = "bulk-input";
+        input.setAttribute("data-bulk-input", action.field);
+        input.setAttribute("aria-label", action.label);
+        const placeholder = element(
+          "option",
+          "",
+          current.mixed ? "Mixed — choose a value" : "Choose a value"
+        );
+        placeholder.value = "";
+        placeholder.disabled = true;
+        if (!dialog.value) placeholder.selected = true;
+        input.append(placeholder);
+        const choices =
+          action.kind === "status"
+            ? bulk.statusChoices(
+                targets.map((target) => target.node),
+                state.workspace && Array.isArray(state.workspace.files) ? state.workspace.files : []
+              )
+            : action.choices || [];
+        for (const choice of choices) {
+          const option = element("option", "", choice.label);
+          option.value = choice.value;
+          input.append(option);
+        }
+        input.value = dialog.value || "";
+        input.addEventListener("change", () => {
+          dialog.value = input.value;
+          dialog.error = null;
+          dialog.errorMessage = "";
+        });
+      } else {
+        const placeholders = {
+          tags: "local-tag, another",
+          scheduled: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+          deadline: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+          effort: "H:MM",
+        };
+        input = element("input", "exp-input exp-bulk-input");
+        input.id = "bulk-input";
+        input.type = "text";
+        input.value = dialog.value || "";
+        input.setAttribute("autocomplete", "off");
+        input.setAttribute("spellcheck", "false");
+        input.setAttribute("data-bulk-input", action.field);
+        input.setAttribute(
+          "aria-label",
+          action.field === "tags" ? "Edit local labels" : action.label
+        );
+        input.setAttribute("placeholder", placeholders[action.field] || "");
+        input.addEventListener("input", () => {
+          dialog.value = input.value;
+          dialog.error = null;
+          dialog.errorMessage = "";
+        });
+      }
+      input.setAttribute("aria-describedby", "bulk-input-error");
+      input.setAttribute("data-focus-key", "bulk:input");
+      input.addEventListener("compositionstart", () => {
+        dialog.composing = true;
+      });
+      input.addEventListener("compositionupdate", () => {
+        dialog.composing = true;
+      });
+      input.addEventListener("compositionend", () => {
+        dialog.composing = false;
+        dialog.value = input.value;
+      });
+      input.addEventListener("keydown", (event) => {
+        if (!event || event.key !== "Enter") return;
+        if (
+          dialog.composing ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          event.which === 229 ||
+          (engine && typeof engine.isComposing === "function" && engine.isComposing())
+        ) {
+          return;
+        }
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        submitBulkPicker(dialog);
+      });
+      dialogNode.append(input);
+      registerFocus(input, "bulk:input");
+      const hints = {
+        status: "Choose the workflow status applied to every selected task; invalid states are refused by preview.",
+        priority: "Choosing a value sets the same priority on every selected task. Mixed values are shown above.",
+        energy: "Choosing a value sets the same energy on every selected task. Inheritance stays unchanged until applied.",
+        tags: "Replaces local labels on every selected task; inherited labels stay locked.",
+        scheduled: "Enter YYYY-MM-DD, today, tomorrow, +Nd, a weekday or an Org timestamp.",
+        deadline: "Enter YYYY-MM-DD, today, tomorrow, +Nd, a weekday or an Org timestamp.",
+        effort: "Use H:MM, such as 0:45 or 1:30.",
+      };
+      if (hints[action.field]) {
+        dialogNode.append(element("p", "exp-field-hint", hints[action.field]));
+      }
+      if (dialog.error) {
+        const errorNode = element("p", "exp-field-error", dialog.error);
+        errorNode.id = "bulk-input-error";
+        errorNode.setAttribute("role", "alert");
+        dialogNode.append(errorNode);
+      } else {
+        const errorHidden = element("p", "exp-field-error", "");
+        errorHidden.id = "bulk-input-error";
+        errorHidden.hidden = true;
+        errorHidden.setAttribute("hidden", "");
+        dialogNode.append(errorHidden);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "bulk:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "bulk-cancel";
+      cancel.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      const previewButton = registerFocus(
+        element(
+          "button",
+          "exp-btn exp-btn-primary exp-btn-sm",
+          `Preview ${count} ${noun}`
+        ),
+        "bulk:preview"
+      );
+      previewButton.type = "button";
+      previewButton.id = "bulk-preview-submit";
+      previewButton.addEventListener("click", () => {
+        runBulkPreview(dialog);
+      });
+      actions.append(cancel, previewButton);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "previewing") {
+      dialogNode.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-reading",
+          `Running read-only command.preview for all ${count} selected ${noun}; no Org bytes are written.`
+        )
+      );
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "bulk:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "bulk-cancel";
+      cancel.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      actions.append(cancel);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "applying" || phase === "refreshing") {
+      dialogNode.append(
+        element(
+          "p",
+          "exp-field-hint exp-bulk-reading",
+          phase === "refreshing"
+            ? "Batch accepted; refreshing the current vault before showing receipts. Selection stays frozen."
+            : "Applying through batch.apply; no optimistic vault values are shown."
+        )
+      );
+      const pending = element(
+        "p",
+        "exp-bulk-pending",
+        dialog.savingVisible ? "Saving…" : "Applying…"
+      );
+      pending.setAttribute("role", "status");
+      pending.setAttribute("aria-live", "polite");
+      dialogNode.append(pending);
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const apply = registerFocus(
+        element(
+          "button",
+          "exp-btn exp-btn-primary exp-btn-sm",
+          dialog.savingVisible ? "Saving…" : "Applying…"
+        ),
+        "bulk:apply"
+      );
+      apply.type = "button";
+      apply.id = "bulk-apply";
+      apply.disabled = true;
+      apply.setAttribute("disabled", "");
+      apply.setAttribute("data-pending", "true");
+      apply.setAttribute("aria-busy", "true");
+      apply.setAttribute("aria-disabled", "true");
+      actions.append(apply);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "preview" || phase === "stale") {
+      if (phase === "stale" && !dialog.preview) {
+        dialogNode.append(
+          element(
+            "p",
+            "exp-field-hint",
+            "The selection is preserved. Reload the latest vault bytes to compute a fresh exact preview; nothing was written."
+          )
+        );
+      }
+      const details = bulkPreviewDetailsNode(dialog);
+      if (details) dialogNode.append(details);
+      if (phase === "preview" && dialog.preview && dialog.preview.requiresIdentityConfirm) {
+        const confirmWrap = element("div", "exp-bulk-identity");
+        const preview = dialog.preview;
+        const files = preview.changedFiles || [];
+        const samples = preview.items.slice(0, 5).map((item) => `${item.title} (${item.id})`);
+        const summary = `${action.label} ${preview.targetCount} ${bulkNoun(preview.targetCount)} across ${files.length} ${
+          files.length === 1 ? "file" : "files"
+        }: ${samples.join("; ")}${preview.targetCount > 5 ? `; +${preview.targetCount - 5} more` : ""} · Files: ${files.join(", ") || "none"}`;
+        confirmWrap.append(element("p", "exp-field-hint exp-bulk-identity-summary", summary));
+        const label = element("label", "exp-field-label", `Confirm ${action.label.toLowerCase()} ${preview.targetCount} ${bulkNoun(preview.targetCount)}`);
+        label.setAttribute("for", "bulk-confirm-identity");
+        const checkbox = registerFocus(
+          element("input", "exp-bulk-identity-checkbox"),
+          "bulk:confirm-identity"
+        );
+        checkbox.id = "bulk-confirm-identity";
+        checkbox.type = "checkbox";
+        checkbox.checked = Boolean(dialog.confirmIdentity);
+        checkbox.addEventListener("change", () => {
+          confirmBulkIdentity(dialog, checkbox.checked);
+        });
+        confirmWrap.append(label, checkbox);
+        dialogNode.append(confirmWrap);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const cancel = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
+        "bulk:cancel"
+      );
+      cancel.type = "button";
+      cancel.id = "bulk-cancel";
+      cancel.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      actions.append(cancel);
+      if (phase === "stale") {
+        const reload = registerFocus(
+          element("button", "exp-btn exp-btn-primary exp-btn-sm", "Reload latest"),
+          "bulk:reload"
+        );
+        reload.type = "button";
+        reload.id = "bulk-reload";
+        reload.addEventListener("click", () => {
+          reloadBulkAfterStale(dialog);
+        });
+        actions.append(reload);
+      } else {
+        if (action.requiresInput) {
+          const back = registerFocus(
+            element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Back"),
+            "bulk:back"
+          );
+          back.type = "button";
+          back.id = "bulk-back";
+          back.addEventListener("click", () => {
+            dialog.phase = "pick";
+            dialog.error = null;
+            dialog.errorMessage = "";
+            dialog.staleMessage = "";
+            state.modalFocusKey = "bulk:input";
+            renderModal();
+          });
+          actions.append(back);
+        }
+        const reason = bulkPreviewApplyDisabledReason(dialog);
+        const applyLabel = action.destructive
+          ? `${action.label} ${count} ${noun}`
+          : `Apply to ${count} ${noun}`;
+        const apply = registerFocus(
+          element("button", "exp-btn exp-btn-primary exp-btn-sm exp-bulk-apply", applyLabel),
+          "bulk:apply"
+        );
+        apply.type = "button";
+        apply.id = "bulk-apply";
+        apply.setAttribute("data-reason", reason || "");
+        if (reason) {
+          apply.disabled = true;
+          apply.setAttribute("disabled", "");
+          apply.setAttribute("aria-disabled", "true");
+          apply.setAttribute("title", reason);
+          apply.setAttribute("aria-label", `${applyLabel} (${reason})`);
+          actions.append(apply);
+          const reasonLine = element("p", "exp-field-hint exp-bulk-apply-reason", reason);
+          reasonLine.id = "bulk-apply-reason";
+          reasonLine.setAttribute("role", "status");
+          dialogNode.append(actions, reasonLine);
+        } else {
+          apply.addEventListener("click", () => {
+            applyBulkDialog(dialog);
+          });
+          actions.append(apply);
+          dialogNode.append(actions);
+        }
+        return dialogNode;
+      }
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    if (phase === "result") {
+      const receipts = Array.isArray(dialog.receipts) ? dialog.receipts : [];
+      const receiptCounts = bulk.countReceipts(receipts);
+      const summary = `${receiptCounts.applied} applied (${receiptCounts.changed} changed, ${receiptCounts.unchanged} unchanged) · ${receiptCounts.rejected} rejected · ${receiptCounts.unattempted} not attempted · ${receiptCounts.unknown} unknown`;
+      const summaryNode = element("p", "exp-bulk-receipt-summary", summary);
+      summaryNode.setAttribute("role", "status");
+      summaryNode.setAttribute("aria-live", "polite");
+      dialogNode.append(summaryNode);
+      if (dialog.staleMessage) {
+        const alert = element("p", "exp-field-error exp-bulk-status-message", dialog.staleMessage);
+        alert.id = "bulk-status-message";
+        alert.setAttribute("role", "alert");
+        alert.setAttribute("aria-live", "assertive");
+        dialogNode.append(alert);
+      }
+      const list = element("ul", "exp-bulk-receipts");
+      list.setAttribute("role", "list");
+      list.setAttribute("aria-label", "Per-item batch receipts");
+      for (const receipt of receipts) {
+        let statusText = "Unknown outcome";
+        if (receipt.status === "applied") {
+          statusText = receipt.changed ? "Applied" : "Applied (no change)";
+        } else if (receipt.status === "rejected") {
+          statusText = `Rejected: ${receipt.reason || "refused"}`;
+        } else if (receipt.status === "unattempted") {
+          statusText = `Not attempted: ${receipt.reason || "stopped before this item"}`;
+        } else if (receipt.status === "unknown") {
+          statusText = `Unknown outcome: ${receipt.reason || "check the file"}`;
+        }
+        const li = element(
+          "li",
+          `exp-bulk-receipt exp-bulk-receipt-${receipt.status}`,
+          `${receipt.title} (${receipt.id}) · ${receipt.path || "(unknown file)"} — ${statusText}`
+        );
+        li.setAttribute("data-receipt-status", receipt.status);
+        li.setAttribute("data-receipt-id", String(receipt.id || ""));
+        list.append(li);
+      }
+      dialogNode.append(list);
+      if (dialog.preview) {
+        const details = bulkPreviewDetailsNode(dialog);
+        if (details) dialogNode.append(details);
+      }
+      if (dialog.historyOutcome && dialog.historyOutcome.warning) {
+        const warningNode = element(
+          "p",
+          "exp-field-error exp-bulk-history-warning",
+          dialog.historyOutcome.warning
+        );
+        warningNode.id = "bulk-history-warning";
+        warningNode.setAttribute("role", "status");
+        dialogNode.append(warningNode);
+      }
+      const actions = element("div", "exp-form-actions exp-modal-actions");
+      const close = registerFocus(
+        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Close"),
+        "bulk:close"
+      );
+      close.type = "button";
+      close.id = "bulk-close";
+      close.addEventListener("click", () => closeBulkDialog({ restoreFocus: true }));
+      if (dialog.staleMessage || dialog.uncertain || dialog.refreshFailed) {
+        const reload = registerFocus(
+          element("button", "exp-btn exp-btn-primary exp-btn-sm", "Reload latest"),
+          "bulk:reload"
+        );
+        reload.type = "button";
+        reload.id = "bulk-reload";
+        reload.addEventListener("click", () => {
+          reloadBulkAfterResult(dialog);
+        });
+        actions.append(reload);
+      }
+      if (dialog.historyEntryId) {
+        const top = historyStore ? historyStore.peekUndo() : null;
+        if (top && String(top.id) === String(dialog.historyEntryId)) {
+          const undo = registerFocus(
+            element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Undo"),
+            "bulk:undo"
+          );
+          undo.type = "button";
+          undo.id = "bulk-undo";
+          undo.addEventListener("click", () => undoBulkResult(dialog));
+          actions.append(undo);
+        }
+      }
+      actions.append(close);
+      dialogNode.append(actions);
+      return dialogNode;
+    }
+    return dialogNode;
+  }
+
+  function bulkNoun(count) {
+    return count === 1 ? "task" : "tasks";
+  }
+
   function renderModal() {
     if (!modalRoot) return;
     if (composerOpen()) {
@@ -18607,7 +25302,10 @@ function createApp(options) {
       state.keymapDialogs.length > 0 &&
       !state.displayModal &&
       !state.saveViewModal &&
-      !state.completeConfirm
+      !state.completeConfirm &&
+      !state.deleteConfirm &&
+      !state.bulkDialog &&
+      !state.selectionDialog
     ) {
       renderKeymapModal();
       return;
@@ -18623,7 +25321,16 @@ function createApp(options) {
       focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
     }
     modalRoot.replaceChildren();
-    if (!state.displayModal && !state.saveViewModal && !state.completeConfirm) return;
+    if (
+      !state.displayModal &&
+      !state.saveViewModal &&
+      !state.completeConfirm &&
+      !state.deleteConfirm &&
+      !state.bulkDialog &&
+      !state.selectionDialog
+    ) {
+      return;
+    }
     const focusTargets = [];
     const registerFocus = (node, key) => {
       node.setAttribute("data-focus-key", key);
@@ -18642,7 +25349,9 @@ function createApp(options) {
       });
     });
     layer.append(scrim);
-    if (state.completeConfirm) {
+    if (state.deleteConfirm) {
+      layer.append(buildDeleteConfirmDialog(registerFocus));
+    } else if (state.completeConfirm) {
       const pending = state.completeConfirm;
       const dialog = element("div", "exp-picker exp-confirm-dialog exp-complete-confirm");
       dialog.setAttribute("role", "alertdialog");
@@ -18689,6 +25398,12 @@ function createApp(options) {
       actions.append(cancel, accept);
       dialog.append(actions);
       layer.append(dialog);
+    } else if (state.bulkDialog) {
+      const dialog = buildBulkDialogContent(registerFocus);
+      if (dialog) layer.append(dialog);
+    } else if (state.selectionDialog) {
+      const dialog = buildSelectionDialogContent(registerFocus);
+      if (dialog) layer.append(dialog);
     } else if (state.displayModal) {
       const display = Modules.workspace.normalizeDisplay(state.display);
       const dialog = element("div", "exp-picker exp-display-dialog");
@@ -18746,25 +25461,25 @@ function createApp(options) {
         { value: "board", label: "Board" },
       ], currentLayout() === "board" ? "board" : "list", null, "Layout changes use Mod-B or the List/Board layout buttons.");
       addOptionRow("Grouping", "display:group", Modules.workspace.DISPLAY_GROUP_OPTIONS, display.group || (state.workspace.spec ? state.workspace.spec.group || "none" : "none"), (value) => {
-        state.display = { ...display, group: value };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange({ ...display, group: value }, { closeModal: false });
         renderModal();
       });
       addOptionRow("Ordering", "display:sort", Modules.workspace.DISPLAY_SORT_OPTIONS, display.sort || (state.workspace.spec ? state.workspace.spec.sort || "priority" : "priority"), (value) => {
-        state.display = { ...display, sort: value };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange({ ...display, sort: value }, { closeModal: false });
         renderModal();
       });
       addOptionRow("Direction", "display:direction", [
         { value: "asc", label: "Ascending" },
         { value: "desc", label: "Descending" },
       ], display.direction || (state.workspace.spec ? state.workspace.spec.direction || "asc" : "asc"), (value) => {
-        state.display = {
-          ...display,
-          sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
-          direction: value,
-        };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange(
+          {
+            ...display,
+            sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
+            direction: value,
+          },
+          { closeModal: false }
+        );
         renderModal();
       });
       const propsSection = element("div", "exp-display-row");
@@ -18780,11 +25495,13 @@ function createApp(options) {
         button.setAttribute("aria-pressed", String(Boolean(display.props[prop.key])));
         button.addEventListener("click", () => {
           state.modalFocusKey = key;
-          state.display = {
-            ...display,
-            props: { ...display.props, [prop.key]: !display.props[prop.key] },
-          };
-          applyDisplayChange(state.display, { closeModal: false });
+          applyDisplayChange(
+            {
+              ...display,
+              props: { ...display.props, [prop.key]: !display.props[prop.key] },
+            },
+            { closeModal: false }
+          );
           renderModal();
         });
         propList.append(button);
@@ -18910,9 +25627,14 @@ function createApp(options) {
     }
     modalRoot.append(layer);
     if (focusKey) {
-      const target = focusTargets.find(
+      let target = focusTargets.find(
         (node) => typeof node.getAttribute === "function" && node.getAttribute("data-focus-key") === focusKey
       );
+      if (target && target.disabled) {
+        target =
+          focusTargets.find((node) => node && !node.disabled && node.getAttribute) ||
+          null;
+      }
       if (target && typeof target.focus === "function") {
         target.focus();
         if (
@@ -18973,8 +25695,26 @@ function createApp(options) {
       writeLocation(target, true);
       route = currentLocationRoute();
     }
-    const previousPath = state.route ? state.route.path : null;
+    const previousRoute = state.route;
+    const previousPath = previousRoute ? previousRoute.path : null;
     const pathChanged = previousPath !== route.path;
+    const routeScopeChanged =
+      Boolean(previousRoute) &&
+      (pathChanged ||
+        previousRoute.kind !== route.kind ||
+        previousRoute.viewId !== route.viewId ||
+        previousRoute.name !== route.name ||
+        previousRoute.tab !== route.tab ||
+        (previousRoute.filter || "") !== (route.filter || ""));
+    if (routeScopeChanged) {
+      const reason = pathChanged ? "the view changed" : "the view query or filter changed";
+      if (!invalidateQueryScopedState(reason)) {
+        if (config.reason === "popstate" && previousRoute && previousRoute.url) {
+          restoreRouteLocation(previousRoute.url);
+        }
+        return false;
+      }
+    }
     state.route = route;
     state.filterText = route.filter || "";
     if (pathChanged) {
@@ -18991,8 +25731,7 @@ function createApp(options) {
       state.detail = null;
       state.detailLoading = false;
       state.selectedKey = null;
-      state.selectedKeys = [];
-      state.anchorKey = null;
+      clearSelectionState();
       closePeekForRoute();
       closeModal({ restoreFocus: false });
       cancelSearchDebounce();
@@ -19087,6 +25826,7 @@ function createApp(options) {
     if (!isPaged()) return reloadVault();
     setTitleFeedback("");
     clearLifecycleFeedback();
+    clearComposerFeedback();
     dismissLifecycleToast();
     const route = currentLocationRoute();
     state.route = route;
@@ -19484,8 +26224,93 @@ function createApp(options) {
     return null;
   }
 
+  function contextMenuNodeForTarget(target) {
+    if (!target) return null;
+    for (const [key, button] of state.nodeButtons) {
+      if (button === target || nodeWithin(button, target)) {
+        const found = currentNodes().find((node) => nodeKey(node) === key);
+        if (found) return found;
+      }
+    }
+    let current = target;
+    let depth = 0;
+    while (current && depth < 12) {
+      if (current.id && state.nodeButtons.has(current.id)) {
+        const found = currentNodes().find((node) => nodeKey(node) === current.id);
+        if (found) return found;
+      }
+      if (typeof current.getAttribute === "function") {
+        const dataId = current.getAttribute("data-id");
+        if (dataId) {
+          const found = currentNodes().find((node) => itemId(node) === String(dataId));
+          if (found) return found;
+        }
+      }
+      current = current.parentNode || null;
+      depth += 1;
+    }
+    return null;
+  }
+
+  function isEditableEventTarget(target) {
+    if (!target || typeof target !== "object") return false;
+    if (target.isContentEditable) return true;
+    if (typeof target.getAttribute === "function" && target.getAttribute("contenteditable") === "true") {
+      return true;
+    }
+    const tag = String(target.tagName || target.nodeName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "OPTION";
+  }
+
+  function handleGlobalContextMenuShortcut(event) {
+    if (!event) return;
+    if (state.contextMenu) {
+      handleContextMenuKeydown(event);
+      return;
+    }
+    if (event.defaultPrevented) return;
+    if (!isPaged() || isConflictsRoute()) return;
+    const isMenuKey =
+      event.key === "ContextMenu" ||
+      ((event.key === "F10" || event.code === "F10") && event.shiftKey);
+    if (!isMenuKey) return;
+    if (isEditableEventTarget(event.target)) return;
+    if (modalOverlayOpen()) return;
+    if (paletteLayer && !paletteLayer.hidden) return;
+    if (helpLayer && !helpLayer.hidden) return;
+    if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind !== "picker") return;
+    let node = contextMenuNodeForTarget(doc.activeElement);
+    if (!node) node = selectedNode();
+    if (!node && state.selectedKeys.length > 0) {
+      const first = orderedSelectedTargets()[0];
+      node = first ? first.node : null;
+    }
+    if (!node) {
+      node = visibleEntries()[0] ? visibleEntries()[0].node : null;
+    }
+    if (!node) return;
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    openContextMenuForNode(node, {
+      trigger: "keyboard",
+      anchorTarget: doc.activeElement || event.target || null,
+    });
+  }
+
+  if (view && typeof view.addEventListener === "function") {
+    view.addEventListener("contextmenu", (event) => {
+      if (!event || !isPaged() || isConflictsRoute()) return;
+      if (modalOverlayOpen()) return;
+      const node = contextMenuNodeForTarget(event.target);
+      if (!node) return;
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      if (typeof event.stopPropagation === "function") event.stopPropagation();
+      openContextMenuForNode(node, { trigger: "pointer", anchorTarget: event.target });
+    });
+  }
+
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("keydown", trapModalFocus);
+    doc.addEventListener("keydown", handleGlobalContextMenuShortcut);
     doc.addEventListener("keydown", trapPeekFocus, true);
     doc.addEventListener(
       "pointerdown",
@@ -19648,6 +26473,13 @@ function createApp(options) {
       }
       closeViewMenu({ restoreFocus: false });
     });
+    doc.addEventListener("click", (event) => {
+      if (!state.contextMenu || !event) return;
+      if (contextMenuHost && (event.target === contextMenuHost || nodeWithin(event.target, contextMenuHost))) {
+        return;
+      }
+      closeContextMenu({ restoreFocus: false });
+    });
   }
   if (win && typeof win.addEventListener === "function") {
     win.addEventListener("resize", () => {
@@ -19748,6 +26580,7 @@ function createApp(options) {
     navigate,
     handleRoute,
     applyViewFilter,
+    applyDisplayChange,
     runSearch,
     openDisplayDialog,
     reloadCurrentRoute,

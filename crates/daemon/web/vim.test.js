@@ -19,6 +19,7 @@ function allCapabilities(overrides = {}) {
     "filter",
     "layout",
     "create",
+    "createTask",
     "template",
     "settings",
     "editing",
@@ -2037,4 +2038,46 @@ test("DOM adapter focusin and input events clear pending sequences and counts", 
   assert.equal(harness.engine.getPending().count, 4);
   doc.emit("input", { target });
   assert.equal(harness.engine.getPending().count, 0);
+});
+
+test("relative create commands share sibling/subtask key bindings, palette entries and node.create capability reasons", () => {
+  const registry = Commands.createRegistry();
+  const keymap = Keys.createKeymap({ registry, platform: "mac" });
+  const commandAt = (chord, scope) => {
+    const matches = keymap
+      .findEffective({ scopes: [scope], layout: "list", mode: "normal", platform: "mac" })
+      .filter((binding) => binding.chord === chord);
+    assert.ok(matches.length > 0, `missing ${chord} in ${scope}`);
+    return matches[0].commandId;
+  };
+  assert.equal(commandAt("m o", "global"), "task.createSiblingBelow");
+  assert.equal(commandAt("m Shift+O", "global"), "task.createSiblingAbove");
+  assert.equal(commandAt("Shift+O", "view"), "task.createSubtask");
+  assert.equal(commandAt("Shift+O", "task"), "task.createSubtask");
+  assert.equal(commandAt("Mod+Shift+O", "task"), "task.createSubtaskFromDetail");
+  const context = baseContext();
+  const palette = Palette.buildPaletteResults({
+    registry,
+    keymap,
+    context,
+    input: "sibling",
+    recents: [],
+    platform: "mac",
+  });
+  for (const id of ["task.createSiblingBelow", "task.createSiblingAbove"]) {
+    const row = palette.visibleItems.find((item) => item.commandId === id);
+    assert.ok(row, `missing palette row ${id}`);
+    assert.equal(row.enabled, true);
+  }
+  const disabledContext = baseContext({ capabilities: allCapabilities({ createTask: false }) });
+  for (const id of [
+    "task.createSiblingBelow",
+    "task.createSiblingAbove",
+    "task.createSubtask",
+    "task.createSubtaskFromDetail",
+  ]) {
+    const status = Commands.commandStatus(registry.get(id), disabledContext);
+    assert.equal(status.enabled, false, id);
+    assert.match(status.reason, /requires node\.create/);
+  }
 });

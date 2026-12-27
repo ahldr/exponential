@@ -101,6 +101,7 @@ struct FileRecord {
     revision: String,
     capture_state: Option<&'static str>,
     active_states: Vec<String>,
+    terminal_states: Vec<String>,
     workflow_supported: bool,
 }
 
@@ -355,39 +356,49 @@ impl VaultViews {
         today: Option<LocalDate>,
     ) -> Result<(Arc<ReadVault>, Option<String>), RpcError> {
         let (disk, source_bytes) = self.load_disk_files()?;
+        let root = self.vault.root().to_path_buf();
+        let (previous, cached_records) = {
+            let mut cache = self.lock_read_cache();
+            if let Some(cached) = cache.as_mut()
+                && cached.root == root
+                && cached.source_bytes == source_bytes
+                && same_disk_files(&cached.files, &disk)
+            {
+                let revision = today.map(|today| cached.revision_for(today));
+                return Ok((Arc::clone(&cached.vault), revision));
+            }
+            let previous = cache.as_ref().map(|cached| {
+                (
+                    cached.root.clone(),
+                    cached.source_bytes,
+                    cached.files.clone(),
+                )
+            });
+            let cached_records = cache.as_ref().map(|cached| cached.files.clone());
+            (previous, cached_records)
+        };
         let records: Vec<FileRecord> = disk
             .iter()
             .map(|file| {
-                let (capture_state, active_states, workflow_supported) =
+                if let Some(record) = cached_records.as_ref().and_then(|records| {
+                    records
+                        .iter()
+                        .find(|record| record.path == file.path && record.revision == file.revision)
+                }) {
+                    return record.clone();
+                }
+                let (capture_state, active_states, terminal_states, workflow_supported) =
                     capture_metadata(&file.source);
                 FileRecord {
                     path: file.path.clone(),
                     revision: file.revision.clone(),
                     capture_state,
                     active_states,
+                    terminal_states,
                     workflow_supported,
                 }
             })
             .collect();
-        let root = self.vault.root().to_path_buf();
-        let previous = {
-            let mut cache = self.lock_read_cache();
-            if let Some(cached) = cache.as_mut()
-                && cached.root == root
-                && cached.source_bytes == source_bytes
-                && same_files(&cached.files, &records)
-            {
-                let revision = today.map(|today| cached.revision_for(today));
-                return Ok((Arc::clone(&cached.vault), revision));
-            }
-            cache.as_ref().map(|cached| {
-                (
-                    cached.root.clone(),
-                    cached.source_bytes,
-                    cached.files.clone(),
-                )
-            })
-        };
         let files: Vec<(String, String)> = disk
             .into_iter()
             .map(|file| (file.path, file.source))
@@ -491,7 +502,9 @@ impl VaultViews {
     }
 }
 
-pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<String>, bool) {
+pub(super) fn capture_metadata(
+    source: &str,
+) -> (Option<&'static str>, Vec<String>, Vec<String>, bool) {
     use exponential_org::Workflow;
     let document = exponential_org::parse(source);
     let state = match &document.workflow {
@@ -502,19 +515,16 @@ pub(super) fn capture_metadata(source: &str) -> (Option<&'static str>, Vec<Strin
         Workflow::Declared(_) if document.workflow.terminal("TODO") == Some(false) => Some("TODO"),
         _ => None,
     };
-    let (active, supported) = match &document.workflow {
-        Workflow::Default => (vec!["TODO".to_owned()], true),
-        Workflow::Declared(_) => (
-            document
-                .workflow
-                .active_and_terminal()
-                .map(|(active, _)| active)
-                .unwrap_or_default(),
-            true,
-        ),
-        Workflow::Unsupported => (Vec::new(), false),
+    let (active, terminal, supported) = match &document.workflow {
+        Workflow::Default => (vec!["TODO".to_owned()], vec!["DONE".to_owned()], true),
+        Workflow::Declared(_) => document
+            .workflow
+            .active_and_terminal()
+            .map(|(active, terminal)| (active, terminal, true))
+            .unwrap_or_default(),
+        Workflow::Unsupported => (Vec::new(), Vec::new(), false),
     };
-    (state, active, supported)
+    (state, active, terminal, supported)
 }
 
 fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
@@ -523,6 +533,14 @@ fn same_files(left: &[FileRecord], right: &[FileRecord]) -> bool {
             .iter()
             .zip(right)
             .all(|(left, right)| left.path == right.path && left.revision == right.revision)
+}
+
+fn same_disk_files(records: &[FileRecord], disk: &[DiskFile]) -> bool {
+    records.len() == disk.len()
+        && records
+            .iter()
+            .zip(disk)
+            .all(|(record, file)| record.path == file.path && record.revision == file.revision)
 }
 
 fn cacheable_read_with_limit(
@@ -684,6 +702,7 @@ mod tests {
             (
                 Some("INBOX"),
                 vec!["INBOX".to_owned(), "TODO".to_owned(), "NEXT".to_owned()],
+                vec!["DONE".to_owned(), "CANCELLED".to_owned()],
                 true
             )
         );
@@ -692,20 +711,31 @@ mod tests {
             (
                 Some("TODO"),
                 vec!["TODO".to_owned(), "NEXT".to_owned()],
+                vec!["DONE".to_owned()],
                 true
             )
         );
         assert_eq!(
             capture_metadata("* TODO Default workflow\n"),
-            (Some("TODO"), vec!["TODO".to_owned()], true)
+            (
+                Some("TODO"),
+                vec!["TODO".to_owned()],
+                vec!["DONE".to_owned()],
+                true
+            )
         );
         assert_eq!(
             capture_metadata("#+TODO: OPEN REVIEW | DONE\n"),
-            (None, vec!["OPEN".to_owned(), "REVIEW".to_owned()], true)
+            (
+                None,
+                vec!["OPEN".to_owned(), "REVIEW".to_owned()],
+                vec!["DONE".to_owned()],
+                true
+            )
         );
         assert_eq!(
             capture_metadata("#+SEQ_TODO: TODO | DONE\n"),
-            (None, Vec::new(), false)
+            (None, Vec::new(), Vec::new(), false)
         );
     }
 

@@ -12,7 +12,11 @@ The daemon owns the authoritative undo/redo stack and the exact before/after
 file bytes and revisions for every applied action (`crates/daemon/src/mutation/history.rs`).
 The browser keeps only in-memory session metadata for entries applied in this
 page: a plain label, command name, target ID, affected paths, before/after
-revisions and their byte sizes, `undo_token` and delete/destructive flags.
+revisions and their byte sizes, `undo_token` and delete/destructive flags. Delete/duplicate subtree commands
+(`node.delete_subtree`/`node.duplicate_subtree`, see
+[web subtree delete and duplicate](web-tree.md)) record one session entry each
+with exact before/after revisions; delete entries stay flagged for eviction
+warnings and structural duplicate entries clear redo on every new mutation.
 Nothing from the history is written to `localStorage`, `sessionStorage`,
 IndexedDB, cookies, service-worker caches or the vault. This follows ADR 0015
 (device/session-local history, tokens and parsed vault snapshots never
@@ -103,7 +107,10 @@ only after the daemon accepts the step and the captured entry is still on top;
 refresh runs afterwards (`vault.snapshot` in fallback mode, the current
 route's `view.query`/`node.detail`/peek reload in paged mode) and selection and
 focus are restored by the recorded target ID only when the response matched
-this tab's entry. Paged connect and Reload refresh `mutations.retry_scope`
+this tab's entry. Starting a history step and paged Reload clear stale title,
+lifecycle and composer feedback banners (and dismiss the lifecycle toast) so
+confirmation copy from the previous mutation cannot linger past undo, redo or
+reload. Paged connect and Reload refresh `mutations.retry_scope`
 unconditionally when editing is enabled so a replaced service retry ledger is
 picked up before the next history or edit request. Title edits record the
 daemon's `files`/`undo_token` result when present and synthesize the `files`
@@ -183,12 +190,16 @@ history.undo/redo byte restoration.
 
 ## Limitations
 
-Title editing, detail/Peek field edits (priority, labels, scheduled,
-deadline, effort, energy, body and checklist toggles), capture/new task
-(`inbox.capture` and `node.create`), task Complete/Reopen and in-file structure
-edits record history through the same `recordAppliedMutation` hook and
-dispatcher today; future VIM-10/VIM-11/VIEW-4 mutation tickets should use the
-same hook without adding a second vault state or history path. The browser session
+Title editing, list/detail/Peek status changes (`node.set_workflow_state`
+through the non-board state picker), detail/Peek field edits (priority, labels,
+scheduled, deadline, effort, energy, body and checklist toggles), capture/new task
+(`inbox.capture` and `node.create` including relative sibling/sub-task
+placement), task Complete/Reopen, in-file structure edits and paged bulk
+field/state/archive/delete batches (one combined entry per `batch.apply`,
+including a stopped batch's applied prefix) record history through the same
+`recordAppliedMutation` hook and dispatcher without adding a second vault state
+or history path; future VIM-11 mutation tickets should use the same hook. The
+browser session
 history is intentionally lost on page reload, and daemon history is
 process-local and lost on service restart, matching RPC-6; retained cross-file
 move journals still require CLI acknowledgement. Real-browser IME, screen

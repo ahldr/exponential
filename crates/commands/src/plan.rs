@@ -8,14 +8,14 @@ use exponential_core::{
 };
 use exponential_index::VaultConfig;
 use exponential_org::{
-    CheckboxState, Edit, EditTarget, FileRevision, LogEntry, PlanningKind,
-    RelationshipKind as OrgRelationship, ReorderPlacement, Section, append_capture,
-    append_task_with_priority, demote_subtree, edit, parse, promote_subtree, refile_subtree,
-    refile_subtree_to_checked, reorder_subtree,
+    CheckboxState, DuplicatePlacement, Edit, EditTarget, FileRevision, LogEntry, PlanningKind,
+    RelationshipKind as OrgRelationship, ReorderPlacement, Section, TaskPlacement, append_capture,
+    delete_subtree, demote_subtree, duplicate_subtree, edit, insert_task_with_placement, parse,
+    promote_subtree, refile_subtree, refile_subtree_to_checked, reorder_subtree,
 };
 use serde_json::{Map, Value, json};
 
-use super::spec::Spec;
+use super::spec::{DuplicatePlacementParam, PlacementParam, Spec};
 use super::vault::{
     Snapshot, check_expected, ensure_single_expected_map, headline_at, locate, locate_headline,
     precheck_expected, reject_diagnostics, transition_subject, workflow_states,
@@ -69,6 +69,15 @@ impl Plan {
             } => Some((source.clone(), destination.clone())),
             _ => None,
         }
+    }
+}
+
+fn placement_name(placement: TaskPlacement<'_>) -> &'static str {
+    match placement {
+        TaskPlacement::EndOfFile => "end_of_file",
+        TaskPlacement::After(_) => "after",
+        TaskPlacement::Before(_) => "before",
+        TaskPlacement::LastChild(_) => "last_child",
     }
 }
 
@@ -148,6 +157,8 @@ pub fn plan_in_snapshot(
             expected_revisions,
             id,
             priority,
+            placement,
+            anchor_id,
         } => {
             let source = snapshot.file(path)?;
             check_expected(snapshot, base, expected_revisions, &[path])?;
@@ -209,9 +220,43 @@ pub fn plan_in_snapshot(
                 "medium" => "B",
                 _ => "C",
             });
-            let after =
-                append_task_with_priority(source, state, title, &generated_id, priority_flag)
-                    .map_err(edit_error)?;
+            let anchor = match placement {
+                PlacementParam::EndOfFile => None,
+                _ => {
+                    let anchor_id = anchor_id.as_deref().ok_or_else(|| {
+                        CommandError::invalid_params(
+                            "placement after, before or last_child requires anchor_id",
+                        )
+                    })?;
+                    let anchor = locate_headline(snapshot, anchor_id)?;
+                    if anchor.path != *path {
+                        return Err(CommandError::invalid_params(
+                            "create anchor must be in the same Org file as path",
+                        ));
+                    }
+                    Some(anchor_id)
+                }
+            };
+            let placement = match (placement, anchor) {
+                (PlacementParam::EndOfFile, _) => TaskPlacement::EndOfFile,
+                (PlacementParam::After, Some(anchor)) => TaskPlacement::After(anchor),
+                (PlacementParam::Before, Some(anchor)) => TaskPlacement::Before(anchor),
+                (PlacementParam::LastChild, Some(anchor)) => TaskPlacement::LastChild(anchor),
+                _ => {
+                    return Err(CommandError::invalid_params(
+                        "placement after, before or last_child requires anchor_id",
+                    ));
+                }
+            };
+            let after = insert_task_with_placement(
+                source,
+                placement,
+                state,
+                title,
+                &generated_id,
+                priority_flag,
+            )
+            .map_err(edit_error)?;
             let mut extras = Map::new();
             extras.insert("id".into(), json!(generated_id));
             extras.insert("path".into(), json!(path));
@@ -219,6 +264,12 @@ pub fn plan_in_snapshot(
             extras.insert("title".into(), json!(title));
             if let Some(priority) = priority {
                 extras.insert("priority".into(), json!(priority.as_str()));
+            }
+            extras.insert("placement".into(), json!(placement_name(placement)));
+            if let Some(anchor_id) = anchor_id
+                && !matches!(placement, TaskPlacement::EndOfFile)
+            {
+                extras.insert("anchor_id".into(), json!(anchor_id));
             }
             Ok(make_plan(
                 snapshot,
@@ -676,7 +727,249 @@ pub fn plan_in_snapshot(
                 PlanAction::Write,
             ))
         }
+        Spec::DeleteSubtree {
+            id,
+            expected_revisions,
+        } => plan_delete_subtree(snapshot, base, method, id, expected_revisions),
+        Spec::DuplicateSubtree {
+            id,
+            placement,
+            anchor_id,
+            expected_revisions,
+        } => plan_duplicate_subtree(
+            snapshot,
+            base,
+            method,
+            id,
+            *placement,
+            anchor_id.as_deref(),
+            expected_revisions,
+        ),
     }
+}
+
+fn subtree_headline_range(
+    doc: &exponential_org::Document<'_>,
+    byte_start: usize,
+) -> Result<(usize, usize), CommandError> {
+    let root = doc
+        .headlines
+        .iter()
+        .position(|headline| headline.source.span().start == byte_start)
+        .ok_or_else(|| CommandError::unavailable("parsed headline is missing from outline"))?;
+    let level = doc.headlines[root].level;
+    let end = doc.headlines[root + 1..]
+        .iter()
+        .position(|headline| headline.level <= level)
+        .map_or(doc.headlines.len(), |offset| root + 1 + offset);
+    Ok((root, end))
+}
+
+fn line_for_byte(source: &str, byte_start: usize) -> usize {
+    source.as_bytes()[..byte_start.min(source.len())]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1
+}
+
+fn subtitle_ids(section: &Section<'_>) -> Result<Vec<String>, CommandError> {
+    let Some(drawer) = section.properties.as_ref() else {
+        return Ok(Vec::new());
+    };
+    let mut ids = Vec::new();
+    for entry in &drawer.entries {
+        if entry.name.as_str().eq_ignore_ascii_case("ID+") {
+            return Err(CommandError::invalid_params(
+                "additive ID property is unsupported for subtree edits",
+            ));
+        }
+        if entry.name.as_str().eq_ignore_ascii_case("ID") {
+            if entry.value.as_str().is_empty() {
+                return Err(CommandError::invalid_params("empty ID property in subtree"));
+            }
+            ids.push(entry.value.as_str().to_owned());
+        }
+    }
+    if ids.len() > 1 {
+        return Err(CommandError::invalid_params(
+            "duplicate ID property in subtree",
+        ));
+    }
+    Ok(ids)
+}
+
+fn validate_subtree_vault_ids(
+    snapshot: &Snapshot,
+    target_path: &str,
+    doc: &exponential_org::Document<'_>,
+    root: usize,
+    end: usize,
+    action: &str,
+) -> Result<Vec<String>, CommandError> {
+    let mut ids = Vec::new();
+    for headline in &doc.headlines[root..end] {
+        for value in subtitle_ids(&headline.section)? {
+            let matches = snapshot
+                .index
+                .nodes_by_id(&value)
+                .map_err(|error| CommandError::unavailable(error.to_string()))?;
+            let matches_in_subtree = matches
+                .iter()
+                .filter(|node| {
+                    node.path == target_path && node.byte_start == headline.source.span().start
+                })
+                .count();
+            if matches.len() != 1 || matches_in_subtree != 1 {
+                let location = matches
+                    .first()
+                    .map(|node| {
+                        let line = snapshot
+                            .files
+                            .get(&node.path)
+                            .map_or(0, |text| line_for_byte(text, node.byte_start));
+                        format!(" at {}:{}", node.path, line)
+                    })
+                    .unwrap_or_default();
+                return Err(CommandError::conflict(format!(
+                    "duplicate node ID {value:?} in {action} subtree{location}"
+                )));
+            }
+            ids.push(value);
+        }
+    }
+    Ok(ids)
+}
+
+fn plan_delete_subtree(
+    snapshot: &Snapshot,
+    base: &BTreeMap<String, FileRevision>,
+    method: &'static str,
+    id: &str,
+    expected_revisions: &BTreeMap<String, String>,
+) -> Result<Plan, CommandError> {
+    let target = locate_headline(snapshot, id)?;
+    check_expected(snapshot, base, expected_revisions, &[&target.path])?;
+    let source = snapshot.file(&target.path)?;
+    let doc = parse(source);
+    let (root, end) = subtree_headline_range(&doc, target.byte_start)?;
+    let deleted_ids =
+        validate_subtree_vault_ids(snapshot, &target.path, &doc, root, end, "deleted")?;
+    let mut titles = Vec::new();
+    for headline in &doc.headlines[root..end] {
+        titles.push(headline.title.as_str().to_owned());
+    }
+    let after = delete_subtree(source, source, EditTarget::Id(id)).map_err(edit_error)?;
+    let subtree_text = &source[doc.headlines[root].subtree.span()];
+    let deleted_count = end - root;
+    let risky = deleted_count > 1 || subtree_text.contains("[[id:");
+    let large = deleted_count > 20;
+    let titles_truncated = titles.len() > 20;
+    titles.truncate(20);
+    let mut extras = Map::new();
+    extras.insert("id".into(), json!(id));
+    extras.insert("path".into(), json!(&target.path));
+    extras.insert("deleted_count".into(), json!(deleted_count));
+    extras.insert("deleted_ids".into(), json!(deleted_ids));
+    extras.insert("deleted_titles".into(), json!(titles));
+    extras.insert("titles_truncated".into(), json!(titles_truncated));
+    extras.insert("has_children".into(), json!(deleted_count > 1));
+    extras.insert("risky".into(), json!(risky));
+    extras.insert("large".into(), json!(large));
+    extras.insert("requires_confirmation".into(), json!(risky || large));
+    Ok(make_plan(
+        snapshot,
+        method,
+        vec![(&target.path, after)],
+        extras,
+        PlanAction::Write,
+    ))
+}
+
+fn plan_duplicate_subtree(
+    snapshot: &Snapshot,
+    base: &BTreeMap<String, FileRevision>,
+    method: &'static str,
+    id: &str,
+    placement: DuplicatePlacementParam,
+    anchor_id: Option<&str>,
+    expected_revisions: &BTreeMap<String, String>,
+) -> Result<Plan, CommandError> {
+    let target = locate_headline(snapshot, id)?;
+    let anchor_id = anchor_id.unwrap_or(id);
+    let anchor = locate_headline(snapshot, anchor_id)?;
+    if anchor.path != target.path {
+        return Err(CommandError::invalid_params(
+            "duplicate target and anchor must be in the same Org file",
+        ));
+    }
+    check_expected(snapshot, base, expected_revisions, &[&target.path])?;
+    let source = snapshot.file(&target.path)?;
+    let doc = parse(source);
+    let (root, end) = subtree_headline_range(&doc, target.byte_start)?;
+    validate_subtree_vault_ids(snapshot, &target.path, &doc, root, end, "copied")?;
+    let count = end - root;
+    let mut generated = Vec::with_capacity(count);
+    for _ in 0..count {
+        let candidate = loop {
+            let candidate = uuid::Uuid::now_v7().to_string();
+            if snapshot
+                .index
+                .nodes_by_id(&candidate)
+                .map_err(|error| CommandError::unavailable(error.to_string()))?
+                .is_empty()
+                && !generated.contains(&candidate)
+            {
+                break candidate;
+            }
+        };
+        generated.push(candidate);
+    }
+    let mut cursor = 0usize;
+    let mut allocate = || {
+        let id = generated[cursor].clone();
+        cursor += 1;
+        id
+    };
+    let placement_org = match placement {
+        DuplicatePlacementParam::After => DuplicatePlacement::After,
+        DuplicatePlacementParam::Before => DuplicatePlacement::Before,
+        DuplicatePlacementParam::LastChild => DuplicatePlacement::LastChild,
+    };
+    let result = duplicate_subtree(
+        source,
+        source,
+        EditTarget::Id(id),
+        EditTarget::Id(anchor_id),
+        placement_org,
+        &mut allocate,
+    )
+    .map_err(edit_error)?;
+    let new_ids: Vec<Value> = result
+        .nodes
+        .iter()
+        .map(|node| {
+            json!({
+                "old_id": node.old_id,
+                "new_id": node.new_id,
+            })
+        })
+        .collect();
+    let mut extras = Map::new();
+    extras.insert("id".into(), json!(id));
+    extras.insert("path".into(), json!(&target.path));
+    extras.insert("placement".into(), json!(placement.as_str()));
+    extras.insert("anchor_id".into(), json!(anchor_id));
+    extras.insert("new_id".into(), json!(result.root_id));
+    extras.insert("new_ids".into(), json!(new_ids));
+    extras.insert("copied_count".into(), json!(result.nodes.len()));
+    Ok(make_plan(
+        snapshot,
+        method,
+        vec![(&target.path, result.source)],
+        extras,
+        PlanAction::Write,
+    ))
 }
 
 fn plan_simple_edit(

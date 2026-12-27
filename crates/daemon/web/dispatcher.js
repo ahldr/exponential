@@ -150,10 +150,13 @@
       let preview = null;
       if (intent.preview !== false && !previewUnsupported) {
         try {
-          preview = await rpc(PREVIEW_METHOD, {
-            command: intent.command,
-            params: intent.params,
-          });
+          preview =
+            typeof intent.previewRequest === "function"
+              ? await intent.previewRequest({ rpc })
+              : await rpc(PREVIEW_METHOD, {
+                  command: intent.command,
+                  params: intent.params,
+                });
         } catch (error) {
           const info = classifyFailure(error);
           if (!info.transport && info.code === -32601) {

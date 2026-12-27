@@ -26,7 +26,9 @@ pub use plan::{
     precheck_spec, translate_offsets,
 };
 pub use preview::preview;
-pub use spec::{COMMAND_METHODS, Spec, is_command_method, parse_spec, parse_spec_map};
+pub use spec::{
+    COMMAND_METHODS, PlacementParam, Spec, is_command_method, parse_spec, parse_spec_map,
+};
 pub use vault::Snapshot;
 
 pub const MAX_BODY_BYTES: usize = 32 * 1024;

@@ -528,6 +528,11 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/fields.js"),
     },
     StaticAsset {
+        path: "/bulk.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../web/bulk.js"),
+    },
+    StaticAsset {
         path: "/signals.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_bytes!("../web/signals.js"),

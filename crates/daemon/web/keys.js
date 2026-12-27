@@ -1104,6 +1104,8 @@
         frozenTargets: false,
         editorPending: false,
         lifecyclePending: false,
+        bulkPending: false,
+        bulkReasons: {},
       },
       lastDispatch: null,
       lastResult: null,
@@ -1242,6 +1244,9 @@
         historyPending: Boolean(env.historyPending),
         editorPending: Boolean(env.editorPending),
         lifecyclePending: Boolean(env.lifecyclePending),
+        bulkPending: Boolean(env.bulkPending),
+        bulkReasons:
+          env.bulkReasons && typeof env.bulkReasons === "object" ? env.bulkReasons : {},
         viewDirty: Boolean(env.viewDirty),
         editorActive: hasLayer("editor") || hasLayer("composer"),
         dragging: Boolean(env.dragging),
@@ -1604,6 +1609,19 @@
         };
       }
       if (top && ["palette", "help", "modal", "peek", "picker"].includes(top.kind)) {
+        if (top.kind === "modal" && top.data && top.data.pending) {
+          announce("A bulk action is in progress; wait for the receipt.");
+          return {
+            handled: true,
+            prevented: true,
+            action: "modal-pending",
+            commandId: null,
+            payload: null,
+            result: null,
+            layerClosed: false,
+            indicator: indicatorLabel(),
+          };
+        }
         if (top.kind === "palette") {
           const data = top.data || {};
           let depth = 1;

@@ -7,6 +7,7 @@ mod preserve;
 mod refile_context;
 mod relationships;
 mod structure;
+mod tree;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -16,11 +17,17 @@ use crate::regions::{Region, regions};
 use crate::{CheckboxState, Document, Headline, PlanningKind, Priority, Section, Text, parse};
 
 pub use boundary::{ExtractKind, ExtractResult, extract_subtree, inline_subtree};
-pub use create::{AppendCapture, append_capture, append_task, append_task_with_priority};
+pub use create::{
+    AppendCapture, TaskPlacement, append_capture, append_task, append_task_with_priority,
+    insert_task_with_placement,
+};
 pub(crate) use structure::refile_subtree_to_with_context_guard;
 pub use structure::{
     RefileResult, ReorderPlacement, demote_subtree, promote_subtree, refile_subtree,
     refile_subtree_to, reorder_subtree,
+};
+pub use tree::{
+    DuplicateNode, DuplicatePlacement, DuplicateResult, delete_subtree, duplicate_subtree,
 };
 
 pub fn refile_subtree_to_checked(

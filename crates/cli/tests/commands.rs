@@ -2018,3 +2018,260 @@ fn structure_refusals_and_noops_match_daemon_parity_without_history() {
     );
     assert_eq!(fixture.read("tasks.org"), BEFORE);
 }
+
+#[test]
+fn create_node_placement_preview_apply_batch_and_undo_have_cli_parity() {
+    let fixture = Fixture::new("create-placement");
+    const BEFORE: &str = "#+TODO: OPEN REVIEW | DONE\r\n* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\n** REVIEW Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n";
+    fixture.write("tasks.org", BEFORE);
+    let id = uuid::Uuid::now_v7().to_string();
+    let params = json!({
+        "path": "tasks.org",
+        "state": "OPEN",
+        "title": "CLI child",
+        "expected_revisions": {"tasks.org": revision(BEFORE)},
+        "id": id,
+        "placement": "last_child",
+        "anchor_id": "parent",
+    })
+    .to_string();
+    let (code, preview, output) =
+        fixture.json(&["preview", "--vault", "vault", "node.create", &params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(preview["data"]["changed"], true);
+    assert_eq!(preview["data"]["placement"], "last_child");
+    assert_eq!(preview["data"]["anchor_id"], "parent");
+    let block =
+        format!("** OPEN CLI child\r\n:PROPERTIES:\r\n:ID: {id}\r\n:EXP_TYPE: task\r\n:END:\r\n");
+    let expected = BEFORE.replace("* OPEN Sibling", &format!("{block}* OPEN Sibling"));
+    assert_eq!(
+        reconstruct(
+            BEFORE,
+            preview["data"]["files"][0]["hunks"].as_array().unwrap()
+        ),
+        expected
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let (code, applied, output) =
+        fixture.json(&["apply", "vault", "locks", "node.create", &params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    assert_eq!(applied["data"]["id"], id);
+    assert_eq!(applied["data"]["placement"], "last_child");
+    assert_eq!(fixture.read("tasks.org"), expected);
+    let rev_after = revision(&expected);
+
+    let mut batch_item = json!({
+        "method": "node.create",
+        "params": {
+            "path": "tasks.org",
+            "state": "REVIEW",
+            "title": "CLI top",
+            "expected_revisions": {"tasks.org": rev_after},
+            "placement": "end_of_file",
+        },
+    });
+    batch_item["params"]["id"] = json!(uuid::Uuid::now_v7().to_string());
+    let items = json!([batch_item]).to_string();
+    let (code, batched, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(batched["data"]["results"][0]["status"], "applied");
+    let generated_id = batch_item["params"]["id"].as_str().unwrap();
+    let after_batch = format!(
+        "{expected}* REVIEW CLI top\r\n:PROPERTIES:\r\n:ID: {generated_id}\r\n:EXP_TYPE: task\r\n:END:\r\n"
+    );
+    assert_eq!(fixture.read("tasks.org"), after_batch);
+
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), expected);
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(undone["data"]["changed"], true);
+}
+
+#[test]
+fn subtree_delete_and_duplicate_preview_apply_batch_and_undo_have_cli_parity() {
+    let fixture = Fixture::new("tree-parity");
+    const BEFORE: &str = concat!(
+        "#+TITLE: Tree\r\n",
+        "#+TODO: OPEN REVIEW | DONE\r\n",
+        "* OPEN Parent :tag:\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":EXTRA: keep\r\n",
+        ":END:\r\n",
+        "Parent body [[id:child][child link]] and [[https://example.invalid][site]].\r\n",
+        "** REVIEW Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "Child body [[id:parent][root link]].\r\n",
+        "* OPEN Sibling\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: sibling\r\n",
+        ":END:\r\n",
+    );
+    fixture.write("tasks.org", BEFORE);
+    let rev0 = revision(BEFORE);
+
+    let dup_params = json!({
+        "id": "parent",
+        "expected_revisions": {"tasks.org": rev0},
+    })
+    .to_string();
+    let (code, preview, output) = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.duplicate_subtree",
+        &dup_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(preview["data"]["changed"], true);
+    assert_eq!(preview["data"]["copied_count"], 2);
+    assert_eq!(preview["data"]["placement"], "after");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let (code, applied, output) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.duplicate_subtree",
+        &dup_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    let ids = applied["data"]["new_ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+    let parent_copy = ids[0]["new_id"].as_str().unwrap();
+    let child_copy = ids[1]["new_id"].as_str().unwrap();
+    for id in [parent_copy, child_copy] {
+        let parsed = uuid::Uuid::parse_str(id).unwrap();
+        assert_eq!(parsed.get_version_num(), 7);
+    }
+    let expected_copy = format!(
+        concat!(
+            "* OPEN Parent :tag:\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: {parent_copy}\r\n",
+            ":EXTRA: keep\r\n",
+            ":END:\r\n",
+            "Parent body [[id:{child_copy}][child link]] and [[https://example.invalid][site]].\r\n",
+            "** REVIEW Child\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: {child_copy}\r\n",
+            ":END:\r\n",
+            "Child body [[id:{parent_copy}][root link]].\r\n",
+        ),
+        parent_copy = parent_copy,
+        child_copy = child_copy,
+    );
+    let after_dup = BEFORE.replace("* OPEN Sibling", &format!("{expected_copy}* OPEN Sibling"));
+    assert_eq!(fixture.read("tasks.org"), after_dup);
+
+    let rev1 = revision(&after_dup);
+    let delete_params = json!({
+        "id": "parent",
+        "expected_revisions": {"tasks.org": rev1},
+    })
+    .to_string();
+    let (code, delete_preview, output) = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.delete_subtree",
+        &delete_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(delete_preview["data"]["deleted_count"], 2);
+    assert_eq!(delete_preview["data"]["risky"], true);
+    assert_eq!(delete_preview["data"]["requires_confirmation"], true);
+    let expected_after_delete = format!(
+        "#+TITLE: Tree\r\n#+TODO: OPEN REVIEW | DONE\r\n{expected_copy}* OPEN Sibling\r\n:PROPERTIES:\r\n:ID: sibling\r\n:END:\r\n"
+    );
+    assert_eq!(
+        reconstruct(
+            &after_dup,
+            delete_preview["data"]["files"][0]["hunks"]
+                .as_array()
+                .unwrap()
+        ),
+        expected_after_delete
+    );
+    assert_eq!(fixture.read("tasks.org"), after_dup);
+
+    let (code, deleted, output) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.delete_subtree",
+        &delete_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(deleted["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), expected_after_delete);
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), after_dup);
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    // Batch applies delete + duplicate with shared revisions and undo restores exact bytes.
+    let before_batch = fixture.read("tasks.org");
+    let rev_batch = revision(&before_batch);
+    let items = json!([
+        {
+            "method": "node.duplicate_subtree",
+            "params": {"id": "sibling", "expected_revisions": {"tasks.org": rev_batch}}
+        },
+        {
+            "method": "node.delete_subtree",
+            "params": {"id": "child", "expected_revisions": {"tasks.org": rev_batch}}
+        }
+    ])
+    .to_string();
+    let (code, batch, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(batch["data"]["changed"], true);
+    assert_eq!(batch["data"]["results"][0]["status"], "applied");
+    assert_eq!(batch["data"]["results"][1]["status"], "applied");
+    let after_batch = fixture.read("tasks.org");
+    assert!(!after_batch.contains("Child body [[id:parent][root link]].\r\n* OPEN Sibling"));
+    assert!(after_batch.contains(":ID: sibling\r\n"));
+    let (code, undo_batch, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undo_batch["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), before_batch);
+
+    // Refusals match daemon parity and write nothing.
+    let external =
+        "* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\nSee [[id:outside]].\r\n";
+    fixture.write("tasks.org", external);
+    let rev_ext = revision(external);
+    let (code, refused, _) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.duplicate_subtree",
+        &json!({"id": "parent", "expected_revisions": {"tasks.org": rev_ext}}).to_string(),
+    ]);
+    assert_eq!(code, Some(3));
+    assert_eq!(refused["error"]["code"], "validation_error");
+    assert_eq!(fixture.read("tasks.org"), external);
+    let (code, _refused, _) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.delete_subtree",
+        &json!({"id": "parent", "expected_revisions": {"tasks.org": "0".repeat(64) + " (1 bytes)"}}).to_string(),
+    ]);
+    assert_eq!(code, Some(5));
+    assert_eq!(fixture.read("tasks.org"), external);
+}
