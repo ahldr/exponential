@@ -41,8 +41,8 @@ mutation or CRDT/OT layer.
 
 Supersede ADR 0004: do not adopt egui/eframe/wgpu as the product frontend.
 The egui preview was a retired prototype; its implementation, assets and
-native checks have been removed from the workspace, leaving this decision and
-ADR 0004/0013 as historical reference only. Its completed visual and view/test
+native checks have been retired and removed from the workspace, leaving ADR
+0004 and ADR 0013 as historical reference only. Its completed visual and view/test
 work (`GUI-1`, `GUI-2`, `GUI-6`, `VIM-1`, `VIM-2`, `VIEW-1`) remains reference
 material, not a dependency for web tickets. `GUI-3`, `GUI-4` and `GUI-5` are
 cancelled or merged into the web path.
@@ -269,7 +269,7 @@ the detailed slice and disposition tables.
 | D-01 | Triage `/triage` = `INBOX` task intake; Inbox `/inbox` = notifications; My Work tabs Focus/Due/Waiting/Triage/Activity. |
 | D-02 | `/backlog` category after `IDX-8` with interim grouped-by-epic notice; `/tasks`/`/active` built-ins; `/outline`/`/list` aliases; preserve grouped default. |
 | D-03 | Framework-free static SPA shell over same-origin JSON-RPC, bundled versioned assets, strict CSP, no remote assets/executable vault text. |
-| D-04 | ADR 0004/0013 superseded; prototype/Neovim daemon retired/frozen; ADR 0005 command semantics kept with web key-map amendments. |
+| D-04 | ADR 0004/0013 superseded; prototype/Neovim daemon retired and removed; ADR 0005 command semantics kept with web key-map amendments. |
 | D-05 | No persisted cycle entity in v1; derived device-local review windows and pending pickers; schema ADR required for `EXP_TYPE: cycle`. |
 | D-06 | Rules device-local JSON with export/import; saved views device-local until inert `views.org` schema approval (`VIEW-14`); preferences/reminders/notifications always device-local. |
 | D-07 | Reminders device-local only; never edit Org planning dates; only Org dates cross devices; browser notifications only while open. |

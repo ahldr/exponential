@@ -479,7 +479,7 @@ mod tests {
     fn make_temp_dir(label: &str) -> PathBuf {
         let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "exponential-gui-{label}-{}-{id}",
+            "exponential-index-{label}-{}-{id}",
             std::process::id()
         ));
         fs::create_dir_all(&dir).unwrap();

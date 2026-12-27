@@ -86,7 +86,7 @@ code 3.
 
 `template-validate`, `template-preview` and `template-instantiate` operate on
 inert template definitions in vault-root `templates.org` as specified in
-[Org schema v1](../docs/org-schema.md#inert-org-templates). Definitions are
+[Org schema v1](../../docs/org-schema.md#inert-org-templates). Definitions are
 `EXP_TYPE: note` top-level headlines with `ID`, optional `EXP_KEY`,
 `EXP_TEMPLATE: task|project|note` and one example-block payload subtree; they
 and their payloads are never indexed as tasks or notes. `template-validate`

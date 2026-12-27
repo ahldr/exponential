@@ -259,7 +259,8 @@ first. This explicit action relinquishes
 that recovery copy. Revision checks do not lock out external editors, so
 quiescence through acknowledgement is essential.
 Recovery never runs as a side effect of reading. The CLI exposes explicit
-inspection, recovery and acknowledgement; the GUI does not yet invoke this API.
+inspection, recovery and acknowledgement; the read-only web conflict centre
+reports pending journals without recovering or acknowledging them.
 
 `move_subtree_checked_with_metadata_guard` stages both metadata-checked
 replacements before publishing an `EXPMOVE3` journal and returns the two new

@@ -45,9 +45,9 @@ state**, not a disposable cache. All cooperating local writers for a vault must
 use the same directory; protect it across restarts. It contains advisory locks,
 `move.journal` and possibly `move.journal.staging`; journals contain whole-file
 before and after images. Do not sync it or delete a pending journal to unblock
-writes. The current CLI uses an in-memory index and the GUI is a read-only
-preview; no device-local index location or coordination directory is configured
-by them.
+writes. CLI read commands use an in-memory index; guarded CLI mutations take
+explicit `LOCK_DIR`/`STATE_DIR`; the web preview is read-only unless started
+with `--lock-dir`.
 
 ## Conflicts and file recovery
 
@@ -81,7 +81,8 @@ files.
 
 The Org library can journal coordinated moves. The CLI exposes recovery and
 reconciliation with the `move-inspect`, `move-recover`, `move-ack` and legacy
-adoption commands; the GUI does not. If a journal is pending, retain the
+adoption commands; the read-only web conflict centre reports pending journals
+but does not recover or acknowledge them. If a journal is pending, retain the
 coordination directory and both files; do not delete the journal or use an
 older implementation to handle it. Stop writers and sync tools, reconcile
 stale replicas, then follow

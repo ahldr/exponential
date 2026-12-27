@@ -28,7 +28,7 @@
         in
         {
           default = pkgs.mkShell {
-            packages = rustTools ++ [ pkgs.neovim-unwrapped ];
+            packages = rustTools;
           };
         }
       );

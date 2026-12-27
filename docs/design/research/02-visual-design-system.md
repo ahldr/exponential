@@ -12,8 +12,8 @@ Evidence labels:
 - **Observed**: public screenshots, product documentation, marketing tokens and
   the shipped client stylesheet of the benchmark issue tracker, reviewed
   2026-12-24. No benchmark assets, icons, copy, colors or CSS are copied.
-- **Current**: existing Exponential theme values (from the removed native prototype) and
-  browser preview (`crates/daemon/web/app.css`, `index.html`).
+- **Prior**: existing Exponential theme values (from the removed native
+  prototype) and browser preview (`crates/daemon/web/app.css`, `index.html`).
 - **Recommended**: decisions in this specification.
 
 ## 1. Direction and baseline
