@@ -129,9 +129,12 @@ base revisions, a default seven-day expiry and a 300 ms debounce; the sidebar
 **Drafts** section appears only when non-empty, recovers current-revision edits
 across reload/restart, and offers Compare, Discard and Copy text for drafts
 based on older, missing or unverifiable revisions without ever auto-applying
-them. Storage failures surface a status notice and fall back to session memory;
-other tabs reassert dirty drafts before refreshing the list. Only draft records
-are persisted; tokens and vault snapshots never enter browser storage. See
+them. Corrupt stored draft envelopes are reported and left untouched on read
+until a later save replaces them; unavailable or throwing storage and rejected
+writes surface a status notice and fall back to session memory until a later
+save succeeds. Other tabs reassert dirty drafts before refreshing the list.
+Only draft records are persisted; tokens and vault snapshots never enter
+browser storage. See
 [web command feedback](docs/web-feedback.md) and
 [web device-local drafts](docs/web-drafts.md). Field UI and undo history remain
 separate tickets. Keyboard shortcuts have a device-local editor with

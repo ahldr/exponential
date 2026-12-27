@@ -1263,7 +1263,10 @@ test("corrupt draft storage is untouched on read and surfaced, then explicit dra
   await connect(harness);
   assert.equal(harness.doc.byId("drafts-section").hidden, true);
   assert.equal(harness.doc.byId("draft-storage-status").hidden, false);
-  assert.match(harness.doc.byId("draft-storage-status").textContent, /left untouched/);
+  assert.equal(
+    harness.doc.byId("draft-storage-status").textContent,
+    "Stored local drafts could not be read and were left untouched; saving a new draft will replace them."
+  );
   assert.equal(storage.getItem(DRAFT_KEY), "{broken");
   assert.equal(server.state.writes, 0);
   assert.equal(countCalls(server, "command.preview"), 0);

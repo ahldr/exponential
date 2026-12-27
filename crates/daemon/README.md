@@ -48,8 +48,11 @@ seven-day expiry; the sidebar Drafts section renders only non-empty drafts,
 recovers current-revision edits across reload/restart, treats missing or empty
 base revisions as stale, offers read-only Compare, Discard and Copy text for
 older-revision drafts and never auto-applies them. Tokens and vault snapshots
-are never persisted there; storage failures surface a status notice and fall
-back to session memory, and vault switches reset session draft state. Row selection
+are never persisted there; corrupt stored envelopes are reported and left
+untouched on read until a later save replaces them, while unavailable or
+throwing storage and rejected writes surface a status notice and fall back to
+session memory until a later save succeeds. Vault switches reset session draft
+state. Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault

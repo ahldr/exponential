@@ -50,10 +50,12 @@ Drafts live in `localStorage` under
   is removed when nothing remains.
 - Storage holds only draft records and their base revisions. Session tokens,
   snapshots, parsed vault replicas, search results and logs are never written.
-  Draft storage is unavailable-safe: unavailable or throwing `localStorage`,
-  corrupted stored envelopes and rejected writes never crash the app; status
-  `#draft-storage-status` surfaces the failure and the draft stays in session
-  memory until storage works.
+  Draft storage failures never crash the app. Corrupt or unknown-schema stored
+  envelopes are left untouched on read and reported in
+  `#draft-storage-status`; a later successful draft save replaces the corrupt
+  envelope. Unavailable or throwing `localStorage` and rejected writes also
+  surface `#draft-storage-status` and keep the draft in session memory until a
+  later save succeeds.
 
 The vault key uses the same normalized identity as other device preferences
 (`capabilities.vault_id`/`capabilities.vault`, else the snapshot vault name),

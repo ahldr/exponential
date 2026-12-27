@@ -969,7 +969,7 @@ function createApp(options) {
       const unavailable = /unavailable|could not be read/i.test(state.draftLoadError);
       draftStorageStatus.textContent = unavailable
         ? "Local draft storage is unavailable; drafts stay in this session until storage works."
-        : "Stored local drafts could not be read and were left untouched; new drafts stay in this session until storage works.";
+        : "Stored local drafts could not be read and were left untouched; saving a new draft will replace them.";
     } else {
       draftStorageStatus.textContent =
         "Could not save the draft to this device; it stays in this session until storage works.";
