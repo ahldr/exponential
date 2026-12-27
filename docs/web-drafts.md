@@ -154,7 +154,8 @@ before reload and storage-event list refresh.
 Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
 are wired to an editor in this change (paged and fallback inline rows/board
 cards plus paged peek/detail). Other field editors and modal conflict dialogs
-remain VIM-4 work and undo history remains VIM-8. Real-browser clipboard
-permission fallback, native screen-reader announcements and cross-browser
-storage/BroadcastChannel behavior remain platform verification rather than
-claimed by the Node DOM harness.
+remain VIM-4 work; session undo/redo history is implemented in `history.js`
+and documented in [web session undo and redo](web-history.md). Real-browser
+clipboard permission fallback, native screen-reader announcements and
+cross-browser storage/BroadcastChannel behavior remain platform verification
+rather than claimed by the Node DOM harness.

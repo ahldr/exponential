@@ -275,6 +275,53 @@ test("dispatcher locks uncertain outcomes until reconcile and reuses the retry k
   assert.equal(allApplies[allApplies.length - 1].params.retry_key, "key-2");
 });
 
+test("dispatcher scopes history retry keys by fingerprintKey and forgets them explicitly", async () => {
+  const calls = [];
+  let failures = 1;
+  let retryCounter = 0;
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error("connection reset");
+      }
+      return { changed: true, files: [] };
+    },
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+  });
+  const base = {
+    command: "history.undo",
+    key: "history",
+    fingerprintKey: "undo:1",
+    targetId: "history",
+    preview: false,
+    retryScope: "scope-1",
+    params: {},
+    refresh: async () => true,
+  };
+  const first = await dispatcher.dispatch(base);
+  assert.equal(first.kind, "uncertain");
+  assert.equal(dispatcher.hasRetry("history"), true);
+  dispatcher.reconcile();
+  const second = await dispatcher.dispatch({ ...base, fingerprintKey: "undo:2" });
+  assert.equal(second.kind, "confirmed");
+  assert.equal(dispatcher.hasRetry("history"), false);
+  assert.equal(calls[0].params.retry_key, "key-1");
+  assert.equal(calls[1].params.retry_key, "key-2");
+
+  failures = 1;
+  const third = await dispatcher.dispatch({ ...base, fingerprintKey: "undo:3" });
+  assert.equal(third.kind, "uncertain");
+  assert.equal(calls[2].params.retry_key, "key-3");
+  assert.equal(dispatcher.forgetRetry("history"), true);
+  dispatcher.reconcile();
+  const fourth = await dispatcher.dispatch({ ...base, fingerprintKey: "undo:3" });
+  assert.equal(fourth.kind, "confirmed");
+  assert.equal(calls[3].params.retry_key, "key-4");
+  assert.equal(dispatcher.forgetRetry("history"), false);
+});
+
 test("dispatcher falls back to direct apply once when command.preview is not registered", async () => {
   const calls = [];
   const dispatcher = createCommandDispatcher({

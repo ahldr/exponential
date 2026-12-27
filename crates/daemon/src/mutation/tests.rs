@@ -380,6 +380,13 @@ fn authenticated_batch_returns_independent_receipts_and_replays_after_restart() 
     let expected = json!({
         "path": "tasks.org", "id": "task", "changed": true,
         "revision": FileRevision::from_bytes(AFTER.as_bytes()).to_string(),
+        "files": [{
+            "path": "tasks.org",
+            "before_revision": FileRevision::from_bytes(BEFORE.as_bytes()).to_string(),
+            "after_revision": FileRevision::from_bytes(AFTER.as_bytes()).to_string(),
+            "changed": true,
+        }],
+        "undo_token": "undo-1",
         "actor": "shared-rpc-credential", "actor_label": "Alice",
     });
     assert_eq!(batch[0]["result"], expected, "{batch}");

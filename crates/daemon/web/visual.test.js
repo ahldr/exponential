@@ -27,6 +27,7 @@ const STATIC_TYPES = {
   "/workspace.js": ["workspace.js", "text/javascript; charset=utf-8"],
   "/dispatcher.js": ["dispatcher.js", "text/javascript; charset=utf-8"],
   "/drafts.js": ["drafts.js", "text/javascript; charset=utf-8"],
+  "/history.js": ["history.js", "text/javascript; charset=utf-8"],
   "/favicon.ico": ["favicon.ico", "image/x-icon"],
   "/commands.js": ["commands.js", "text/javascript; charset=utf-8"],
   "/keys.js": ["keys.js", "text/javascript; charset=utf-8"],

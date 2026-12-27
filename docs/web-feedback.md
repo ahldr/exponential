@@ -41,11 +41,12 @@ cannot cancel a write that the dispatcher is still confirming. A detached
 Peek/detail model invalidates and closes/replaces the editor rather than
 falling back to a workspace row.
 
-Conflict dialogs beyond the inline stale copy, other field editors and undo
-history remain in their own tickets (VIM-4, VIM-8). Durable device-local drafts
-are provided by `drafts.js` for both paged and fallback title editors (see
-[web device-local drafts](web-drafts.md)); this module owns the request state
-machine and feedback semantics shared by later surfaces.
+Conflict dialogs beyond the inline stale copy and other field editors remain in
+their own tickets (VIM-4); session undo/redo history is provided by
+`history.js` (see [web session undo and redo](web-history.md)). Durable
+device-local drafts are provided by `drafts.js` for both paged and fallback
+title editors (see [web device-local drafts](web-drafts.md)); this module owns
+the request state machine and feedback semantics shared by later surfaces.
 
 ## Request lifecycle
 
@@ -202,12 +203,12 @@ vault.
 - Paged inline title editing is enabled only when the service advertises
   `editing: true` with `node.edit_title` and `mutations.retry_scope`; all other
   paged mutations, field editors, conflict dialogs and bulk actions remain
-  disabled/read-only until later tickets (VIM-4/VIM-8 or later). A paged
-  service without editing capabilities and an unmanaged/no-ID target refuse
-  without writes. Durable 7-day drafts live in `drafts.js` for paged and
-  fallback title editors and are documented in
-  [web device-local drafts](web-drafts.md); undo affordance and history remain
-  VIM-8.
+  disabled/read-only until later tickets (VIM-4 or later). A paged service
+  without editing capabilities and an unmanaged/no-ID target refuse without
+  writes. Durable 7-day drafts live in `drafts.js` for paged and fallback title
+  editors and are documented in [web device-local drafts](web-drafts.md);
+  session undo/redo history lives in `history.js` and is documented in
+  [web session undo and redo](web-history.md).
 - Node DOM tests prove structure, copy, request ordering, IME/dead-key/AltGraph
   suppression and state transitions with synthetic events. Native browser
   transport loss, real OS IME composition across locales, screen-reader

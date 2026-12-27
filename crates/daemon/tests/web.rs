@@ -906,6 +906,7 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
         "remap.js",
         "dispatcher.js",
         "drafts.js",
+        "history.js",
         "app.js",
     ] {
         assert!(
@@ -916,6 +917,7 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
     for (path, needle) in [
         ("/dispatcher.js", "createCommandDispatcher"),
         ("/drafts.js", "createDraftStore"),
+        ("/history.js", "createHistory"),
         ("/commands.js", "SHARED_DOMAIN_COMMANDS"),
         ("/keys.js", "createKeyEngine"),
         ("/palette.js", "createPaletteModel"),

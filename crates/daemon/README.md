@@ -79,7 +79,17 @@ are never persisted there; corrupt stored envelopes are reported and left
 untouched on read until a later save replaces them, while unavailable or
 throwing storage and rejected writes surface a status notice and fall back to
 session memory until a later save succeeds. Vault switches reset session draft
-state. Row selection
+state. `history.js` keeps session-local metadata (labels, affected paths,
+before/after revisions and byte sizes, delete flags) for applied web mutations
+and executes `Mod+Z`/`Mod+Shift+Z` (Windows/Linux `Ctrl+Y`, never `Ctrl+R`)
+through the shared dispatcher and RPC-6 `history.undo`/`history.redo`; exact
+before/after file bytes remain in the daemon's process-local history and are
+never copied to browser storage. The topbar Undo/Redo buttons, palette,
+`:undo`/`:redo` and Help use the same named commands; default 200-entry/20 MiB
+oldest eviction warns in `#history-feedback` when a delete can no longer be
+undone, new mutations clear redo, and stale/external-edit or multi-file
+revision mismatches refuse with named paths and zero writes. See
+[`docs/web-history.md`](../../docs/web-history.md). Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -241,8 +251,8 @@ reconnect and requires explicit Reload and resubmit. See
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
 `signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
-`workspace.js`, `dispatcher.js`, `drafts.js`, `dom.js`, `export.js`, `remap.js`,
-`pwa-policy.js`, `pwa.js`, `sw.js`) and
+`workspace.js`, `dispatcher.js`, `drafts.js`, `history.js`, `dom.js`,
+`export.js`, `remap.js`, `pwa-policy.js`, `pwa.js`, `sw.js`) and
 `node --test` on `crates/daemon/web/app.test.js`,
 `crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
 `crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
@@ -251,6 +261,8 @@ Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/web-feedback.test.js`,
 `crates/daemon/web/drafts.test.js`,
 `crates/daemon/web/web-drafts.test.js`,
+`crates/daemon/web/history.test.js`,
+`crates/daemon/web/web-history.test.js`,
 `crates/daemon/web/web-title-editor.test.js` and
 `crates/daemon/web/visual.test.js`. Inline title-editor tests cover IME/dead-key/
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
@@ -307,7 +319,14 @@ Shared command feedback checks run with `node --check` on
 they cover preview-first title submit, delayed pending/`Saving…` feedback,
 duplicate-submit suppression, refresh-gated confirmation, two-tab stale
 conflicts and lost-reply uncertainty without automatic replay; see
-[`docs/web-feedback.md`](../../docs/web-feedback.md).
+[`docs/web-feedback.md`](../../docs/web-feedback.md). Session history checks run
+with `node --check crates/daemon/web/history.js` and `node --test
+crates/daemon/web/history.test.js crates/daemon/web/web-history.test.js`;
+they cover session entry metadata/caps/eviction warnings, multi-step undo/redo,
+two-tab history, external-edit and multi-file refusal, read-only/capability
+gating, paged and fallback refresh, Windows/Linux `Ctrl+Y`, editable/IME guards
+and the topbar Undo/Redo status; see
+[`docs/web-history.md`](../../docs/web-history.md).
 Those tests cover key modes, sequences, counts, remap conflicts, IME
 suppression, palette, help, disabled reasons and focus restoration with a
 minimal DOM/fetch harness. The shortcut editor adds device-local vault-keyed
@@ -352,7 +371,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -661,7 +680,9 @@ most 128 UTF-8 bytes. The ID, revision and title are limited to 256, 96 and
 4,096 UTF-8 bytes respectively; IDs and titles must be trimmed and free of
 control characters, and the revision must be the full revision token. A
 successful result contains `path` (relative to the vault), `id`, `revision`,
-`changed`, `actor` (`shared-rpc-credential`) and `actor_label`. The shared
+`changed`, `files` (the standard before/after revision entry),
+`actor` (`shared-rpc-credential`) and `actor_label`, plus `undo_token` when
+the change was recorded in process-local history. The shared
 credential proves authorization, not who made the request. A real change
 publishes a `vault.invalidated` event with the same attribution; a no-op or
 receipt replay does not. A watcher can separately publish a filesystem
@@ -716,7 +737,9 @@ undo as false. Methods not registered by the embedder return `-32601`.
 
 Command methods share the same validation and Org span edits as the CLI where
 the CLI has an equivalent operation. `node.edit_title` keeps its existing
-parameters and response. The other command methods accept an object with:
+parameters and response fields and also returns the standard `files` entry and
+`undo_token` when recorded in history. The other command methods accept an
+object with:
 
 - `retry_scope` and a fresh `retry_key`, plus optional `actor_label`, using the
   same validation, ledger reservation and uncertain-outcome rules as

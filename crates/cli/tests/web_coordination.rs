@@ -1430,6 +1430,20 @@ fn web_title_edit_preview_and_apply_preserve_surrounding_vault_bytes() {
         "{applied}"
     );
     assert_eq!(
+        applied["result"]["files"][0]["path"], "tasks.org",
+        "{applied}"
+    );
+    assert_eq!(
+        applied["result"]["files"][0]["before_revision"], revision,
+        "{applied}"
+    );
+    assert_eq!(
+        applied["result"]["files"][0]["after_revision"], applied["result"]["revision"],
+        "{applied}"
+    );
+    assert_eq!(applied["result"]["files"][0]["changed"], true, "{applied}");
+    assert!(applied["result"]["undo_token"].is_string(), "{applied}");
+    assert_eq!(
         fs::read(fixture.vault.join("tasks.org")).unwrap(),
         AFTER.as_bytes()
     );
@@ -1462,5 +1476,56 @@ fn web_title_edit_preview_and_apply_preserve_surrounding_vault_bytes() {
         AFTER.as_bytes()
     );
     assert_eq!(fixture.read("other.org"), OTHER);
+
+    let undone = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim3-history-undo-1",
+            "actor_label": "browser-history",
+        }),
+    );
+    assert_eq!(undone["result"]["changed"], true, "{undone}");
+    assert_eq!(
+        undone["result"]["files"][0]["path"], "tasks.org",
+        "{undone}"
+    );
+    assert_eq!(
+        undone["result"]["files"][0]["before_revision"], applied["result"]["revision"],
+        "{undone}"
+    );
+    assert_eq!(
+        undone["result"]["files"][0]["after_revision"], revision,
+        "{undone}"
+    );
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        BEFORE.as_bytes()
+    );
+    let redone = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim3-history-redo-1",
+            "actor_label": "browser-history",
+        }),
+    );
+    assert_eq!(redone["result"]["changed"], true, "{redone}");
+    assert_eq!(
+        redone["result"]["files"][0]["before_revision"], revision,
+        "{redone}"
+    );
+    assert_eq!(
+        redone["result"]["files"][0]["after_revision"], applied["result"]["revision"],
+        "{redone}"
+    );
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        AFTER.as_bytes()
+    );
     server.shutdown();
 }

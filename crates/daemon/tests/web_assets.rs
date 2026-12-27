@@ -132,9 +132,15 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/workspace.js\"",
         "src=\"/dispatcher.js\"",
         "src=\"/drafts.js\"",
+        "src=\"/history.js\"",
         "id=\"drafts-section\"",
         "id=\"drafts-list\"",
         "id=\"draft-storage-status\"",
+        "id=\"history-undo\"",
+        "id=\"history-redo\"",
+        "id=\"history-undo-reason\"",
+        "id=\"history-redo-reason\"",
+        "id=\"history-feedback\"",
         "href=\"/favicon.ico\"",
         "src=\"/pwa-policy.js\"",
         "src=\"/pwa.js\"",
@@ -181,6 +187,11 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         html.matches("src=\"/drafts.js\"").count(),
         1,
         "drafts script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/history.js\"").count(),
+        1,
+        "history script tag must appear once"
     );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
@@ -319,6 +330,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ".exp-picker",
         ".exp-palette",
         ".exp-toast",
+        ".exp-icon-btn[aria-disabled=\"true\"]",
         ".exp-banner",
         ".exp-state",
         ".exp-status-glyph",
@@ -348,6 +360,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/workspace.js", "text/javascript"),
         ("/dispatcher.js", "text/javascript"),
         ("/drafts.js", "text/javascript"),
+        ("/history.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
         ("/pwa.js", "text/javascript"),
         ("/export.js", "text/javascript"),
