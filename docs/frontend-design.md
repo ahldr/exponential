@@ -1,6 +1,6 @@
 # Exponential web frontend design guide
 
-**Status:** Normative, implementation-ready design contract for `FRONT-2`, consolidated 2026-12-25 from the synthesis sections and research appendices under `docs/design/research/`. It commits no code and replaces no accepted ADR. `FRONT-1` must accept the web-first direction in a superseding/revising ADR and ratify the open decisions below before implementation starts. Research files remain appendices; where an appendix disagrees with this guide, this guide wins and the resolution is recorded here.
+**Status:** [ADR 0015](adr/0015-web-first-local-frontend.md) accepted the web direction. WEB-13 delivered the read workspace. Start with [the visual study](design/reading-room.html) and §2.9 for daily interaction. [TODO.org](../TODO.org) owns scheduling, status and direct prerequisites. Method names are illustrative until registered by the service.
 
 **Scope:** A single-user, local-first web frontend served by the existing service on numeric loopback over one Org vault, reusing shared `exp` core/commands. It covers product terminology and Org mapping, routes and shell, information architecture, fields and display policy, workflows F1–F17, roadmap S0–S5, ticket dispositions, visual tokens and components, keyboard/mouse/touch/IME interaction, accessibility and tests, the loopback service contract, security, performance budgets and verification. Out of scope: product code, new Org schema without an ADR, hosted services, teams/roles, plugin runtimes and agent UI features.
 
@@ -13,7 +13,7 @@ The three source drafts overlapped and disagreed in places. Implementation follo
 | # | Topic | Conflict in source drafts | Resolution in this guide |
 | --- | --- | --- | --- |
 | 1 | Sidebar width | Part 1 said 256 px; Part 2 tokens say 232 px. | 232 px expanded / 48 px rail, never drag-resizable (§1.3, §2.2, §2.6). |
-| 2 | Peek key | Part 1/§2.7.4 use `Space` toggle; §2.7.1/§2.7.8 listed `p` hold/tap. | `Space` is the canonical toggle; `p` hold/tap is an alias; `Esc` closes; all restore focus. |
+| 2 | Peek key | Part 1/§2.7.4 use `Space` toggle; §2.7.1/§2.7.8 listed `p` hold/tap. | `Space` is the canonical toggle; `p` sets priority; `Esc` closes; all restore focus. |
 | 3 | Priority label | Part 1 mapped `[#B]` to Medium; Part 2 called it Normal. | `[#B]` displays **Medium**; order High, Medium, Low, None last; never store Urgent. |
 | 4 | Row and group heights | F8 mentioned 32 compact/44 comfortable and 32 px group headers; tokens say 40/32 rows and 38/32 group headers. | Tokens win: 40 comfortable, 32 dense, 44 px touch target; group 38/32 (§2.2, F8 updated). |
 | 5 | Board column width | F9 said 272 px default; tokens say 276 comfortable / 252 dense. | 276/252 default, 240–360 device-local range, 12 px gap (§1.4, §2.2, §2.6, F9 updated). |
@@ -24,34 +24,14 @@ The three source drafts overlapped and disagreed in places. Implementation follo
 | 10 | Pending write display | §2.7.6 said "optimistic", C-5 forbids optimistic vault mutation. | Pending display of the intended value is UI state only; the authoritative snapshot never mutates before a revision-confirmed response and refresh. |
 | 11 | Conflict actions | §2.7.6 offered "Keep mine (rebase, retry)"; §1.3/F16/§3.2 forbid silent rebase and auto-retry. | Conflict offers **Reload latest** (re-preview draft on fresh bytes; resubmit is explicit), **Use current**, **Copy mine**, **Cancel**; never silent rebase or auto-retry. |
 | 12 | Registered RPC inventory | Part 1 listed fewer methods; Part 3 included `auth.authenticate` without HTTP qualification. | Registered today: `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `changes.subscribe`, `changes.poll`, and on macOS with `VaultMutations`: `mutations.retry_scope`, `node.edit_title`, command methods (`node.create`, `inbox.capture`, `node.set_workflow_state`, `node.complete`, `node.reopen`, `node.set_rank`, `node.set_parent`, `node.set_priority`, `node.set_tags`, `node.set_scheduled`, `node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.set_property`, `node.edit_body`, `node.toggle_checklist`, `relationship.add`, `relationship.remove`, `node.archive`, `node.unarchive`, `node.delete`), `command.preview`, `batch.apply` and `history.undo`/`history.redo`; `auth.authenticate` is TCP-only (HTTP uses bearer token + exact Host/Origin). |
-| 13 | Roadmap and backlog duplication | §1.6/§3.7 both had S0–S5 tables; §1.7/§3.8 both had disposition tables. | One roadmap (§1.6), one disposition table (§1.7); §3.7 keeps rollout/migration and non-MVP boundary; §3.8 keeps FRONT-1 outputs. Unique deliverable details were folded into §1.6. |
+| 13 | Roadmap and backlog duplication | §1.6/§3.7 both had S0–S5 tables; §1.7/§3.8 both had disposition tables. | One roadmap (§1.6), one ownership map (§1.7); §3.7 keeps rollout/migration and non-MVP boundary; §3.8 links the migration record. Unique deliverable details were folded into §1.6. |
 | 14 | Conflict-centre route | F16 mentioned a `/dialog` route absent from the route table. | Removed as a route; WEB-10 provides the read-only `/conflicts` conflict-centre route over `diagnostics.list`; Inbox → Conflicts remains the notification filter and no auto-resolution writes exist (D-15). |
 | 15 | Inline editor commit and comments | §2.7.6 mentions comments as if available; §1/§3 gate comments on schema. | Inline editor contract applies to comments only when schema is approved; no comment composer in v1. Title commits on Enter/`Mod+Enter` or valid blur; notes/body use explicit commit. |
 | 16 | Detail panel toggle | §1.3 recommends `Mod-I` for the optional right detail panel; it is absent from §2.7.4. | Use the view-header panel toggle control; binding `Mod-I` is deferred pending D-16. |
 
-## Open decisions for FRONT-1 and reviewer
+## Decision register
 
-These are not implementation blockers for the guide itself; they gate the named features or ADR wording. Defaults below are what this guide implements.
-
-| ID | Decision | Default in this guide / owner |
-| --- | --- | --- |
-| D-01 | Naming: task intake queue vs notification centre | **Triage** = `/triage` (`INBOX` tasks); **Inbox** = `/inbox` notifications; My Work tabs Focus, Due, Waiting, Triage, Activity. If FRONT-1 chooses the research 01 alternative, rename every route/key/label in one ADR amendment. |
-| D-02 | Backlog route and legacy built-ins | `/backlog` is the Backlog category (`TODO`/`SOMEDAY`, target after `IDX-8`); preserve all-tasks grouped-by-heading as saved default or `/tasks?group=…`; `/tasks` and `/active` stay built-ins; `/outline` and `/list` aliases as specified. |
-| D-03 | Frontend delivery and bundling | SPA or server-rendered shell served from bundled `WebServer`; no remote assets or executed vault text; build output bundled in the binary or versioned sibling asset directory. |
-| D-04 | Fate of egui preview and modal editor motion daemon | Supersede/revise ADR 0004 and ADR 0013; keep ADR 0005 command semantics with the listed amendments; retire/archive prototypes after ticket mapping. |
-| D-05 | Persisted cycle entity in v1 | None; derived device-local review windows with pickers/routes showing pending decision until a schema ADR approves `EXP_TYPE: cycle`. |
-| D-06 | Storage for saved views and rules | Rules device-local JSON with export/import for MVP; saved-view definitions in inert Org note (`views.org`) only after approved schema, otherwise device-local with "This device only" badge; preferences/reminders/notifications always device-local. |
-| D-07 | Reminder cross-device semantics | Device-local only; only Org planning dates cross devices; reminders never edit `SCHEDULED`/`DEADLINE`. |
-| D-08 | Token provisioning and macOS wrapper timing | Local trusted flow; token never in URL, storage, referrer, DOM attributes or logs; thin macOS wrapper after web MVP. |
-| D-09 | Change-feed transport | Same-origin JSON-RPC polling with cursor (existing `changes.subscribe`/`changes.poll`) or authenticated stream; must respect no-CORS/loopback rules and tests. |
-| D-10 | Android path and timing | Re-evaluate after web direction accepted: native Compose vs embedded local web UI/service; no promise of `AND-*` scope earlier. |
-| D-11 | Optional local semantic search (`IDX-7`) | Evaluate only after corpus/gain/latency evidence; local model, off by default, never changes exact/filter ranking; decide device-local model dependency including Android cost. |
-| D-12 | Browser support matrix and test tooling | Choose supported browsers and headless browser CI vs manual protocol; balance cost with real-browser keyboard/IME/macOS screen reader coverage. |
-| D-13 | ADR 0005 key-map amendments and schema-gated features | Record `Space` peek, `Mod-K`/`:`, `Mod-Z`/`Mod-Shift-Z` (no `Ctrl-R` redo), `x` row vs detail complete, `Mod-B`, `m o`/`m O`, `t`, `m l`; schema decisions required before enabling saved views, templates, comments, project updates/health, rules in Org, cycle entity and `IDX-9` created/closed timestamps. |
-| D-14 | Anchor-flip key in Visual mode | Unbound for now because `o` is quick-open; `v` enters Visual, `Shift+J/K` extends range; reviewer may bind a non-conflicting key. |
-| D-15 | Read-only conflict-centre route/read model | WEB-10 provides the read-only `/conflicts` route over `diagnostics.list`; no auto-resolution or resolution writes. Inbox → Conflicts remains the notification filter. |
-| D-16 | Detail panel toggle key | Use the view-header control; `Mod-I` is a recommendation only until added to the canonical map. |
-| D-17 | Peek stack back key `[` (F3) | Specified in workflows but absent from §2.7.4; bind during the D-13 key-map amendment or use the on-screen back control. |
+[ADR 0015, D-01–D-17](adr/0015-web-first-local-frontend.md#decision-register) controls architecture and key amendments. The [Org schema](org-schema.md) controls stored fields, including saved views and templates. Use the shipped registry for other active shortcuts and generate help from it. Keep unsupported actions capability-gated.
 
 ## Research appendices
 
@@ -65,6 +45,7 @@ Non-normative detail; this guide is the contract. Appendix `03` is supplemented 
 - [04 — Core workflows and views](design/research/04-core-workflows-and-views.md)
 - [04b — Search, bulk and templates](design/research/04b-search-bulk-templates.md)
 - [05 — Feature inventory and local adaptation](design/research/05-feature-inventory-and-local-adaptation.md)
+- [06 — Daily use and local tradeoffs](design/research/06-daily-use.md)
 
 ## Table of contents
 
@@ -75,8 +56,8 @@ Non-normative detail; this guide is the contract. Appendix `03` is supplemented 
   - 1.4 View taxonomy, defaults and field priority
   - 1.5 Core workflows F1–F17
   - 1.6 Web-first roadmap slices S0–S5
-  - 1.7 Backlog ticket dispositions
-  - 1.8 Decisions FRONT-1 must record
+  - 1.7 Implementation order
+  - 1.8 Decision precedence
 - Part 2 — Visual system, interaction and accessibility
   - 2.1 Non-negotiable rules
   - 2.2 Shell layout and density
@@ -86,6 +67,7 @@ Non-normative detail; this guide is the contract. Appendix `03` is supplemented 
   - 2.6 Component specifications
   - 2.7 Interaction model and keyboard (2.7.1–2.7.10)
   - 2.8 State machines, event precedence and tests
+  - 2.9 Daily use and visual direction
 - Part 3 — Architecture, security, rollout and acceptance
   - 3.1 Current boundary versus required data contract
   - 3.2 Revision, retry and conflict semantics
@@ -94,7 +76,7 @@ Non-normative detail; this guide is the contract. Appendix `03` is supplemented 
   - 3.5 Security, privacy and operational requirements
   - 3.6 Performance, offline and rollout budgets
   - 3.7 Rollout, migration and non-MVP boundary
-  - 3.8 Backlog mapping and FRONT-1 outputs
+  - 3.8 Backlog mapping
   - 3.9 Definition of done and verification matrix
   - 3.10 Anti-patterns and pitfalls checklist
 
@@ -102,7 +84,7 @@ Non-normative detail; this guide is the contract. Appendix `03` is supplemented 
 
 ## 1. Product, information architecture, workflows and roadmap
 
-This part owns product labels, entity mapping, routes, view membership, workflows F1–F17, roadmap slices S0–S5 and ticket dispositions. It guides implementation after `FRONT-1` accepts the web-first direction; it is not implementation and commits no code. Visual tokens live in Part 2; interaction, editing, IME and tests in Part 2 §2.7–§2.8 and security/acceptance in Part 3. `FRONT-1` must ratify the open decisions in the front matter and §1.8.
+Use Part 1 for routes and workflows, Part 2 for visual and interaction acceptance and Part 3 for service and verification boundaries.
 
 ### 1.1 Scope, constraints and principles
 
@@ -443,37 +425,33 @@ Each flow: entry points → steps → defaults/edges → Org vs device effects �
 
 ### 1.6 Web-first roadmap slices S0–S5
 
-The roadmap assumes `FRONT-1` accepts a web-first local frontend served by the loopback service reusing core/index/daemon command layer. It is dependency-ordered, not dated. **MVP = S0–S2 complete.** No planning, insights or automation starts before MVP exit checks pass; S3–S5 may run in parallel once dependencies are met.
+ADR 0015 adopts a web-first local frontend served by the loopback service reusing core/index/daemon command layer. It is dependency-ordered, not dated. **MVP = S0–S2 complete.** No planning, insights or automation starts before MVP exit checks pass; S3–S5 may run in parallel once dependencies are met.
 
 | Slice | Priority | Outcome | Primary tickets / new gaps | Exit acceptance criteria |
 | --- | --- | --- | --- | --- |
 | **S0 — Direction and contracts** | P0 | Web-first direction accepted; RPC, performance and test contracts fixed; backlog re-mapped; FRONT-1 ADR records decisions. | `FRONT-1`, `FRONT-2`; new contract/fixture tickets (query/search RPC + capability handshake spec; command RPC preview/batch/undo; web shell/tokens/primitives; key engine/registry; perf fixture/harness). | 1) Superseding/revising ADR for ADR 0004/0013 merged and linked from `README.md`, stating browser/desktop/mobile surfaces, fate of egui preview and modal editor motion daemon, test strategy, unresolved risks. 2) Contract checklist enumerates every method web app may call with params, revision rules, error codes, pagination and size bounds; matches registered service tests. 3) 10,000-task / 1,000-file mixed fixture and baseline run committed with machine details; no feature work starts on unmeasured assumptions. 4) Every open ticket whose premise names the egui prototype marked paused, split or rewritten per §1.7; no open web ticket depends on egui-only tickets. 5) Boundary review confirms MVP needs no schema change beyond Org schema v1; schema-dependent items listed separately. |
 | **S1 — Read-only daily workspace** | P0 (MVP part 1) | Fast, dense, keyboard-first reading/searching with safe stale handling; no mutations. | `WEB-1`–`WEB-5`, `VIEW-1`, `VIEW-3` (read part), `VIEW-11` (read peek), `ROAM-3` later; new paged `view.query`/`search.query` RPC + capability handshake, web shell/tokens/primitives, key engine/registry, perf harness, asset-version notice; no mutations; `IDX-7` excluded. | 1) Shell with bundled assets, strict CSP, token flow, capability handshake; no remote requests/fonts/icons/telemetry with internet disabled; service restart requires token again; token absent from storage/URL/referrer/DOM/logs. 2) Five built-in task views (Triage, Backlog, Outline, All tasks/List, Board) render correct membership/order against fixed multi-file fixture covering custom `#+TODO` sequences (reordered/custom/terminal), archived exclusion, notes/file notes, empty states; counts match `exp query`/index; vault-text XSS fixtures are inert. 3) Keyboard-only browsing with canonical map (`g` routes, counts, `j/k`, `gg/G`, board `h/l`, `Space` peek, `Enter` detail, `x`/`Shift-X`, `/`, `Mod-K`/`:`, `?`, `Esc` peels one layer); scrolling never changes selection; focus ring visible; focus returns after overlays. 4) Detail/peek read-only; routes/deep links/temporary filter; FTS search overlay with exact ID/key archived hit, safe escaped highlights, paging under 1 MiB response bound, empty/malformed states. 5) Stale/disconnect/reload banner keeps last data labelled stale; stale views never written; date rollover stale; no layout shift on banners. 6) Themes/density/font-size/reduced-motion tokens; automated DOM/a11y tests for selection/focus/live regions; manual macOS screen-reader checks on supported browsers and keyboard supported browsers recorded; real/synthetic IME composition fires no commands. 7) Performance budgets pass for shell size, view switch, selection move, scroll, palette/search on 10k fixture. |
-| **S2 — Safe capture and editing** | P0 (MVP part 2) | Daily-driver write loop: create, edit, move, complete, undo, draft recovery and conflict refusal; stays inside schema v1; no templates/rules/notifications. | `RPC-4`, `RPC-5` (`RPC-3` DONE baseline), `VIM-3`–`VIM-11` rewritten, `VIEW-2` (keyboard/rank part), `VIEW-3` (edit part), `VIEW-4` (bulk part), `VIEW-7` rewritten web, `VIEW-11` editable peek, `VIEW-12`, `CLI-5` parity; new command RPC preview/batch/undo, draft recovery/stale apply, conflict tests, multi-tab stale via BroadcastChannel, conflict-centre link (read-only). | 1) Every write goes through named command with captured revisions + retry key and returns new revision; byte-for-byte fixtures pass for Unicode/CRLF/LF mixes/drawers/blocks/comments/tables/unsupported syntax, no changes outside touched spans. 2) Kill page/service after send: UI shows outcome uncertain, never auto-retries; after reconnect Reload reconciles and user applies/discards draft explicitly. 3) Stale revision on any command (title, state, dates, rank, move, bulk, undo) writes nothing, keeps draft, names changed file; reload restores selection by ID if present. 4) Undo/redo exact bytes when revisions match; multi-file undo refuses partial if any changed; batch results list per-item success/conflict explicitly. 5) External edit marks views stale within latency budget or next poll; two tabs editing one node cannot overwrite and stale across tabs propagates via BroadcastChannel; external edits during cross-file move show pending journal state; conflict-centre link is read-only. 6) Keyboard-only end-to-end (no pointer): capture `INBOX` with `c`+`Mod-Enter`, set state/priority/dates via row/detail pickers, edit title `e` IME-safe, move to project, complete from detail `x` or palette, reopen, delete after confirmation, undo `Mod-Z`; clipboard copy title/ID with permission/fallback; text input/composition never fires commands. 7) Board drag/drop, row/state pickers, `Shift-J/K` reorder and palette execute identical validated state/rank commands; pointer drag cancellable with Esc; clean reindex reproduces board order/state from Org. 8) Session/per-vault draft store device-local, expiring, clearable, never in Org; stale draft cannot apply without confirmation. 9) RPC security tests cover bad token, wrong Host/Origin, oversized body/response, unknown params, read-only service, stale writes, uncertain outcome, concurrent writers (`RPC-5`, `WEB-4`); CLI parity runs same ops offline. 10) Mutation/preview/undo/edit performance budgets pass; no full-vault reload per edit; `exp` tests confirm minimal vault diffs. |
+| **S2 — Safe capture and editing** | P0 (MVP part 2) | Daily-driver write loop: create, edit, move, complete, undo, draft recovery and conflict refusal; stays inside schema v1; no templates/rules/notifications. | See §1.7 for the command, interaction, integration and browser gates. | 1) Every write goes through named command with captured revisions + retry key and returns new revision; byte-for-byte fixtures pass for Unicode/CRLF/LF mixes/drawers/blocks/comments/tables/unsupported syntax, no changes outside touched spans. 2) Kill page/service after send: UI shows outcome uncertain, never auto-retries; after reconnect Reload reconciles and user applies/discards draft explicitly. 3) Stale revision on any command (title, state, dates, rank, move, bulk, undo) writes nothing, keeps draft, names changed file; reload restores selection by ID if present. 4) Undo/redo exact bytes when revisions match; multi-file undo refuses partial if any changed; batch results list per-item success/conflict explicitly. 5) External edit marks views stale within latency budget or next poll; two tabs editing one node cannot overwrite and stale across tabs propagates via BroadcastChannel; external edits during cross-file move show pending journal state; conflict-centre link is read-only. 6) Keyboard-only end-to-end (no pointer): capture `INBOX` with `c`+`Mod-Enter`, set state/priority/dates via row/detail pickers, edit title `e` IME-safe, move to project, complete from detail `x` or palette, reopen, delete after confirmation, undo `Mod-Z`; clipboard copy title/ID with permission/fallback; text input/composition never fires commands. 7) Board drag/drop, row/state pickers, `Shift-J/K` reorder and palette execute identical validated state/rank commands; pointer drag cancellable with Esc; clean reindex reproduces board order/state from Org. 8) Session/per-vault draft store device-local, expiring, clearable, never in Org; stale draft cannot apply without confirmation. 9) RPC security tests cover bad token, wrong Host/Origin, oversized body/response, unknown params, read-only service, stale writes, uncertain outcome, concurrent writers (`RPC-5`, `WEB-4`); CLI parity runs same ops offline. 10) Mutation/preview/undo/edit performance budgets pass; no full-vault reload per edit; `exp` tests confirm minimal vault diffs. |
 | **S3 — Personal planning system** | P1 | Today/Upcoming/Waiting/Someday/weekly review, default planning views, Focus ranking, capacity, projects/goals/milestones, agenda/calendar, saved views/display options, repeaters/habits, nested sub-tasks. | `PLAN-1`, `PLAN-4`, `PLAN-5`, `PLAN-6` (dates part), `PLAN-9`, `VIEW-5`, `VIEW-6` (agenda/calendar first, timeline second), `VIEW-8`, `VIEW-9`, `VIEW-10` later, `VIEW-13`, `IDX-8`, `IDX-9`; relations/activity/notes/checklists editing; new saved-view storage format (`VIEW-8`), org-safe note/block editor; new planning views. | 1) My Work/Focus, Due, Waiting, Triage, Activity and planning views deterministic for supplied local date and agenda timezone; date-only deadlines due through day, overdue next day; DST/leap-day/month-end fixtures pass. 2) `IDX-8`/`IDX-9` query extensions round-trip canonical formatting and agree across CLI/index/view/search; nested boolean groups, negation, relative closed-date windows, max-depth rejection tested. 3) Saved views store portable inert-Org definitions, reload correctly, match `exp query`, keep device overrides separate with visible reset; favorites reference IDs and survive rename/move; missing targets show unavailable. 4) Focus ranks only ready/unblocked work, excludes WAITING/blocked/future-SCHEDULED, respects capacity/energy where configured, shows deterministic reason chips + "Why this order", never writes files. 5) Projects/goals/areas/milestones show derived progress excluding cancelled, completed parent never completes children, cross-file move rollup survives index deletion/fresh scan; health "not reported" until approved updates. 6) Calendar/agenda and timeline are keyboard navigable; rescheduling previews exact changes and honours conflicts; views never mutate on open. 7) Weekly review keyboard-only: process Triage, accept/schedule, close stale items, review waiting and neglected goals; every mutation undoable. |
 | **S4 — Notifications, automation and portability** | P1–P2 | Device-local notifications/reminders, safe declarative rules, templates/recurring, CSV/Markdown/ICS export, conflict centre read-only, weekly digest. | `PLAN-6` (reminders part), `PLAN-10`, `PLAN-11`, `RULE-2`–`RULE-4`, `ROAM-2`, `ROAM-7`; new notification store + browser adapter, inert template storage/instantiate, saved views if not earlier, export ticket, conflict centre read-model; updates/comments/rules schema decisions. | 1) In-app notification centre with sources, unread/read, snooze, quiet hours, per-source controls, dedupe; browser notifications only while open after permission with in-app fallback when permission denied; no token or path in payloads; deleting the device store loses only local state, never Org, and derived items rebuild. 2) Reminders quick-entry, snooze, missed-window catch-up and DST behave per spec; read/snooze/quiet-hours never appear in Org diffs. 3) Rule preview writes zero bytes; duplicate event replay creates no duplicate work; chain depth/rate limits stop loops visibly; external edits produce conflicts and no stale retries; destructive actions show exact diffs before first enable; disabling stops future runs. 4) Templates never indexed as work; instantiation shows preview, allocates fresh UUIDv7 IDs, leaves template byte-identical; internal template links rewritten or refused. 5) CSV/Markdown/ICS exports pass strict parsers, formula-injection guards, UID stability; ICS import works in a real calendar app; no hosted subscription URL exists. 6) Conflict centre lists Git markers, file-sync copies, duplicate IDs, pending move journals read-only with paths/guidance and no automatic resolution; attention notices deduped. |
 | **S5 — Insights, Git linking and optional surfaces** | P2 | Deterministic personal insights, local Git links, semantic-search evaluation, PWA shell, optional macOS helper, Android re-evaluation, MCP/agent verification, packaging/restore. | `PLAN-8`, `AI-1`, `AI-3` (Git-link part only), `AI-5`, `MAC-1`–`MAC-3` re-scoped, `AND-1`–`AND-7` re-scoped, `REL-1`–`REL-4`, `IDX-7`, `ROAM-3`, `FIX-3`; optional device-local snapshots/dashboards, local Git link index + copy-branch, PWA shell, optional macOS helper, Android re-evaluation, local MCP verification, packaging/restore, accessibility/browser matrix ticket. | 1) Insights tables match independently derived metric fixtures (throughput, lead/cycle time, carryover, estimate accuracy, overdue, blocked, coverage); missing logs show "not recorded", never fabricated; archived/cancelled inclusion visible/toggleable; no insight writes Org or reads mtime. 2) Git link index matches exact keys/IDs in fixed repos, reports ambiguity, changes zero Org bytes, rebuilds when cache deleted; copy-branch helper affects only clipboard. 3) Semantic search experiment publishes corpus/baseline/metrics/cost; adoption only with predefined gain/latency thresholds, local-only, off by default; otherwise closed with evidence. 4) PWA shell caches static assets only (inspection test), offline shows service unavailable, new asset version prompts reload, no tokens/vault text in cache storage. 5) macOS helper only adds quick capture, menu-bar access and native notifications while closed via local commands/notification state; closing it leaves web MVP fully usable. Android re-scope compares native shell with embedded service vs local web UI/service on a real device before resumed work. 6) MCP adapter exposes only validated commands and bounded context; agent can triage/create/complete/undo with attributable diffs; no remote server/hosted auth. 7) `REL-1`–`REL-4` pass for chosen artifacts; fresh-device restore from Org files alone reproduces current project state and index rebuild. |
 
 **Explicitly not in MVP:** insights/dashboards, rules, templates, recurring-new-task rules, ICS/CSV export, Git linking, PWA shell, native macOS wrapper, Android app, semantic search, MCP adapter, conflict-resolution UI, multi-vault UI, notifications beyond inline due/overdue indicators. Each is later slice or paused; none blocks S0–S2.
 
-### 1.7 Backlog ticket dispositions (recommendations for FRONT-1)
+### 1.7 Implementation order
 
-`FRONT-1` owns final dispositions and ADR superseding/revising ADR 0004 and ADR 0013; `FRONT-2` completed with this research set and has no feature code. Rewire dependencies once dispositions apply: no open web ticket may depend on an egui-only ticket (`GUI-*`, old `VIM-*`, platform tags such as `mac` on `WEB-3`/`VIEW-7`). DONE tickets stay as completed history: `CORE-1`–`6`, `ORG-1`–`8`, `IDX-1`–`6`, `CLI-1`–`4`/`6`, `SYNC-1`–`7`, `PLAN-2`/`3`/`7`, `RULE-1`, `ROAM-1`/`4`–`6`, `AI-2`/`4`, `RPC-1`–`3`, `WEB-1`–`3`, `FIX-1`/`2` (plus uncategorised completed setup) are shared foundation; `GUI-1`/`GUI-2`/`GUI-6`, `VIM-1`/`VIM-2`, `VIEW-1` (prototype assets/semantics) are reference to port, not dependencies; freeze egui code once FRONT-1 retires the prototype.
+Treat the slice tables as product scope. For scheduling, read the current Org dependencies from master. A completed prerequisite must be integrated and the resource in EXP_REQUIRES available. Keep release evidence separate from headless implementation.
 
-| Disposition | Tickets | Reason / successor |
-| --- | --- | --- |
-| **Keep P0 (as-is or expanded)** | `FRONT-1`, `FRONT-2`, `RPC-4`, `RPC-5`, `WEB-4` (expand to browser checks + `Mod-B`/`Mod-F`/redo/IME/macOS screen reader/multi-tab/zoom), `WEB-5`, `VIEW-3` (read → split edit later), `VIEW-11` (web keyboard peek; drop egui/VIM-1 dep), `VIEW-12` (Triage workflow), `VIM-6` rewritten browser acceptance, `CLI-5` | Core MVP contract and read/write loop (S1/S2); RPC-4 multi-writer; RPC-5 threat cases; WEB-4/5 platform/offline; CLI parity |
-| **Rewrite for web key engine / browser** | `VIM-3` (DOM title editor + revisioned title commit), `VIM-4` (web key engine; split in-file move S2 from refile/extract S3), `VIM-5` (command registry parity P0; remap/conflict P1), `VIM-6` key-only browser acceptance, `VIM-7` fold into web key engine/`WEB-4`, `VIM-8` (`Mod-Z`/`Mod-Shift-Z`, drop `Ctrl-R` redo), `VIM-9` (`x` detail complete/reopen vs row selection), `VIM-10` (`m o`/`m O` composer sibling with UUIDv7), `VIM-11` (preview/fresh IDs/undo byte tests after basic editing), `VIEW-7` (browser drag/keyboard move + fresh scan; remove `mac`), `GUI-7` split → web draft recovery ticket | Key engine, previews, revision checks and tests replace egui dependencies; remove obsolete platform/`mac` tags from web path |
-| **Keep P1 (split/reshape where noted)** | `PLAN-1`, `PLAN-4`, `PLAN-5`, `PLAN-6` (split: dates/repeaters/weekly summaries S3; reminders S4; daily note links P2), `PLAN-9`, `PLAN-10` (rewire off `MAC-1`; add browser adapter + device store), `VIEW-2` (split: keyboard/rank S2; pointer drag/hide columns/custom grouping P1), `VIEW-3` (edit split S2; relations/derived activity S3), `VIEW-4` (split: bulk/quick filters S2/S3; templates → S4), `VIEW-5` (reshape: project/goal/area/milestone views + derived review periods, health later), `VIEW-6` (split: agenda/calendar first S3; timeline second; dependency graph P2), `VIEW-8` (web display options + local overrides), `VIEW-9` (favorites/recents/quick-open keyed by Org ID; drop VIM-5 dep), `VIEW-13` (nested children/progress), `IDX-8` (grouped OR/NOT + closed dates), `IDX-9` (explicit created timestamps), `ROAM-2` (backlinks/related notes), `ROAM-7` (note/checklist authoring), `FIX-3`, `REL-1`, `REL-2`, `REL-3`, `AI-1` (local MCP only), `AI-5`, `AI-3` (split: keep Git link subset P2; retire claiming/review results) | S3/S4 planning, notes and portability; keep ideas, drop egui/team premises; `REL-*` updated for bundled web artifacts and OFL font license; `AI-3` keeps only read-only Git link index |
-| **Keep P2 / adapted** | `PLAN-8`, `PLAN-11`, `RULE-2`, `RULE-3`, `RULE-4`, `ROAM-3`, `IDX-7`, `REL-4` | Insights, calendar export, safe declarative rules, deep links/external editor open, semantic search evaluation gate, restore proof; all after dependencies (`IDX-9`, `PLAN-4`, `VIEW-5`, etc.) |
-| **Pause, then re-scope** | `MAC-1`, `MAC-2`, `MAC-3`; `AND-1`–`AND-7`; `GUI-3` (fold requirements into `WEB-4`/S1–S2, then retire) | Thin macOS wrapper (menu-bar capture/native notifications while closed) only after web MVP; Android re-evaluation after web direction accepted (`AND-2` question becomes native Compose vs embedded local web UI/service, removing `GUI-1` dep; `AND-3`/`AND-4` shared Org directory/storage/offline still needed; `AND-5`–`AND-7` follow). Pause until S3/S5 evidence |
-| **Retire / merge** | `GUI-4` (replace with web perf budgets/harness), `GUI-5` (merge/close via FRONT-1 ADR decision), `GUI-3` egui component (after folding); ADR 0013 modal editor daemon for browser path; `VIM-1`/`VIM-2` prototype-only work; `AI-3` claiming/review-results parts; old egui assumptions in `VIEW-2`/`VIEW-7` | Replaced by S0–S2 contracts and web tickets; keep accepted ADR 0005 command semantics, do not delete accepted decisions |
-| **Split details** | `GUI-7` → web draft store + stale-apply flow; `VIEW-4` → bulk/quick filters vs templates; `VIEW-6` → agenda/calendar vs timeline vs dependency graph; `PLAN-6` → dates/repeaters/summaries vs reminders vs daily-note links; `AI-3` → Git linking vs claiming/review results; `VIM-4` → in-file move vs refile/extract; `VIEW-2` → keyboard/rank vs pointer drag/custom columns | Each split child gets its own ticket and dependency wiring; no web ticket inherits an egui prerequisite |
-| **New tickets required (not yet in TODO.org; file with UUIDv7 under existing epics after FRONT-1)** | Web query/search RPC + capability handshake; web command RPC preview/batch/undo; web document shell/tokens/component primitives; web key engine/command registry parity; web performance fixture/budget harness; web draft recovery/stale-apply flow; web conflict centre read model/route; CSV/Markdown export; Org-safe block editor; inert template storage + instantiate commands; local notification store + browser adapter; Git link index/copy-branch helper; saved-view storage format in Org notes; PWA shell/service-worker static-only policy; optional macOS helper; web accessibility/browser acceptance matrix | From `05` §9.1; block S1/S2 or later slices as listed |
+| Boundary | Ownership and handoff |
+| --- | --- |
+| Reading | WEB-15 simplifies the existing shell. VIEW-11 restores context in Peek. |
+| Editing | RPC-6 supplies commands. RPC-4 proves writer coordination at the service boundary with CLI competition. WEB-16 shares feedback. GUI-7 owns draft storage. VIM-3 proves the first editor and VIM-8 adds history. |
+| S2 integration | WEB-14 joins capture, structured edits, lifecycle, board and bulk after their individual tickets. WEB-4, VIM-6 and VIEW-7 exercise the integrated result. WEB-19 gates later web planning on browser and recovery evidence. |
+| After S2 | VIEW-19 refines queries, VIEW-8 owns display overrides, VIEW-18 adds relations and activity, VIEW-12 handles intake decisions. |
 
-### 1.8 Decisions FRONT-1 must record
+### 1.8 Decision precedence
 
-The single decision register is in the front matter (D-01–D-17); FRONT-1 ratifies it in the superseding ADR and contract checklist before code. The original synthesis listed naming (D-01), Backlog route semantics (D-02) and eleven architectural/schema decisions; those are consolidated in the front-matter table without changing their defaults. Items needing schema approval stay disabled with explicit reasons until accepted; do not ship placeholder writes.
+Use the decision register above. The original research dispositions are historical. The Org backlog controls any discrepancy in phase labels.
 
 ---
 
@@ -749,7 +727,7 @@ Every pointer/touch operation has a keyboard equivalent with the same command ID
 | Operation | Keyboard | Pointer | Touch |
 | --- | --- | --- | --- |
 | Open task | `Enter` | Primary row/card click (not checkbox/handle) | Tap row/card |
-| Peek | `Space` (alias `p` hold/tap) | Hover-intent pref (fine pointer) or visible preview button | Explicit preview button; never hover |
+| Peek | `Space` | Hover-intent pref (fine pointer) or visible preview button | Explicit preview button; never hover |
 | Toggle selection | `x` toggle, `Shift+X` range from anchor, `v`+motion, `Mod+A` | Checkbox hit target, `Shift+click` range, `Mod+click` toggle | Checkbox in Select mode, toolbar Select all |
 | Quick actions | `s` state, `p` priority, `t` tags, `Shift+D` deadline, `S` scheduled, `Shift+E` effort, `m …` modify/move | Property control click, overflow, context menu | Always-visible overflow or selection toolbar; bottom-sheet pickers |
 | Reorder/move | Normal manual order: `Shift+J`/`Shift+K` within a group/column, board `Shift+H`/`Shift+L` across visible columns; palette top/bottom; Move picker | Drag handle/card | Long-press drag handle after 300 ms or Move picker; drag never the only path |
@@ -799,9 +777,64 @@ Acceptance tests (implement at the narrowest boundary; expected values derive fr
 
 ---
 
+### 2.9 Daily use and visual direction
+
+Open the [reading room study](design/reading-room.html) locally. Toggle Light, then tab to a row and press Space twice. The narrow column of state marks lets the eye travel down the list. Titles carry the strongest contrast. The same row stays lit while its text expands on the right. The sample uses actual bundled faces and synthetic content. Treat §2.9 as the acceptance contract where earlier mockups, shortcut suggestions and workflows disagree. See the [Linear research and local tradeoffs](design/research/06-daily-use.md).
+
+
+#### Reading
+
+At rest, I should be able to scan down the verbs in a project. Use one continuous sheet with quiet group headings and open space after the last row. Align the first title glyph across groups and the last date digit across rows. Use the §2.6 grid, reserve space for focus actions and let titles take unused width. Show priority only when set. Keep the workflow silhouette even for low priority. Use a single rail for the current Peek target, a check for bulk membership and an independent focus outline. All three can coexist. Hover never chooses a keyboard target. At narrow widths drop optional metadata before truncating a title. Preserve the full accessible name, state, selection and a reachable menu at 200% zoom.
+
+Keep the view name and count together. Group Filter, Display and layout at the other end. Put CSV and Markdown under More → Export, retaining warnings. Show a readable query in the filter editor and active constraints as chips. Keep Normal quiet, show pending sequences and announce mode changes. Hide unsupported Save view and empty bars. Right-clicking an unchecked task targets it alone. On a checked task the menu names the selection count. Generate shortcut hints from the active command registry, including remaps. Open at the anchor, flip at edges and return focus on dismissal.
+
+#### Return
+
+Space opens a non-routing sheet. Keep the originating title visible on desktop by clipping trailing metadata under the overlay. Capture route, query, group, logical row ID, pixel offset, board scroll on both axes, checked IDs and invoking control. Follow A → B → C in one sheet. Back pops one frame with its own scroll. Esc after child overlays, or Space at the sheet root, closes to A. Ignore late replies for B. On narrow screens the background is inert. Restore the same visible ID within 1 CSS px when geometry permits. A manually scrolled offscreen cursor must never pull the viewport back on poll.
+
+If A disappears after confirmation or explicit reload, choose the next surviving visible neighbor in the old order, then previous, then group header or empty-view heading. Announce “Moved out of this view” once. Preserve other checked IDs still in scope. For unmanaged items require an exact source revision and span. On mismatch ask for reselection. Never guess by title or transfer a pending operation. Quick-open returns to the same context on cancel and skips missing recent targets with an explanation.
+
+#### Capture
+
+Let someone jot down a thought midway through reading. Focus Title immediately, show destination and resulting keyword in the footer and keep secondary fields folded until requested. Quick append follows the offline CLI on an existing, valid, explicitly chosen file. Prefer active INBOX, otherwise active TODO, including default workflow. Show “Goes to TODO” when intake is bypassed. Offer Review in Triage only for INBOX. Missing destination prompts for another existing file in S2. Unstructured capture adds no drawer or ID. Structured create shows the change of mode and allocates one managed ID. These rules supersede F1 file creation and workflow defaults.
+
+On interruption show “Resume draft” with the destination and age. Keep a fresh capture available. Never swap in an old title while typing. A dirty close offers Keep draft, Discard and Continue editing. Save explicit drafts before dismissal even within the debounce interval. Restore the invoking view after submit and leave its filter intact. If the task falls outside it, offer Open through confirmed identity or a refreshed source location. No guessed ID.
+
+#### Feedback
+
+Respond to input in the next paint, even if the service takes a second. Show pending on the affected control, hold row geometry and suppress duplicate submits. After 300 ms show “Saving…” there. Preserve the previous authoritative value until refresh. After confirmation let the changed value speak for itself. Use a polite announcement and one undo affordance for a disappearing task. Keep keyboard undo reachable after the toast expires. Never move focus to a toast.
+
+For an external edit show “This file changed. Your draft is here.” beside the field with Reload latest and Copy mine. For a lost response show “We couldn’t confirm the save. Check the file before trying again.” Keep the draft and reconcile through §3.2. Distinguish an acknowledged write awaiting refresh from an unknown outcome. Reconnect alone sends zero mutations. Keep the last readable view visible with a stale label. On initial failure show a connection action. A successful empty query offers Clear filters. An exhausted intake says “Caught up” with the next snooze time when known.
+
+#### Board
+
+In manual order preview the destination state and the gap between stable neighbors. Preserve the source slot while moving. Esc cancels and restores focus. Drop, palette and keys use the same validated move. Disable rank changes under field sorting or ambiguous hidden neighbors with an explanation. A state-only change remains available when valid. Reject incompatible per-file workflows. Rebuild from EXP_RANK and source order per the Org schema. Keep the moved card in sight after confirmation.
+
+#### Selection
+
+Show checked count separately from result count. Range spans visible rows in display order. Mod-A names the scope and confirms above 200. Resolve all matching IDs against one revision before preview, including unloaded pages. If unavailable, explicitly offer only the loaded subset with its count. Freeze targets across preview. Query changes invalidate the preview. On partial failure distinguish applied, rejected, unattempted and unknown items and retain unresolved targets. Never replay a successful prefix.
+
+#### Display
+
+Start with (NEXT OR TODO) excluding archived tasks. Add a temporary tag filter to the entire expression. Switch layout, change density, remove the tag and reset presentation. The original query and grouping must return after reset. Reset display leaves any active temporary filter intact. Invalid input preserves the last valid rows with an error at the offending token. Zero results keep the chips visible. No Org edits during this journey.
+
+#### Intake
+
+Accept advances only after confirmation. Snooze leaves the task searchable and shows its local wake time. If an external change invalidates the source fingerprint, resurface the unmanaged item. Test with a fixed clock before and at wake time, after restart and with another vault containing the same title. Dismissing a notification changes neither intake nor workflow.
+
+#### Review
+
+Use a synthetic copy of the study's five titles, add a second “Pack spare batteries” under House repairs with another ID, a custom state, a long unbroken title, an overdue date and enough rows for three pages. Freeze the clock. Use synthetic data for captures. Run real backlog checks separately on a disposable copy.
+
+- Compare rest, hover, keyboard focus, checked + Peek and filtered empty at 1440×900 dark comfortable and 1280×800 light dense. At 900×720 and 200% zoom check wrapped titles, reachable close, no obscured focused control and no horizontal page overflow. Repeat with reduced motion. In the product use §2.6 breakpoints.
+- Record the active ID and title rectangle before and after hover, menu dismissal, Peek return and a poll. Fail on any horizontal title shift at fixed width, focus lost to body or an unrelated scroll jump. Hold a reply for one second, press submit twice and interrupt with a second-tab edit. Record visible copy, announcements and exact write count. Use controlled events in tests.
+- Run the same journey by keyboard and pointer. Ask the reviewer to identify the current task, checked set, destination and recovery action before revealing the expected result. Record misreads and corrections alongside before/after screenshots. A screenshot cannot establish focus order, latency or native assistive behavior. Apply §3.6 budgets and §3.9 platform checks independently.
+
+---
+
 ## 3. Architecture, security, rollout and acceptance
 
-Normative for `FRONT-1` and every web implementation ticket. Additional method names beyond the registered list below are proposed names, not registered methods. Registered today (`crates/daemon/README.md`): `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `changes.subscribe` and `changes.poll`, plus on macOS with `VaultMutations`: `mutations.retry_scope`, `node.edit_title`, the validated command methods, `command.preview`, `batch.apply` and `history.undo`/`history.redo`. `auth.authenticate` exists on the TCP protocol only; over HTTP each request authenticates with the per-instance bearer token plus exact `Host` and `Origin`.
+Applies to web implementation tickets. Additional method names beyond the registered list below are proposed names, not registered methods. Registered today (`crates/daemon/README.md`): `system.ping`, `system.commands`, `vault.snapshot`, `system.capabilities`, `view.query`, `node.detail`, `search.query`, `diagnostics.list`, `changes.subscribe` and `changes.poll`, plus on macOS with `VaultMutations`: `mutations.retry_scope`, `node.edit_title`, the validated command methods, `command.preview`, `batch.apply` and `history.undo`/`history.redo`. `auth.authenticate` exists on the TCP protocol only; over HTTP each request authenticates with the per-instance bearer token plus exact `Host` and `Origin`.
 
 ### 3.1 Current boundary versus required data contract
 
@@ -912,15 +945,7 @@ review periods, declarative previewed rules, local notification centre, inert
 Org templates with fresh UUIDv7, read-only Git link overlay, local analytics
 with coverage disclosure, shell-only PWA with no vault data in cache.
 
-FRONT-1 must record the open decisions listed in the front matter and §1.8 before code: web-first SPA or server-rendered
-shell and asset bundling; fate of egui preview and modal editor motion
-daemon via superseding/revising ADR to 0004 and 0013; no persisted cycles in v1;
-rules/saved-view storage format (inert Org note convention vs device-local);
-reminder cross-device semantics; token provisioning (no URL/storage); change
-feed transport (poll vs authenticated stream); macOS wrapper timing; Android
-Compose-vs-embedded-web evaluation; browser support/test tooling; web
-amendments to ADR 0005 (`Space` peek, `Mod-K`/`:`, `Mod-Shift-Z` redo, `x`
-context, `Mod-B`); naming D-01 for the intake view versus notification centre.
+Apply ADR 0015 and the current Org schema.
 Any persisted cycle/customer/SLA/assignee/priority level, interpreted saved-view
 or rule syntax in Org, durable local analytics history, embedding model or
 possession of vault content by a network service, expanded MCP writes or
@@ -999,7 +1024,7 @@ use slow `known_revision` probes or a quiet change cursor.
 
 The S0–S5 slices, primary tickets, deliverables and exit acceptance are defined once in §1.6; the roadmap is dependency-ordered and MVP = S0–S2 complete. Not in MVP (S0–S2): insights, dashboards, saved rules/templates, ICS/CSV export, Git linking, PWA install, macOS helper, Android, semantic search, MCP changes, multi-vault UI, notification centre and conflict-resolution UI. Each is a later slice or paused; none blocks S0–S2.
 
-Migration and rollout: FRONT-1 ADR first; S0 fixtures/contract tests; S1 read
+Migration and rollout: ADR 0015 accepted; S0 fixtures/contract tests; S1 read
 path behind the existing `WebServer` while egui remains untouched until retired
 by ADR; S2 mutations gated by `system.capabilities` so read-only previews stay
 safe; asset versions hashed with update prompt and no mixed-version shell.
@@ -1008,9 +1033,9 @@ Rollback = serve previous bundled asset version; vault format unchanged inside
 schema v1. Any schema-affecting frontend feature ships only after a separate
 accepted schema/ADR change and round-trip migration tests.
 
-### 3.8 Backlog mapping and FRONT-1 outputs
+### 3.8 Backlog mapping
 
-`FRONT-1` applies the single disposition table in §1.7 to `TODO.org` without changing completed history, using `research/05` §8 as non-normative detail. It rewires dependencies so no open web ticket depends on an egui-only ticket, files the new tickets listed in §1.7 with UUIDv7 IDs under existing epics, and records every open decision from the front matter and §1.8/§3.4 in the superseding ADR and contract checklist. Update `README.md` decision links when the ADR lands.
+See §1.7 for current ownership and ADR 0015 for the original migration.
 
 ### 3.9 Definition of done and verification matrix
 
