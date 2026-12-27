@@ -1735,7 +1735,53 @@ test("paged reconnect after a successful initial load reconciles an uncertain sa
   assert.ok(allText(view).includes("Recovered paged title"));
 });
 
-test("failed paged reload keeps the uncertain save locked", async () => {
+test("failed paged reload keeps the uncertain save locked for transport and route errors", async () => {
+  for (const [name, failure] of [
+    ["transport drop", { method: "view.query", transport: true, message: "connection reset" }],
+    [
+      "route error",
+      { method: "view.query", code: -32006, message: "vault unavailable" },
+    ],
+  ]) {
+    const harness = await setupPagedEditing({
+      failures: [
+        {
+          method: "node.edit_title",
+          code: -32007,
+          message: "mutation is incomplete or outcome is unknown",
+        },
+      ],
+    });
+    const doc = harness.doc;
+    const view = doc.byId("view");
+    await byClass(rowForPaged(doc), "node")[0].click();
+    await settle();
+    keydown(doc, view, "KeyE", { key: "e" });
+    await settle();
+    const input = doc.byId("edit-title");
+    typeInto(doc, input, "Uncertain paged title");
+    keydown(doc, input, "Enter", { key: "Enter" });
+    await settle();
+    await settle();
+    assert.equal(harness.app.state.commandFeedback.phase, "uncertain", name);
+
+    harness.client.failures.push(failure);
+    const reloaded = await harness.app.reloadCurrentRoute();
+    await settle();
+    assert.equal(failure.used, true, name);
+    assert.equal(reloaded, false, name);
+    assert.equal(harness.app.state.stale, true, name);
+    assert.equal(doc.byId("stale").hidden, false, name);
+
+    harness.app.state.connected = true;
+    harness.app.state.stale = false;
+    const blocked = await harness.app.saveTitle();
+    assert.equal(blocked.kind, "blocked", name);
+    assert.equal(countSent(harness.client, "node.edit_title"), 1, name);
+  }
+});
+
+test("active-editor reconnect preserves stale and keeps the uncertain save locked", async () => {
   const harness = await setupPagedEditing({
     failures: [
       {
@@ -1757,17 +1803,123 @@ test("failed paged reload keeps the uncertain save locked", async () => {
   await settle();
   await settle();
   assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
+  const staleText = doc.byId("stale").textContent;
 
-  const failure = { method: "view.query", transport: true, message: "connection reset" };
-  harness.client.failures.push(failure);
-  const reloaded = await harness.app.reloadCurrentRoute();
+  await doc.byId("connect").click();
   await settle();
-  assert.equal(failure.used, true);
-  assert.equal(reloaded, false);
+  assert.equal(harness.app.engine.topLayer().kind, "editor");
+  assert.equal(harness.app.state.connected, true);
   assert.equal(harness.app.state.stale, true);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.byId("stale").textContent, staleText);
+  assert.equal(input.readOnly, true);
+  const editorStatus = byClass(inlineEditorFor(doc, "row"), "exp-inline-title-status")[0];
+  assert.ok(editorStatus);
+  assert.match(editorStatus.textContent, /couldn’t confirm|stale|Reload/i);
 
-  harness.app.state.connected = true;
   harness.app.state.stale = false;
+  const blocked = await harness.app.saveTitle();
+  assert.equal(blocked.kind, "blocked");
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+});
+
+test("route-error paged reconnect preserves stale and keeps the uncertain save locked", async () => {
+  const harness = await setupPagedEditing({
+    failures: [
+      {
+        method: "node.edit_title",
+        code: -32007,
+        message: "mutation is incomplete or outcome is unknown",
+      },
+    ],
+  });
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Uncertain paged title");
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
+  const staleText = doc.byId("stale").textContent;
+  keydown(doc, input, "Escape", { key: "Escape" });
+  await settle();
+
+  harness.client.failures.push({
+    method: "view.query",
+    code: -32006,
+    message: "vault unavailable",
+  });
+  await doc.byId("connect").click();
+  await settle();
+  assert.equal(harness.app.state.mode, "paged");
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.byId("stale").textContent, staleText);
+  assert.ok(harness.app.state.viewError);
+
+  harness.app.state.stale = false;
+  await harness.app.navigate("/tasks");
+  await settle();
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  typeInto(doc, doc.byId("edit-title"), "Another paged title");
+  const blocked = await harness.app.saveTitle();
+  assert.equal(blocked.kind, "blocked");
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+});
+
+test("diagnostics failure on paged reconnect preserves stale and keeps the uncertain save locked", async () => {
+  const harness = await setupPagedEditing({
+    failures: [
+      {
+        method: "node.edit_title",
+        code: -32007,
+        message: "mutation is incomplete or outcome is unknown",
+      },
+    ],
+  });
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Uncertain paged title");
+  keydown(doc, input, "Enter", { key: "Enter" });
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
+  const staleText = doc.byId("stale").textContent;
+  keydown(doc, input, "Escape", { key: "Escape" });
+  await settle();
+
+  harness.client.failures.push({
+    method: "diagnostics.list",
+    code: -32006,
+    message: "diagnostics unavailable",
+  });
+  await doc.byId("connect").click();
+  await settle();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.byId("stale").textContent, staleText);
+
+  harness.app.state.stale = false;
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  typeInto(doc, doc.byId("edit-title"), "Another paged title");
   const blocked = await harness.app.saveTitle();
   assert.equal(blocked.kind, "blocked");
   assert.equal(countSent(harness.client, "node.edit_title"), 1);

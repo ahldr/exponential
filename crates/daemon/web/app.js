@@ -12193,7 +12193,6 @@ function createApp(options) {
         if (state.connected) setStatus("Connected — reload failed");
         else setStatus(`Disconnected: ${state.reloadError || "reload failed"}`);
       } else {
-        commandDispatcher.reconcile();
         state.stale = false;
         state.staleReason = "";
         state.editNotice = "";
@@ -12269,9 +12268,10 @@ function createApp(options) {
     loadDevicePreferences();
     state.route = route;
     state.filterText = route.filter || "";
+    const priorStale = state.stale;
+    const priorStaleReason = state.staleReason;
     state.stale = false;
     state.staleReason = "";
-    setStale(null);
     applyPagedChrome();
     const viewRoute =
       route.kind === "view" ||
@@ -12286,16 +12286,33 @@ function createApp(options) {
         // Revision probe is best effort; reads still work without polling.
       }
     }
-    if (route.kind !== "conflicts") await refreshDiagnostics();
+    let diagnosticsOk = true;
+    if (route.kind !== "conflicts") diagnosticsOk = await refreshDiagnostics();
     await handleRoute({ initial: true });
     if (state.mode !== "paged") return;
     if (state.connected) {
-      if (!titleEditorActive() && !hasPagedRouteError(state.route || route)) {
+      const ready =
+        diagnosticsOk &&
+        !titleEditorActive() &&
+        !hasPagedRouteError(state.route || route);
+      if (ready) {
+        state.stale = false;
+        state.staleReason = "";
+        setStale(null);
         commandDispatcher.reconcile();
+        clearHistoryFeedback();
+        syncEngineState();
+        setStatus("Connected");
+        applyPagedChrome();
+        renderPagedFilterBar();
+      } else {
+        if (priorStale) {
+          setStale(priorStaleReason || "The loaded vault data may be stale. Reload before editing.");
+        } else {
+          updateEditPanel();
+        }
+        setStatus(state.stale ? "Connected — reload required" : "Connected");
       }
-      setStatus("Connected");
-      applyPagedChrome();
-      renderPagedFilterBar();
     }
     if (state.route) rememberLastRoute(state.route.url);
   }
