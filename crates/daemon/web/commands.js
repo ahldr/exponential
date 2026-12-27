@@ -903,9 +903,18 @@
         paletteSection: "Actions",
         ...shared,
       }),
-      makeCommand("node.complete", "Complete or reopen task", "Status", {
+      makeCommand("node.complete", "Complete task", "Status", {
         bindings: [binding("x", "task")],
-        aliases: ["complete", "done", "reopen"],
+        aliases: ["complete", "done", "finish"],
+        capability: "complete",
+        mutation: true,
+        requiresTarget: true,
+        paletteSection: "Actions",
+        ...proposed,
+      }),
+      makeCommand("node.reopen", "Reopen task", "Status", {
+        bindings: [],
+        aliases: ["reopen", "reopen task", "restore"],
         capability: "complete",
         mutation: true,
         requiresTarget: true,
@@ -1408,6 +1417,33 @@
           reason: "Resolve or reload the conflict before changing the vault.",
         };
       }
+      if (
+        (command.capability === "complete" || command.capability === "workflow") &&
+        ctx.editorActive
+      ) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Finish or cancel the active edit before changing status.",
+        };
+      }
+      if (
+        (command.capability === "complete" || command.capability === "workflow") &&
+        ctx.editorPending
+      ) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Wait for the current save before changing status.",
+        };
+      }
+      if (command.capability === "complete" && ctx.lifecyclePending) {
+        return {
+          applicable: true,
+          enabled: false,
+          reason: "Wait for the active status change to finish before changing status.",
+        };
+      }
       if (ctx.historyPending) {
         return {
           applicable: true,
@@ -1544,6 +1580,14 @@
     if (name === "save") {
       if (rest) return { kind: "error", error: ":save takes no arguments." };
       return { kind: "command", commandId: "view.save" };
+    }
+    if (name === "complete") {
+      if (rest) return { kind: "error", error: ":complete takes no arguments." };
+      return { kind: "command", commandId: "node.complete" };
+    }
+    if (name === "reopen") {
+      if (rest) return { kind: "error", error: ":reopen takes no arguments." };
+      return { kind: "command", commandId: "node.reopen" };
     }
     if (name === "export") {
       const format = rest.toLowerCase();

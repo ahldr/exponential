@@ -2464,3 +2464,102 @@ fn capabilities_advertise_editing_for_capture_only_mutations() {
             .any(|method| method == "node.edit_title")
     );
 }
+#[test]
+fn node_detail_reports_capped_workflow_children_and_open_subtasks_for_notes() {
+    let vault = TempVault::new("detail-workflow-caps");
+    let long_state = format!("L{}", "S".repeat(4_100));
+    let long_id = "I".repeat(5_000);
+    let long_key = "K".repeat(5_000);
+    let mut source = format!("#+TODO: TODO {long_state}");
+    for index in 0..205 {
+        source.push_str(&format!(" S{index:03}"));
+    }
+    source.push_str(" | DONE");
+    for index in 0..205 {
+        source.push_str(&format!(" T{index:03}"));
+    }
+    source.push_str("\n* TODO Parent\n:PROPERTIES:\n:ID: parent\n:END:\n");
+    source.push_str(&format!(
+        "** {long_state} Long keyword child\n:PROPERTIES:\n:ID: {long_id}\n:EXP_KEY: {long_key}\n:END:\n"
+    ));
+    for index in 0..205 {
+        source.push_str(&format!(
+            "** TODO Child {index}\n:PROPERTIES:\n:ID: child-{index}\n:END:\n"
+        ));
+    }
+    source.push_str("** Note without workflow\n:PROPERTIES:\n:ID: note-child\n:END:\n");
+    vault.write("workflow.org", &source);
+    let before = vault.snapshot();
+    let server = Server::from_vault(&vault, false, None);
+    let detail = server.ok("node.detail", Some(json!({"id": "parent"})));
+    assert_eq!(detail["truncated"], true);
+    let workflow = &detail["workflow"];
+    assert_eq!(workflow["supported"], true);
+    assert_eq!(
+        workflow["declaration"].as_str().unwrap().chars().count(),
+        4096
+    );
+    assert_eq!(workflow["active"].as_array().unwrap().len(), 200);
+    assert_eq!(workflow["terminal"].as_array().unwrap().len(), 200);
+    for state in workflow["active"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(workflow["terminal"].as_array().unwrap())
+    {
+        assert!(state.as_str().unwrap().chars().count() <= 4096);
+    }
+    let children = detail["children"].as_array().unwrap();
+    assert_eq!(children.len(), 200);
+    assert_eq!(children[0]["id"].as_str().unwrap().chars().count(), 4096);
+    assert_eq!(children[0]["key"].as_str().unwrap().chars().count(), 4096);
+    assert_eq!(
+        children[0]["keyword"].as_str().unwrap().chars().count(),
+        4096
+    );
+    assert_eq!(children[0]["is_terminal"], false);
+    assert_eq!(detail["open_subtasks"], 206);
+    let note = server.ok("node.detail", Some(json!({"id": "note-child"})));
+    assert_eq!(note["node"]["keyword"], Value::Null);
+    assert_eq!(note["node"]["is_terminal"], Value::Null);
+    assert_eq!(note["lifecycle"]["habit"], false);
+    assert_eq!(note["lifecycle"]["repeating"], false);
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn node_detail_reads_logbook_state_entries_for_reopen_selection() {
+    let vault = TempVault::new("detail-logbook");
+    let source = concat!(
+        "#+TODO: TODO REVIEW | DONE\n",
+        "* DONE Logged task\n",
+        ":PROPERTIES:\n",
+        ":ID: logged\n",
+        ":END:\n",
+        ":LOGBOOK:\n",
+        "- State \"DONE\"       from \"REVIEW\"       [2026-12-27 Sun 09:00]\n",
+        "- State \"REVIEW\"     from \"TODO\"         [2026-12-26 Sat 09:00]\n",
+        ":END:\n",
+    );
+    vault.write("tasks.org", source);
+    let server = Server::from_vault(&vault, false, None);
+    let detail = server.ok("node.detail", Some(json!({"id": "logged"})));
+    assert_eq!(detail["workflow"]["active"], json!(["TODO", "REVIEW"]));
+    assert_eq!(detail["workflow"]["terminal"], json!(["DONE"]));
+    let activity = detail["activity"].as_array().unwrap();
+    assert_eq!(activity.len(), 2);
+    assert_eq!(activity[0]["kind"], "state_log");
+    assert!(
+        activity[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from \"REVIEW\"")
+    );
+    assert_eq!(activity[1]["kind"], "state_log");
+    assert!(
+        activity[1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("from \"TODO\"")
+    );
+}

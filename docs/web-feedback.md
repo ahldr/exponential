@@ -7,7 +7,10 @@ the bundled paged workspace and the snapshot fallback, and to the capture/new
 task composer (see [web capture](web-capture.md)). Paged title editing is
 enabled only when `system.capabilities` advertises `editing: true` together
 with `node.edit_title` and `mutations.retry_scope` and `mutations.retry_scope`
-returns a scope; other paged mutations stay disabled with a readable reason.
+returns a scope; complete/reopen is enabled only when the service also
+advertises `node.complete` and `node.reopen` (see
+[web complete and reopen](web-completion.md)), and other paged mutations stay
+disabled with a readable reason.
 A genuinely read-only paged service (`editing: false` or missing methods) never
 calls the dispatcher or sends preview/mutation RPCs from rows, board cards,
 peek or detail.
@@ -47,8 +50,11 @@ cannot cancel a write that the dispatcher is still confirming. A detached
 Peek/detail model invalidates and closes/replaces the editor rather than
 falling back to a workspace row.
 
-Conflict dialogs beyond the inline stale copy and other field editors remain in
-their own tickets (VIM-4); session undo/redo history is provided by
+Completion/reopen uses the same dispatcher preview/apply lifecycle,
+pending/acknowledged/stale/uncertain/refresh-failed outcomes and refresh-gated
+confirmation; see [web complete and reopen](web-completion.md). Conflict dialogs
+beyond the inline stale copy and other field editors remain in their own
+tickets (VIM-4); session undo/redo history is provided by
 `history.js` (see [web session undo and redo](web-history.md)). Durable
 device-local drafts are provided by `drafts.js` for both paged and fallback
 title editors (see [web device-local drafts](web-drafts.md)); this module owns
@@ -216,15 +222,18 @@ vault.
 
 ## Limitations
 
-- Paged inline title editing is enabled only when the service advertises
-  `editing: true` with `node.edit_title` and `mutations.retry_scope`; capture
-  and managed create additionally require `inbox.capture`/`node.create`
-  (see [web capture](web-capture.md)). Other paged mutations, field editors,
-  conflict dialogs and bulk actions remain disabled/read-only until later
-  tickets (VIM-4 or later). A paged service without editing capabilities and
-  an unmanaged/no-ID target refuse without writes. Durable 7-day drafts live in `drafts.js` for paged and fallback title
-  editors and are documented in [web device-local drafts](web-drafts.md);
-  session undo/redo history lives in `history.js` and is documented in
+- Title editing is enabled when the service advertises `editing: true` with
+  `node.edit_title` and `mutations.retry_scope`; capture and managed create
+  additionally require `inbox.capture`/`node.create` (see
+  [web capture](web-capture.md)); complete/reopen additionally require
+  `node.complete` and `node.reopen` (see
+  [web complete and reopen](web-completion.md)). Other paged mutations, field
+  editors, conflict dialogs and bulk actions remain disabled/read-only until
+  later tickets. A paged service without editing capabilities and an
+  unmanaged/no-ID target refuse without writes. Durable 7-day drafts live in
+  `drafts.js` for paged and fallback title editors and are documented in
+  [web device-local drafts](web-drafts.md); session undo/redo history lives in
+  `history.js` and is documented in
   [web session undo and redo](web-history.md).
 - Node DOM tests prove structure, copy, request ordering, IME/dead-key/AltGraph
   suppression and state transitions with synthetic events. Native browser

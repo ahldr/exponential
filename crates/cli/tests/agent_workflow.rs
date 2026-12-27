@@ -154,6 +154,36 @@ const CONFLICT_TASKS: &str = concat!(
     ":END:\r\n",
 );
 
+const CLOSED_STAMP: &str = "[2026-12-27 Sun 12:00]";
+
+fn log_entry(to: &str, from: &str) -> String {
+    let to = format!("\"{to}\"");
+    let from = format!("\"{from}\"");
+    format!("- State {to:<12} from {from:<12} {CLOSED_STAMP}")
+}
+
+fn with_completion(
+    source: &str,
+    old_header: &str,
+    new_header: &str,
+    from: &str,
+    to: &str,
+) -> String {
+    let mut out = source.replacen(
+        &format!("{old_header}\r\n"),
+        &format!("{new_header}\r\nCLOSED: {CLOSED_STAMP}\r\n"),
+        1,
+    );
+    let header = format!("{new_header}\r\n");
+    let start = out.find(&header).unwrap() + header.len();
+    let rel = out[start..].find(":END:\r\n").unwrap() + start + ":END:\r\n".len();
+    out.insert_str(
+        rel,
+        &format!(":LOGBOOK:\r\n{}\r\n:END:\r\n", log_entry(to, from)),
+    );
+    out
+}
+
 struct TempVault {
     root: PathBuf,
 }
@@ -600,6 +630,8 @@ fn cli_agent_triage_split_complete_and_undo_restores_exact_bytes() {
         CHILD_A_ID,
         &revision(SPLIT_TASKS.as_bytes()),
         "DONE",
+        "--at",
+        "2026-12-27 12:00",
     ]);
     assert_eq!(code, Some(0), "{output:?}");
     assert_eq!(completed["command"], "complete");
@@ -609,7 +641,13 @@ fn cli_agent_triage_split_complete_and_undo_restores_exact_bytes() {
     assert_eq!(completed["data"]["id"], CHILD_A_ID);
     assert_eq!(completed["data"]["previous_state"], "TODO");
     assert_eq!(completed["data"]["state"], "DONE");
-    let completed_tasks = SPLIT_TASKS.replacen("** TODO Draft notes", "** DONE Draft notes", 1);
+    let completed_tasks = with_completion(
+        SPLIT_TASKS,
+        "** TODO Draft notes",
+        "** DONE Draft notes",
+        "TODO",
+        "DONE",
+    );
     assert_eq!(fixture.read("tasks.org"), completed_tasks.as_bytes());
     assert_eq!(
         completed["data"]["revision"],
@@ -913,6 +951,7 @@ fn mcp_agent_triage_split_complete_and_cli_undo_restore_exact_bytes() {
         "target": child_a_id,
         "expected_revision": revision(&fixture.read("tasks.org")),
         "state": "DONE",
+        "completed_at": "2026-12-27 12:00",
     });
     let completed = mcp.tool_ok("complete", complete_arguments.clone());
     assert_mcp_actor(&completed, "triage-agent", "MCP complete");
@@ -921,7 +960,13 @@ fn mcp_agent_triage_split_complete_and_cli_undo_restore_exact_bytes() {
     assert_eq!(completed["previous_state"], "TODO");
     assert_eq!(completed["state"], "DONE");
     assert_no_assignment_or_team_fields(&completed, "MCP complete");
-    let completed_text = split_text.replacen("** TODO Draft notes", "** DONE Draft notes", 1);
+    let completed_text = with_completion(
+        &split_text,
+        "** TODO Draft notes",
+        "** DONE Draft notes",
+        "TODO",
+        "DONE",
+    );
     assert_eq!(fixture.read("tasks.org"), completed_text.as_bytes());
     assert_eq!(fixture.read("inbox.org"), UNRELATED_INBOX.as_bytes());
     let completed_snapshot = fixture.snapshot();
@@ -982,6 +1027,7 @@ fn cli_and_mcp_complete_refile_parity_and_undo_restoration() {
             "id": "0190f0f0-0000-7000-8000-000000000201",
             "state": "DONE",
             "expected_revisions": {"tasks.org": initial_revision},
+            "completed_at": "2026-12-27 12:00",
         })
         .to_string(),
     ]);
@@ -994,9 +1040,7 @@ fn cli_and_mcp_complete_refile_parity_and_undo_restoration() {
     let cli_completed = cli_fixture.read("tasks.org");
     assert_eq!(
         cli_completed,
-        PARITY_TASKS
-            .replacen("* TODO Child", "* DONE Child", 1)
-            .as_bytes()
+        with_completion(PARITY_TASKS, "* TODO Child", "* DONE Child", "TODO", "DONE").as_bytes()
     );
 
     let mut mcp = McpClient::spawn(&mcp_fixture);
@@ -1011,6 +1055,7 @@ fn cli_and_mcp_complete_refile_parity_and_undo_restoration() {
             "target": "0190f0f0-0000-7000-8000-000000000201",
             "expected_revision": initial_revision,
             "state": "DONE",
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_mcp_actor(&mcp_completed, "parity-agent", "MCP complete parity");
@@ -1117,6 +1162,8 @@ fn stale_conflicts_and_external_edits_refuse_without_writes() {
         &locks,
         "0190f0f0-0000-7000-8000-000000000301",
         &initial_revision,
+        "--at",
+        "2026-12-27 12:00",
     ]);
     assert_eq!(code, Some(3), "{output:?}");
     assert_eq!(missing_state["error"]["code"], "validation_error");
@@ -1130,6 +1177,7 @@ fn stale_conflicts_and_external_edits_refuse_without_writes() {
             "actor_label": "conflict-agent",
             "target": "0190f0f0-0000-7000-8000-000000000301",
             "expected_revision": initial_revision,
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_eq!(mcp_missing_state["code"], "validation_error");
@@ -1170,6 +1218,7 @@ fn stale_conflicts_and_external_edits_refuse_without_writes() {
             "target": "0190f0f0-0000-7000-8000-000000000301",
             "expected_revision": initial_revision,
             "state": "DONE",
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_eq!(mcp_stale_complete["code"], "conflict");
@@ -1215,6 +1264,8 @@ fn stale_conflicts_and_external_edits_refuse_without_writes() {
         "0190f0f0-0000-7000-8000-000000000301",
         &initial_revision,
         "DONE",
+        "--at",
+        "2026-12-27 12:00",
     ]);
     assert_eq!(code, Some(5), "{output:?}");
     assert_eq!(cli_stale_complete["error"]["code"], "conflict");
@@ -1268,14 +1319,20 @@ fn stale_conflicts_and_external_edits_refuse_without_writes() {
             "target": "0190f0f0-0000-7000-8000-000000000301",
             "expected_revision": initial_revision,
             "state": "DONE",
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_mcp_actor(&completed, "conflict-agent", "MCP complete");
     assert_eq!(completed["previous_state"], "INBOX");
     assert_eq!(completed["state"], "DONE");
-    let completed_tasks = CONFLICT_TASKS
-        .replacen("* INBOX Triage", "* DONE Triage", 1)
-        .into_bytes();
+    let completed_tasks = with_completion(
+        CONFLICT_TASKS,
+        "* INBOX Triage",
+        "* DONE Triage",
+        "INBOX",
+        "DONE",
+    )
+    .into_bytes();
     assert_eq!(fixture.read("tasks.org"), completed_tasks);
     let completed_snapshot = fixture.snapshot();
 
@@ -1304,6 +1361,7 @@ fn stale_conflicts_and_external_edits_refuse_without_writes() {
             "target": "0190f0f0-0000-7000-8000-000000000302",
             "expected_revision": revision(&completed_tasks),
             "state": "DONE",
+            "completed_at": "2026-12-27 12:00",
         }),
     );
     assert_eq!(mcp_stale_after_external["code"], "conflict");

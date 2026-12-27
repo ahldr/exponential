@@ -50,6 +50,68 @@ pub(super) fn planning_patch(
     }
 }
 
+pub(super) fn remove_planning_patch(
+    headline: &Headline<'_>,
+    kind: PlanningKind,
+) -> Result<Patch, EditError> {
+    let items = &headline.section.planning;
+    let mut matching = items.iter().filter(|item| item.kind == kind);
+    let Some(closed) = matching.next() else {
+        return Ok(Patch::insert(0, String::new()));
+    };
+    if matching.next().is_some() {
+        return Err(EditError::Ambiguous("duplicate planning field"));
+    }
+    if items.len() == 1 {
+        let (line, _) = headline
+            .section
+            .source
+            .lines()
+            .next()
+            .ok_or(EditError::Unsupported("malformed planning line"))?;
+        return Ok(Patch::replace(line, ""));
+    }
+    let (_, content) = headline
+        .section
+        .source
+        .lines()
+        .next()
+        .ok_or(EditError::Unsupported("malformed planning line"))?;
+    let start = closed
+        .source
+        .start
+        .checked_sub(content.start)
+        .filter(|offset| *offset <= content.value.len())
+        .ok_or(EditError::Unsupported("malformed planning span"))?;
+    let end = closed
+        .source
+        .span()
+        .end
+        .checked_sub(content.start)
+        .filter(|offset| *offset <= content.value.len() && *offset >= start)
+        .ok_or(EditError::Unsupported("malformed planning span"))?;
+    let mut text = content.value.to_owned();
+    let mut cut_start = start;
+    let mut cut_end = end;
+    let before_space = text[..cut_start]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| ch == ' ' || ch == '\t');
+    let after_space = text[cut_end..]
+        .chars()
+        .next()
+        .is_some_and(|ch| ch == ' ' || ch == '\t');
+    if before_space {
+        let ch = text[..cut_start].chars().next_back().unwrap_or(' ');
+        cut_start -= ch.len_utf8();
+    } else if after_space {
+        let ch = text[cut_end..].chars().next().unwrap_or(' ');
+        cut_end += ch.len_utf8();
+    }
+    text.replace_range(cut_start..cut_end, "");
+    Ok(Patch::replace(content, text))
+}
+
 pub(super) fn property_patch(
     doc: &Document<'_>,
     node: Node<'_, '_>,

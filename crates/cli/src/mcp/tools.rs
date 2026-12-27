@@ -535,6 +535,15 @@ fn validate_optional_state(value: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_completed_at(value: &str) -> Result<(), String> {
+    if exponential_core::parse_local_datetime(value).is_none() {
+        return Err(
+            "completed_at must be a valid local time in YYYY-MM-DD HH:MM format".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_rank(value: &str) -> Result<(), String> {
     if value.is_empty()
         || value.len() > 128
@@ -855,11 +864,13 @@ define_mutation_args!(
         expected_revision: String,
         #[serde(default)]
         state: Option<String>,
+        completed_at: String,
     },
     validate(this) {
         validate_selector_field(&this.target, "target")?;
         validate_revision(&this.expected_revision, "expected_revision")?;
-        validate_optional_state(this.state.as_deref())
+        validate_optional_state(this.state.as_deref())?;
+        validate_completed_at(&this.completed_at)
     },
     execute(this, server, args) {
         args.extend([
@@ -869,6 +880,7 @@ define_mutation_args!(
         if let Some(state) = &this.state {
             args.push(state.clone().into());
         }
+        args.push(this.completed_at.clone().into());
         let report = mutate::run(
             mutate::MutationKind::Complete,
             &args,
@@ -886,11 +898,13 @@ define_mutation_args!(
         expected_revision: String,
         #[serde(default)]
         state: Option<String>,
+        completed_at: String,
     },
     validate(this) {
         validate_selector_field(&this.target, "target")?;
         validate_revision(&this.expected_revision, "expected_revision")?;
-        validate_optional_state(this.state.as_deref())
+        validate_optional_state(this.state.as_deref())?;
+        validate_completed_at(&this.completed_at)
     },
     execute(this, server, args) {
         args.extend([
@@ -900,6 +914,7 @@ define_mutation_args!(
         if let Some(state) = &this.state {
             args.push(state.clone().into());
         }
+        args.push(this.completed_at.clone().into());
         let report = mutate::run(mutate::MutationKind::Reopen, &args, &server.files.excludes)?;
         encode_report(&report)
     }
@@ -1145,15 +1160,17 @@ mod tests {
                 "retry_key": "k-complete",
                 "target": "EXP-1",
                 "expected_revision": rev,
+                "completed_at": "2026-12-27 12:00",
             }),
             &format!(
-                r#"{{"tool":"complete","arguments":{{"retry_scope":"scope-1","retry_key":"k-complete","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","state":null}}}}"#
+                r#"{{"tool":"complete","arguments":{{"retry_scope":"scope-1","retry_key":"k-complete","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","state":null,"completed_at":"2026-12-27 12:00"}}}}"#
             ),
             json!({
                 "retry_scope": "scope-1",
                 "retry_key": "k-complete",
                 "target": "EXP-1",
                 "expected_revision": "not-a-rev",
+                "completed_at": "2026-12-27 12:00",
             }),
         );
 
@@ -1165,9 +1182,10 @@ mod tests {
                 "target": "EXP-1",
                 "expected_revision": rev,
                 "state": "NEXT",
+                "completed_at": "2026-12-27 12:00",
             }),
             &format!(
-                r#"{{"tool":"reopen","arguments":{{"retry_scope":"scope-1","retry_key":"k-reopen","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","state":"NEXT"}}}}"#
+                r#"{{"tool":"reopen","arguments":{{"retry_scope":"scope-1","retry_key":"k-reopen","actor_label":null,"target":"EXP-1","expected_revision":"{rev}","state":"NEXT","completed_at":"2026-12-27 12:00"}}}}"#
             ),
             json!({
                 "retry_scope": "scope-1",
@@ -1175,6 +1193,7 @@ mod tests {
                 "target": "EXP-1",
                 "expected_revision": rev,
                 "state": "",
+                "completed_at": "2026-12-27 12:00",
             }),
         );
 

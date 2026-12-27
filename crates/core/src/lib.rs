@@ -24,7 +24,7 @@ pub use model::{
 };
 pub use planning::{
     LocalDate, LocalDateTime, LocalNow, LocalTime, PlanningConstraints, PlanningStatus,
-    PlanningTime, Urgency,
+    PlanningTime, Urgency, parse_local_datetime,
 };
 pub use query::{
     QueryFilter, QueryGroup, QueryGroupKey, QueryItem, QueryResults, QuerySort, RelativeDate,
@@ -37,7 +37,8 @@ pub use query_lang::{
 pub use recurrence::{
     CompletionLogEntry, HabitError, HabitEvaluation, HabitSpec, HabitStatus, RepeatCompletion,
     RepeatError, RepeatInterval, RepeatUnit, Repeater, RepeaterError, RepeaterKind, RepeatingTask,
-    RepeatingTimestamp, complete_repeating, parse_habit_repeater, parse_repeater,
+    RepeatingTimestamp, complete_repeating, format_org_timestamp, parse_habit_repeater,
+    parse_repeater,
 };
 pub use rules::{
     ResolvedRuleAction, Rule, RuleAction, RuleActionError, RuleContext, RuleEvent, RuleId,

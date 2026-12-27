@@ -5,15 +5,14 @@ use std::{
 };
 
 use exponential_core::{
-    Command, ExpTypeProperty, LifecycleSupport, NodeId, TransitionSubject,
-    Workflow as CoreWorkflow, WorkflowDeclaration, WorkflowTransitionKind,
-    plan_workflow_transition,
+    Command, NodeId, Workflow as CoreWorkflow, WorkflowDeclaration, parse_local_datetime,
 };
-use exponential_index::IndexedNode;
+use exponential_index::VaultConfig;
 use exponential_org::{
-    Edit, EditTarget, FileRevision, Workflow as OrgWorkflow, WriteCoordinator, edit, parse,
+    Edit, EditTarget, FileRevision, Workflow as OrgWorkflow, WriteCoordinator, edit,
 };
 use serde::Serialize;
+use serde_json::json;
 
 use crate::{
     exit::CliError,
@@ -35,12 +34,6 @@ pub enum MutationKind {
     Refile,
 }
 
-#[derive(Clone, Copy)]
-enum TransitionKind {
-    Complete,
-    Reopen,
-}
-
 #[derive(Serialize)]
 pub struct MutationReport {
     path: String,
@@ -52,11 +45,6 @@ pub struct MutationReport {
     revision: String,
     actor: &'static str,
     actor_label: Option<&'static str>,
-}
-
-struct PlannedStateChange {
-    previous_state: String,
-    next_state: String,
 }
 
 pub fn run(
@@ -143,32 +131,62 @@ pub fn run(
             (refile::plan(&loaded, source, &node, &parent)?, None, None)
         }
         MutationKind::Complete | MutationKind::Reopen => {
-            if let Some(requested) = optional_value
+            let (state_arg, completed_at_arg) = match args.len() {
+                5 => (None, text_arg(args, 4)?),
+                6 => (Some(text_arg(args, 4)?), text_arg(args, 5)?),
+                _ => {
+                    return Err(CliError::validation(
+                        "complete/reopen expect [STATE] and --at YYYY-MM-DD HH:MM",
+                    ));
+                }
+            };
+            if let Some(requested) = state_arg
                 && requested.is_empty()
             {
                 return Err(CliError::validation(
                     "target workflow state must not be empty",
                 ));
             }
+            if parse_local_datetime(completed_at_arg).is_none() {
+                return Err(CliError::validation(
+                    "completed_at must be a valid local time in YYYY-MM-DD HH:MM format",
+                ));
+            }
             check_revision(&node.path, revision, expected)?;
-            let transition = match kind {
-                MutationKind::Complete => TransitionKind::Complete,
-                MutationKind::Reopen => TransitionKind::Reopen,
+            let method = match kind {
+                MutationKind::Complete => "node.complete",
+                MutationKind::Reopen => "node.reopen",
                 _ => unreachable!(),
             };
-            let planned = plan_state_transition(transition, source, &node, optional_value)?;
-            let updated = edit(
-                source,
-                source,
-                EditTarget::Id(&id),
-                Edit::Keyword(&planned.next_state),
-            )
-            .map_err(|error| CliError::validation(error.to_string()))?;
-            (
-                updated,
-                Some(planned.previous_state),
-                Some(planned.next_state),
-            )
+            let mut params = json!({
+                "id": id,
+                "expected_revisions": { node.path.clone(): expected },
+                "completed_at": completed_at_arg,
+            });
+            if let Some(state) = state_arg {
+                params["state"] = json!(state);
+            }
+            let spec = exponential_commands::parse_spec(method, Some(params))
+                .map_err(map_command_error)?;
+            let config = VaultConfig::new(canonical_vault.clone())
+                .with_excludes(excludes.iter().cloned())
+                .map_err(|error| CliError::io(error.to_string()))?;
+            let plan = exponential_commands::plan(&config, &spec).map_err(map_command_error)?;
+            let file_plan = plan
+                .files
+                .first()
+                .ok_or_else(|| CliError::io("completion plan has no file"))?;
+            let previous_state = plan
+                .extras
+                .get("previous_state")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
+            let next_state = plan
+                .extras
+                .get("state")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned);
+            (file_plan.after.clone(), previous_state, next_state)
         }
     };
     let before_revision = revision;
@@ -225,6 +243,15 @@ fn text_arg(args: &[OsString], index: usize) -> Result<&str, CliError> {
         .ok_or_else(|| CliError::validation("expected UTF-8 argument"))
 }
 
+fn map_command_error(error: exponential_commands::CommandError) -> CliError {
+    match error {
+        exponential_commands::CommandError::InvalidParams(message) => CliError::validation(message),
+        exponential_commands::CommandError::Conflict(message) => CliError::conflict(message),
+        exponential_commands::CommandError::Unavailable(message)
+        | exponential_commands::CommandError::Io(message) => CliError::io(message),
+    }
+}
+
 fn check_revision(path: &str, revision: FileRevision, expected: &str) -> Result<(), CliError> {
     if revision.to_string() != expected {
         return Err(CliError::conflict(format!(
@@ -232,49 +259,6 @@ fn check_revision(path: &str, revision: FileRevision, expected: &str) -> Result<
         )));
     }
     Ok(())
-}
-
-fn plan_state_transition(
-    transition: TransitionKind,
-    source: &str,
-    node: &IndexedNode,
-    requested: Option<&str>,
-) -> Result<PlannedStateChange, CliError> {
-    let doc = parse(source);
-    let workflow = build_workflow(&doc.workflow)?;
-    if node.level == 0 {
-        return Err(CliError::validation(
-            "target must be a headline with a workflow state",
-        ));
-    }
-    let headline = doc
-        .headlines
-        .iter()
-        .find(|headline| headline.source.span().start == node.byte_start)
-        .ok_or_else(|| CliError::io("target headline missing from parsed source"))?;
-    let exp_type = match headline.exp_type() {
-        Ok(None) => ExpTypeProperty::Missing,
-        Ok(Some(value)) => ExpTypeProperty::Value(value),
-        Err(_) => ExpTypeProperty::Ambiguous,
-    };
-    let subject = TransitionSubject {
-        current_keyword: headline.keyword.map(|keyword| keyword.as_str()),
-        exp_type,
-        support: LifecycleSupport {
-            habit: headline.has_habit_style(),
-            repeating: headline.has_repeating_planning(),
-        },
-    };
-    let kind = match transition {
-        TransitionKind::Complete => WorkflowTransitionKind::Complete,
-        TransitionKind::Reopen => WorkflowTransitionKind::Reopen,
-    };
-    let planned = plan_workflow_transition(&workflow, subject, kind, requested)
-        .map_err(|error| CliError::validation(error.to_string()))?;
-    Ok(PlannedStateChange {
-        previous_state: planned.previous.keyword().to_owned(),
-        next_state: planned.next.keyword().to_owned(),
-    })
 }
 
 pub(crate) fn build_workflow(workflow: &OrgWorkflow<'_>) -> Result<CoreWorkflow, CliError> {
