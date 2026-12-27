@@ -636,6 +636,9 @@
     },
     rects: {
       topbar: rect(".exp-topbar"),
+      brand: rect(".exp-brand"),
+      brandName: rect(".exp-brand-name"),
+      vaultLabel: rect("#vault-label"),
       sidebar: rect("#sidebar"),
       viewHeader: rect("#view-header"),
       filterBar: rect("#filter-bar"),

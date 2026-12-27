@@ -468,6 +468,15 @@ test("headless Chrome renders shell, tokens, density, focus and fonts at desktop
   assert.deepEqual(rgb(report.colors.statusStarted), [231, 184, 92]);
   approx(report.rects.topbar.width, 1440, 0.5, "topbar width");
   approx(report.rects.topbar.height, 48, 0.5, "topbar height");
+  assert.ok(
+    report.rects.brandName.x + report.rects.brandName.width <=
+      report.rects.brand.x + report.rects.brand.width + 0.5,
+    "brand name fits inside brand box"
+  );
+  assert.ok(
+    report.rects.brand.x + report.rects.brand.width <= report.rects.vaultLabel.x + 0.5,
+    "brand does not overlap vault label"
+  );
   approx(report.rects.sidebar.x, 0, 0.5, "sidebar x");
   approx(report.rects.sidebar.y, 48, 0.5, "sidebar y");
   approx(report.rects.sidebar.width, 232, 0.5, "sidebar width");

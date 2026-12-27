@@ -791,6 +791,7 @@ svg {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1-5);
+  flex-shrink: 0;
   min-width: 0;
   color: var(--text-primary);
   text-decoration: none;

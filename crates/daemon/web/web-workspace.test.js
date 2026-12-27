@@ -1351,6 +1351,7 @@ test("launch token strips itself while preserving route query parameters and the
   });
   assert.equal(app.state.connected, true);
   assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.byId("connection-gate").hidden, true);
   assert.equal(win.location.pathname, "/triage");
   assert.equal(win.location.search, "?filter=state%3ATODO&tab=due");
   assert.equal(win.location.hash, "#focus");
@@ -1387,8 +1388,53 @@ test("invalid launch token reports the normal connection error and allows manual
   await doc.byId("connect").click();
   await flush();
   assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.byId("connection-gate").hidden, true);
   assert.equal(callsOf(server, "system.capabilities").length, 1);
   assert.equal(callsOf(server, "view.query").length, 1);
+});
+
+test("paged connect hides connection gate across status polls and submits on non-composing Enter", async () => {
+  const { doc, server, app } = await setup({
+    path: "/",
+    skipConnect: true,
+  });
+  const token = doc.byId("token");
+  const gate = doc.byId("connection-gate");
+  assert.equal(gate.hidden, false);
+
+  token.value = "secret-token";
+  token.emit("keydown", { key: "Enter", isComposing: true });
+  await flush();
+  assert.equal(app.state.connected, false);
+  assert.equal(gate.hidden, false);
+
+  token.emit("keydown", { key: "Enter", keyCode: 229 });
+  await flush();
+  assert.equal(app.state.connected, false);
+  assert.equal(gate.hidden, false);
+
+  token.emit("compositionstart", {});
+  token.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(app.state.connected, false);
+  assert.equal(gate.hidden, false);
+  token.emit("compositionend", {});
+
+  const submitEvent = token.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(submitEvent.defaultPrevented, true);
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(gate.hidden, true);
+
+  await app.checkConnection();
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(gate.hidden, true);
+
+  server.state.revision = "rev-next";
+  await app.checkConnection();
+  assert.equal(app.state.stale, true);
+  assert.equal(gate.hidden, true);
 });
 
 test("launch token on the root preserves query parameters and hash across the redirect", async () => {

@@ -2030,11 +2030,10 @@ function createApp(options) {
 
   function updateShellControls() {
     if (connectionGate) {
-      connectionGate.hidden = Boolean(state.snapshot) || state.serviceUnavailable;
+      connectionGate.hidden = Boolean(state.snapshot) || isPaged() || state.serviceUnavailable;
     }
     if (isPaged()) {
       updatePagedControls();
-      if (connectionGate && state.serviceUnavailable) connectionGate.hidden = true;
       return;
     }
     if (newTaskButton) {
@@ -10943,6 +10942,38 @@ function createApp(options) {
   }
 
   connectButton.addEventListener("click", connectToVault);
+  let tokenComposing = false;
+  if (tokenInput && typeof tokenInput.addEventListener === "function") {
+    tokenInput.addEventListener("compositionstart", () => {
+      tokenComposing = true;
+    });
+    tokenInput.addEventListener("compositionend", () => {
+      tokenComposing = false;
+    });
+    tokenInput.addEventListener("keydown", (event) => {
+      if (!event || event.key !== "Enter" || event.repeat) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (
+        tokenComposing ||
+        event.isComposing ||
+        event.keyCode === 229 ||
+        event.which === 229 ||
+        (engine && typeof engine.isComposing === "function" && engine.isComposing())
+      ) {
+        return;
+      }
+      if (
+        event.defaultPrevented ||
+        (connectionGate && connectionGate.hidden) ||
+        connectButton.disabled ||
+        state.serviceUnavailable
+      ) {
+        return;
+      }
+      if (typeof event.preventDefault === "function") event.preventDefault();
+      connectToVault();
+    });
+  }
   reloadButton.addEventListener("click", () =>
     dispatchPointerCommand(
       "vault.reload",
