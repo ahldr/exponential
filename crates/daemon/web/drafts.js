@@ -99,6 +99,7 @@
     const baseRevisions = normalizeRevisions(
       input.base_revisions !== undefined ? input.base_revisions : input.baseRevisions
     );
+    if (Object.keys(baseRevisions).length === 0) return null;
     const createdAt =
       existing && Number.isFinite(existing.created_at) ? existing.created_at : nowMs;
     return {
@@ -380,6 +381,19 @@
         }
         return { ok: true, draft: null, removed, key };
       }
+      const baseRevisions = normalizeRevisions(
+        candidate.base_revisions !== undefined
+          ? candidate.base_revisions
+          : candidate.baseRevisions
+      );
+      if (Object.keys(baseRevisions).length === 0) {
+        return {
+          ok: false,
+          draft: null,
+          error: "Draft base revisions are required.",
+          key,
+        };
+      }
       const id = draftKey(kind, target, field);
       const existing = existingList.find((draft) => draft.id === id) || null;
       const draft = normalizeDraft(candidate, timestamp, retentionMs, existing);
@@ -458,8 +472,9 @@
   function baseRevisionsMatch(draft, currentRevisions) {
     const base = draft && draft.base_revisions ? draft.base_revisions : {};
     const entries = Object.entries(base);
-    if (entries.length === 0) return true;
+    if (entries.length === 0) return false;
     if (!currentRevisions || typeof currentRevisions !== "object") return false;
+    if (Object.keys(currentRevisions).length === 0) return false;
     return entries.every(([path, revision]) => currentRevisions[path] === revision);
   }
 

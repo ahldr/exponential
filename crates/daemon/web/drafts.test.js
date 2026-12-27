@@ -85,14 +85,23 @@ test("drafts hide and remove empty content and prune entries after seven days", 
   const storage = memoryStorage();
   let now = 1_000_000;
   const store = Drafts.createDraftStore({ storage, vault: "Vault A", now: () => now });
-  store.save({ kind: "edit", target: "task-1", content: "Draft" });
+  store.save({
+    kind: "edit",
+    target: "task-1",
+    content: "Draft",
+    base_revisions: { "TODO.org": "rev-1" },
+  });
   const empty = store.save({ kind: "edit", target: "task-1", content: "" });
   assert.equal(empty.ok, true);
   assert.equal(empty.removed, true);
   assert.equal(store.load().drafts.length, 0);
   assert.equal(storage.getItem(store.key), null);
 
-  store.save({ kind: "capture", content: "Local text" });
+  store.save({
+    kind: "capture",
+    content: "Local text",
+    base_revisions: { "inbox.org": "rev-1" },
+  });
   assert.equal(store.load().drafts.length, 1);
 
   now += Drafts.DEFAULT_RETENTION_MS - 1;
@@ -110,9 +119,32 @@ test("drafts hide and remove empty content and prune entries after seven days", 
     now: () => now,
     retentionDays: 30,
   });
-  thirtyDays.save({ kind: "edit", target: "task-2", content: "Longer" });
+  thirtyDays.save({
+    kind: "edit",
+    target: "task-2",
+    content: "Longer",
+    base_revisions: { "TODO.org": "rev-1" },
+  });
   now += Drafts.DEFAULT_RETENTION_MS;
   assert.equal(thirtyDays.load().drafts.length, 1);
+});
+
+test("drafts require non-empty base revisions when saving", () => {
+  const storage = memoryStorage();
+  const store = Drafts.createDraftStore({ storage, vault: "Vault A", now: () => 1 });
+  for (const input of [
+    { kind: "edit", target: "task-1", content: "Draft" },
+    { kind: "edit", target: "task-1", content: "Draft", base_revisions: {} },
+    { kind: "capture", content: "Capture" },
+    { kind: "capture", content: "Capture", base_revisions: { "inbox.org": "" } },
+  ]) {
+    const result = store.save(input);
+    assert.equal(result.ok, false);
+    assert.equal(result.draft, null);
+    assert.match(result.error, /base revisions are required/i);
+  }
+  assert.equal(storage.getItem(store.key), null);
+  assert.equal(store.load().drafts.length, 0);
 });
 
 test("drafts reject invalid records, surface unavailable storage and keep corrupt reads inert", () => {
@@ -144,7 +176,9 @@ test("base revision matching distinguishes current and older drafts", () => {
   assert.equal(Drafts.isStaleDraft(draft, { "TODO.org": "rev-2" }), true);
   assert.equal(Drafts.isStaleDraft(draft, null), true);
   const capture = { base_revisions: {} };
-  assert.equal(Drafts.baseRevisionsMatch(capture, null), true);
+  assert.equal(Drafts.baseRevisionsMatch(capture, null), false);
+  assert.equal(Drafts.baseRevisionsMatch(capture, { "TODO.org": "rev-1" }), false);
+  assert.equal(Drafts.isStaleDraft(capture, { "TODO.org": "rev-1" }), true);
   assert.equal(Drafts.isEmptyDraft({ content: "" }), true);
   assert.equal(Drafts.isEmptyDraft({ content: "x" }), false);
 });

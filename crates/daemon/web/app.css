@@ -3292,6 +3292,10 @@ svg {
   gap: 4px;
 }
 
+.exp-draft-storage-status {
+  margin: 8px 0 0;
+}
+
 .exp-draft-compare {
   display: flex;
   flex-direction: column;

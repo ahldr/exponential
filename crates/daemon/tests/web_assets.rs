@@ -134,6 +134,7 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/drafts.js\"",
         "id=\"drafts-section\"",
         "id=\"drafts-list\"",
+        "id=\"draft-storage-status\"",
         "href=\"/favicon.ico\"",
         "src=\"/pwa-policy.js\"",
         "src=\"/pwa.js\"",

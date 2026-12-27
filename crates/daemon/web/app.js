@@ -78,6 +78,7 @@ function createApp(options) {
   const draftsSection = doc.querySelector("#drafts-section");
   const draftsList = doc.querySelector("#drafts-list");
   const draftsCompare = doc.querySelector("#draft-compare");
+  const draftStorageStatus = doc.querySelector("#draft-storage-status");
   const connectionGate = doc.querySelector("#connection-gate");
   const sidebar = doc.querySelector("#sidebar");
   const drawerScrim = doc.querySelector("#drawer-scrim");
@@ -173,6 +174,9 @@ function createApp(options) {
     draftTimerNodeId: null,
     draftCompareId: null,
     draftLoadError: null,
+    draftWriteError: null,
+    draftRefreshActive: false,
+    draftReasserted: new Map(),
     mode: null,
     capabilities: null,
     workspace: null,
@@ -732,14 +736,37 @@ function createApp(options) {
     }
   }
 
-  function draftVaultIdentity() {
+  function draftVaultIdentityFor(snapshot) {
     const caps = state.capabilities || {};
     return (
       caps.vault_id ||
       caps.vault ||
-      (state.snapshot && state.snapshot.vault) ||
+      (snapshot && snapshot.vault) ||
       null
     );
+  }
+
+  function draftVaultIdentity() {
+    return draftVaultIdentityFor(state.snapshot);
+  }
+
+  function resetDraftSessionState() {
+    cancelDraftTimer();
+    state.localDrafts.clear();
+    state.editBases.clear();
+    state.drafts = [];
+    state.draftsHydratedFor = null;
+    state.draftCompareId = null;
+    state.draftLoadError = null;
+    state.draftWriteError = null;
+    state.draftReasserted.clear();
+    state.draftStore = null;
+    state.draftVaultKey = null;
+    if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind === "editor") {
+      engine.closeLayer({ restoreFocus: false });
+    }
+    if (editTitle) editTitle.value = "";
+    state.editNotice = "";
   }
 
   function currentDraftStore() {
@@ -747,6 +774,9 @@ function createApp(options) {
     const vault = draftVaultIdentity();
     if (!vault) return null;
     if (state.draftStore && state.draftVaultKey === vault) return state.draftStore;
+    if (state.draftStore && state.draftVaultKey !== vault) {
+      resetDraftSessionState();
+    }
     state.draftVaultKey = vault;
     state.draftStore = Modules.drafts.createDraftStore({
       storage: storage(),
@@ -804,12 +834,12 @@ function createApp(options) {
   }
 
   function draftIsStale(draft) {
-    const entries = draftBaseEntries(draft);
-    if (entries.length === 0) return false;
     if (state.stale) return true;
-    if (draft.kind === "edit" && !snapshotNodeForDraft(draft)) return true;
+    if (draft.kind === "edit" && (isPaged() || !snapshotNodeForDraft(draft))) return true;
+    const entries = draftBaseEntries(draft);
+    if (entries.length === 0) return true;
     const current = currentDraftRevisions(draft);
-    if (!current) return true;
+    if (!current || Object.keys(current).length === 0) return true;
     return !Modules.drafts.baseRevisionsMatch(draft, current);
   }
 
@@ -926,7 +956,28 @@ function createApp(options) {
     }
   }
 
+  function renderDraftStorageStatus() {
+    if (!draftStorageStatus) return;
+    const error = state.draftLoadError || state.draftWriteError;
+    if (!error) {
+      draftStorageStatus.hidden = true;
+      draftStorageStatus.textContent = "";
+      return;
+    }
+    draftStorageStatus.hidden = false;
+    if (state.draftLoadError) {
+      const unavailable = /unavailable|could not be read/i.test(state.draftLoadError);
+      draftStorageStatus.textContent = unavailable
+        ? "Local draft storage is unavailable; drafts stay in this session until storage works."
+        : "Stored local drafts could not be read and were left untouched; new drafts stay in this session until storage works.";
+    } else {
+      draftStorageStatus.textContent =
+        "Could not save the draft to this device; it stays in this session until storage works.";
+    }
+  }
+
   function renderDrafts() {
+    renderDraftStorageStatus();
     if (!draftsSection || !draftsList) return;
     const drafts = Array.isArray(state.drafts) ? state.drafts : [];
     if (drafts.length === 0) {
@@ -1037,6 +1088,92 @@ function createApp(options) {
     }
   }
 
+  function sameBaseRevisions(left, right) {
+    const leftEntries = Object.entries(left || {}).sort(([a], [b]) => a.localeCompare(b));
+    const rightEntries = Object.entries(right || {}).sort(([a], [b]) => a.localeCompare(b));
+    if (leftEntries.length !== rightEntries.length) return false;
+    return leftEntries.every(([path, revision], index) => {
+      const other = rightEntries[index];
+      return Boolean(other) && other[0] === path && other[1] === revision;
+    });
+  }
+
+  function dirtySessionDrafts() {
+    const dirty = new Map();
+    if (engine && editTitle) {
+      const top = engine.topLayer();
+      const node = selectedNode();
+      if (top && top.kind === "editor" && node) {
+        const value = editTitle.value || "";
+        const original =
+          top.data && top.data.original !== undefined ? top.data.original : node.title;
+        if (value && value !== original) dirty.set(itemId(node), { node, title: value });
+      }
+    }
+    for (const [nodeId, value] of state.localDrafts.entries()) {
+      if (!value || dirty.has(nodeId)) continue;
+      if (!state.snapshot || !Array.isArray(state.snapshot.nodes)) continue;
+      const node = state.snapshot.nodes.find((entry) => itemId(entry) === nodeId);
+      if (!node || value === node.title) continue;
+      dirty.set(nodeId, { node, title: value });
+    }
+    return dirty;
+  }
+
+  function reassertDirtyDraftsForRefresh() {
+    if (!Modules.drafts || !storage() || !currentDraftStore()) return 0;
+    const store = currentDraftStore();
+    const dirty = dirtySessionDrafts();
+    if (dirty.size === 0) return 0;
+    const loaded = store.load();
+    if (!loaded.ok) {
+      state.draftLoadError = loaded.error || "Device storage could not be read.";
+      renderDraftStorageStatus();
+      return 0;
+    }
+    let writes = 0;
+    for (const [nodeId, entry] of dirty) {
+      const id = editDraftId(nodeId);
+      const existing = loaded.drafts.find((draft) => draft.id === id) || null;
+      let base = state.editBases.get(nodeId) || null;
+      if (!base || Object.keys(base).length === 0) {
+        base =
+          existing && Object.keys(existing.base_revisions || {}).length > 0
+            ? { ...existing.base_revisions }
+            : null;
+      }
+      if (!base || Object.keys(base).length === 0) {
+        const revision = fileRevision(entry.node.path);
+        if (!revision) continue;
+        base = { [entry.node.path]: revision };
+      }
+      const signature = `${entry.title}\u0000${JSON.stringify(base)}`;
+      const prior = state.draftReasserted.get(id);
+      if (existing && existing.content === entry.title && sameBaseRevisions(existing.base_revisions, base)) {
+        continue;
+      }
+      if (existing && existing.content !== entry.title && prior && prior.signature === signature) {
+        continue;
+      }
+      state.editBases.set(nodeId, { ...base });
+      state.draftReasserted.set(id, { signature });
+      const result = store.save({
+        kind: "edit",
+        target: nodeId,
+        field: "title",
+        content: entry.title,
+        base_revisions: base,
+      });
+      if (!result.ok) {
+        state.draftWriteError = result.error || "Device storage rejected saving the draft.";
+      } else {
+        state.draftWriteError = null;
+        writes += 1;
+      }
+    }
+    return writes;
+  }
+
   function writeEditDraftNow(node, title, options) {
     if (!node || !Modules.drafts) return null;
     const store = currentDraftStore();
@@ -1045,23 +1182,31 @@ function createApp(options) {
     const nodeId = itemId(node);
     const id = editDraftId(nodeId);
     if (!title || title === node.title) {
-      store.remove(id);
+      const removed = store.remove(id);
+      state.draftReasserted.delete(id);
+      if (!removed.ok) {
+        state.draftWriteError = removed.error || "Device storage rejected removing the draft.";
+      } else {
+        state.draftWriteError = null;
+      }
       state.editBases.delete(nodeId);
       loadStoredDrafts({ hydrate: false });
-      broadcastDraftsChanged();
+      if (removed.ok) broadcastDraftsChanged();
       return null;
     }
     let base = null;
     if (!config.rebase) {
-      base = state.editBases.get(nodeId) || null;
-      if (!base) {
-        const existing = state.drafts.find((draft) => draft.id === id);
-        if (existing) base = { ...existing.base_revisions };
-      }
+      const existingBase = state.editBases.get(nodeId);
+      if (existingBase && Object.keys(existingBase).length > 0) base = { ...existingBase };
     }
-    if (!base) {
+    if (!base || Object.keys(base).length === 0) {
       const revision = fileRevision(node.path);
-      base = revision ? { [node.path]: revision } : {};
+      base = revision ? { [node.path]: revision } : null;
+    }
+    if (!base || Object.keys(base).length === 0) {
+      state.draftWriteError = "Draft base revision is unavailable; the draft stays in this session.";
+      renderDraftStorageStatus();
+      return null;
     }
     state.editBases.set(nodeId, { ...base });
     const result = store.save({
@@ -1071,16 +1216,22 @@ function createApp(options) {
       content: title,
       base_revisions: base,
     });
+    if (!result.ok) {
+      state.draftWriteError = result.error || "Device storage rejected saving the draft.";
+    } else {
+      state.draftWriteError = null;
+      state.draftReasserted.delete(id);
+    }
     loadStoredDrafts({ hydrate: false });
-    broadcastDraftsChanged();
+    if (result.ok) broadcastDraftsChanged();
     return result && result.ok ? result.draft : null;
   }
 
   function clearEditDraft(nodeId, expectedTitle) {
     const store = currentDraftStore();
     let changed = false;
+    const id = Modules.drafts ? editDraftId(nodeId) : "";
     if (store && Modules.drafts) {
-      const id = editDraftId(nodeId);
       const existing =
         expectedTitle !== undefined && typeof store.get === "function"
           ? store.get("edit", nodeId, "title")
@@ -1088,8 +1239,14 @@ function createApp(options) {
       if (expectedTitle === undefined || !existing || existing.content === expectedTitle) {
         const result = store.remove(id);
         changed = Boolean(result && result.removed);
+        if (!result.ok) {
+          state.draftWriteError = result.error || "Device storage rejected removing the draft.";
+        } else if (changed) {
+          state.draftWriteError = null;
+        }
       }
     }
+    if (id) state.draftReasserted.delete(id);
     state.localDrafts.delete(nodeId);
     state.editBases.delete(nodeId);
     loadStoredDrafts({ hydrate: false });
@@ -1153,6 +1310,7 @@ function createApp(options) {
       if (!node || node.title !== draft.content) continue;
       state.localDrafts.delete(draft.target);
       state.editBases.delete(draft.target);
+      state.draftReasserted.delete(draft.id);
       if (store) store.remove(draft.id);
       state.drafts = state.drafts.filter((entry) => entry.id !== draft.id);
       changed = true;
@@ -1205,15 +1363,33 @@ function createApp(options) {
   function discardDraft(draft) {
     if (!draft) return;
     const store = currentDraftStore();
-    if (store) store.remove(draft.id);
-    state.localDrafts.delete(draft.target);
-    state.editBases.delete(draft.target);
-    if (state.draftTimerNodeId === draft.target) cancelDraftTimer();
+    let removed = false;
+    if (store) {
+      const result = store.remove(draft.id);
+      removed = Boolean(result && result.removed);
+      if (!result.ok) {
+        state.draftWriteError = result.error || "Device storage rejected removing the draft.";
+      } else if (removed) {
+        state.draftWriteError = null;
+      }
+    }
+    state.draftReasserted.delete(draft.id);
+    const sessionDraft = state.localDrafts.get(draft.target);
+    const hasNewerSessionDraft =
+      draft.kind === "edit" && sessionDraft !== undefined && sessionDraft !== draft.content;
+    if (!hasNewerSessionDraft) {
+      state.localDrafts.delete(draft.target);
+      state.editBases.delete(draft.target);
+      if (state.draftTimerNodeId === draft.target) cancelDraftTimer();
+    }
     if (state.draftCompareId === draft.id) state.draftCompareId = null;
     if (draft.kind === "edit" && editTitle) {
       const node = selectedNode();
       const top = engine ? engine.topLayer() : null;
-      if (node && itemId(node) === draft.target) {
+      const editorMatches =
+        editTitle.value === draft.content ||
+        Boolean(top && top.kind === "editor" && top.data && top.data.draft === draft.content);
+      if (!hasNewerSessionDraft && node && itemId(node) === draft.target && editorMatches) {
         editTitle.value = node.title;
         if (top && top.kind === "editor" && top.data) {
           engine.updateTopLayerData({ draft: node.title, dirty: false });
@@ -1222,21 +1398,36 @@ function createApp(options) {
       }
     }
     loadStoredDrafts({ hydrate: false });
-    broadcastDraftsChanged();
+    if (removed) broadcastDraftsChanged();
     updateEditPanel();
-    announce("Draft discarded.");
+    announce(
+      hasNewerSessionDraft && draft.kind === "edit"
+        ? "Stored draft discarded; newer editor draft kept."
+        : "Draft discarded."
+    );
+  }
+
+  function refreshDraftsAfterExternalChange() {
+    if (!state.draftStore || state.draftRefreshActive) return;
+    state.draftRefreshActive = true;
+    try {
+      reassertDirtyDraftsForRefresh();
+      loadStoredDrafts({ hydrate: false });
+    } finally {
+      state.draftRefreshActive = false;
+    }
   }
 
   function handleDraftStorageEvent(event) {
     if (!state.draftStore) return;
     if (event && typeof event.key === "string" && event.key !== state.draftStore.key) return;
-    loadStoredDrafts({ hydrate: false });
+    refreshDraftsAfterExternalChange();
   }
 
   function handleDraftBroadcast(event) {
     const data = event && event.data;
     if (!data || data.type !== "drafts-changed") return;
-    loadStoredDrafts({ hydrate: false });
+    refreshDraftsAfterExternalChange();
   }
 
   function sidebarStorageKey(vault) {
@@ -2242,6 +2433,10 @@ function createApp(options) {
   }
 
   function applySnapshot(snapshot) {
+    const nextVault = draftVaultIdentityFor(snapshot);
+    if (state.draftVaultKey && nextVault && state.draftVaultKey !== nextVault) {
+      resetDraftSessionState();
+    }
     const previousNode = selectedNode();
     const previousDraft = editTitle ? editTitle.value : "";
     const previousDirty =
@@ -2285,7 +2480,18 @@ function createApp(options) {
         }
       } else {
         if (state.localDrafts.get(id) === node.title) state.localDrafts.delete(id);
+        state.editBases.delete(id);
         editTitle.value = node.title;
+        const top = engine ? engine.topLayer() : null;
+        if (
+          top &&
+          top.kind === "editor" &&
+          top.data &&
+          top.data.fieldId === "edit-title" &&
+          (!previousNode || itemId(previousNode) === id)
+        ) {
+          engine.updateTopLayerData({ original: node.title, draft: node.title, dirty: false });
+        }
       }
     }
     cleanupMatchingStoredDrafts();
@@ -3869,24 +4075,27 @@ function createApp(options) {
       return;
     }
     const id = itemId(node);
-    if (!state.editBases.has(id) && Modules.drafts) {
-      const stored = state.drafts.find((draft) => draft.id === editDraftId(id));
-      if (stored) {
-        state.editBases.set(id, { ...stored.base_revisions });
-      } else {
-        const revision = fileRevision(node.path);
-        if (revision) state.editBases.set(id, { [node.path]: revision });
-      }
-    }
     const top = engine ? engine.topLayer() : null;
     if (!top || top.kind !== "editor") {
       const localDraft = state.localDrafts.get(id);
       if (localDraft !== undefined) {
+        const existingBase = state.editBases.get(id);
+        if ((!existingBase || Object.keys(existingBase).length === 0) && Modules.drafts) {
+          const stored = state.drafts.find((draft) => draft.id === editDraftId(id));
+          const storedBase = stored ? stored.base_revisions : null;
+          if (storedBase && Object.keys(storedBase).length > 0) {
+            state.editBases.set(id, { ...storedBase });
+          } else {
+            const revision = fileRevision(node.path);
+            if (revision) state.editBases.set(id, { [node.path]: revision });
+          }
+        }
         editTitle.value = localDraft;
         state.editNotice = state.drafts.some((draft) => draft.id === editDraftId(id))
           ? "Recovered local draft."
           : "Recovered local draft for this session.";
       } else {
+        state.editBases.delete(id);
         editTitle.value = node.title;
         state.editNotice = "";
       }
@@ -4722,11 +4931,13 @@ function createApp(options) {
               : "";
         const draft = editTitle.value;
         const dirty = Boolean(info.dirty) || (Boolean(node) && draft !== original);
+        const keptDraft = dirty && draft !== original && draft !== "";
+        let persisted = false;
         if (node) {
           const nodeId = itemId(node);
-          if (dirty && draft !== original && draft !== "") {
+          if (keptDraft) {
             state.localDrafts.set(nodeId, draft);
-            flushEditDraft(node, draft, {});
+            persisted = Boolean(flushEditDraft(node, draft, {}));
           } else {
             state.localDrafts.delete(nodeId);
             cancelDraftTimer();
@@ -4734,12 +4945,18 @@ function createApp(options) {
           }
         }
         editTitle.value = original;
-        state.editNotice = dirty
-          ? "Draft kept in this session; press e to recover it."
+        state.editNotice = keptDraft
+          ? persisted
+            ? "Draft saved locally; press e to recover it."
+            : "Draft kept in this session; press e to recover it."
           : "";
         updateEditPanel();
         announce(
-          dirty ? "Edit cancelled; draft kept in this session." : "Edit cancelled."
+          keptDraft
+            ? persisted
+              ? "Edit cancelled; draft saved locally."
+              : "Edit cancelled; draft kept in this session."
+            : "Edit cancelled."
         );
         return;
       }
@@ -10425,14 +10642,10 @@ function createApp(options) {
         const nodeId = itemId(node);
         if (draft !== original && draft !== "") {
           state.localDrafts.set(nodeId, draft);
-          if (!state.editBases.has(nodeId)) {
-            const stored = state.drafts.find((entry) => entry.id === editDraftId(nodeId));
-            if (stored) {
-              state.editBases.set(nodeId, { ...stored.base_revisions });
-            } else {
-              const revision = fileRevision(node.path);
-              if (revision) state.editBases.set(nodeId, { [node.path]: revision });
-            }
+          const base = state.editBases.get(nodeId);
+          if (!base || Object.keys(base).length === 0) {
+            const revision = fileRevision(node.path);
+            if (revision) state.editBases.set(nodeId, { [node.path]: revision });
           }
           scheduleEditDraftSave(node, draft);
         } else {

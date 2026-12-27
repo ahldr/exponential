@@ -124,11 +124,13 @@ and now routes submission through the shared command dispatcher
 state suppresses duplicate sends with a delayed `Saving…` label, success is
 announced only after the snapshot refresh confirms it, and stale or lost-reply
 outcomes preserve the draft without automatic replay or a second vault state.
-Drafts are device-local per vault in versioned browser storage with base
-revisions, a default seven-day expiry and a 300 ms debounce; the sidebar
+Drafts are device-local per vault in versioned browser storage with required
+base revisions, a default seven-day expiry and a 300 ms debounce; the sidebar
 **Drafts** section appears only when non-empty, recovers current-revision edits
 across reload/restart, and offers Compare, Discard and Copy text for drafts
-based on older revisions without ever auto-applying them. Only draft records
+based on older, missing or unverifiable revisions without ever auto-applying
+them. Storage failures surface a status notice and fall back to session memory;
+other tabs reassert dirty drafts before refreshing the list. Only draft records
 are persisted; tokens and vault snapshots never enter browser storage. See
 [web command feedback](docs/web-feedback.md) and
 [web device-local drafts](docs/web-drafts.md). Field UI and undo history remain

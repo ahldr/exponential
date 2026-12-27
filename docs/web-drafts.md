@@ -38,8 +38,11 @@ Drafts live in `localStorage` under
   content removes the entry and the sidebar section hides when no drafts
   remain.
 - `base_revisions` maps affected vault paths to the file revisions observed
-  when the draft was created or last explicitly rebased on reapply. A draft
-  whose base revision no longer matches the current vault snapshot is stale.
+  when the draft was created or last explicitly rebased on reapply. Saving a
+  capture or edit draft requires at least one non-empty base revision. A
+  stored draft with missing/empty bases is treated as unverifiable and stale,
+  never current or automatically recoverable. A draft whose base revision no
+  longer matches the current vault snapshot is stale.
 - `created_at`, `updated_at` and `expires_at` are epoch milliseconds. The
   default retention is seven days (`expires_at = updated_at + 7 days`);
   `createDraftStore({ retentionDays, retentionMs })` can override it for a
@@ -47,13 +50,19 @@ Drafts live in `localStorage` under
   is removed when nothing remains.
 - Storage holds only draft records and their base revisions. Session tokens,
   snapshots, parsed vault replicas, search results and logs are never written.
-  Draft storage is unavailable-safe: no storage degrades to session memory.
+  Draft storage is unavailable-safe: unavailable or throwing `localStorage`,
+  corrupted stored envelopes and rejected writes never crash the app; status
+  `#draft-storage-status` surfaces the failure and the draft stays in session
+  memory until storage works.
 
 The vault key uses the same normalized identity as other device preferences
 (`capabilities.vault_id`/`capabilities.vault`, else the snapshot vault name),
-so two vaults on one browser profile keep separate drafts. Corrupt or
+so two vaults on one browser profile keep separate drafts. Reconnecting the
+same page to a different vault identity cancels pending draft timers, closes
+an open title editor and clears session drafts, edit bases, comparison state
+and stored draft lists before loading the new vault key. Corrupt or
 unknown-schema stored drafts are not rendered and are not overwritten by a
-read; a new explicit save replaces the unreadable envelope.
+read; a new explicit draft save replaces the unreadable envelope.
 
 ## Debounce and recovery
 
@@ -61,7 +70,9 @@ read; a new explicit save replaces the unreadable envelope.
   local persistence after **300 ms**. Empty input or returning to the original
   title removes the draft immediately.
 - Explicit dismissal (`Esc` cancel) and explicit submit flush the draft before
-  closing or sending so a save inside the debounce window is not lost.
+  closing or sending so a save inside the debounce window is not lost. Cancel
+  announces `Draft saved locally` when the flush reached device storage and
+  `Draft kept in this session` when storage was unavailable or rejected it.
 - On connect/reload a new page instance loads non-expired drafts from storage.
   Current-revision edit drafts hydrate the editor draft map and recover when
   the title editor opens (`Recovered local draft.`); a restart shares the same
@@ -69,27 +80,36 @@ read; a new explicit save replaces the unreadable envelope.
 - A confirmed save clears both session and stored drafts. If a snapshot refresh
   shows the authoritative title already equals a stored draft, the ghost draft
   is removed.
-- `storage` events and the optional `BroadcastChannel` notification reload the
-  drafts list in other tabs. Broadcast messages carry only a change marker, no
-  draft text or token. A dirty editor is never overwritten by another tab's
-  snapshot or draft list; external vault changes preserve the dirty editor and
-  re-persist it with its original base revision.
+- `storage` events and the optional `BroadcastChannel` notification refresh
+  the drafts list in other tabs. Broadcast messages carry only a change marker,
+  no draft text or token. Before reloading the list, a tab with dirty session
+  or editor drafts re-persists them with their original base revisions so a
+  confirmation or clear in another tab cannot hide or erase its dirty draft;
+  reassertion bypasses broadcast and uses a per-draft signature guard to avoid
+  event loops. Because one draft key exists per target/field, simultaneous
+  different dirty texts in two tabs still share that key; each tab keeps its
+  editor text and the last reassertion owns storage. External vault changes
+  preserve the dirty editor and re-persist it with its original base revision.
 
 ## Stale drafts and explicit reapply
 
 The sidebar **Drafts** section appears only when non-empty. Each entry shows
 the draft text and `Draft saved locally` or `Based on an older revision`.
 
-- A draft is stale when any captured base revision differs from the current
-  snapshot, its target node is missing, or the current view is marked stale
-  after an external edit. Stale entries offer **Compare**, **Discard** and
+- A draft is stale when the view is marked stale after an external edit, its
+  edit target node is missing or the paged workspace has no snapshot, it has
+  empty/unverifiable base revisions, or any captured base revision differs
+  from the current snapshot. Stale entries offer **Compare**, **Discard** and
   **Copy text**, never a recover/apply action and never automatic submission.
-- **Compare** shows a read-only panel with the draft text, the current
-  authoritative title when available, the draft/current revision per affected
-  path and a reminder that the draft is not applied automatically. It sends
-  no RPC. **Copy text** uses the existing clipboard helper on explicit click.
-  **Discard** removes only the local draft (and resets an open editor showing
-  that draft to the current authoritative title).
+- **Compare** shows a read-only panel with the draft text, the current title
+  from the loaded snapshot when available, the draft/current revision per
+  affected path and a reminder that the draft is not applied automatically.
+  It sends no RPC. **Copy text** uses the existing clipboard helper on explicit
+  click. **Discard** removes only the local draft; it resets an open editor
+  and session draft only when that editor/session draft content equals the
+  discarded draft, restoring the title from the last loaded snapshot (the
+  stale snapshot title when the view has not been reloaded). A newer or
+  different dirty editor text is kept and its pending save continues.
 - Stale submit conflicts (`-32003`) keep both the editor content and stored
   draft with the old base revision, send zero stale applies and require an
   explicit **Reload** before editing again. Reload preserves the dirty editor
@@ -109,16 +129,20 @@ node --test crates/daemon/web/drafts.test.js
 node --test crates/daemon/web/web-drafts.test.js
 ```
 
-`drafts.test.js` covers per-vault keying, capture/edit records, base revisions,
-seven-day expiry, empty removal, unavailable/corrupt storage and revision
-matching. `web-drafts.test.js` drives `createApp` with deterministic DOM,
-clock, shared fake storage, clipboard and optional shared `BroadcastChannel`,
-covering 299/300 ms debounce, zero RPC/vault writes while drafting, no token
-or snapshot persistence, empty removal, reload/restart recovery, seven-day
-expiry, external edits with Compare/Copy/Discard and no auto-apply, explicit
-Reload plus reapply, stale preview preservation, discard without vault
-changes, multi-tab stale invalidation with dirty-editor preservation and
-storage-event list refresh.
+`drafts.test.js` covers per-vault keying, capture/edit records, required base
+revisions, seven-day expiry, empty removal, unavailable/corrupt storage and
+revision matching. `web-drafts.test.js` drives `createApp` with deterministic
+DOM, clock, shared fake storage, clipboard and optional shared
+`BroadcastChannel`, covering 299/300 ms debounce, zero RPC/vault writes while
+drafting, no token or snapshot persistence, empty removal, reload/restart
+recovery, seven-day expiry, external edits with Compare/Copy/Discard and no
+auto-apply, explicit Reload plus reapply, stale preview preservation, discard
+without vault changes (including retaining newer dirty editor text), vault
+identity switch reset, missing-base/missing-node stale handling, clean-editor
+reload rebasing, cancel copy based on real storage outcome, corrupt storage
+read/write behavior, unavailable/throwing storage session fallback and
+explicit save, multi-tab stale invalidation with dirty-draft reassertion
+before reload and storage-event list refresh.
 
 Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
 are wired to an editor in this change. Inline field editors and modal conflict

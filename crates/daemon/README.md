@@ -43,11 +43,13 @@ before applying, suppresses duplicate sends, delays the `Saving…` label by
 300 ms, confirms only after a successful snapshot refresh, and keeps the draft
 for stale or uncertain outcomes without automatic replay or optimistic vault
 state. `drafts.js` stores capture and edit drafts device-locally per vault in
-browser storage with base revisions, 300 ms debounce and default seven-day
-expiry; the sidebar Drafts section renders only non-empty drafts, recovers
-current-revision edits across reload/restart, offers read-only Compare,
-Discard and Copy text for older-revision drafts and never auto-applies them.
-Tokens and vault snapshots are never persisted there. Row selection
+browser storage with required base revisions, 300 ms debounce and default
+seven-day expiry; the sidebar Drafts section renders only non-empty drafts,
+recovers current-revision edits across reload/restart, treats missing or empty
+base revisions as stale, offers read-only Compare, Discard and Copy text for
+older-revision drafts and never auto-applies them. Tokens and vault snapshots
+are never persisted there; storage failures surface a status notice and fall
+back to session memory, and vault switches reset session draft state. Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -205,7 +207,9 @@ Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/visual.test.js`. Durable draft-store tests cover per-vault
 records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
 reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
-reapply, multi-tab stale invalidation and storage-event refresh; see
+reapply, vault switch reset, missing-base stale handling, clean-editor
+rebasing, cancel copy, corrupt/unavailable storage and multi-tab dirty-draft
+reassertion plus storage-event refresh; see
 [`docs/web-drafts.md`](../../docs/web-drafts.md). The export tests cover strict CSV
 round-trips, formula-injection payloads, Markdown escaping/inert bodies, limits,
 displayed/selection ordering and the explicit download adapter; see
