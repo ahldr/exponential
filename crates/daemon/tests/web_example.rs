@@ -1,7 +1,7 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -151,7 +153,7 @@ fn capture(mut pipe: impl Read + Send + 'static, target: Arc<Mutex<String>>) {
     }
 }
 
-fn example_binary() -> PathBuf {
+fn example_binary(name: &str) -> PathBuf {
     let mut path = std::env::current_exe().expect("test executable path");
     path.pop();
     path.pop();
@@ -161,7 +163,7 @@ fn example_binary() -> PathBuf {
         .expect("test target profile directory")
         .to_owned();
     path.push("examples");
-    path.push(format!("web{}", std::env::consts::EXE_SUFFIX));
+    path.push(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if !path.is_file() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let workspace = manifest
@@ -176,7 +178,7 @@ fn example_binary() -> PathBuf {
             "-p",
             "exponential-daemon",
             "--example",
-            "web",
+            name,
         ]);
         if profile == "release" {
             command.arg("--release");
@@ -184,7 +186,7 @@ fn example_binary() -> PathBuf {
             command.args(["--profile", &profile]);
         }
         let status = command.status().expect("build web example");
-        assert!(status.success(), "building web example failed");
+        assert!(status.success(), "building {name} example failed");
     }
     assert!(
         path.is_file(),
@@ -232,6 +234,86 @@ fn ping(base: &str, token: &str) {
     assert!(response.contains("\"ok\""), "{response}");
 }
 
+fn http_rpc(base: &str, token: &str, method: &str, params: Value) -> Value {
+    let addr = base.strip_prefix("http://").expect("http base URL");
+    let body = format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":{},\"params\":{},\"id\":1}}",
+        serde_json::to_string(method).unwrap(),
+        params
+    );
+    let request = format!(
+        "POST /api HTTP/1.1\r\nHost: {addr}\r\nOrigin: {base}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = TcpStream::connect(addr).expect("connect to web example");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let (_, body) = response.split_once("\r\n\r\n").expect("HTTP body");
+    serde_json::from_str(body).unwrap()
+}
+
+fn assert_editing_change_feed(base: &str, token: &str, file: &Path, before: &str) {
+    use exponential_org::FileRevision;
+
+    let capabilities = http_rpc(base, token, "system.capabilities", json!({}));
+    let capabilities = &capabilities["result"];
+    assert_eq!(capabilities["changeFeed"], true, "{capabilities}");
+    let methods = capabilities["methods"].as_array().unwrap();
+    for method in ["changes.subscribe", "changes.poll"] {
+        assert!(
+            methods.iter().any(|item| item == method),
+            "missing {method}: {capabilities}"
+        );
+    }
+    let cursor = http_rpc(base, token, "changes.subscribe", json!({}));
+    assert_eq!(
+        cursor["result"]["cursor"], 0,
+        "unexpected cursor event: {cursor}"
+    );
+    let scope = http_rpc(base, token, "mutations.retry_scope", json!({}))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
+    let edited = http_rpc(
+        base,
+        token,
+        "node.edit_title",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "example-change-feed",
+            "id": "task",
+            "expected_revision": revision,
+            "title": "Changed",
+            "actor_label": "example-test",
+        }),
+    );
+    assert_eq!(edited["result"]["changed"], true, "{edited}");
+    let poll = http_rpc(
+        base,
+        token,
+        "changes.poll",
+        json!({
+            "stream": cursor["result"]["stream"],
+            "cursor": cursor["result"]["cursor"],
+        }),
+    );
+    let event = &poll["result"]["events"][0];
+    assert_eq!(event["actor"], "shared-rpc-credential", "{poll}");
+    assert_eq!(event["change"]["kind"], "vault.invalidated", "{poll}");
+    assert_eq!(event["change"]["actor_label"], "example-test", "{poll}");
+    let edited_bytes = fs::read_to_string(file).unwrap();
+    assert!(edited_bytes.contains("* TODO Changed"), "{edited_bytes}");
+}
+
 fn opener_name() -> &'static str {
     if cfg!(target_os = "macos") {
         "open"
@@ -271,7 +353,7 @@ fn web_example_stays_alive_without_stdin_and_handles_open_fallback() {
     let bin_dir = temp.path.join("bin");
     fs::create_dir_all(&bin_dir).unwrap();
     let open_log = temp.path.join("open.log");
-    let binary = example_binary();
+    let binary = example_binary("web");
     let vault_arg = vault.display().to_string();
     let base_args = vec!["--vault".to_owned(), vault_arg.clone(), "--open".to_owned()];
 
@@ -307,4 +389,76 @@ fn web_example_stays_alive_without_stdin_and_handles_open_fallback() {
     ping(&base, &token);
     running.assert_alive("serving system.ping after launch failure");
     running.interrupt_and_wait();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn editing_examples_register_change_feed_and_serve_events() {
+    let before = "#+TODO: TODO | DONE\n* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+
+    let temp = TempDir::new("web-change-feed");
+    let vault = temp.path.join("vault");
+    let state = temp.path.join("state");
+    fs::create_dir_all(&vault).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = vault.join("tasks.org");
+    fs::write(&file, before).unwrap();
+    let args = vec![
+        "--vault".to_owned(),
+        vault.display().to_string(),
+        "--lock-dir".to_owned(),
+        state.display().to_string(),
+    ];
+    let mut running = Running::start(&example_binary("web"), &args, &[]);
+    let (stdout, _) = running.wait_for("editing enabled", |out, _| {
+        out.contains("Editing: revision-checked title edits enabled")
+    });
+    let (base, token) = parse_server(&stdout);
+    assert_editing_change_feed(&base, &token, &file, before);
+    running.interrupt_and_wait();
+
+    let temp = TempDir::new("perf-change-feed");
+    let vault = temp.path.join("vault");
+    let state = temp.path.join("state");
+    fs::create_dir_all(&vault).unwrap();
+    fs::create_dir_all(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    let file = vault.join("tasks.org");
+    fs::write(&file, before).unwrap();
+    let mut child = Command::new(example_binary("web_perf"))
+        .args([
+            "--service-child",
+            "--vault",
+            &vault.display().to_string(),
+            "--lock-dir",
+            &state.display().to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("web_perf service child should start");
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let mut parts = line.split_whitespace();
+    assert_eq!(parts.next(), Some("READY"), "{line}");
+    let base = parts.next().expect("service URL").to_owned();
+    let token = parts.next().expect("service token").to_owned();
+    assert_eq!(parts.next(), None, "{line}");
+    assert_editing_change_feed(&base, &token, &file, before);
+    drop(child.stdin.take());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "web_perf child did not stop on stdin EOF"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }

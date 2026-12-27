@@ -264,7 +264,10 @@ and peek/detail surface hosting; the Rust `web_coordination` integration test
 verifies exact temp-vault byte diffs. `crates/daemon/tests/web_example.rs` runs
 the example with a temporary vault, closed stdin and a fake browser opener to
 cover staying alive, `system.ping`, open-failure warnings without the token URL
-and SIGINT shutdown. Durable draft-store tests cover per-vault
+and SIGINT shutdown; it also exercises `--lock-dir` on macOS, where `examples/web`
+and `examples/web_perf` register their `ChangeFeed` so capabilities report
+`changeFeed: true` and mutation invalidation events are pollable, and checks
+that the perf service child stops cleanly on stdin EOF. Durable draft-store tests cover per-vault
 records, base revisions, 300 ms debounce, seven-day expiry, empty removal,
 reload/restart recovery, stale Compare/Discard/Copy text, explicit Reload and
 reapply, vault switch reset, missing-base stale handling, clean-editor

@@ -1,8 +1,7 @@
 use std::env;
-use std::io::{self, Error, IsTerminal};
+use std::io::{self, BufRead, Error, IsTerminal};
 use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 use exponential_daemon::{ChangeFeed, VaultMutations};
@@ -94,6 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     if let Some(lock_dir) = &options.lock_dir {
         let feed = ChangeFeed::new("web-preview").map_err(|error| Error::other(error.message))?;
+        feed.register(&mut registry)?;
         VaultMutations::open(&options.vault, lock_dir, feed)?.register(&mut registry)?;
     }
 
@@ -173,11 +173,14 @@ fn wait_for_stop() {
     if !io::stdin().is_terminal() {
         park_forever();
     }
+    wait_for_stop_lines(&mut io::stdin().lock());
+}
+
+fn wait_for_stop_lines(reader: &mut impl BufRead) {
     loop {
         let mut line = String::new();
-        match io::stdin().read_line(&mut line) {
-            Ok(0) => thread::sleep(Duration::from_millis(50)),
-            Ok(_) => return,
+        match reader.read_line(&mut line) {
+            Ok(0) | Ok(_) => return,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => park_forever(),
         }
@@ -196,6 +199,14 @@ mod tests {
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn wait_for_stop_lines_returns_on_eof() {
+        let mut input = io::Cursor::new(Vec::<u8>::new());
+        wait_for_stop_lines(&mut input);
+        let mut input = io::Cursor::new(b"\n".to_vec());
+        wait_for_stop_lines(&mut input);
     }
 
     #[test]

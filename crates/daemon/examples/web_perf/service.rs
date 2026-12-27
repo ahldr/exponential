@@ -213,6 +213,7 @@ pub fn run_service_child(
     #[cfg(target_os = "macos")]
     if let Some(coordination) = coordination {
         let feed = ChangeFeed::new("web-perf").map_err(|error| io::Error::other(error.message))?;
+        feed.register(&mut registry)?;
         VaultMutations::open(vault, coordination, feed)?.register(&mut registry)?;
     }
 
