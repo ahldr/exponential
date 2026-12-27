@@ -614,6 +614,7 @@ function createApp(options) {
       (command ? command.title : commandId) ||
       "Edit vault";
     clearHistoryFeedback();
+    commandDispatcher.forgetRetry("history");
     const outcome = historyStore.record({
       command: commandId,
       label,
@@ -623,9 +624,6 @@ function createApp(options) {
       destructive: Boolean(command && command.destructive) || Boolean(config.destructive),
       delete: commandId === "node.delete" || Boolean(config.delete),
     });
-    if (outcome && outcome.recorded) {
-      commandDispatcher.forgetRetry("history");
-    }
     handleHistoryEviction(outcome);
     syncEngineState();
     return outcome;
@@ -5686,6 +5684,14 @@ function createApp(options) {
     }
     const verb = direction === "undo" ? "Undo" : "Redo";
     const past = direction === "undo" ? "Undid" : "Redid";
+    if (commandDispatcher.hasRetry && commandDispatcher.hasRetry("history")) {
+      const postStepRevisionsMatch = entry.files.every((file) => {
+        const expected =
+          direction === "undo" ? file.before_revision : file.after_revision;
+        return Boolean(expected) && currentRevisionForPath(file.path) === expected;
+      });
+      if (!postStepRevisionsMatch) commandDispatcher.forgetRetry("history");
+    }
     let mismatched = false;
     const settle = () => {
       state.historyPending = false;

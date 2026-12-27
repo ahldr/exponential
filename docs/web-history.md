@@ -60,6 +60,9 @@ until the vault identity resets the session history.
   control shortcut suppression, so they work while focus is on board cards,
   topbar buttons, checkboxes, group headers or other native controls, but stay
   suppressed on controls inside open palette, help, modal or editor overlays;
+  the native-control path inspects the matched binding without dispatching and
+  only invokes it when the command is `edit.undo`/`edit.redo`, so a VIM-5 remap
+  of these chords to another command never fires from a native control;
   editable inputs and IME composition still keep native undo/redo. Undo/redo
   are disabled with `Finish or cancel the active edit before changing history.`
   while an inline title editor is open, so Enter cannot re-apply an undone
@@ -81,8 +84,14 @@ Undo and redo go through the shared command dispatcher with preview disabled
 duplicate undo/redo requests are suppressed. Retry-key fingerprints include the
 captured history direction and entry ID (`fingerprintKey: "<direction>:<id>"`)
 so an uncertain step can reuse its key on explicit retry after Reload, while a
-new history entry gets a fresh key; recording a new mutation also forgets the
-history retry key. While a history step is pending, mutating commands and title
+new history entry gets a fresh key; recording any changed apply forgets the
+history retry key even when the entry is too large to keep locally, and before
+reusing a persisted history retry key after Reload the page verifies the
+refreshed authoritative revisions for every affected file equal the captured
+entry's expected post-step revisions (before revisions for undo, after
+revisions for redo). If another tab changed the vault, the stale key is
+forgotten and the fresh step's response mismatch leaves the other tab's
+change intact. While a history step is pending, mutating commands and title
 editing/saving are gated with an explicit reason; local stack moves also verify
 the captured entry ID so a changed top entry is never popped by position. They
 never send a retry envelope to `command.preview` and never replay
@@ -151,14 +160,15 @@ oldest eviction, redo clearing, expected-ID stack commits, delete eviction and
 oversized-delete warnings, configuration shrinking, multi-file response
 matching, missing-file and comma-containing-path error parsing and structured
 path data. `web-history.test.js` drives `createApp` with deterministic DOM,
-clock, delayed/failed transport, ledger replay checks, two-tab shared history,
-external edits, missing-file and multi-file refusal, paged and fallback
-refresh, replaced retry-scope reload, capability/read-only gating, focused
-board-card/topbar-button undo/redo on mac and Windows/Linux, overlay
-suppression, active-editor blocking, Ctrl+R non-interception, editable/IME
-guards, minimal title response history synthesis, persistent delete
-eviction/oversized warnings, focusable accessible disabled controls with
-reasons and palette/Help/registry parity. The Rust
+clock, delayed/failed transport, ledger replay checks, two-tab shared history
+and uncertain-undo-plus-other-tab-mutation reload, oversized unrecorded change
+key forgetting, external edits, missing-file and multi-file refusal, paged and
+fallback refresh, replaced retry-scope reload, capability/read-only gating,
+focused board-card/topbar-button undo/redo on mac and Windows/Linux, overlay
+suppression, active-editor blocking, Mod+Z remapping away from edit.undo,
+Ctrl+R non-interception, editable/IME guards, minimal title response history
+synthesis, persistent delete eviction/oversized warnings, focusable accessible
+disabled controls with reasons and palette/Help/registry parity. The Rust
 `multi_file_history_refuses_external_edit_and_marks_undo_redo_events` test
 verifies temp-vault multi-file external-edit refusal with zero byte changes and
 `"undo": true` feed events on undo and redo; the `web_coordination` HTTP test

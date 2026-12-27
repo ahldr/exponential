@@ -302,9 +302,11 @@ test("dispatcher scopes history retry keys by fingerprintKey and forgets them ex
   };
   const first = await dispatcher.dispatch(base);
   assert.equal(first.kind, "uncertain");
+  assert.equal(dispatcher.hasRetry("history"), true);
   dispatcher.reconcile();
   const second = await dispatcher.dispatch({ ...base, fingerprintKey: "undo:2" });
   assert.equal(second.kind, "confirmed");
+  assert.equal(dispatcher.hasRetry("history"), false);
   assert.equal(calls[0].params.retry_key, "key-1");
   assert.equal(calls[1].params.retry_key, "key-2");
 

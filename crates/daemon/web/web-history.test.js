@@ -889,7 +889,7 @@ function setup(server, options = {}) {
     crypto: {
       randomUUID: () => {
         retryCounter += 1;
-        return `retry-${retryCounter}`;
+        return `${options.retryPrefix || "retry"}-${retryCounter}`;
       },
     },
     location,
@@ -1938,6 +1938,145 @@ test("new mutations clear transient history feedback while keeping eviction warn
   assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
   await editFallbackTitle(harness, "Gamma");
   assert.equal(doc.byId("history-feedback").hidden, true);
+});
+
+test("uncertain history retry keys are verified against refreshed revisions before reuse across tabs", async () => {
+  const server = createServer();
+  const gates = [];
+  const tabA = setup(server, { gates });
+  await connect(tabA);
+  await selectOutlineTask(tabA);
+  await editFallbackTitle(tabA, "Beta");
+  const lost = createGate("history.undo", "lose-after");
+  gates.push(lost);
+  keydown(tabA.doc, tabA.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await lost.entered;
+  await settle();
+  await settle();
+  assert.equal(server.state.title, "Alpha");
+  const firstKey = server.state.calls
+    .filter((call) => call.method === "history.undo")
+    .at(-1).params.retry_key;
+  assert.equal(server.state.ledger.has(firstKey), true);
+
+  const tabB = setup(server, { retryPrefix: "tab-b-retry" });
+  await connect(tabB);
+  await selectOutlineTask(tabB);
+  await editFallbackTitle(tabB, "Gamma");
+  assert.equal(server.state.title, "Gamma");
+
+  await tabA.doc.byId("reload").click();
+  await settle();
+  await settle();
+  assert.equal(tabA.app.state.stale, false);
+  keydown(tabA.doc, tabA.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  const undoKeys = server.state.calls
+    .filter((call) => call.method === "history.undo")
+    .map((call) => call.params.retry_key);
+  assert.equal(undoKeys.length, 2);
+  assert.notEqual(undoKeys[1], firstKey);
+  assert.equal(server.state.title, "Alpha");
+  assert.equal(tabA.doc.byId("history-feedback").textContent, "Undid a change made in another tab.");
+  assert.equal(tabA.app.state.history.undoCount(), 1);
+});
+
+test("oversized unrecorded changed mutations still forget the history retry key", async () => {
+  const gates = [];
+  const server = createServer();
+  const harness = setup(server, { gates });
+  const { doc, app } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  const lost = createGate("history.undo", "lose-after");
+  gates.push(lost);
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await lost.entered;
+  await settle();
+  await settle();
+  const firstKey = server.state.calls
+    .filter((call) => call.method === "history.undo")
+    .at(-1).params.retry_key;
+  await doc.byId("reload").click();
+  await settle();
+  await settle();
+  const oversized = app.recordAppliedMutation(
+    "node.edit_title",
+    {
+      changed: true,
+      files: [
+        {
+          path: "TODO.org",
+          before_revision: revision(1, 11 * 1024 * 1024),
+          after_revision: revision(2, 11 * 1024 * 1024),
+        },
+      ],
+    },
+    { targetId: "task-1", label: "Edit title" }
+  );
+  assert.equal(oversized.recorded, false);
+  assert.equal(app.state.history.undoCount(), 1);
+  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  await settle();
+  await settle();
+  const undoKeys = server.state.calls
+    .filter((call) => call.method === "history.undo")
+    .map((call) => call.params.retry_key);
+  assert.equal(undoKeys.length, 2);
+  assert.notEqual(undoKeys[1], firstKey);
+  assert.equal(
+    doc.byId("history-feedback").textContent,
+    "Nothing to undo; the service history has no matching entry."
+  );
+  assert.equal(app.state.history.undoCount(), 0);
+});
+
+test("remapping Mod+Z away from edit.undo does not fire the remapped command from native controls", async () => {
+  const server = createServer();
+  const harness = setup(server);
+  const { doc, app } = harness;
+  await connect(harness);
+  await selectOutlineTask(harness);
+  await editFallbackTitle(harness, "Beta");
+  assert.equal(app.keymap.unmapChord("Mod+Z", { scope: "global" }).ok, true);
+  const added = app.keymap.addBinding("help.open", "Mod+Z", { scope: "global" });
+  assert.equal(added.ok, true);
+  assert.equal(added.functional, true);
+
+  const undoButton = doc.byId("history-undo");
+  undoButton.focus();
+  const logBefore = app.state.commandLog.length;
+  const fromButton = keydown(doc, undoButton, "KeyZ", { key: "z", metaKey: true });
+  assert.equal(fromButton.defaultPrevented, false);
+  assert.equal(app.state.commandLog.length, logBefore);
+  assert.equal(server.state.title, "Beta");
+  assert.equal(countSent(server, "history.undo"), 0);
+
+  const boardTab = doc
+    .byId("tabs")
+    .children.find((button) => button.textContent === "Board");
+  await boardTab.click();
+  await settle();
+  const card = byClass(doc.byId("view"), "exp-board-card")[0];
+  assert.ok(card);
+  card.focus();
+  const cardLogBefore = app.state.commandLog.length;
+  const fromCard = keydown(doc, card, "KeyZ", { key: "z", metaKey: true });
+  assert.equal(fromCard.defaultPrevented, false);
+  assert.equal(app.state.commandLog.length, cardLogBefore);
+  assert.equal(server.state.title, "Beta");
+  assert.equal(countSent(server, "history.undo"), 0);
+
+  const fromView = keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(fromView.defaultPrevented, true);
+  assert.equal(
+    app.state.commandLog[app.state.commandLog.length - 1].commandId,
+    "help.open"
+  );
+  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.equal(countSent(server, "history.undo"), 0);
 });
 
 test("paged reload refreshes a replaced retry scope before history and editing requests", async () => {

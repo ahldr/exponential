@@ -1870,12 +1870,14 @@
           (chord === "Mod+Z" || chord === "Mod+Shift+Z" || chord === "Mod+Y") &&
           (!overlay || !["palette", "help", "modal", "editor"].includes(overlay.kind))
         ) {
-          if (state.pending.tokens.length > 0 || state.pending.count > 0) clearPending();
-          const undoResult = resolveChord(chord);
+          const match = matchTokens([chord], { allowPrefix: false });
+          const binding = match.exact[0] || null;
           if (
-            undoResult.matched &&
-            (undoResult.commandId === "edit.undo" || undoResult.commandId === "edit.redo")
+            binding &&
+            (binding.commandId === "edit.undo" || binding.commandId === "edit.redo")
           ) {
+            if (state.pending.tokens.length > 0 || state.pending.count > 0) clearPending();
+            const undoResult = dispatchBinding(binding, chord, null);
             state.lastResult = undoResult;
             return undoResult;
           }

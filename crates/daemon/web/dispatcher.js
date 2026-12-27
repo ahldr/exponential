@@ -135,6 +135,10 @@
       return retryAttempts.delete(key);
     }
 
+    function hasRetry(key) {
+      return retryAttempts.has(key);
+    }
+
     function finish(intent, state, patch, outcome) {
       clearSavingTimer(state);
       const snapshot = update(intent, state, patch);
@@ -442,6 +446,7 @@
       dispatch,
       reconcile,
       forgetRetry,
+      hasRetry,
       getState,
       isPending,
       dispose,
