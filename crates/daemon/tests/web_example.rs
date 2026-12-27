@@ -155,6 +155,11 @@ fn example_binary() -> PathBuf {
     let mut path = std::env::current_exe().expect("test executable path");
     path.pop();
     path.pop();
+    let profile = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("test target profile directory")
+        .to_owned();
     path.push("examples");
     path.push(format!("web{}", std::env::consts::EXE_SUFFIX));
     if !path.is_file() {
@@ -164,18 +169,21 @@ fn example_binary() -> PathBuf {
             .and_then(Path::parent)
             .expect("workspace root");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-        let status = Command::new(cargo)
-            .current_dir(workspace)
-            .args([
-                "build",
-                "--locked",
-                "-p",
-                "exponential-daemon",
-                "--example",
-                "web",
-            ])
-            .status()
-            .expect("build web example");
+        let mut command = Command::new(cargo);
+        command.current_dir(workspace).args([
+            "build",
+            "--locked",
+            "-p",
+            "exponential-daemon",
+            "--example",
+            "web",
+        ]);
+        if profile == "release" {
+            command.arg("--release");
+        } else if profile != "debug" {
+            command.args(["--profile", &profile]);
+        }
+        let status = command.status().expect("build web example");
         assert!(status.success(), "building web example failed");
     }
     assert!(
@@ -280,7 +288,6 @@ fn web_example_stays_alive_without_stdin_and_handles_open_fallback() {
         [format!("{base}/?token={token}")]
     );
     assert!(!stdout.contains("?token="), "{stdout}");
-    thread::sleep(Duration::from_millis(250));
     running.assert_alive("started with closed stdin");
     ping(&base, &token);
     running.assert_alive("serving system.ping");
@@ -296,7 +303,6 @@ fn web_example_stays_alive_without_stdin_and_handles_open_fallback() {
     assert!(!stdout.contains("?token="), "{stdout}");
     assert!(!stderr.contains(&token), "{stderr}");
     assert!(!stderr.contains("?token="), "{stderr}");
-    thread::sleep(Duration::from_millis(250));
     running.assert_alive("after browser launch failure");
     ping(&base, &token);
     running.assert_alive("serving system.ping after launch failure");

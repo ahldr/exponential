@@ -22,6 +22,7 @@
             cargo
             clippy
             just
+            nodejs
             rustc
             rustfmt
           ];

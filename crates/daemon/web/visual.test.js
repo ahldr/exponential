@@ -55,21 +55,25 @@ const STATIC_TYPES = {
 };
 
 function findChrome() {
+  if (process.env.CHROME_PATH) {
+    return fs.existsSync(process.env.CHROME_PATH) ? process.env.CHROME_PATH : null;
+  }
   const candidates = [
-    process.env.CHROME_PATH,
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/usr/bin/google-chrome",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
-  ].filter(Boolean);
+  ];
   return candidates.find((candidate) => fs.existsSync(candidate)) || null;
 }
 
 const chrome = findChrome();
-const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-visual-"));
-const screensDir = path.join(tempRoot, "screens");
-fs.mkdirSync(screensDir, { recursive: true });
+const skipVisual = chrome
+  ? false
+  : "Headless Chrome unavailable; install Chrome/Chromium or set CHROME_PATH to run visual tests";
+let tempRoot = null;
+let screensDir = null;
 const requests = [];
 
 class CdpConnection {
@@ -182,18 +186,19 @@ async function evaluate(expression) {
 }
 
 let baseUrl = null;
-const ready = new Promise((resolve) => {
-  server.listen(0, "127.0.0.1", () => {
-    baseUrl = `http://127.0.0.1:${server.address().port}`;
-    resolve();
-  });
-});
+let ready = Promise.resolve();
 
 before(async () => {
-  assert.ok(
-    chrome,
-    "Headless Chrome is required for visual tests; set CHROME_PATH to a Chrome/Chromium binary"
-  );
+  if (!chrome) return;
+  tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-visual-"));
+  screensDir = path.join(tempRoot, "screens");
+  fs.mkdirSync(screensDir, { recursive: true });
+  ready = new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      baseUrl = `http://127.0.0.1:${server.address().port}`;
+      resolve();
+    });
+  });
   await ready;
   const profile = path.join(tempRoot, "profile-browser");
   fs.mkdirSync(profile, { recursive: true });
@@ -255,6 +260,7 @@ before(async () => {
 });
 
 after(async () => {
+  if (!chrome) return;
   try {
     if (cdp) {
       if (pageTargetId) {
@@ -277,12 +283,14 @@ after(async () => {
     // ignore
   }
   if (browserProcess && browserProcess.exitCode === null) browserProcess.kill("SIGKILL");
-  server.close();
+  if (server.listening) server.close();
   await delay(150);
-  try {
-    fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch (error) {
-    // Temporary test output cleanup is best effort on platforms that release files late.
+  if (tempRoot) {
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (error) {
+      // Temporary test output cleanup is best effort on platforms that release files late.
+    }
   }
 });
 
@@ -453,7 +461,7 @@ const DETAIL_ORDER = [
   "Source & timestamps",
 ];
 
-test("headless Chrome renders shell, tokens, density, focus and fonts at desktop and mobile widths", { timeout: 120000 }, async () => {
+test("headless Chrome renders shell, tokens, density, focus and fonts at desktop and mobile widths", { skip: skipVisual, timeout: 120000 }, async () => {
   await ready;
   const dark = await measure("01-shell-list-dark-1440x900", new URLSearchParams({ mode: "list", theme: "dark" }));
   const report = dark.report;
@@ -550,7 +558,7 @@ test("headless Chrome renders shell, tokens, density, focus and fonts at desktop
   assert.equal(dprShot.height, 1600);
 });
 
-test("headless Chrome verifies board geometry, detail columns and responsive reflow", { timeout: 120000 }, async () => {
+test("headless Chrome verifies board geometry, detail columns and responsive reflow", { skip: skipVisual, timeout: 120000 }, async () => {
   await ready;
   const board = await measure("05-board-dark-1440x900", new URLSearchParams({ mode: "board", theme: "dark" }));
   assert.equal(board.report.rects.boardColumns.length, 4);
@@ -806,7 +814,7 @@ async function assertReadingGeometryProbe(query, width, height, expectedHeight, 
   assertMetricsStable(before, afterCombined, "checked+peek focus");
 }
 
-test("headless Chrome records §2.9 reading fixture evidence and stable row geometry across hover and focus", { timeout: 180000 }, async () => {
+test("headless Chrome records §2.9 reading fixture evidence and stable row geometry across hover and focus", { skip: skipVisual, timeout: 180000 }, async () => {
   await ready;
   const dark = await measure(
     "reading-dark-1440x900",
@@ -904,7 +912,7 @@ test("headless Chrome records §2.9 reading fixture evidence and stable row geom
   );
 });
 
-test("headless Chrome verifies peek, palette and state surface geometry", { timeout: 120000 }, async () => {
+test("headless Chrome verifies peek, palette and state surface geometry", { skip: skipVisual, timeout: 120000 }, async () => {
   await ready;
   const peek = await measure("08-peek-open-dark-1440x900", new URLSearchParams({ mode: "peek", theme: "dark" }));
   assert.equal(peek.report.attributes.peekRole, "complementary");
@@ -952,7 +960,7 @@ test("headless Chrome verifies peek, palette and state surface geometry", { time
   assert.equal(surfaces.report.stale.role, "alert");
 });
 
-test("visual fixture requested only local assets and rendered every script without CSP violations", async () => {
+test("visual fixture requested only local assets and rendered every script without CSP violations", { skip: skipVisual }, async () => {
   await ready;
   const reportRequests = requests.filter((pathname) => !pathname.startsWith("/__fixture/"));
   for (const pathname of reportRequests) {

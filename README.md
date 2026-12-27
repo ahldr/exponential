@@ -61,7 +61,8 @@ dependencies and platform requirements.
 ```sh
 just web       # Open the local web workspace in the browser
 just web PATH  # Open the local web workspace for a vault path
-just check     # Check formatting, build, lint and test the workspace
+just web-check # Check browser scripts and run web tests
+just check     # Check formatting, build, lint, tests and web assets
 ```
 
 Run `just` to list all recipes. Each recipe uses the pinned Nix environment.
