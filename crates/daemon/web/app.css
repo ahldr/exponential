@@ -5316,20 +5316,50 @@ svg {
   font-weight: var(--fw-medium);
 }
 
+.exp-row[data-context-anchor="true"],
+.exp-card-wrap[data-context-anchor="true"] {
+  anchor-name: --exp-context-anchor;
+}
+
 .exp-context-menu {
   position: fixed;
-  inset-inline-end: 24px;
-  inset-block-start: 96px;
+  top: 96px;
+  right: 24px;
+  left: auto;
+  bottom: auto;
+  inset-inline-end: auto;
+  inset-block-start: auto;
   z-index: 40;
   min-width: 220px;
-  max-width: 360px;
-  max-height: 70vh;
+  max-width: min(360px, calc(100vw - 16px));
+  max-height: min(70vh, calc(100dvh - 16px));
   overflow-y: auto;
   padding: var(--space-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-lg);
+}
+
+@supports (position-anchor: --exp-context-anchor) {
+  .exp-context-menu {
+    position-anchor: --exp-context-anchor;
+    top: anchor(bottom);
+    left: anchor(left);
+    right: auto;
+    bottom: auto;
+    position-try-fallbacks: flip-block, flip-inline;
+  }
+
+  .exp-context-menu[data-placement="above"] {
+    top: auto;
+    bottom: anchor(top);
+  }
+
+  .exp-context-menu[data-align="end"] {
+    left: auto;
+    right: anchor(right);
+  }
 }
 
 .exp-context-menu[hidden] {

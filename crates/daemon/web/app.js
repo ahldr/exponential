@@ -91,6 +91,7 @@ function createApp(options) {
   const selectionLabel = doc.querySelector("#selection-label");
   let selectionToolbar = doc.querySelector("#selection-toolbar");
   let contextMenuHost = doc.querySelector("#context-menu");
+  let contextMenuAnchor = null;
   const editTitle = doc.querySelector("#edit-title");
   const saveButton = doc.querySelector("#save-title");
   const editStatus = doc.querySelector("#edit-status");
@@ -603,19 +604,37 @@ function createApp(options) {
     state.anchorKey = null;
   }
 
-  function pruneSelectionToIds(ids, options) {
+  function invalidateQueryScopedState(reason, options) {
     const config = options || {};
-    const allowed = new Set(Array.isArray(ids) ? ids : []);
-    const before = state.selectedKeys.length;
-    const kept = state.selectedKeys.filter((id) => allowed.has(id));
-    if (kept.length === state.selectedKeys.length) return 0;
-    const order = (state.selectionOrder || []).filter((id) => allowed.has(id));
-    setSelectionIds(kept, { keepOrder: true, order });
-    const removed = before - kept.length;
-    if (config.announce !== false && removed > 0) {
-      announce(`${removed} selected ${removed === 1 ? "item was" : "items were"} no longer in this view and pruned.`);
+    if (state.bulkPending) {
+      announce("A bulk action is in progress; wait for its receipt before changing the view.");
+      return false;
     }
-    return removed;
+    const hadPreview = Boolean(state.bulkDialog || state.selectionDialog);
+    const hadSelection = state.selectedKeys.length > 0;
+    if (hadPreview) {
+      if (state.selectionDialog) closeSelectionDialog({ restoreFocus: false, closeLayer: true });
+      if (state.bulkDialog) closeBulkDialog({ restoreFocus: false, closeLayer: true });
+    }
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
+    if (hadSelection) clearSelectionState();
+    if (config.announce !== false && (hadPreview || hadSelection)) {
+      const reasonText = String(reason || "the view changed");
+      const what =
+        hadPreview && hadSelection
+          ? "Preview invalidated and selection cleared"
+          : hadPreview
+            ? "Preview invalidated"
+            : "Selection cleared";
+      announce(`${what} because ${reasonText}.`);
+    }
+    if (isPaged()) {
+      refreshPagedSelectionDom();
+      renderSelectionToolbar();
+      updatePagedControls();
+      syncEngineState();
+    }
+    return true;
   }
 
   function bulkActionDisabledReason(actionOrId) {
@@ -647,6 +666,15 @@ function createApp(options) {
       return state.fieldEditor
         ? "Finish or cancel field editing before changing selected items."
         : "Finish or cancel title editing before changing selected items.";
+    }
+    if (state.structurePending) {
+      return "Wait for the active structure edit to finish before changing selected items.";
+    }
+    if (titleSavePending()) {
+      return "Wait for the current save to finish before changing selected items.";
+    }
+    if (composerPending() || composerMutationPending()) {
+      return "Wait for the active capture to finish before changing selected items.";
     }
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before changing the vault.";
@@ -837,20 +865,99 @@ function createApp(options) {
     return host;
   }
 
+  function clearContextMenuAnchor() {
+    if (contextMenuAnchor && typeof contextMenuAnchor.removeAttribute === "function") {
+      contextMenuAnchor.removeAttribute("data-context-anchor");
+    }
+    contextMenuAnchor = null;
+  }
+
+  function contextMenuAnchorFromTarget(target) {
+    let node = target;
+    let guard = 0;
+    while (node && guard < 12) {
+      if (
+        node.classList &&
+        typeof node.classList.contains === "function" &&
+        (node.classList.contains("exp-row") || node.classList.contains("exp-card-wrap"))
+      ) {
+        return node;
+      }
+      node = node.parentNode || null;
+      guard += 1;
+    }
+    return null;
+  }
+
+  function contextMenuAnchorForNode(node) {
+    if (!node) return null;
+    const button = state.nodeButtons.get(nodeKey(node));
+    if (!button) return null;
+    const parent = button.parentNode || null;
+    if (
+      parent &&
+      parent.classList &&
+      typeof parent.classList.contains === "function" &&
+      (parent.classList.contains("exp-row") || parent.classList.contains("exp-card-wrap"))
+    ) {
+      return parent;
+    }
+    return button;
+  }
+
+  function positionContextMenu(anchorElement) {
+    if (!contextMenuHost) return;
+    contextMenuHost.setAttribute("data-placement", "below");
+    contextMenuHost.setAttribute("data-align", "start");
+    const anchorRect =
+      anchorElement && typeof anchorElement.getBoundingClientRect === "function"
+        ? anchorElement.getBoundingClientRect()
+        : null;
+    const menuRect =
+      typeof contextMenuHost.getBoundingClientRect === "function"
+        ? contextMenuHost.getBoundingClientRect()
+        : null;
+    if (!anchorRect || !menuRect || !anchorRect.width || !menuRect.width) return;
+    const viewportWidth = Number(win && win.innerWidth) || 0;
+    const viewportHeight = Number(win && win.innerHeight) || 0;
+    if (
+      viewportHeight &&
+      anchorRect.bottom + 4 + menuRect.height > viewportHeight - 8 &&
+      anchorRect.top - 4 - menuRect.height >= 8
+    ) {
+      contextMenuHost.setAttribute("data-placement", "above");
+    }
+    if (
+      viewportWidth &&
+      anchorRect.left + menuRect.width > viewportWidth - 8 &&
+      anchorRect.right - menuRect.width >= 8
+    ) {
+      contextMenuHost.setAttribute("data-align", "end");
+    }
+  }
+
   function closeContextMenu(options) {
     const config = options || {};
     const menu = state.contextMenu;
     if (!menu) return false;
     state.contextMenu = null;
+    clearContextMenuAnchor();
     if (contextMenuHost) {
       contextMenuHost.hidden = true;
-      if (typeof contextMenuHost.setAttribute === "function") contextMenuHost.setAttribute("hidden", "");
+      if (typeof contextMenuHost.setAttribute === "function") {
+        contextMenuHost.setAttribute("hidden", "");
+        contextMenuHost.removeAttribute("data-placement");
+        contextMenuHost.removeAttribute("data-align");
+      }
       if (typeof contextMenuHost.replaceChildren === "function") contextMenuHost.replaceChildren();
     }
     if (config.closeLayer !== false && engine) {
-      const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
-      if (top && top.kind === "picker" && top.data && top.data.menu === "context") {
+      let top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      let guard = 0;
+      while (top && guard < 4 && top.kind === "picker" && top.data && top.data.menu === "context") {
         engine.closeLayer({ restoreFocus: false });
+        top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+        guard += 1;
       }
     }
     if (config.restoreFocus !== false) {
@@ -908,6 +1015,7 @@ function createApp(options) {
       announce("A bulk action is in progress; wait for its receipt.");
       return null;
     }
+    if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
     closeViewMenu({ restoreFocus: false });
     let targetNode = node || selectedNode();
     if (!targetNode) {
@@ -986,17 +1094,27 @@ function createApp(options) {
           announce(item.reason);
           return;
         }
-        closeContextMenu({ restoreFocus: false, closeLayer: false });
+        closeContextMenu({ restoreFocus: false, closeLayer: true });
         pointerInvoke(item.commandId);
       };
       button.addEventListener("click", activate);
       buttons.push(button);
       host.append(button);
     });
+    const anchorElement =
+      (options && options.anchorTarget && contextMenuAnchorFromTarget(options.anchorTarget)) ||
+      contextMenuAnchorForNode(targetNode);
+    clearContextMenuAnchor();
+    contextMenuAnchor = anchorElement || null;
+    if (contextMenuAnchor && typeof contextMenuAnchor.setAttribute === "function") {
+      contextMenuAnchor.setAttribute("data-context-anchor", "true");
+    }
+    positionContextMenu(contextMenuAnchor);
     state.contextMenu = {
       items,
       returnKey: targetKey,
       openerId: activeId,
+      anchorElement: contextMenuAnchor,
       trigger: options && options.trigger ? options.trigger : "pointer",
     };
     if (engine) {
@@ -1361,6 +1479,7 @@ function createApp(options) {
     state.selectionBusy = true;
     if (dialog.kind === "confirm-scope") {
       dialog.busy = true;
+      state.modalFocusKey = "selection:cancel";
       renderModal();
       const outcome = await performSelectAllResolved({ closeDialog: true });
       state.selectionBusy = false;
@@ -1677,6 +1796,7 @@ function createApp(options) {
       if (state.bulkPending) state.bulkPending.saving = phase === "saving";
       dialog.phase = "applying";
       dialog.savingVisible = phase === "saving";
+      state.modalFocusKey = "bulk:heading";
       renderModal();
       updatePagedControls();
       syncEngineState();
@@ -1686,6 +1806,7 @@ function createApp(options) {
       dialog.phase = "refreshing";
       dialog.savingVisible = false;
       if (state.bulkPending) state.bulkPending.saving = false;
+      state.modalFocusKey = "bulk:heading";
       renderModal();
       updatePagedControls();
       syncEngineState();
@@ -1697,6 +1818,7 @@ function createApp(options) {
       dialog.receipts = receipts;
       const counts = Modules.bulk.countReceipts(receipts);
       state.bulkPending = null;
+      refreshPagedSelectionDom();
       dialog.refreshing = false;
       dialog.savingVisible = false;
       const stopped = Boolean(dialog.stopped || (result && result.stopped));
@@ -1763,6 +1885,7 @@ function createApp(options) {
     }
     if (phase === "stale" || phase === "retry-conflict") {
       state.bulkPending = null;
+      refreshPagedSelectionDom();
       dialog.refreshing = false;
       dialog.savingVisible = false;
       dialog.phase = "stale";
@@ -1782,6 +1905,7 @@ function createApp(options) {
     }
     if (phase === "uncertain") {
       state.bulkPending = null;
+      refreshPagedSelectionDom();
       dialog.refreshing = false;
       dialog.savingVisible = false;
       const message =
@@ -1811,6 +1935,7 @@ function createApp(options) {
     }
     if (phase === "refresh-failed") {
       state.bulkPending = null;
+      refreshPagedSelectionDom();
       dialog.refreshing = false;
       dialog.savingVisible = false;
       const result = feedback.result || dialog.batchResult || {};
@@ -1834,6 +1959,7 @@ function createApp(options) {
     }
     if (phase === "failed") {
       state.bulkPending = null;
+      refreshPagedSelectionDom();
       dialog.refreshing = false;
       dialog.savingVisible = false;
       const error = feedback.error || {};
@@ -2069,7 +2195,7 @@ function createApp(options) {
     dialog.staleMessage = "";
     dialog.errorMessage = "";
     dialog.savingVisible = false;
-    state.modalFocusKey = "bulk:apply";
+    state.modalFocusKey = "bulk:heading";
     ensureBulkModalLayer();
     renderModal();
     syncBulkModalPending(true);
@@ -2101,13 +2227,12 @@ function createApp(options) {
       outcome = { kind: "failed", stage: "apply", error: errorInfo };
       handleBulkDispatchState(dialog, action, { phase: "failed", stage: "apply", error: errorInfo });
     }
-    if (state.bulkPending === pendingRef) {
-      state.bulkPending = null;
-      syncBulkModalPending(false);
-      refreshPagedSelectionDom();
-      updatePagedControls();
-      syncEngineState();
-    }
+    if (state.bulkPending === pendingRef) state.bulkPending = null;
+    syncBulkModalPending(false);
+    refreshPagedSelectionDom();
+    renderSelectionToolbar();
+    updatePagedControls();
+    syncEngineState();
     if (outcome && outcome.kind === "suppressed") {
       state.bulkPending = null;
       announce("A bulk action is already in progress.");
@@ -11128,6 +11253,7 @@ function createApp(options) {
           announce(":query requires a query string.");
           return;
         }
+        if (!invalidateQueryScopedState("the view query changed")) return;
         state.filterText = rawQuery;
         const current = state.route;
         if (current && ["view", "query", "tag", "my-work", "saved-view"].includes(current.kind)) {
@@ -11172,12 +11298,12 @@ function createApp(options) {
           }
           closeBulkDialog({
             restoreFocus: true,
-            closeLayer: config.source === "pointer" ? false : false,
+            closeLayer: config.source !== "key",
           });
           return;
         }
         if (state.selectionDialog) {
-          closeSelectionDialog({ restoreFocus: true, closeLayer: false });
+          closeSelectionDialog({ restoreFocus: true, closeLayer: config.source !== "key" });
           return;
         }
         const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
@@ -11185,7 +11311,7 @@ function createApp(options) {
           if (top.data.menu === "view-export") {
             closeViewExportSubmenu({ closeLayer: false, restoreFocus: false, closeLayers: false });
           } else if (top.data.menu === "context") {
-            closeContextMenu({ closeLayer: false, restoreFocus: true });
+            closeContextMenu({ closeLayer: config.source !== "key", restoreFocus: true });
           } else {
             closeViewMenu({ closeLayer: false, closeLayers: false, restoreFocus: false });
           }
@@ -11513,7 +11639,7 @@ function createApp(options) {
       }
       case "selection.clear": {
         clearSelectionState();
-        if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: false });
+        if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
         refreshSelectionSurface();
         focusActiveOrView();
         const fromEscape =
@@ -12464,19 +12590,12 @@ function createApp(options) {
       announce("A bulk action is in progress; wait for its receipt before changing the view filter.");
       return undefined;
     }
+    if (!invalidateQueryScopedState("the view filter changed")) return undefined;
     cancelFilterDebounce();
     const raw = String(value === undefined || value === null ? "" : value);
     state.filterText = raw;
     const normalized = raw.trim();
     state.filterError = null;
-    if (state.bulkDialog) {
-      closeBulkDialog({ restoreFocus: false, closeLayer: false });
-      announce("Preview invalidated because the view filter changed.");
-    }
-    if (state.selectedKeys.length > 0) {
-      clearSelectionState();
-      announce("Selection cleared because the view filter changed.");
-    }
     const route = replaceRouteQuery({ filter: normalized ? normalized : null });
     if (!route) return undefined;
     const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
@@ -12493,26 +12612,19 @@ function createApp(options) {
   function applyDisplayChange(nextDisplay, options) {
     if (!isPaged()) return undefined;
     const config = options || {};
-    const previous = Modules.workspace.normalizeDisplay(state.display);
-    const next = Modules.workspace.normalizeDisplay(nextDisplay);
-    state.display = next;
-    persistDisplayOverride();
     if (state.bulkPending) {
       announce("A bulk action is in progress; wait for its receipt before changing display options.");
       return undefined;
     }
+    const previous = Modules.workspace.normalizeDisplay(state.display);
+    const next = Modules.workspace.normalizeDisplay(nextDisplay);
     const sortingChanged =
       previous.group !== next.group ||
       previous.sort !== next.sort ||
       previous.direction !== next.direction;
-    if (state.bulkDialog && sortingChanged) {
-      closeBulkDialog({ restoreFocus: false, closeLayer: false });
-      announce("Preview invalidated because grouping or sort changed.");
-    }
-    if (sortingChanged && state.selectedKeys.length > 0) {
-      clearSelectionState();
-      announce("Selection cleared because grouping or sort changed.");
-    }
+    if (sortingChanged && !invalidateQueryScopedState("grouping or sort changed")) return undefined;
+    state.display = next;
+    persistDisplayOverride();
     if (config.closeModal !== false) closeModal({ restoreFocus: false });
     const shouldFocus = () =>
       config.focus !== false &&
@@ -12608,6 +12720,92 @@ function createApp(options) {
     };
   }
 
+  function mergeSelectionAfterReload(candidateIds, entries, workspace) {
+    const files = new Map();
+    for (const file of Array.isArray(workspace && workspace.files) ? workspace.files : []) {
+      if (file && file.path && file.revision) files.set(String(file.path), String(file.revision));
+    }
+    const scope = state.selectionScope;
+    const scopeFiles =
+      scope && scope.fileRevisions && typeof scope.fileRevisions === "object"
+        ? { ...scope.fileRevisions }
+        : {};
+    for (const [path, revision] of files) scopeFiles[path] = revision;
+    const complete = !(workspace && (workspace.hasMore || workspace.nextCursor));
+    const byId = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (entry && entry.id) byId.set(String(entry.id), entry);
+    }
+    const merged = [];
+    const nextMeta = new Map();
+    const seen = new Set();
+    for (const raw of Array.isArray(candidateIds) ? candidateIds : []) {
+      const id = raw === undefined || raw === null ? "" : String(raw);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const existing = state.selectionMeta.get(id) || null;
+      const entry = byId.get(id);
+      if (entry && entry.node) {
+        const path = entry.node.path ? String(entry.node.path) : "";
+        const revision =
+          files.get(path) ||
+          scopeFiles[path] ||
+          (existing && existing.revision) ||
+          null;
+        merged.push(id);
+        nextMeta.set(id, selectionMetaForNode(entry.node, { revision }));
+        continue;
+      }
+      const existingNode = existing && existing.node ? existing.node : null;
+      const managed =
+        Boolean(existingNode && existingNode.id) &&
+        typeof existingNode.id === "string" &&
+        !String(existingNode.id).includes("\u0000");
+      if (!complete && existing && managed) {
+        const path =
+          existing.path || (existingNode.path ? String(existingNode.path) : "");
+        const revision =
+          files.get(path) ||
+          scopeFiles[path] ||
+          existing.revision ||
+          null;
+        nextMeta.set(id, {
+          ...existing,
+          path,
+          revision,
+          node: { ...existingNode },
+        });
+        merged.push(id);
+      }
+    }
+    const order = [];
+    for (const id of state.selectionOrder || []) {
+      if (merged.includes(id) && !order.includes(id)) order.push(id);
+    }
+    for (const id of merged) if (!order.includes(id)) order.push(id);
+    state.selectedKeys = merged;
+    state.selectionOrder = order;
+    state.selectionMeta = nextMeta;
+    if (merged.length === 0) {
+      state.selectionScope = null;
+    } else if (scope) {
+      scope.fileRevisions = scopeFiles;
+      if (scope.kind === "query") {
+        if (workspace && (workspace.snapshotRevision || workspace.knownRevision)) {
+          scope.snapshotRevision = workspace.snapshotRevision || workspace.knownRevision;
+        }
+        if (workspace && workspace.total !== undefined && workspace.total !== null) {
+          scope.total = Number(workspace.total) || scope.total;
+        }
+      }
+      state.selectionScope = scope;
+    }
+    if (state.anchorKey && !merged.includes(state.anchorKey)) {
+      state.anchorKey = merged.length > 0 ? merged[0] : null;
+    }
+    return merged;
+  }
+
   function reconcileReloadState(before, workspace) {
     const entries = entriesFromWorkspace(workspace);
     const files = Array.isArray(workspace.files) ? workspace.files : [];
@@ -12645,35 +12843,12 @@ function createApp(options) {
         }
       }
     }
-    const visibleIds = entries.map((entry) => itemId(entry.node));
     const previouslyChecked = before.checkedIds.slice();
-    const mergedChecked = [];
-    const seen = new Set();
-    for (const id of [...before.checkedIds, ...state.selectedKeys]) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (visibleIds.includes(id)) mergedChecked.push(id);
-    }
-    state.selectedKeys = mergedChecked;
-    if (mergedChecked.length === 0) {
-      state.selectionOrder = [];
-      state.selectionMeta = new Map();
-      state.selectionScope = null;
-    } else {
-      state.selectionOrder = (state.selectionOrder || []).filter((id) => mergedChecked.includes(id));
-      for (const id of mergedChecked) {
-        if (!state.selectionOrder.includes(id)) state.selectionOrder.push(id);
-      }
-      const nextMeta = new Map();
-      for (const id of mergedChecked) {
-        if (state.selectionMeta.has(id)) nextMeta.set(id, state.selectionMeta.get(id));
-      }
-      state.selectionMeta = nextMeta;
-      state.selectionScope = null;
-    }
-    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
-      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
-    }
+    const mergedChecked = mergeSelectionAfterReload(
+      [...before.checkedIds, ...state.selectedKeys],
+      entries,
+      workspace
+    );
     const prunedSelected = previouslyChecked.filter(
       (id) => !mergedChecked.includes(id)
     ).length;
@@ -16693,22 +16868,15 @@ function createApp(options) {
       if (targetEntry) status = "present";
       else status = selector.id ? "missing" : "reselect";
     }
-    const visibleIds = entries.map((entry) => itemId(entry.node));
-    const mergedChecked = [];
-    const seen = new Set();
     const candidateChecks = [
       ...(context && Array.isArray(context.checkedIds) ? context.checkedIds : []),
       ...state.selectedKeys,
     ];
-    for (const id of candidateChecks) {
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      if (visibleIds.includes(id)) mergedChecked.push(id);
-    }
-    state.selectedKeys = mergedChecked;
-    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
-      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
-    }
+    mergeSelectionAfterReload(
+      candidateChecks,
+      state.workspace ? entriesFromWorkspace(state.workspace) : entries,
+      state.workspace
+    );
     let focusEntry = null;
     let movedOut = false;
     let reselect = false;
@@ -21136,10 +21304,25 @@ function createApp(options) {
       const section = element("section", "exp-bulk-file");
       const heading = element("h3", "exp-bulk-file-heading", String(file.path || "(unknown file)"));
       section.append(heading);
-      const meta = `${file.changed ? "changed" : "unchanged"} · revision ${file.revision || "unknown"}${
-        file.after_revision ? ` → predicted ${file.after_revision}` : ""
-      }`;
+      const predicted = file.after_revision
+        ? ` → predicted ${file.after_revision}`
+        : file.combinedMultiItem
+          ? " → predicted after revision shown per item (multi-item file preview)"
+          : "";
+      const meta = `${file.changed ? "changed" : "unchanged"} · revision ${file.revision || "unknown"}${predicted}`;
       section.append(element("p", "exp-field-hint exp-bulk-file-meta", meta));
+      if (file.combinedMultiItem && Array.isArray(file.items) && file.items.length > 0) {
+        const itemRevisions = file.items
+          .map((entry) => `${entry.title || entry.id}: ${entry.after_revision || "unknown"}`)
+          .join("; ");
+        section.append(
+          element(
+            "p",
+            "exp-field-hint exp-bulk-file-item-revisions",
+            `${file.itemCount} items touch this file; per-item predicted revisions: ${itemRevisions}`
+          )
+        );
+      }
       if (Array.isArray(file.hunks) && file.hunks.length > 0) {
         for (const hunk of file.hunks) {
           const hunkNode = element("div", "exp-bulk-hunk");
@@ -21155,9 +21338,15 @@ function createApp(options) {
           );
           const beforeText = String(hunk.before === undefined || hunk.before === null ? "" : hunk.before);
           const afterText = String(hunk.after === undefined || hunk.after === null ? "" : hunk.after);
+          const hunkSideLines = (text) => {
+            if (!text) return [];
+            const parts = text.split("\n");
+            if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+            return parts;
+          };
           const lines = [];
-          for (const line of beforeText.split("\n")) lines.push(`-${line}`);
-          for (const line of afterText.split("\n")) lines.push(`+${line}`);
+          for (const line of hunkSideLines(beforeText)) lines.push(`-${line}`);
+          for (const line of hunkSideLines(afterText)) lines.push(`+${line}`);
           const pre = element("pre", "exp-bulk-hunk-diff", lines.join("\n"));
           pre.setAttribute("aria-label", "Exact preview replacement");
           hunkNode.append(pre);
@@ -21281,9 +21470,11 @@ function createApp(options) {
     }
     const heading = element("h2", "exp-detail-heading", title);
     heading.id = "bulk-dialog-title";
+    heading.setAttribute("tabindex", "-1");
+    registerFocus(heading, "bulk:heading");
     dialogNode.append(heading);
     const statusMessage = dialog.errorMessage || dialog.staleMessage || "";
-    if (statusMessage) {
+    if (statusMessage && phase !== "result") {
       const alert = element(
         "p",
         "exp-field-error exp-bulk-status-message",
@@ -21655,13 +21846,14 @@ function createApp(options) {
         if (details) dialogNode.append(details);
       }
       if (dialog.historyOutcome && dialog.historyOutcome.warning) {
-        dialogNode.append(
-          element(
-            "p",
-            "exp-field-error exp-bulk-history-warning",
-            dialog.historyOutcome.warning
-          )
+        const warningNode = element(
+          "p",
+          "exp-field-error exp-bulk-history-warning",
+          dialog.historyOutcome.warning
         );
+        warningNode.id = "bulk-history-warning";
+        warningNode.setAttribute("role", "status");
+        dialogNode.append(warningNode);
       }
       const actions = element("div", "exp-form-actions exp-modal-actions");
       const close = registerFocus(
@@ -22040,9 +22232,14 @@ function createApp(options) {
     }
     modalRoot.append(layer);
     if (focusKey) {
-      const target = focusTargets.find(
+      let target = focusTargets.find(
         (node) => typeof node.getAttribute === "function" && node.getAttribute("data-focus-key") === focusKey
       );
+      if (target && target.disabled) {
+        target =
+          focusTargets.find((node) => node && !node.disabled && node.getAttribute) ||
+          null;
+      }
       if (target && typeof target.focus === "function") {
         target.focus();
         if (
@@ -22103,8 +22300,26 @@ function createApp(options) {
       writeLocation(target, true);
       route = currentLocationRoute();
     }
-    const previousPath = state.route ? state.route.path : null;
+    const previousRoute = state.route;
+    const previousPath = previousRoute ? previousRoute.path : null;
     const pathChanged = previousPath !== route.path;
+    const routeScopeChanged =
+      Boolean(previousRoute) &&
+      (pathChanged ||
+        previousRoute.kind !== route.kind ||
+        previousRoute.viewId !== route.viewId ||
+        previousRoute.name !== route.name ||
+        previousRoute.tab !== route.tab ||
+        (previousRoute.filter || "") !== (route.filter || ""));
+    if (routeScopeChanged) {
+      const reason = pathChanged ? "the view changed" : "the view query or filter changed";
+      if (!invalidateQueryScopedState(reason)) {
+        if (config.reason === "popstate" && previousRoute && previousRoute.url) {
+          restoreRouteLocation(previousRoute.url);
+        }
+        return false;
+      }
+    }
     state.route = route;
     state.filterText = route.filter || "";
     if (pathChanged) {
@@ -22122,7 +22337,6 @@ function createApp(options) {
       state.detailLoading = false;
       state.selectedKey = null;
       clearSelectionState();
-      if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: false });
       closePeekForRoute();
       closeModal({ restoreFocus: false });
       cancelSearchDebounce();
@@ -22680,7 +22894,10 @@ function createApp(options) {
     }
     if (!node) return;
     if (typeof event.preventDefault === "function") event.preventDefault();
-    openContextMenuForNode(node, { trigger: "keyboard" });
+    openContextMenuForNode(node, {
+      trigger: "keyboard",
+      anchorTarget: doc.activeElement || event.target || null,
+    });
   }
 
   if (view && typeof view.addEventListener === "function") {
@@ -22691,7 +22908,7 @@ function createApp(options) {
       if (!node) return;
       if (typeof event.preventDefault === "function") event.preventDefault();
       if (typeof event.stopPropagation === "function") event.stopPropagation();
-      openContextMenuForNode(node, { trigger: "pointer" });
+      openContextMenuForNode(node, { trigger: "pointer", anchorTarget: event.target });
     });
   }
 
@@ -22967,6 +23184,7 @@ function createApp(options) {
     navigate,
     handleRoute,
     applyViewFilter,
+    applyDisplayChange,
     runSearch,
     openDisplayDialog,
     reloadCurrentRoute,

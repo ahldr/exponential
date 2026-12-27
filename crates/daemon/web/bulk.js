@@ -361,9 +361,21 @@
             after_revision: file.after_revision || "",
             changed: false,
             hunks: [],
+            itemCount: 0,
+            hunkCount: 0,
+            items: [],
           };
           files.set(file.path, record);
           fileOrder.push(file.path);
+        }
+        if (!record.items.some((entry) => entry.id === target.id)) {
+          record.items.push({
+            id: target.id,
+            title: target.title || target.id,
+            changed,
+            after_revision: file.after_revision || "",
+          });
+          record.itemCount += 1;
         }
         if (file.changed !== false) record.changed = true;
         if (file.path && target.path === file.path && target.revision && file.revision) {
@@ -375,6 +387,7 @@
         }
         for (const hunk of Array.isArray(file.hunks) ? file.hunks : []) {
           if (!hunk) continue;
+          record.hunkCount += 1;
           record.hunks.push({
             ...hunk,
             itemId: target.id,
@@ -385,6 +398,10 @@
     }
     for (const path of fileOrder) {
       const record = files.get(path);
+      if (record.itemCount > 1) {
+        record.after_revision = "";
+        record.combinedMultiItem = true;
+      }
       record.hunks.sort((left, right) => {
         const startDiff = (Number(left.before_start) || 0) - (Number(right.before_start) || 0);
         if (startDiff !== 0) return startDiff;
@@ -555,19 +572,6 @@
     return Boolean(result && result.stopped);
   }
 
-  function previewLines(file) {
-    const lines = [];
-    for (const hunk of Array.isArray(file && file.hunks) ? file.hunks : []) {
-      const before = String(hunk.before === undefined || hunk.before === null ? "" : hunk.before);
-      const after = String(hunk.after === undefined || hunk.after === null ? "" : hunk.after);
-      const beforeLines = before.split("\n");
-      const afterLines = after.split("\n");
-      for (const line of beforeLines) lines.push({ kind: "before", text: `-${line}` });
-      for (const line of afterLines) lines.push({ kind: "after", text: `+${line}` });
-    }
-    return lines;
-  }
-
   const api = {
     ACTIONS,
     DEFAULT_STATES,
@@ -588,7 +592,6 @@
     unknownReceipts,
     countReceipts,
     isStoppedBatch,
-    previewLines,
   };
   if (globalScope) globalScope.ExponentialBulk = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
