@@ -3,13 +3,65 @@
 `crates/daemon/web/dispatcher.js` is the shared browser command dispatcher
 for revision-checked writes. It implements the §2.9 Feedback lifecycle over
 the RPC-6 command surface and is wired to the inline DOM title editor in both
-the bundled paged workspace and the snapshot fallback. Paged title editing is
+the bundled paged workspace and the snapshot fallback, and to the detail/Peek
+field editors (priority, labels, scheduled/deadline dates, effort, energy,
+body and checklist toggles). Paged title editing is
 enabled only when `system.capabilities` advertises `editing: true` together
 with `node.edit_title` and `mutations.retry_scope` and `mutations.retry_scope`
-returns a scope; other paged mutations stay disabled with a readable reason.
-A genuinely read-only paged service (`editing: false` or missing methods) never
-calls the dispatcher or sends preview/mutation RPCs from rows, board cards,
-peek or detail.
+returns a scope; each detail/Peek field is enabled only when the same editing
+capability also advertises its shared RPC method (`node.set_priority`,
+`node.set_tags`, `node.set_scheduled`, `node.set_deadline`, `node.set_effort`,
+`node.set_energy`, `node.edit_body` or `node.toggle_checklist`). Missing
+capabilities, file-level nodes, missing Org IDs and unsupported body structures
+render disabled controls with an explicit inline reason. A genuinely read-only
+paged service (`editing: false` or missing methods) never calls the dispatcher
+or sends preview/mutation RPCs from rows, board cards, peek or detail.
+
+## Detail and Peek field editors
+
+`fields.js` owns the shared field validation and display helpers, and
+`app.js` renders the field controls in the fixed detail property order and
+Peek property grid. Priority and energy use accessible select controls; labels
+edit only local tags as comma/space-separated text while inherited tags stay
+locked with a visible origin (`file tags (#+FILETAGS)` or parent/ancestor task
+title) and are never sent in `node.set_tags`; scheduled and deadline accept
+`YYYY-MM-DD`, `today`, `tomorrow`, `+Nd`, weekday names or an Org timestamp and
+normalize quick dates to `<YYYY-MM-DD Day>`; effort validates `H:MM` within 16
+bytes; description uses an explicit multiline editor (Mod+Enter or Save,
+Enter inserts a newline); checklist items toggle immediately with an explicit
+checked/unchecked target state. Clearing priority, energy-to-inherit and
+planning dates is unsupported by the shared commands and stays disabled or
+rejected inline with that reason; body edits preserve CRLF by delegating
+normalization to `node.edit_body` and render unsupported existing structures
+disabled with the daemon's reason.
+
+Each field opens in the shared `editor` key-engine layer so keyboard Enter or
+Mod+Enter commits, Esc cancels and restores focus to the detail/Peek trigger,
+IME composition/dead keys/AltGraph and text-editing keys never dispatch
+shortcuts, and selection/navigation/Peek close/popstate remain blocked while a
+field edit is active. Pointer triggers, Save/Cancel buttons, checklist toggles
+and the shared task shortcuts (`p`, `t`, `Shift+D`, `Shift+S`, `Shift+E`, `i`;
+energy through its palette command) invoke the same preview/apply dispatcher
+path. Every mutation captures the task ID and current `node.detail` file
+revision, sends `command.preview` with no retry envelope, then applies with the
+shared retry envelope; duplicate submits suppress, pending controls stay
+usable/focused with `data-pending`/`aria-busy`, and `Saving…` appears after the
+300 ms delay. Confirmed edits refresh the current detail/Peek model and the
+list/board view where present while preserving selection, main/Peek scroll and
+field or checklist focus; confirmed copy appears only after that refresh and
+applied results record a session history entry (`Set priority`, `Edit labels`,
+`Set scheduled date`, `Set deadline`, `Set effort`, `Set energy`, `Edit body`
+or `Toggle checklist`).
+
+Stale (`-32003`), retry-conflict, failed, uncertain/lost and acknowledged
+refresh-failure outcomes use the same §2.9 Feedback copy and draft retention:
+field drafts stay in the editor and vault-keyed device storage (300 ms
+debounce), Reload latest and Copy mine stay beside the field/checklist, an
+uncertain intent never replays automatically and stays blocked until explicit
+Reload or a successful reconcile, and explicit resubmit after Reload uses the
+fresh revision (or reuses the original retry key for identical intent).
+Checklist toggles never optimistically change `aria-checked`; stale/uncertain
+toggles show the reload action and are never replayed automatically.
 
 The IME-safe inline title editor is shared across list rows, board cards, peek
 and detail surfaces through `views.js` and `surfaces.js`. In both editable
@@ -46,12 +98,14 @@ cannot cancel a write that the dispatcher is still confirming. A detached
 Peek/detail model invalidates and closes/replaces the editor rather than
 falling back to a workspace row.
 
-Conflict dialogs beyond the inline stale copy and other field editors remain in
-their own tickets (VIM-4); session undo/redo history is provided by
-`history.js` (see [web session undo and redo](web-history.md)). Durable
-device-local drafts are provided by `drafts.js` for both paged and fallback
-title editors (see [web device-local drafts](web-drafts.md)); this module owns
-the request state machine and feedback semantics shared by later surfaces.
+Conflict dialogs beyond the inline stale copy, other surfaces (including
+completion/reopen VIM-9) and bulk actions remain in their own tickets; session
+undo/redo history is provided by `history.js` (see
+[web session undo and redo](web-history.md)). Durable device-local drafts are
+provided by `drafts.js` for paged and fallback title editors and for paged
+detail/Peek field editors (see [web device-local drafts](web-drafts.md)); this
+module owns the request state machine and feedback semantics shared by all
+surfaces.
 
 ## Request lifecycle
 
@@ -210,20 +264,43 @@ preview without writes, exact temp-vault byte diffs preserving CRLF, Unicode,
 drawers, unsupported blocks, comments, tables and child tasks, retry replay and
 stale revision refusal.
 
+`fields.test.js` covers shared field validation/date normalization and the
+energy command capability. `web-fields.test.js` drives `createApp` with the
+deterministic DOM, clock, gates, storage and field fixture server on detail and
+Peek, covering priority, inherited/local tags, scheduled/deadline dates, effort,
+energy, multiline Mod+Enter body edits with discarded/recovered drafts and
+unsupported-body reasons, checklist toggles, exact preview/apply payloads,
+300 ms `Saving…`, duplicate suppression, detail/Peek/list scroll and focus
+preservation, history labels, stale draft retention plus explicit Reload and
+revision-checked reapply, lost-reply uncertain reconciliation through a
+preview no-op with no second apply, inline validation, pointer/keyboard cancel
+and IME/composition suppression, debounced device-local field drafts and
+read-only/missing-capability/file-level disabled reasons with zero RPCs. The
+Rust `field_commands_preserve_crlf_drawers_and_undo_exact_bytes` temp-vault test
+drives the RPC command surface through preview/apply for every field, checking
+exact CRLF bytes, drawer lines, sibling tasks, stale refusal and undo;
+`node_detail_exposes_editable_body_tag_origins_and_checklist_offsets` checks the
+read response consumed by the editors.
+
 All tests use temporary in-memory fixtures, never `TODO.org` or a personal
 vault.
 
 ## Limitations
 
 - Paged inline title editing is enabled only when the service advertises
-  `editing: true` with `node.edit_title` and `mutations.retry_scope`; all other
-  paged mutations, field editors, conflict dialogs and bulk actions remain
-  disabled/read-only until later tickets (VIM-4 or later). A paged service
-  without editing capabilities and an unmanaged/no-ID target refuse without
-  writes. Durable 7-day drafts live in `drafts.js` for paged and fallback title
-  editors and are documented in [web device-local drafts](web-drafts.md);
-  session undo/redo history lives in `history.js` and is documented in
-  [web session undo and redo](web-history.md).
+  `editing: true` with `node.edit_title` and `mutations.retry_scope`; detail and
+  Peek field editing is enabled per advertised field method with the same
+  editing capability and retry scope. Other paged mutations, completion/reopen
+  (VIM-9), conflict dialogs and bulk actions remain disabled/read-only until
+  later tickets. A paged service without editing capabilities and an
+  unmanaged/no-ID target refuse without writes. Durable 7-day drafts live in
+  `drafts.js` for title and field editors and are documented in
+  [web device-local drafts](web-drafts.md); session undo/redo history lives in
+  `history.js` and is documented in [web session undo and redo](web-history.md).
+- Priority clearing, removing `EXP_ENERGY` to inherit, clearing planning dates
+  and editing bodies with drawers, logbooks, links or relationships remain
+  unsupported by the shared RPC-6 commands and are disabled or rejected with
+  explicit reasons.
 - Node DOM tests prove structure, copy, request ordering, IME/dead-key/AltGraph
   suppression and state transitions with synthetic events. Native browser
   transport loss, real OS IME composition across locales, screen-reader

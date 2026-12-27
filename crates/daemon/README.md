@@ -11,8 +11,8 @@ browser (`open` on macOS, `xdg-open` on Linux) at
 generated. If the browser helper fails, the example prints a warning with the
 base URL and stays usable through the printed token. The bundled
 page is the S1 daily workspace, read-only unless the service advertises
-editing and history capabilities for revision-checked inline title editing and
-session undo/redo. On connect it performs
+editing and history capabilities for revision-checked inline title editing,
+detail/Peek field editing and session undo/redo. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
 instead of `vault.snapshot`; `diagnostics.list` feeds the read-only diagnostics
@@ -74,7 +74,8 @@ focus-grouping, detail/peek, snippet-range and saved-view helpers.
 before applying, suppresses duplicate sends, delays the `Saving…` label by
 300 ms, confirms only after a successful snapshot refresh, and keeps the draft
 for stale or uncertain outcomes without automatic replay or optimistic vault
-state. `drafts.js` stores capture and edit drafts device-locally per vault in
+state. `fields.js` owns shared field validation/date/tag helpers used by the
+detail and Peek editors. `drafts.js` stores capture and edit drafts device-locally per vault in
 browser storage with required base revisions, 300 ms debounce and default
 seven-day expiry; the sidebar Drafts section renders only non-empty drafts,
 recovers current-revision edits across reload/restart, treats missing or empty
@@ -208,18 +209,29 @@ capture composer resume remains WEB-17.
 
 The paged workspace enables revision-checked title editing when the service
 advertises `editing: true` with `node.edit_title` and
-`mutations.retry_scope`, and session undo/redo when it also advertises
+`mutations.retry_scope`, detail/Peek field editing per advertised command
+(`node.set_priority`, `node.set_tags`, `node.set_scheduled`,
+`node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.edit_body`,
+`node.toggle_checklist`), and session undo/redo when it also advertises
 `undo: true` with `history.undo` and `history.redo`; all other create, edit,
-archive, delete, drag, body, batch and saved-view vault writes remain disabled
-with a readable read-only or unavailable reason. A paged service without
-editing capability, a read-only snapshot and unmanaged nodes without IDs refuse
-title edits with zero preview or mutation RPCs and zero vault bytes. The legacy
+archive, delete, drag, batch and saved-view vault writes remain disabled with a
+readable read-only or unavailable reason. A paged service without editing
+capability, a read-only snapshot and unmanaged nodes without IDs refuse title
+and field edits with zero preview or mutation RPCs and zero vault bytes. The legacy
 snapshot-only fallback used when a service lacks paged reads keeps the same
 revision-checked `node.edit_title` preview path (including `--lock-dir` title
 edits) for compatibility with snapshot-only embedders; it is not used by the
-bundled service. The ledger and pending move journals still apply as described
-below. Other mutations, batch apply and field editors are not available from
-the bundled workspace yet (WEB-14).
+bundled service. Detail and Peek render explicit field controls for priority,
+local tags (inherited tags remain locked with visible origin), scheduled and
+deadline dates, effort, energy, body notes and checklist toggles, with disabled
+reasons for missing methods, read-only/stale states, unsupported clearing and
+file-level nodes or unsupported bodies; edits preview/apply through the shared
+dispatcher, preserve exact CRLF/drawers through the shared commands, retain
+stale/uncertain drafts without auto-replay, refresh current surfaces preserving
+focus/scroll and record session history. The ledger and pending move journals
+still apply as described below. Other mutations, completion/reopen (VIM-9),
+batch apply and conflict dialogs are not available from the bundled workspace
+yet (WEB-14).
 
 The view header's **More** overflow menu contains **Export → CSV**
 (`#export-csv`) and **Markdown** (`#export-markdown`) for the displayed view or
@@ -274,7 +286,12 @@ keeps `web.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
 `perf_browser.test.mjs` covers the opt-in performance browser probe's startup,
 timeout, signal and cleanup paths; see
 [web performance](../../docs/web-performance.md).
-Inline title-editor tests cover IME/dead-key/
+Detail/Peek field tests in `web-fields.test.js` cover preview/apply for every
+field command, inherited-tag origins, pending/duplicate saves, stale and lost
+replies, history labels, focus/scroll refresh, device-local field drafts and
+read-only/missing-capability zero-write refusals; the Rust
+`field_commands_preserve_crlf_drawers_and_undo_exact_bytes` test verifies
+temp-vault CRLF/drawer byte preservation and undo. Inline title-editor tests cover IME/dead-key/
 AltGraph suppression, Enter/Mod-Enter preview/apply with captured revisions and
 fresh retry keys, delayed pending and duplicate suppression, refresh-gated
 confirmation and revision feedback, Esc draft restore, stale Reload latest/
@@ -393,7 +410,7 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
@@ -475,9 +492,12 @@ still returns `-32602` even when `known_revision` matches.
 - **`node.detail`** — parameters: exactly one of `id` or `key` (trimmed,
   non-empty, ≤ 256 bytes, no control characters). Returns `node` summary,
   `file` (`path`, full `revision`), `location`, `span`
-  (`byte_start`/`byte_end` and `subtree_byte_end`), `body` byte/line span
-  without body text, effective `tags` and `local_tags`, `properties` with
-  line/value spans, `planning`, `checklists`, `relations` (`outgoing` and
+  (`byte_start`/`byte_end` and `subtree_byte_end`), `body` byte/line span plus
+  editable LF-normalized `text`, `editable` and a disabled `reason` when the
+  shared body command cannot edit that section (file-level nodes omit text),
+  effective `tags`, `local_tags` and `inherited_tags` (`tag` plus origin
+  `source`), `properties` with line/value spans, `planning`, `checklists` with
+  span and `offset` for `node.toggle_checklist`, `relations` (`outgoing` and
   `incoming` with resolution `resolved`/`missing`/`ambiguous` and target
   summaries), sorted `activity` evidence (`state_log`, `clock`, `closed`) with
   `activity_recorded`, file `diagnostics`, and `truncated`. Duplicate IDs or

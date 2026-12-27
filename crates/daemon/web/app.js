@@ -21,8 +21,10 @@ const Modules =
         dispatcher: require("./dispatcher.js"),
         drafts: require("./drafts.js"),
         history: require("./history.js"),
+        fields: require("./fields.js"),
       }
     : {
+        fields: globalThis.ExpFields,
         commands: globalThis.ExponentialCommands,
         keys: globalThis.ExponentialKeys,
         palette: globalThis.ExponentialPalette,
@@ -177,6 +179,13 @@ function createApp(options) {
     historyNoticeKind: "success",
     historyEvictionWarning: "",
     inlineEditor: null,
+    fieldEditor: null,
+    fieldDrafts: new Map(),
+    fieldBases: new Map(),
+    fieldDraftTimer: null,
+    fieldDraftTimerKey: null,
+    fieldFeedback: new Map(),
+    pendingFieldRecovery: null,
     nextId: 1,
     compact: false,
     drawerOpen: false,
@@ -454,9 +463,18 @@ function createApp(options) {
   }
 
   function blockSelectionWhileEditing(message) {
-    if (!titleEditorActive()) return false;
-    if (editTitle && typeof editTitle.focus === "function") editTitle.focus();
-    announce(message || "Finish or cancel title editing before changing selection.");
+    if (!titleEditorActive() && !state.fieldEditor) return false;
+    if (state.fieldEditor && state.fieldEditor.nodes && state.fieldEditor.nodes.input) {
+      if (typeof state.fieldEditor.nodes.input.focus === "function") state.fieldEditor.nodes.input.focus();
+    } else if (editTitle && typeof editTitle.focus === "function") {
+      editTitle.focus();
+    }
+    const base = message || "Finish or cancel title editing before changing selection.";
+    announce(
+      state.fieldEditor && !state.inlineEditor
+        ? base.replace(/title editing/gi, "field editing").replace(/title editor/gi, "field editor")
+        : base
+    );
     return true;
   }
 
@@ -464,6 +482,7 @@ function createApp(options) {
     const feedback = state.commandFeedback;
     return Boolean(
       state.saving ||
+        fieldSavePending() ||
         (feedback &&
           (feedback.phase === "pending" ||
             feedback.phase === "saving" ||
@@ -478,6 +497,18 @@ function createApp(options) {
     return (
       caps.editing === true &&
       methods.includes("node.edit_title") &&
+      methods.includes("mutations.retry_scope")
+    );
+  }
+
+  function pagedFieldCommandAvailable(method) {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    return (
+      caps.editing === true &&
+      typeof method === "string" &&
+      methods.includes(method) &&
       methods.includes("mutations.retry_scope")
     );
   }
@@ -1385,8 +1416,14 @@ function createApp(options) {
 
   function resetDraftSessionState() {
     cancelDraftTimer();
+    cancelFieldDraftTimer();
     state.localDrafts.clear();
     state.editBases.clear();
+    state.fieldDrafts.clear();
+    state.fieldBases.clear();
+    state.fieldFeedback.clear();
+    state.fieldEditor = null;
+    state.pendingFieldRecovery = null;
     state.drafts = [];
     state.draftsHydratedFor = null;
     state.draftCompareId = null;
@@ -1431,6 +1468,80 @@ function createApp(options) {
     clearScheduledTimeout(state.draftTimer);
     state.draftTimer = null;
     state.draftTimerNodeId = null;
+  }
+
+  function fieldDraftMapKey(nodeId, field) {
+    return `${nodeId}\u0000${field}`;
+  }
+
+  function fieldDraftId(nodeId, field) {
+    return Modules.drafts.draftKey("edit", nodeId, field);
+  }
+
+  function cancelFieldDraftTimer() {
+    if (state.fieldDraftTimer === null) return;
+    clearScheduledTimeout(state.fieldDraftTimer);
+    state.fieldDraftTimer = null;
+    state.fieldDraftTimerKey = null;
+  }
+
+  function fieldModelForNode(nodeId) {
+    const id = String(nodeId || "");
+    if (!id) return null;
+    const detailModel = state.detail && state.detail.model ? state.detail.model : null;
+    if (detailModel && detailModel.node && String(detailModel.node.id || "") === id) {
+      return detailModel;
+    }
+    const frames = pagedFrames();
+    for (let index = frames.length - 1; index >= 0; index -= 1) {
+      const model = frames[index] && frames[index].model;
+      if (model && model.node && String(model.node.id || "") === id) return model;
+    }
+    return null;
+  }
+
+  function fieldInitialValue(field, node, model) {
+    if (!Modules.fields) return "";
+    const item = model || null;
+    switch (field) {
+      case "priority":
+        return Modules.fields.priorityParam(node && node.priority);
+      case "tags":
+        if (item && Array.isArray(item.localTags)) return Modules.fields.tagsText(item.localTags);
+        if (node && Array.isArray(node.tags)) return Modules.fields.tagsText(node.tags);
+        return "";
+      case "scheduled":
+        return String((node && node.scheduled) || "");
+      case "deadline":
+        return String((node && node.deadline) || "");
+      case "effort":
+        return String((item && item.effort) || "");
+      case "energy":
+        return String((item && item.localEnergy) || "");
+      case "body":
+        return item && typeof item.bodyText === "string" ? item.bodyText : "";
+      default:
+        return "";
+    }
+  }
+
+  function fieldFeedbackKey(nodeId, field) {
+    return `${nodeId}:${field}`;
+  }
+
+  function fieldSavePending() {
+    for (const feedback of state.fieldFeedback.values()) {
+      if (
+        feedback &&
+        (feedback.pending ||
+          feedback.phase === "pending" ||
+          feedback.phase === "saving" ||
+          feedback.phase === "acknowledged")
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   function snapshotNodeForDraft(draft) {
@@ -1500,18 +1611,37 @@ function createApp(options) {
   function draftCurrentValue(draft) {
     if (draft.kind !== "edit") return null;
     const node = snapshotNodeForDraft(draft);
-    return node ? node.title : null;
+    if (!node) return null;
+    if (draft.field === "title") return node.title;
+    const model = fieldModelForNode(draft.target);
+    if (!model) return null;
+    return fieldInitialValue(draft.field, node, model);
   }
 
   function hydrateSessionDrafts(drafts) {
     for (const draft of drafts || []) {
-      if (draft.kind !== "edit" || draft.field !== "title") continue;
-      if (state.localDrafts.has(draft.target)) continue;
+      if (draft.kind !== "edit") continue;
+      if (draft.field === "title") {
+        if (state.localDrafts.has(draft.target)) continue;
+        if (draftStatus(draft) !== "current") continue;
+        const node = snapshotNodeForDraft(draft);
+        if (!node || draft.content === node.title) continue;
+        state.localDrafts.set(draft.target, draft.content);
+        state.editBases.set(draft.target, { ...draft.base_revisions });
+        continue;
+      }
+      if (!Modules.fields || !Object.prototype.hasOwnProperty.call(Modules.fields.FIELD_LABELS, draft.field) || draft.field === "checklist") {
+        continue;
+      }
+      const key = fieldDraftMapKey(draft.target, draft.field);
+      if (state.fieldDrafts.has(key)) continue;
       if (draftStatus(draft) !== "current") continue;
       const node = snapshotNodeForDraft(draft);
-      if (!node || draft.content === node.title) continue;
-      state.localDrafts.set(draft.target, draft.content);
-      state.editBases.set(draft.target, { ...draft.base_revisions });
+      const model = fieldModelForNode(draft.target);
+      if (!node || !model) continue;
+      if (draft.content === fieldInitialValue(draft.field, node, model)) continue;
+      state.fieldDrafts.set(key, draft.content);
+      state.fieldBases.set(key, { ...draft.base_revisions });
     }
   }
 
@@ -1575,19 +1705,22 @@ function createApp(options) {
     children.push(draftLabel, draftValue);
     if (draft.kind === "edit") {
       const currentValue = draftCurrentValue(draft);
+      const fieldName = draft.field === "title" ? "title" : Modules.fields.fieldLabel(draft.field);
       children.push(
         element(
           "p",
           "exp-draft-label",
-          "Current authoritative title"
+          draft.field === "title"
+            ? "Current authoritative title"
+            : `Current authoritative ${fieldName}`
         ),
         element(
           "pre",
           "exp-draft-diff",
           currentValue === null
             ? offView
-              ? "Task is not loaded in the current view; open the task to verify its current title."
-              : "Task not found in the current snapshot; nothing is applied automatically."
+              ? "Task is not loaded in the current view; open the task to verify its current value."
+              : "Task not found or field value not loaded; nothing is applied automatically."
             : currentValue
         )
       );
@@ -1666,7 +1799,13 @@ function createApp(options) {
       item.setAttribute("data-draft-status", status);
       const summary =
         draft.kind === "edit"
-          ? `Title edit: ${draft.content}`
+          ? `${
+              draft.field === "title"
+                ? "Title"
+                : Modules.fields
+                  ? Modules.fields.fieldLabel(draft.field)
+                  : draft.field
+            } edit: ${draft.content}`
           : `Capture: ${draft.content}`;
       item.append(element("span", "exp-draft-title", summary));
       item.append(
@@ -1810,11 +1949,39 @@ function createApp(options) {
     return dirty;
   }
 
+  function dirtyFieldDrafts() {
+    const dirty = new Map();
+    if (state.fieldEditor) {
+      const node = fieldEditorNode(state.fieldEditor);
+      const model = fieldModelForNode(state.fieldEditor.nodeId);
+      if (node && state.fieldEditor.draft !== fieldInitialValue(state.fieldEditor.field, node, model)) {
+        dirty.set(state.fieldEditor.key, {
+          node,
+          field: state.fieldEditor.field,
+          content: state.fieldEditor.draft,
+        });
+      }
+    }
+    for (const [key, content] of state.fieldDrafts.entries()) {
+      if (dirty.has(key) || !content) continue;
+      const split = key.split("\u0000");
+      const nodeId = split[0];
+      const field = split[1];
+      if (!nodeId || !field) continue;
+      const node = findNodeById(nodeId);
+      const model = fieldModelForNode(nodeId);
+      if (!node || content === fieldInitialValue(field, node, model)) continue;
+      dirty.set(key, { node, field, content });
+    }
+    return dirty;
+  }
+
   function reassertDirtyDraftsForRefresh() {
     if (!Modules.drafts || !storage() || !currentDraftStore()) return 0;
     const store = currentDraftStore();
     const dirty = dirtySessionDrafts();
-    if (dirty.size === 0) return 0;
+    const fieldDirty = dirtyFieldDrafts();
+    if (dirty.size === 0 && fieldDirty.size === 0) return 0;
     const loaded = store.load();
     if (!loaded.ok) {
       state.draftLoadError = loaded.error || "Device storage could not be read.";
@@ -1852,6 +2019,50 @@ function createApp(options) {
         target: nodeId,
         field: "title",
         content: entry.title,
+        base_revisions: base,
+      });
+      if (!result.ok) {
+        state.draftWriteError = result.error || "Device storage rejected saving the draft.";
+      } else {
+        state.draftWriteError = null;
+        writes += 1;
+      }
+    }
+    for (const [key, entry] of fieldDirty) {
+      const nodeId = itemId(entry.node);
+      const id = fieldDraftId(nodeId, entry.field);
+      const existing = loaded.drafts.find((draft) => draft.id === id) || null;
+      let base = state.fieldBases.get(key) || null;
+      if (!base || Object.keys(base).length === 0) {
+        base =
+          existing && Object.keys(existing.base_revisions || {}).length > 0
+            ? { ...existing.base_revisions }
+            : null;
+      }
+      if (!base || Object.keys(base).length === 0) {
+        const revision = revisionForNode(entry.node, "auto");
+        if (!revision) continue;
+        base = { [entry.node.path]: revision };
+      }
+      const signature = `${entry.content}\u0000${JSON.stringify(base)}`;
+      const prior = state.draftReasserted.get(id);
+      if (
+        existing &&
+        existing.content === entry.content &&
+        sameBaseRevisions(existing.base_revisions, base)
+      ) {
+        continue;
+      }
+      if (existing && existing.content !== entry.content && prior && prior.signature === signature) {
+        continue;
+      }
+      state.fieldBases.set(key, { ...base });
+      state.draftReasserted.set(id, { signature });
+      const result = store.save({
+        kind: "edit",
+        target: nodeId,
+        field: entry.field,
+        content: entry.content,
         base_revisions: base,
       });
       if (!result.ok) {
@@ -1959,6 +2170,23 @@ function createApp(options) {
   }
 
   function preserveEditorDraftOnExternalChange() {
+    const fieldEditor = state.fieldEditor;
+    if (fieldEditor) {
+      const node = fieldEditorNode(fieldEditor);
+      const model = fieldModelForNode(fieldEditor.nodeId);
+      if (node && model && fieldEditor.draft !== fieldInitialValue(fieldEditor.field, node, model)) {
+        const key = fieldEditor.key;
+        state.fieldDrafts.set(key, fieldEditor.draft);
+        if (!state.fieldBases.has(key)) {
+          const revision = revisionForNode(node, fieldEditor.surface);
+          if (revision) {
+            state.fieldBases.set(key, { [node.path]: revision });
+          }
+        }
+        ensureFieldDraftStored(fieldEditor.nodeId, fieldEditor.field, fieldEditor.draft);
+        return;
+      }
+    }
     const node = state.inlineEditor ? inlineEditorNode() : selectedNode();
     if (!node || !editTitle) return;
     const value = editTitle.value;
@@ -1973,6 +2201,132 @@ function createApp(options) {
       if (revision) state.editBases.set(nodeId, { [node.path]: revision });
     }
     ensureEditDraftStored(nodeId, value);
+  }
+
+  function writeFieldDraftNow(node, field, content, options) {
+    if (!node || !Modules.drafts || !Modules.fields) return null;
+    const store = currentDraftStore();
+    if (!store) return null;
+    const config = options || {};
+    const nodeId = itemId(node);
+    const key = fieldDraftMapKey(nodeId, field);
+    const id = fieldDraftId(nodeId, field);
+    const model = config.model || fieldModelForNode(nodeId);
+    const current = fieldInitialValue(field, node, model);
+    if (!content || content === current) {
+      const removed = store.remove(id);
+      state.draftReasserted.delete(id);
+      if (!removed.ok) {
+        state.draftWriteError = removed.error || "Device storage rejected removing the draft.";
+      } else {
+        state.draftWriteError = null;
+      }
+      state.fieldDrafts.delete(key);
+      state.fieldBases.delete(key);
+      loadStoredDrafts({ hydrate: false });
+      if (removed.ok) broadcastDraftsChanged();
+      return null;
+    }
+    let base = null;
+    if (!config.rebase) {
+      const existingBase = state.fieldBases.get(key);
+      if (existingBase && Object.keys(existingBase).length > 0) base = { ...existingBase };
+    }
+    if (!base || Object.keys(base).length === 0) {
+      const surface =
+        config.surface ||
+        (state.fieldEditor && state.fieldEditor.key === key ? state.fieldEditor.surface : "auto");
+      const revision = revisionForNode(node, surface);
+      base = revision ? { [node.path]: revision } : null;
+    }
+    if (!base || Object.keys(base).length === 0) {
+      state.draftWriteError = "Draft base revision is unavailable; the draft stays in this session.";
+      renderDraftStorageStatus();
+      return null;
+    }
+    state.fieldBases.set(key, { ...base });
+    const result = store.save({
+      kind: "edit",
+      target: nodeId,
+      field,
+      content,
+      base_revisions: base,
+    });
+    if (!result.ok) {
+      state.draftWriteError = result.error || "Device storage rejected saving the draft.";
+    } else {
+      state.draftWriteError = null;
+      state.draftReasserted.delete(id);
+    }
+    loadStoredDrafts({ hydrate: false });
+    if (result.ok) broadcastDraftsChanged();
+    return result && result.ok ? result.draft : null;
+  }
+
+  function ensureFieldDraftStored(nodeId, field, content) {
+    if (!state.snapshot && !isPaged()) return;
+    const node = findNodeById(nodeId);
+    if (!node || !content) return;
+    if (!storage() || !currentDraftStore()) return;
+    writeFieldDraftNow(node, field, content, {});
+  }
+
+  function scheduleFieldDraftSave(node, field, content, options) {
+    if (!Modules.drafts || !storage() || !currentDraftStore()) return;
+    cancelFieldDraftTimer();
+    const nodeId = itemId(node);
+    const key = fieldDraftMapKey(nodeId, field);
+    const model = fieldModelForNode(nodeId);
+    if (!content || content === fieldInitialValue(field, node, model)) return;
+    state.fieldDraftTimerKey = key;
+    state.fieldDraftTimer = scheduleTimeout(() => {
+      state.fieldDraftTimer = null;
+      state.fieldDraftTimerKey = null;
+      const current = findNodeById(nodeId) || node;
+      if (current) {
+        writeFieldDraftNow(current, field, content, {
+          model,
+          surface:
+            state.fieldEditor && state.fieldEditor.key === key
+              ? state.fieldEditor.surface
+              : (options && options.surface) || "auto",
+        });
+      }
+    }, Modules.drafts.DEBOUNCE_MS);
+  }
+
+  function flushFieldDraft(node, field, content, options) {
+    cancelFieldDraftTimer();
+    if (!node || !Modules.drafts || !storage() || !currentDraftStore()) return null;
+    return writeFieldDraftNow(node, field, content, options);
+  }
+
+  function clearFieldDraft(nodeId, field, expectedContent) {
+    const store = currentDraftStore();
+    const key = fieldDraftMapKey(nodeId, field);
+    const id = Modules.drafts ? fieldDraftId(nodeId, field) : "";
+    let changed = false;
+    if (store && Modules.drafts) {
+      const existing =
+        expectedContent !== undefined && typeof store.get === "function"
+          ? store.get("edit", nodeId, field)
+          : null;
+      if (expectedContent === undefined || !existing || existing.content === expectedContent) {
+        const result = store.remove(id);
+        changed = Boolean(result && result.removed);
+        if (!result.ok) {
+          state.draftWriteError = result.error || "Device storage rejected removing the draft.";
+        } else if (changed) {
+          state.draftWriteError = null;
+        }
+      }
+    }
+    if (id) state.draftReasserted.delete(id);
+    state.fieldDrafts.delete(key);
+    state.fieldBases.delete(key);
+    if (state.fieldDraftTimerKey === key) cancelFieldDraftTimer();
+    loadStoredDrafts({ hydrate: false });
+    if (changed || expectedContent === undefined) broadcastDraftsChanged();
   }
 
   function scheduleEditDraftSave(node, title) {
@@ -2010,11 +2364,25 @@ function createApp(options) {
     const store = currentDraftStore();
     let changed = false;
     for (const draft of state.drafts.slice()) {
-      if (draft.kind !== "edit" || draft.field !== "title") continue;
+      if (draft.kind !== "edit") continue;
+      if (draft.field === "title") {
+        const node = findNodeById(draft.target);
+        if (!node || node.title !== draft.content) continue;
+        state.localDrafts.delete(draft.target);
+        state.editBases.delete(draft.target);
+        state.draftReasserted.delete(draft.id);
+        if (store) store.remove(draft.id);
+        state.drafts = state.drafts.filter((entry) => entry.id !== draft.id);
+        changed = true;
+        continue;
+      }
       const node = findNodeById(draft.target);
-      if (!node || node.title !== draft.content) continue;
-      state.localDrafts.delete(draft.target);
-      state.editBases.delete(draft.target);
+      const model = fieldModelForNode(draft.target);
+      if (!node || !model) continue;
+      if (fieldInitialValue(draft.field, node, model) !== draft.content) continue;
+      const key = fieldDraftMapKey(draft.target, draft.field);
+      state.fieldDrafts.delete(key);
+      state.fieldBases.delete(key);
       state.draftReasserted.delete(draft.id);
       if (store) store.remove(draft.id);
       state.drafts = state.drafts.filter((entry) => entry.id !== draft.id);
@@ -2064,6 +2432,50 @@ function createApp(options) {
       );
       return;
     }
+    if (draft.kind === "edit" && draft.field !== "title") {
+      if (!vaultEditingAllowed()) {
+        announce("Vault is read-only; draft recovery is unavailable and no changes were written.");
+        return;
+      }
+      const node = snapshotNodeForDraft(draft);
+      if (!node) {
+        announce("The task for this draft is not in the current snapshot.");
+        return;
+      }
+      const nodeId = itemId(node);
+      if (state.inlineEditor) closeInlineEditorState({ render: false });
+      if (state.fieldEditor) closeFieldEditorState({ render: false, closeLayer: true, restoreFocus: false });
+      else removeEditorLayers();
+      const model = fieldModelForNode(nodeId);
+      const detailMatch =
+        state.detail &&
+        state.detail.model &&
+        state.detail.model.node &&
+        String(state.detail.model.node.id || "") === String(nodeId);
+      const peekMatch =
+        currentPeekFrame() &&
+        currentPeekFrame().model &&
+        currentPeekFrame().model.node &&
+        String(currentPeekFrame().model.node.id || "") === String(nodeId);
+      state.fieldDrafts.set(fieldDraftMapKey(nodeId, draft.field), draft.content);
+      state.fieldBases.set(fieldDraftMapKey(nodeId, draft.field), {
+        ...draft.base_revisions,
+      });
+      if (!model || (!detailMatch && !peekMatch)) {
+        state.pendingFieldRecovery = { nodeId, field: draft.field };
+        if (isPaged() && node.id) {
+          navigate(Modules.workspace.idPath(node.id));
+          announce("Opening task detail to recover the field draft.");
+          return;
+        }
+        announce("The field draft target is not loaded in a detail or Peek surface.");
+        return;
+      }
+      openFieldEditor(draft.field, node, detailMatch ? "detail" : "peek", {
+        recovered: true,
+      });
+      return;
+    }
     if (draft.kind === "edit") {
       if (!vaultEditingAllowed()) {
         announce("Vault is read-only; draft recovery is unavailable and no changes were written.");
@@ -2109,6 +2521,7 @@ function createApp(options) {
 
   function discardDraft(draft) {
     if (!draft) return;
+    const isFieldEdit = draft.kind === "edit" && draft.field !== "title";
     const store = currentDraftStore();
     let removed = false;
     if (store) {
@@ -2121,6 +2534,46 @@ function createApp(options) {
       }
     }
     state.draftReasserted.delete(draft.id);
+    if (state.draftCompareId === draft.id) state.draftCompareId = null;
+    if (isFieldEdit) {
+      const key = fieldDraftMapKey(draft.target, draft.field);
+      const session = state.fieldDrafts.has(key) ? state.fieldDrafts.get(key) : undefined;
+      const hasNewerFieldDraft = session !== undefined && session !== draft.content;
+      if (!hasNewerFieldDraft) {
+        state.fieldDrafts.delete(key);
+        state.fieldBases.delete(key);
+        if (state.fieldDraftTimerKey === key) cancelFieldDraftTimer();
+        if (
+          state.fieldEditor &&
+          state.fieldEditor.key === key &&
+          state.fieldEditor.draft === draft.content
+        ) {
+          const node = fieldEditorNode(state.fieldEditor) || snapshotNodeForDraft(draft);
+          const model = fieldModelForNode(draft.target);
+          const initial = node ? fieldInitialValue(draft.field, node, model) : "";
+          state.fieldEditor.draft = initial;
+          if (state.fieldEditor.nodes && state.fieldEditor.nodes.input) {
+            state.fieldEditor.nodes.input.value = initial;
+          }
+          const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+          if (top && top.kind === "editor" && top.data) {
+            engine.updateTopLayerData({ draft: initial, dirty: false });
+          }
+          state.fieldEditor.shouldFocus = true;
+          updateAllFieldFeedbackDom();
+          syncFieldEditorDom();
+        }
+      }
+      loadStoredDrafts({ hydrate: false });
+      if (removed) broadcastDraftsChanged();
+      updateEditPanel();
+      announce(
+        hasNewerFieldDraft
+          ? "Stored draft discarded; newer editor draft kept."
+          : "Draft discarded."
+      );
+      return;
+    }
     const sessionDraft = state.localDrafts.get(draft.target);
     const hasNewerSessionDraft =
       draft.kind === "edit" && sessionDraft !== undefined && sessionDraft !== draft.content;
@@ -2129,7 +2582,6 @@ function createApp(options) {
       state.editBases.delete(draft.target);
       if (state.draftTimerNodeId === draft.target) cancelDraftTimer();
     }
-    if (state.draftCompareId === draft.id) state.draftCompareId = null;
     if (draft.kind === "edit" && editTitle) {
       const node = state.inlineEditor
         ? inlineEditorNode()
@@ -3795,6 +4247,14 @@ function createApp(options) {
         await connectPaged(route);
         if (pagedTitleEditingEnabled()) {
           await fetchRetryScope();
+          if (state.mode === "paged" && state.detail && state.detail.model) {
+            renderDetailView();
+            syncEngineState();
+          }
+          if (state.mode === "paged" && state.peekOpen && currentPeekFrame()) {
+            renderPagedPeek();
+            syncEngineState();
+          }
         }
         if (!state.connected) {
           setStatus("Disconnected: initial read failed");
@@ -3860,6 +4320,7 @@ function createApp(options) {
       commandDispatcher.reconcile();
       clearHistoryFeedback();
       syncEngineState();
+      afterFieldReload();
       if (state.inlineEditor) {
         state.inlineEditor.shouldFocus = true;
         syncInlineTitleEditorDom();
@@ -4299,6 +4760,7 @@ function createApp(options) {
       reminders: false,
       tags: false,
       effort: false,
+      energy: false,
       links: false,
       relate: false,
       move: false,
@@ -4489,6 +4951,8 @@ function createApp(options) {
       hasView,
     });
     syncInlineTitleEditorDom();
+    syncFieldEditorDom();
+    updateAllFieldFeedbackDom();
   }
 
   function announce(message) {
@@ -4607,6 +5071,9 @@ function createApp(options) {
       state.peekPendingReturn = null;
       completePeekReturn(pending);
       return true;
+    }
+    if (locator.fieldTrigger) {
+      if (focusFieldTrigger(locator.fieldTrigger, locator.fieldSurface || locator.surface)) return true;
     }
     if (locator.inlineTitle && isPaged() && locator.surface === "peek") {
       const panel = peekRegion ? findDescendant(peekRegion, (node) => node.classList && node.classList.contains("exp-peek")) : null;
@@ -5547,6 +6014,13 @@ function createApp(options) {
   function executeEditTitle(target, options) {
     const args = (options && options.args) || {};
     if (args.action === "commit") return saveTitle();
+    if (state.fieldEditor) {
+      if (state.fieldEditor.nodes && state.fieldEditor.nodes.input) {
+        state.fieldEditor.nodes.input.focus();
+      }
+      announce("Finish or cancel the active field edit before editing the title.");
+      return;
+    }
     if (isPaged()) setTitleFeedback("");
     if (isPaged() && !pagedTitleEditingEnabled()) {
       state.editNotice = titleEditorUnavailableReason(null);
@@ -6052,6 +6526,31 @@ function createApp(options) {
     }
     settle();
     return outcome;
+  }
+
+  function executeFieldCommand(field, target, config) {
+    const resolved = resolveEditTarget(target);
+    const node = resolved.node;
+    const surface = resolved.surface;
+    if (!isPaged()) {
+      announce("Field editing is available on paged task detail and Peek.");
+      return { kind: "unavailable" };
+    }
+    if (!node) {
+      announce("Select a task before editing fields.");
+      return { kind: "unavailable" };
+    }
+    if (surface !== "detail" && surface !== "peek") {
+      announce(
+        `Open task detail or Peek to edit ${Modules.fields ? Modules.fields.fieldLabel(field).toLowerCase() : field}.`
+      );
+      return { kind: "unavailable" };
+    }
+    if (state.inlineEditor) {
+      announce("Finish or cancel title editing before editing another field.");
+      return { kind: "unavailable" };
+    }
+    return openFieldEditor(field, node, surface, {});
   }
 
   function executeCommand(commandId, target, options) {
@@ -6681,11 +7180,26 @@ function createApp(options) {
       }
       case "node.edit_title":
         return executeEditTitle(target, config);
+      case "node.edit_body":
+        return executeFieldCommand("body", target, config);
+      case "node.set_priority":
+        return executeFieldCommand("priority", target, config);
+      case "node.set_tags":
+        return executeFieldCommand("tags", target, config);
+      case "node.set_deadline":
+        return executeFieldCommand("deadline", target, config);
+      case "node.schedule":
+        return executeFieldCommand("scheduled", target, config);
+      case "node.set_effort":
+        return executeFieldCommand("effort", target, config);
+      case "node.set_energy":
+        return executeFieldCommand("energy", target, config);
       case "edit.undo":
         return executeHistoryStep("undo");
       case "edit.redo":
         return executeHistoryStep("redo");
       case "editor.commit": {
+        if (state.fieldEditor) return saveFieldEditor();
         const innerTarget = engine ? engine.targetFor("node.edit_title", 1) : target;
         return executeCommand("node.edit_title", innerTarget, {
           source: config.source || "key",
@@ -6693,6 +7207,7 @@ function createApp(options) {
         });
       }
       case "editor.cancel": {
+        if (state.fieldEditor) return cancelFieldEditor({ source: config.source || "pointer" });
         if (titleSavePending()) {
           const message = "Save in progress; wait for the result before cancelling.";
           announce(message);
@@ -6778,11 +7293,15 @@ function createApp(options) {
       settings: true,
       workflow: !limitedWriting,
       complete: !limitedWriting,
-      priority: !limitedWriting,
-      dates: !limitedWriting,
+      priority: !conflictsRoute && pagedFieldCommandAvailable("node.set_priority"),
+      dates:
+        !conflictsRoute &&
+        (pagedFieldCommandAvailable("node.set_scheduled") ||
+          pagedFieldCommandAvailable("node.set_deadline")),
       reminders: !limitedWriting,
-      tags: !limitedWriting,
-      effort: !limitedWriting,
+      tags: !conflictsRoute && pagedFieldCommandAvailable("node.set_tags"),
+      effort: !conflictsRoute && pagedFieldCommandAvailable("node.set_effort"),
+      energy: !conflictsRoute && pagedFieldCommandAvailable("node.set_energy"),
       links: !limitedWriting,
       relate: !limitedWriting,
       move: !limitedWriting,
@@ -6792,7 +7311,7 @@ function createApp(options) {
       triage: !limitedWriting,
       inbox: !limitedWriting,
       fold: false,
-      bodyEdit: !limitedWriting,
+      bodyEdit: !conflictsRoute && pagedFieldCommandAvailable("node.edit_body"),
       peek: true,
       detail: true,
     };
@@ -8792,8 +9311,1636 @@ function createApp(options) {
     }
   }
 
+  function fieldSurfaceModel(surface, node) {
+    if (!node) return null;
+    const id = node.id ? String(node.id) : "";
+    const matches = (candidate) =>
+      Boolean(candidate) &&
+      ((id && candidate.id && String(candidate.id) === id) ||
+        (!id && nodeKey(candidate) === nodeKey(node)));
+    if (surface === "detail") {
+      const model = state.detail && state.detail.model ? state.detail.model : null;
+      return model && matches(model.node) ? model : null;
+    }
+    if (surface === "peek") {
+      const frame = currentPeekFrame();
+      const model = frame && frame.model ? frame.model : null;
+      return model && matches(model.node) ? model : null;
+    }
+    return null;
+  }
+
+  function fieldEditorNode(editor) {
+    if (!editor) return null;
+    const model =
+      editor.surface === "detail"
+        ? state.detail && state.detail.model
+        : editor.surface === "peek" && currentPeekFrame()
+          ? currentPeekFrame().model
+          : null;
+    if (model && model.node && String(model.node.id || "") === String(editor.nodeId)) {
+      return model.node;
+    }
+    return findNodeById(editor.nodeId);
+  }
+
+  function fieldSurfaceMatchesRoute(surface) {
+    if (surface === "detail") {
+      return Boolean(
+        state.route &&
+          (state.route.kind === "detail" || state.route.kind === "key") &&
+          state.detail &&
+          state.detail.model
+      );
+    }
+    if (surface === "peek") {
+      return Boolean(
+        isPaged() &&
+          state.peekOpen &&
+          currentPeekFrame() &&
+          currentPeekFrame().model
+      );
+    }
+    return false;
+  }
+
+  function fieldUnavailableReason(field, node, surface, model, ignorePending) {
+    if (!isPaged()) {
+      return "Field editing is available on paged task detail and Peek.";
+    }
+    if (isConflictsRoute()) {
+      return "Read-only conflicts view: field editing is unavailable.";
+    }
+    if (state.historyPending) {
+      return "Wait for the active undo/redo step to finish before editing.";
+    }
+    if (!state.connected) {
+      return "Not connected to the local service.";
+    }
+    if (!node) {
+      return "No managed task is selected.";
+    }
+    if (!managedNodeId(node)) {
+      return "This node has no Org ID; field editing is unsupported and no changes were written.";
+    }
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    if (caps.editing !== true) {
+      return "Vault is read-only; field editing is unavailable and no changes were written.";
+    }
+    const method = Modules.fields ? Modules.fields.commandForField(field) : null;
+    if (!method || !methods.includes(method)) {
+      return `Unsupported: this service does not provide ${method || "this field command"}.`;
+    }
+    if (!methods.includes("mutations.retry_scope")) {
+      return "Field editing is unavailable: the service does not provide mutations.retry_scope.";
+    }
+    if (!state.retryScope) {
+      return "Field editing is unavailable: the service did not provide a retry scope.";
+    }
+    if (state.stale) {
+      return "Reload the current vault before editing; this view is stale.";
+    }
+    if (!fieldSurfaceMatchesRoute(surface) || !fieldSurfaceModel(surface, node)) {
+      return "Open this task in detail or Peek to edit fields.";
+    }
+    const data = model || fieldSurfaceModel(surface, node);
+    if (data && data.location && Number(data.location.level) === 0) {
+      return "Field editing requires a task headline; file-level nodes are read-only.";
+    }
+    if (field === "body") {
+      if (!data || data.bodyEditable === false) {
+        return `Description editing is unsupported: ${
+          (data && data.bodyReason) || "the shared command cannot edit this body."
+        }`;
+      }
+    }
+    if (!ignorePending && fieldSavePending()) {
+      return "Wait for the current field save to finish.";
+    }
+    return null;
+  }
+
+  function fieldTriggerDisplay(field, node, model) {
+    if (!Modules.fields) return "";
+    switch (field) {
+      case "priority":
+        return Modules.fields.priorityLabel(node && node.priority);
+      case "scheduled":
+        return String((node && node.scheduled) || "") || "Not scheduled";
+      case "deadline":
+        return String((node && node.deadline) || "") || "No deadline";
+      case "effort":
+        return String((model && model.effort) || "") || "No estimate";
+      case "energy": {
+        const local = model && model.localEnergy ? model.localEnergy : "";
+        if (local) return Modules.fields.energyLabel(local);
+        const effective = (model && model.energyEffective) || (node && node.energy) || "";
+        return effective ? `Inherit (${effective})` : "Inherit";
+      }
+      case "tags":
+        return "Edit labels";
+      case "body":
+        return "Edit description";
+      default:
+        return "";
+    }
+  }
+
+  function buildInheritedTagList(model, className) {
+    const holder = ExpDom.h(doc, "span", {
+      class: "exp-inherited-tags" + (className ? " " + className : ""),
+    });
+    const sources = (model && model.inheritedTagSources) || {};
+    const inherited = model && Array.isArray(model.inheritedTags) ? model.inheritedTags : [];
+    for (const tag of inherited) {
+      const entry = ExpDom.h(doc, "span", { class: "exp-inherited-tag" });
+      const source = sources[tag] || "inherited";
+      entry.append(
+        ExpDom.tagPill(doc, tag, { inherited: true, source })
+      );
+      entry.append(
+        ExpDom.h(doc, "span", {
+          class: "exp-label-origin",
+          text: `from ${source}`,
+        })
+      );
+      holder.append(entry);
+    }
+    return holder;
+  }
+
+  function buildTagDisplay(node, model) {
+    const holder = ExpDom.h(doc, "span", { class: "exp-field-tags" });
+    const effective =
+      model && Array.isArray(model.tags)
+        ? model.tags
+        : node && Array.isArray(node.tags)
+          ? node.tags
+          : [];
+    const inherited = new Set(
+      model && Array.isArray(model.inheritedTags) ? model.inheritedTags : []
+    );
+    const sources = (model && model.inheritedTagSources) || {};
+    if (effective.length === 0) {
+      holder.append(
+        ExpDom.h(doc, "span", { class: "exp-property-value is-empty", text: "Add labels" })
+      );
+      return holder;
+    }
+    for (const tag of effective) {
+      if (inherited.has(tag)) {
+        const entry = ExpDom.h(doc, "span", { class: "exp-inherited-tag" });
+        const source = sources[tag] || "inherited";
+        entry.append(ExpDom.tagPill(doc, tag, { inherited: true, source }));
+        entry.append(
+          ExpDom.h(doc, "span", {
+            class: "exp-label-origin",
+            text: `from ${source}`,
+          })
+        );
+        holder.append(entry);
+      } else {
+        holder.append(ExpDom.tagPill(doc, tag, { inherited: false }));
+      }
+    }
+    return holder;
+  }
+
+  function fieldTriggerButton(field, node, surface, reason, labelText) {
+    const label = Modules.fields.fieldLabel(field);
+    const trigger = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-property-trigger exp-field-trigger",
+      "data-field-trigger": field,
+      "data-field-surface": surface,
+      "data-field-key": fieldFeedbackKey(itemId(node), field),
+      "aria-label": reason
+        ? `${label}: ${labelText}. ${reason}`
+        : `Edit ${label}: ${labelText}`,
+      title: reason || `Edit ${label}`,
+      disabled: reason ? true : undefined,
+      on: {
+        click: (event) => {
+          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+          if (reason) {
+            announce(reason);
+            return;
+          }
+          openFieldEditor(field, node, surface);
+        },
+      },
+    });
+    trigger.append(ExpDom.h(doc, "span", { class: "exp-btn-label", text: labelText }));
+    return trigger;
+  }
+
+  function updateAllFieldFeedbackDom() {
+    for (const root of [view, peekRegion]) {
+      if (!root) continue;
+      const walk = (node) => {
+        if (!node || typeof node !== "object") return;
+        const attr = (name) =>
+          typeof node.getAttribute === "function" ? node.getAttribute(name) : null;
+        const statusKey = attr("data-field-status");
+        if (statusKey) {
+          const feedback = state.fieldFeedback.get(statusKey);
+          const message = feedback && feedback.message ? feedback.message : "";
+          node.textContent = message;
+          node.hidden = !message;
+          if (!message && typeof node.setAttribute === "function") node.setAttribute("hidden", "");
+          if (message && typeof node.removeAttribute === "function") node.removeAttribute("hidden");
+          if (typeof node.setAttribute === "function") {
+            node.setAttribute("role", feedback && feedback.reloadOffer ? "alert" : "status");
+            node.setAttribute("aria-live", feedback && feedback.reloadOffer ? "assertive" : "polite");
+            node.setAttribute("data-feedback-phase", feedback ? feedback.phase || "" : "");
+          }
+        }
+        const reloadKey = attr("data-field-reload");
+        if (reloadKey) {
+          const feedback = state.fieldFeedback.get(reloadKey);
+          const offer = Boolean(feedback && feedback.reloadOffer);
+          node.hidden = !offer;
+          if (offer && typeof node.removeAttribute === "function") node.removeAttribute("hidden");
+          else if (!offer && typeof node.setAttribute === "function") node.setAttribute("hidden", "");
+        }
+        const copyKey = attr("data-field-copy");
+        if (copyKey) {
+          const feedback = state.fieldFeedback.get(copyKey);
+          const offer = Boolean(feedback && feedback.copyOffer);
+          node.hidden = !offer;
+          if (offer && typeof node.removeAttribute === "function") node.removeAttribute("hidden");
+          else if (!offer && typeof node.setAttribute === "function") node.setAttribute("hidden", "");
+        }
+        const controlKey = attr("data-field-control");
+        if (controlKey) {
+          const feedback = state.fieldFeedback.get(controlKey);
+          const pending = Boolean(
+            feedback &&
+              (feedback.pending ||
+                feedback.phase === "pending" ||
+                feedback.phase === "saving" ||
+                feedback.phase === "acknowledged")
+          );
+          if (typeof node.setAttribute === "function") {
+            node.setAttribute("data-pending", String(pending));
+            node.setAttribute("aria-busy", String(pending));
+            const locked =
+              pending ||
+              state.stale ||
+              !state.connected ||
+              Boolean(feedback && feedback.reloadOffer && feedback.phase !== "reloaded");
+            node.setAttribute("aria-disabled", String(locked));
+          }
+        }
+        for (const child of Array.from(node.children || [])) walk(child);
+      };
+      walk(root);
+    }
+    updateFieldEditorDom();
+  }
+
+  function updateFieldEditorDom() {
+    const editor = state.fieldEditor;
+    if (!editor || !editor.nodes) return;
+    const nodes = editor.nodes;
+    const feedback = state.fieldFeedback.get(editor.key);
+    const pending = fieldSavePending();
+    const locked =
+      pending ||
+      state.stale ||
+      state.connected === false ||
+      !state.retryScope;
+    if (nodes.input) {
+      nodes.input.readOnly = locked;
+      if (typeof nodes.input.setAttribute === "function") {
+        if (locked) nodes.input.setAttribute("readonly", "");
+        else nodes.input.removeAttribute("readonly");
+      }
+      if (locked && nodes.input.tagName === "SELECT") {
+        nodes.input.value = editor.draft || "";
+      }
+      if (typeof nodes.input.setAttribute === "function") {
+        nodes.input.setAttribute("aria-disabled", String(locked));
+        nodes.input.setAttribute("data-pending", String(Boolean(pending)));
+        nodes.input.setAttribute("aria-busy", String(Boolean(pending)));
+      }
+    }
+    for (const button of [nodes.saveButton, nodes.cancelButton]) {
+      if (!button || typeof button.setAttribute !== "function") continue;
+      button.setAttribute("aria-disabled", String(Boolean(locked && button === nodes.saveButton)));
+      button.setAttribute("data-pending", String(Boolean(pending)));
+      button.setAttribute("aria-busy", String(Boolean(pending)));
+    }
+    if (nodes.wrapper && typeof nodes.wrapper.setAttribute === "function") {
+      nodes.wrapper.setAttribute("data-pending", String(Boolean(pending)));
+      nodes.wrapper.setAttribute("aria-busy", String(Boolean(pending)));
+      nodes.wrapper.setAttribute("data-feedback-phase", feedback ? feedback.phase || "" : "");
+    }
+    if (nodes.statusNode) {
+      const message = feedback && feedback.message ? feedback.message : "";
+      nodes.statusNode.textContent = message;
+      nodes.statusNode.hidden = !message;
+      if (!message && typeof nodes.statusNode.setAttribute === "function") nodes.statusNode.setAttribute("hidden", "");
+      if (message && typeof nodes.statusNode.removeAttribute === "function") nodes.statusNode.removeAttribute("hidden");
+      if (typeof nodes.statusNode.setAttribute === "function") {
+        nodes.statusNode.setAttribute("role", feedback && feedback.reloadOffer ? "alert" : "status");
+        nodes.statusNode.setAttribute("aria-live", feedback && feedback.reloadOffer ? "assertive" : "polite");
+      }
+    }
+    if (nodes.reloadButton) {
+      const offer = Boolean(feedback && feedback.reloadOffer);
+      nodes.reloadButton.hidden = !offer;
+      if (offer && typeof nodes.reloadButton.removeAttribute === "function") nodes.reloadButton.removeAttribute("hidden");
+      else if (!offer && typeof nodes.reloadButton.setAttribute === "function") nodes.reloadButton.setAttribute("hidden", "");
+    }
+    if (nodes.copyButton) {
+      const offer = Boolean(feedback && feedback.copyOffer);
+      nodes.copyButton.hidden = !offer;
+      if (offer && typeof nodes.copyButton.removeAttribute === "function") nodes.copyButton.removeAttribute("hidden");
+      else if (!offer && typeof nodes.copyButton.setAttribute === "function") nodes.copyButton.setAttribute("hidden", "");
+    }
+    if (nodes.errorNode) {
+      nodes.errorNode.textContent = editor.validationError || "";
+      nodes.errorNode.hidden = !editor.validationError;
+    }
+    if (nodes.input && typeof nodes.input.setAttribute === "function") {
+      nodes.input.setAttribute("aria-invalid", editor.validationError ? "true" : "false");
+    }
+  }
+
+  function buildFieldEditorControl(editor, node, model) {
+    const field = editor.field;
+    const key = editor.key;
+    const label = Modules.fields.fieldLabel(field);
+    const fieldId = `${editor.surface}-${field}-editor`;
+    const wrapper = ExpDom.h(doc, "div", {
+      class: "exp-field-editor",
+      "data-field-editor": field,
+      "data-field-key": key,
+    });
+    let input = null;
+    if (field === "priority" || field === "energy") {
+      input = ExpDom.h(doc, "select", {
+        class: "exp-input exp-field-input",
+        id: fieldId,
+        "data-field-input": field,
+        "aria-label": `Edit ${label}`,
+      });
+      if (field === "priority") {
+        input.append(
+          ExpDom.h(doc, "option", {
+            value: "",
+            disabled: true,
+            text: "No priority (clearing unsupported)",
+          })
+        );
+        for (const choice of Modules.fields.PRIORITY_CHOICES) {
+          input.append(ExpDom.h(doc, "option", { value: choice.value, text: choice.label }));
+        }
+      } else {
+        input.append(
+          ExpDom.h(doc, "option", {
+            value: "",
+            disabled: true,
+            text: "Inherit (removing EXP_ENERGY unsupported)",
+          })
+        );
+        for (const choice of Modules.fields.ENERGY_CHOICES) {
+          input.append(ExpDom.h(doc, "option", { value: choice.value, text: choice.label }));
+        }
+      }
+      input.value = editor.draft || "";
+    } else if (field === "body") {
+      input = ExpDom.h(doc, "textarea", {
+        class: "exp-input exp-field-textarea",
+        id: fieldId,
+        rows: "6",
+        "data-field-input": field,
+        "aria-label": "Edit description",
+      });
+      input.value = editor.draft;
+    } else {
+      const placeholders = {
+        tags: "local-tag, another",
+        effort: "H:MM",
+        scheduled: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+        deadline: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+      };
+      input = ExpDom.h(doc, "input", {
+        type: "text",
+        class: "exp-input exp-field-input" + (field === "effort" ? " exp-mono" : ""),
+        id: fieldId,
+        "data-field-input": field,
+        "aria-label":
+          field === "tags"
+            ? "Edit local tags"
+            : `Edit ${label}`,
+        autocomplete: "off",
+        spellcheck: "false",
+        placeholder: placeholders[field] || "",
+      });
+      input.value = editor.draft;
+    }
+    const hints = {
+      priority: "Clearing priority is unsupported by node.set_priority.",
+      energy: (() => {
+        const effective = (model && model.energyEffective) || (node && node.energy) || "";
+        return effective && !editor.draft
+          ? `Inherited value: ${effective}. Removing EXP_ENERGY is unsupported by node.set_energy.`
+          : "Removing EXP_ENERGY to inherit is unsupported by node.set_energy.";
+      })(),
+      tags:
+        "Edit local tags only; inherited tags stay locked with their origin. Separate tags with commas or spaces.",
+      scheduled: "Enter YYYY-MM-DD, today, tomorrow, +Nd, weekday, or an Org timestamp.",
+      deadline: "Enter YYYY-MM-DD, today, tomorrow, +Nd, weekday, or an Org timestamp.",
+      effort: "Use H:MM, such as 0:45.",
+      body:
+        "Mod+Enter or Save applies node.edit_body. Exact CRLF, drawers and unrelated bytes are preserved.",
+    };
+    wrapper.append(input);
+    if (field === "tags") {
+      const inherited = buildInheritedTagList(model, "exp-field-inherited");
+      if (inherited.children.length > 0) wrapper.append(inherited);
+    }
+    if (hints[field]) {
+      wrapper.append(ExpDom.h(doc, "span", { class: "exp-field-hint", text: hints[field] }));
+    }
+    const errorNode = ExpDom.h(doc, "span", {
+      class: "exp-field-error",
+      id: fieldId + "-error",
+      role: "alert",
+      hidden: !editor.validationError,
+      text: editor.validationError || "",
+    });
+    wrapper.append(errorNode);
+    if (typeof input.setAttribute === "function") {
+      input.setAttribute("aria-describedby", fieldId + "-error");
+    }
+    const actions = ExpDom.h(doc, "div", { class: "exp-field-actions" });
+    const saveButton = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-btn exp-btn-primary exp-btn-sm exp-field-save",
+      text: "Save",
+      on: {
+        click: (event) => {
+          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+          if (fieldSavePending()) {
+            announce("Save in progress; wait for the result before saving.");
+            return;
+          }
+          invokeEditorCommand("editor.commit", {});
+        },
+      },
+    });
+    const cancelButton = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-cancel",
+      text: "Cancel",
+      on: {
+        click: (event) => {
+          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+          invokeEditorCommand("editor.cancel", {});
+        },
+      },
+    });
+    const reloadButton = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-reload",
+      "data-field-reload": key,
+      hidden: true,
+      text: "Reload latest",
+      on: { click: () => reloadVault() },
+    });
+    const copyButton = ExpDom.h(doc, "button", {
+      type: "button",
+      class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-copy",
+      "data-field-copy": key,
+      hidden: true,
+      text: "Copy mine",
+      on: { click: () => copyText(editor.draft || "", "Draft text") },
+    });
+    actions.append(saveButton, cancelButton, reloadButton, copyButton);
+    const statusNode = ExpDom.h(doc, "span", {
+      class: "exp-field-status",
+      "data-field-status": key,
+      role: "status",
+      "aria-live": "polite",
+      hidden: true,
+    });
+    wrapper.append(actions, statusNode);
+    editor.nodes = {
+      input,
+      saveButton,
+      cancelButton,
+      reloadButton,
+      copyButton,
+      statusNode,
+      errorNode,
+      wrapper,
+    };
+    const handleInput = () => {
+      if (!state.fieldEditor || state.fieldEditor !== editor) return;
+      if (fieldSavePending() || state.stale) return;
+      editor.draft = String(input.value === undefined || input.value === null ? "" : input.value);
+      editor.validationError = "";
+      const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+      if (top && top.kind === "editor" && top.data) {
+        engine.updateTopLayerData({
+          draft: editor.draft,
+          dirty: editor.draft !== editor.original,
+        });
+      }
+      const currentNode = fieldEditorNode(editor);
+      const currentModel = fieldModelForNode(editor.nodeId);
+      if (currentNode) {
+        const mapKey = fieldDraftMapKey(editor.nodeId, field);
+        if (editor.draft !== editor.original) {
+          state.fieldDrafts.set(mapKey, editor.draft);
+          if (!state.fieldBases.has(mapKey)) {
+            const revision = revisionForNode(currentNode, editor.surface);
+            if (revision) state.fieldBases.set(mapKey, { [currentNode.path]: revision });
+          }
+          scheduleFieldDraftSave(currentNode, field, editor.draft, {
+            model: currentModel,
+            surface: editor.surface,
+          });
+        } else {
+          state.fieldDrafts.delete(mapKey);
+          state.fieldBases.delete(mapKey);
+          if (state.fieldDraftTimerKey === mapKey) cancelFieldDraftTimer();
+          if (Modules.drafts && storage() && currentDraftStore()) {
+            const store = currentDraftStore();
+            store.remove(fieldDraftId(editor.nodeId, field));
+            state.draftReasserted.delete(fieldDraftId(editor.nodeId, field));
+          }
+        }
+      }
+      updateFieldEditorDom();
+    };
+    input.addEventListener("input", handleInput);
+    if (field === "priority" || field === "energy") {
+      input.addEventListener("change", handleInput);
+    }
+    input.addEventListener("keyup", captureFieldEditorSelection);
+    input.addEventListener("select", captureFieldEditorSelection);
+    input.addEventListener("click", captureFieldEditorSelection);
+    if (editor.validationError) {
+      if (typeof input.focus === "function" && !editor.shouldFocus) input.focus();
+    }
+    return wrapper;
+  }
+
+  function buildFieldControl(field, node, surface, model) {
+    const key = fieldFeedbackKey(itemId(node), field);
+    const reason = fieldUnavailableReason(field, node, surface, model);
+    const wrapper = ExpDom.h(doc, "div", {
+      class: "exp-property-value exp-field-control",
+      "data-field-control-row": field,
+      "data-field-key": key,
+    });
+    const editorActive = Boolean(
+      state.fieldEditor &&
+        state.fieldEditor.key === key &&
+        state.fieldEditor.surface === surface
+    );
+    if (editorActive) {
+      wrapper.append(buildFieldEditorControl(state.fieldEditor, node, model));
+      return wrapper;
+    }
+    const label = Modules.fields.fieldLabel(field);
+    if (field === "tags") {
+      wrapper.append(buildTagDisplay(node, model));
+      wrapper.append(fieldTriggerButton(field, node, surface, reason, "Edit labels"));
+    } else {
+      const display = fieldTriggerDisplay(field, node, model);
+      wrapper.append(fieldTriggerButton(field, node, surface, reason, display));
+    }
+    if (reason) {
+      const reasonId = `${surface}-${field}-${itemId(node)}-reason`;
+      wrapper.append(
+        ExpDom.h(doc, "span", {
+          class: "exp-field-reason",
+          id: reasonId,
+          text: reason,
+        })
+      );
+      const trigger = findDescendant(wrapper, (candidate) =>
+        candidate && candidate.getAttribute && candidate.getAttribute("data-field-trigger") === field
+      );
+      if (trigger) trigger.setAttribute("aria-describedby", reasonId);
+    }
+    wrapper.append(
+      ExpDom.h(doc, "span", {
+        class: "exp-field-status",
+        "data-field-status": key,
+        role: "status",
+        "aria-live": "polite",
+        hidden: true,
+      })
+    );
+    return wrapper;
+  }
+
+  function fieldEditorTarget() {
+    const active = activeViewEntry();
+    const node = state.fieldEditor ? fieldEditorNode(state.fieldEditor) : selectedNode();
+    const id = node ? itemId(node) : null;
+    return {
+      kind: "nodes",
+      ids: id ? [id] : [],
+      activeId: id,
+      selectedIds: state.selectedKeys.slice(),
+      viewId: active ? active.id : null,
+      surface: active ? active.layout : null,
+      layout: active ? active.layout : null,
+      count: 1,
+    };
+  }
+
+  function invokeEditorCommand(commandId, args) {
+    if (!engine) return executeCommand(commandId, fieldEditorTarget(), { source: "pointer", args: args || {} });
+    const invocation = engine.invoke(commandId, {
+      source: "pointer",
+      target: engine.targetFor(commandId, 1),
+      args: args || {},
+    });
+    return invocation && invocation.result !== undefined ? invocation.result : invocation;
+  }
+
+  function fieldReturnTarget(node, surface, field) {
+    return {
+      ...currentReturnTarget(),
+      surface: surface || currentReturnTarget().surface,
+      itemId: itemId(node),
+      fieldTrigger: field,
+      fieldSurface: surface,
+    };
+  }
+
+  function openFieldEditor(field, node, surface, options) {
+    if (!Modules.fields) return false;
+    const config = options || {};
+    if (!node) {
+      announce("Select a task before editing fields.");
+      return false;
+    }
+    if (state.inlineEditor) {
+      announce("Finish or cancel title editing before editing another field.");
+      return false;
+    }
+    if (state.fieldEditor) {
+      if (
+        state.fieldEditor.nodeId === itemId(node) &&
+        state.fieldEditor.field === field &&
+        state.fieldEditor.surface === surface
+      ) {
+        if (state.fieldEditor.nodes && state.fieldEditor.nodes.input) {
+          state.fieldEditor.nodes.input.focus();
+        }
+        updateFieldEditorDom();
+        return true;
+      }
+      announce("Finish or cancel the active field edit before editing another field.");
+      return false;
+    }
+    const model = fieldSurfaceModel(surface, node);
+    const reason = fieldUnavailableReason(field, node, surface, model);
+    if (reason) {
+      announce(reason);
+      return false;
+    }
+    const nodeId = itemId(node);
+    const key = fieldFeedbackKey(nodeId, field);
+    const mapKey = fieldDraftMapKey(nodeId, field);
+    const initial = fieldInitialValue(field, node, model);
+    let draft = initial;
+    let recovered = Boolean(config.recovered);
+    if (state.fieldDrafts.has(mapKey)) {
+      draft = state.fieldDrafts.get(mapKey);
+      recovered = true;
+      const storedBase = state.fieldBases.get(mapKey);
+      if (storedBase && Object.keys(storedBase).length > 0) {
+        state.fieldBases.set(mapKey, { ...storedBase });
+      }
+    } else if (Modules.drafts && state.drafts.length > 0) {
+      const stored = state.drafts.find(
+        (entry) =>
+          entry.kind === "edit" &&
+          entry.target === nodeId &&
+          entry.field === field &&
+          draftStatus(entry) === "current"
+      );
+      if (stored && stored.content !== initial) {
+        draft = stored.content;
+        recovered = true;
+        state.fieldDrafts.set(mapKey, draft);
+        state.fieldBases.set(mapKey, { ...stored.base_revisions });
+      }
+    }
+    const editor = {
+      nodeId,
+      nodeKey: nodeKey(node),
+      path: node.path,
+      surface,
+      field,
+      key,
+      command: Modules.fields.commandForField(field),
+      original: initial,
+      draft,
+      selectionStart: String(draft).length,
+      selectionEnd: String(draft).length,
+      selectionDirection: "none",
+      shouldFocus: true,
+      recovered,
+      validationError: "",
+      nodes: null,
+    };
+    state.fieldEditor = editor;
+    state.fieldFeedback.delete(key);
+    if (engine && typeof engine.openLayer === "function") {
+      engine.openLayer({
+        kind: "editor",
+        scope: "editor",
+        returnTarget: fieldReturnTarget(node, surface, field),
+        data: {
+          fieldId: `edit-${field}`,
+          field,
+          surface,
+          nodeId,
+          path: node.path,
+          multiline: field === "body",
+          original: initial,
+          draft,
+          dirty: draft !== initial,
+        },
+      });
+    }
+    refreshFieldSurface(surface);
+    syncFieldEditorDom();
+    announce(
+      recovered
+        ? `Recovered local draft for ${Modules.fields.fieldLabel(field).toLowerCase()}.`
+        : `Editing ${Modules.fields.fieldLabel(field).toLowerCase()}.`
+    );
+    return true;
+  }
+
+  function captureFieldEditorSelection() {
+    const editor = state.fieldEditor;
+    if (!editor || !editor.nodes || !editor.nodes.input) return;
+    const input = editor.nodes.input;
+    editor.draft = String(input.value === undefined || input.value === null ? editor.draft : input.value);
+    if (typeof input.selectionStart === "number" && Number.isFinite(input.selectionStart)) {
+      editor.selectionStart = input.selectionStart;
+      editor.selectionEnd =
+        typeof input.selectionEnd === "number" && Number.isFinite(input.selectionEnd)
+          ? input.selectionEnd
+          : input.selectionStart;
+      if (typeof input.selectionDirection === "string") {
+        editor.selectionDirection = input.selectionDirection;
+      }
+    }
+    if (doc.activeElement === input) editor.shouldFocus = true;
+  }
+
+  function syncFieldEditorDom() {
+    const editor = state.fieldEditor;
+    if (!editor) return false;
+    updateFieldEditorDom();
+    const input = editor.nodes && editor.nodes.input;
+    if (!input) return false;
+    if (
+      typeof input.setSelectionRange === "function" &&
+      Number.isFinite(editor.selectionStart) &&
+      input.tagName !== "SELECT"
+    ) {
+      const length = String(input.value || "").length;
+      const start = Math.max(0, Math.min(editor.selectionStart, length));
+      const end = Number.isFinite(editor.selectionEnd)
+        ? Math.max(start, Math.min(editor.selectionEnd, length))
+        : start;
+      try {
+        input.setSelectionRange(start, end, editor.selectionDirection || "none");
+      } catch (error) {
+        // Minimal DOM doubles may not implement selection ranges.
+      }
+    }
+    if (editor.shouldFocus) {
+      editor.shouldFocus = false;
+      if (typeof input.focus === "function") input.focus();
+    }
+    return true;
+  }
+
+  function refreshFieldSurface(surface) {
+    if (!isPaged()) {
+      renderView();
+      return;
+    }
+    if (surface === "peek") {
+      if (state.peekOpen) renderPagedPeek();
+      updatePagedControls();
+      return;
+    }
+    if (surface === "detail") {
+      renderDetailView();
+      updatePagedControls();
+      return;
+    }
+    renderPagedView();
+    if (state.peekOpen) renderPagedPeek();
+    updatePagedControls();
+  }
+
+  function captureSurfaceScroll(surface) {
+    const main = mainScrollScroller();
+    const snapshot = {
+      mainTop: main ? Number(main.scrollTop) || 0 : 0,
+      mainLeft: main ? Number(main.scrollLeft) || 0 : 0,
+      peekTop: null,
+    };
+    if (state.peekOpen) {
+      const body = peekBodyElement();
+      if (body) snapshot.peekTop = Number(body.scrollTop) || 0;
+    }
+    return snapshot;
+  }
+
+  function restoreSurfaceScroll(surface, snapshot) {
+    if (!snapshot) return;
+    const main = mainScrollScroller();
+    if (main) {
+      main.scrollTop = snapshot.mainTop;
+      main.scrollLeft = snapshot.mainLeft;
+    }
+    if (state.peekOpen) {
+      const body = peekBodyElement();
+      if (body && snapshot.peekTop !== null) body.scrollTop = snapshot.peekTop;
+      const frame = currentPeekFrame();
+      if (frame && snapshot.peekTop !== null) frame.scrollTop = snapshot.peekTop;
+    }
+  }
+
+  function focusFieldTrigger(field, surface) {
+    const root = surface === "peek" ? peekRegion : view;
+    const target = findDescendant(root, (node) => {
+      if (!node || typeof node.getAttribute !== "function") return false;
+      if (node.getAttribute("data-field-trigger") !== field) return false;
+      const nodeSurface = node.getAttribute("data-field-surface");
+      return !nodeSurface || nodeSurface === surface;
+    });
+    if (target && focusLiveElement(target, { preventScroll: true })) return true;
+    if (target && typeof target.focus === "function") {
+      target.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function focusChecklistControl(key, offset, surface) {
+    const root = surface === "peek" ? peekRegion : view;
+    const item = findDescendant(root, (node) => {
+      if (!node || typeof node.getAttribute !== "function") return false;
+      return node.getAttribute("data-checklist-offset") === String(offset);
+    });
+    const button = item
+      ? findDescendant(item, (node) =>
+          node && typeof node.getAttribute === "function" && node.getAttribute("data-field-control") === key
+        )
+      : null;
+    if (button && focusLiveElement(button, { preventScroll: true })) return true;
+    if (button && typeof button.focus === "function") {
+      button.focus();
+      return true;
+    }
+    const panel =
+      surface === "peek" && peekRegion
+        ? findDescendant(peekRegion, (node) => node.classList && node.classList.contains("exp-peek"))
+        : view;
+    if (panel && focusLiveElement(panel, { preventScroll: true })) return true;
+    return false;
+  }
+
+  function closeFieldEditorState(options) {
+    const editor = state.fieldEditor;
+    if (!editor) return false;
+    const config = options || {};
+    const surface = editor.surface;
+    const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    state.fieldEditor = null;
+    let closed = null;
+    if (config.closeLayer !== false) {
+      if (top && top.kind === "editor") closed = engine.closeLayer({ restoreFocus: false });
+      else removeEditorLayers();
+    }
+    editor.nodes = null;
+    if (config.render !== false) {
+      const scroll = captureSurfaceScroll(surface);
+      refreshFieldSurface(surface);
+      restoreSurfaceScroll(surface, scroll);
+    }
+    if (config.restoreFocus) {
+      const restored =
+        closed && closed.layer && typeof restoreDomFocus === "function"
+          ? restoreDomFocus(closed.layer.returnTarget)
+          : false;
+      if (!restored) focusFieldTrigger(editor.field, surface);
+    }
+    updateAllFieldFeedbackDom();
+    return true;
+  }
+
+  function cancelFieldEditor(options) {
+    const editor = state.fieldEditor;
+    if (!editor) return { kind: "noop" };
+    const config = options || {};
+    const source = config.source || "pointer";
+    if (fieldSavePending()) {
+      announce("Save in progress; wait for the result before cancelling.");
+      return { kind: "save-in-progress" };
+    }
+    captureFieldEditorSelection();
+    const node = fieldEditorNode(editor);
+    const model = fieldModelForNode(editor.nodeId);
+    const dirty = editor.draft !== editor.original;
+    let persisted = false;
+    if (node) {
+      const mapKey = fieldDraftMapKey(editor.nodeId, editor.field);
+      if (dirty) {
+        state.fieldDrafts.set(mapKey, editor.draft);
+        if (!state.fieldBases.has(mapKey)) {
+          const revision = revisionForNode(node, editor.surface);
+          if (revision) state.fieldBases.set(mapKey, { [node.path]: revision });
+        }
+        persisted = Boolean(
+          flushFieldDraft(node, editor.field, editor.draft, {
+            model,
+            surface: editor.surface,
+          })
+        );
+      } else {
+        state.fieldDrafts.delete(mapKey);
+        state.fieldBases.delete(mapKey);
+        if (state.fieldDraftTimerKey === mapKey) cancelFieldDraftTimer();
+        if (Modules.drafts && storage() && currentDraftStore()) {
+          const store = currentDraftStore();
+          store.remove(fieldDraftId(editor.nodeId, editor.field));
+          loadStoredDrafts({ hydrate: false });
+        }
+      }
+    }
+    editor.validationError = "";
+    const restoreFocus = source !== "key";
+    closeFieldEditorState({
+      render: true,
+      closeLayer: restoreFocus,
+      restoreFocus,
+    });
+    if (dirty) {
+      state.editNotice = persisted ? "Draft saved locally" : "Draft kept in this session";
+      announce(
+        persisted
+          ? "Field edit cancelled; draft saved locally."
+          : "Field edit cancelled; draft kept in this session."
+      );
+    } else {
+      state.editNotice = "";
+      announce("Field edit cancelled.");
+    }
+    return { kind: "cancelled", persisted, dirty };
+  }
+
+  function fieldCommandLabel(field) {
+    switch (field) {
+      case "priority":
+        return "Set priority";
+      case "tags":
+        return "Edit labels";
+      case "scheduled":
+        return "Set scheduled date";
+      case "deadline":
+        return "Set deadline";
+      case "effort":
+        return "Set effort";
+      case "energy":
+        return "Set energy";
+      case "body":
+        return "Edit body";
+      case "checklist":
+        return "Toggle checklist";
+      default:
+        return "Edit field";
+    }
+  }
+
+  async function refreshAfterFieldChange(context) {
+    const route = state.route || {};
+    let ok = true;
+    state.lastRefreshFailure = null;
+    const scroll = captureSurfaceScroll(context.surface);
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      route.kind === "saved-view";
+    if (viewRoute) {
+      const spec =
+        Modules.workspace.routeQuerySpec(route, state.savedViews) ||
+        (state.workspace && state.workspace.spec) ||
+        null;
+      if (spec) ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+    } else if (route.kind === "detail" || route.kind === "key") {
+      ok = (await loadDetailTarget({ id: context.nodeId }, { reload: true })) && ok;
+    }
+    if (state.peekOpen && currentPeekFrame()) {
+      ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+    }
+    if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
+    if (state.fieldEditor) {
+      const editor = state.fieldEditor;
+      const node = fieldEditorNode(editor);
+      const model = fieldModelForNode(editor.nodeId);
+      const reason = fieldUnavailableReason(editor.field, node, editor.surface, model, true);
+      if (!node || reason) {
+        const message = reason || "The edited task is no longer available.";
+        state.fieldEditor = null;
+        editor.nodes = null;
+        removeEditorLayers();
+        state.editNotice = message;
+        announce(message);
+      }
+    }
+    state.connected = true;
+    setStatus("Connected");
+    if (!state.stale) setStale(null);
+    restoreSurfaceScroll(context.surface, scroll);
+    if (state.fieldEditor && state.fieldEditor.key === context.key) {
+      state.fieldEditor.shouldFocus = true;
+      syncFieldEditorDom();
+    } else if (context.field === "checklist") {
+      focusChecklistControl(context.key, context.offset, context.surface);
+    } else if (!state.fieldEditor) {
+      focusFieldTrigger(context.field, context.surface);
+    }
+    return true;
+  }
+
+  function handleFieldFeedback(key, context) {
+    return (feedback) => {
+      const entry = {
+        ...feedback,
+        key,
+        nodeId: context.nodeId,
+        field: context.field,
+        surface: context.surface,
+      };
+      state.fieldFeedback.set(key, entry);
+      const editor =
+        state.fieldEditor && state.fieldEditor.key === key ? state.fieldEditor : null;
+      if (feedback.phase === "pending" || feedback.phase === "saving") {
+        entry.message =
+          feedback.phase === "saving" && feedback.savingVisible ? "Saving…" : "Pending…";
+        state.fieldFeedback.set(key, entry);
+        updateAllFieldFeedbackDom();
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "acknowledged") {
+        entry.message = "Save accepted; refreshing the current vault…";
+        state.fieldFeedback.set(key, entry);
+        updateAllFieldFeedbackDom();
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "confirmed") {
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        if (context.draft !== null && context.draft !== undefined) {
+          clearFieldDraft(context.nodeId, context.field, context.draft);
+        }
+        state.fieldFeedback.set(key, {
+          ...entry,
+          pending: false,
+          acknowledged: false,
+          message: unchanged ? "No change; reloaded current vault." : "Saved.",
+          reloadOffer: false,
+          copyOffer: false,
+        });
+        if (editor) {
+          closeFieldEditorState({
+            render: true,
+            restoreFocus: true,
+            closeLayer: true,
+          });
+        } else {
+          updateAllFieldFeedbackDom();
+        }
+        state.editNotice = unchanged ? "No change; reloaded current vault." : "Saved.";
+        announce(unchanged ? "No change." : "Saved.");
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "stale") {
+        if (context.draft !== null && context.draft !== undefined && context.draft !== "") {
+          ensureFieldDraftStored(context.nodeId, context.field, context.draft);
+        }
+        setStale(
+          "Stale edit conflict: This file changed. Your draft is here. The save was refused; reload before editing again."
+        );
+        state.editNotice = "This file changed. Your draft is here.";
+        setStatus("Connected — stale edit conflict");
+        state.fieldFeedback.set(key, {
+          ...entry,
+          pending: false,
+          message: "This file changed. Your draft is here.",
+          reloadOffer: true,
+          copyOffer: context.draft !== null && context.draft !== undefined,
+        });
+        updateAllFieldFeedbackDom();
+        announceAssertive("This file changed. Your draft is here.");
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "retry-conflict") {
+        if (context.draft !== null && context.draft !== undefined && context.draft !== "") {
+          ensureFieldDraftStored(context.nodeId, context.field, context.draft);
+        }
+        setStale(
+          "Retry conflict: this retry key cannot be reused for this request. Reload before starting a new edit."
+        );
+        state.editNotice = "Save refused by a retry conflict; reload before starting a new edit.";
+        setStatus("Connected — retry conflict");
+        state.fieldFeedback.set(key, {
+          ...entry,
+          pending: false,
+          message: "Save refused by a retry conflict; reload before starting a new edit.",
+          reloadOffer: true,
+          copyOffer: context.draft !== null && context.draft !== undefined,
+        });
+        updateAllFieldFeedbackDom();
+        announceAssertive("Save refused by a retry conflict.");
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "uncertain") {
+        if (context.draft !== null && context.draft !== undefined && context.draft !== "") {
+          ensureFieldDraftStored(context.nodeId, context.field, context.draft);
+        }
+        state.editNotice = "We couldn’t confirm the save. Check the file before trying again.";
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStale(
+            "Disconnected during save; the outcome is uncertain. Reconnect and reload before retrying. We couldn’t confirm the save. Check the file before trying again."
+          );
+          setStatus("Disconnected: network error");
+        } else {
+          setStale(
+            "Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. We couldn’t confirm the save. Check the file before trying again."
+          );
+          setStatus("Connected — uncertain save");
+        }
+        state.fieldFeedback.set(key, {
+          ...entry,
+          pending: false,
+          message: "We couldn’t confirm the save. Check the file before trying again.",
+          reloadOffer: true,
+          copyOffer: context.draft !== null && context.draft !== undefined,
+        });
+        updateAllFieldFeedbackDom();
+        announceAssertive(state.editNotice);
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "refresh-failed") {
+        const acknowledged = Boolean(feedback.acknowledged);
+        if (acknowledged && context.draft !== null && context.draft !== undefined) {
+          clearFieldDraft(context.nodeId, context.field, context.draft);
+        } else if (context.draft !== null && context.draft !== undefined && context.draft !== "") {
+          ensureFieldDraftStored(context.nodeId, context.field, context.draft);
+        }
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        const reason =
+          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
+        if (transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${reason}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else if (!state.connected) {
+          setStatus(`Disconnected: ${reason}`);
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale("Save completed, but reloading the vault failed. Reload before editing.");
+        state.editNotice = transport
+          ? "Save completed, but reloading failed; reconnect and reload."
+          : "Save completed, but reloading failed; reload before editing.";
+        state.fieldFeedback.set(key, {
+          ...entry,
+          pending: false,
+          message: state.editNotice,
+          reloadOffer: true,
+          copyOffer: context.draft !== null && context.draft !== undefined,
+        });
+        updateAllFieldFeedbackDom();
+        announceAssertive("Save completed, but reloading the vault failed.");
+        syncEngineState();
+        return;
+      }
+      if (feedback.phase === "failed") {
+        if (context.draft !== null && context.draft !== undefined && context.draft !== "") {
+          ensureFieldDraftStored(context.nodeId, context.field, context.draft);
+        }
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          state.editNotice = `Save could not start: ${feedback.error.message}`;
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+          setStatus(`Disconnected: ${feedback.error.message}`);
+        } else {
+          state.editNotice = `Save refused: ${
+            feedback.error && feedback.error.message ? feedback.error.message : "unknown error"
+          }`;
+        }
+        state.fieldFeedback.set(key, {
+          ...entry,
+          pending: false,
+          message: state.editNotice,
+          reloadOffer: false,
+          copyOffer: context.draft !== null && context.draft !== undefined,
+        });
+        updateAllFieldFeedbackDom();
+        announceAssertive(state.editNotice);
+        syncEngineState();
+        return;
+      }
+    };
+  }
+
+  function normalizeFieldResultFiles(result, path, revision) {
+    return Array.isArray(result.files) && result.files.length > 0
+      ? result.files
+      : [
+          {
+            path: result.path || path,
+            before_revision: revision,
+            after_revision: result.revision,
+            changed: result.changed !== false,
+          },
+        ];
+  }
+
+  function handleBlockedFieldOutcome(key, outcome, context) {
+    if (!outcome) return;
+    if (outcome.kind === "blocked") {
+      const message = "We couldn’t confirm the previous save. Check the file before trying again.";
+      state.fieldFeedback.set(key, {
+        phase: "uncertain",
+        pending: false,
+        message,
+        reloadOffer: true,
+        copyOffer: context.draft !== null && context.draft !== undefined,
+        nodeId: context.nodeId,
+        field: context.field,
+        surface: context.surface,
+      });
+      state.editNotice = message;
+      if (state.connected) setStatus("Connected — uncertain save");
+      setStale(
+        `Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      updateAllFieldFeedbackDom();
+      syncEngineState();
+    } else if (outcome.kind === "suppressed") {
+      announce("A save is already in progress.");
+    }
+  }
+
+  async function saveFieldEditor() {
+    const editor = state.fieldEditor;
+    if (!editor) return { kind: "noop" };
+    if (fieldSavePending()) {
+      announce("Save in progress; wait for the result before saving.");
+      return { kind: "suppressed" };
+    }
+    if (!state.connected || state.stale) {
+      const reason = !state.connected
+        ? "Not connected to the local service."
+        : "Reload the current vault before saving; this view is stale.";
+      state.editNotice = reason;
+      announce(reason);
+      updateFieldEditorDom();
+      return { kind: "failed", error: { message: reason } };
+    }
+    captureFieldEditorSelection();
+    const node = fieldEditorNode(editor);
+    const model = fieldModelForNode(editor.nodeId);
+    const reason = fieldUnavailableReason(editor.field, node, editor.surface, model);
+    if (reason) {
+      editor.validationError = reason;
+      updateFieldEditorDom();
+      announceAssertive(reason);
+      return { kind: "failed", error: { message: reason } };
+    }
+    if (editor.draft === editor.original) {
+      closeFieldEditorState({ render: true, restoreFocus: true, closeLayer: true });
+      announce("No changes to save.");
+      return { kind: "confirmed", result: { changed: false } };
+    }
+    const validation = Modules.fields.validateFieldDraft(editor.field, editor.draft, {
+      today: localIsoDate(),
+    });
+    if (!validation.ok) {
+      editor.validationError = validation.error;
+      updateFieldEditorDom();
+      if (editor.nodes && editor.nodes.input && typeof editor.nodes.input.focus === "function") {
+        editor.nodes.input.focus();
+      }
+      announceAssertive(validation.error);
+      return { kind: "failed", error: { message: validation.error } };
+    }
+    const revision = revisionForNode(node, editor.surface);
+    if (!revision) {
+      const message = "Cannot find the file revision for this node.";
+      editor.validationError = message;
+      updateFieldEditorDom();
+      announceAssertive(message);
+      return { kind: "failed", error: { message } };
+    }
+    const nodeId = itemId(node);
+    const key = editor.key;
+    const params = {
+      id: node.id,
+      expected_revisions: { [node.path]: revision },
+    };
+    switch (editor.field) {
+      case "priority":
+        params.priority = validation.value;
+        break;
+      case "tags":
+        params.tags = validation.tags;
+        break;
+      case "scheduled":
+      case "deadline":
+        params.timestamp = validation.value;
+        break;
+      case "effort":
+        params.effort = validation.value;
+        break;
+      case "energy":
+        params.energy = validation.value;
+        break;
+      case "body":
+        params.body = validation.value;
+        break;
+      default:
+        break;
+    }
+    const mapKey = fieldDraftMapKey(nodeId, editor.field);
+    if (state.fieldDrafts.has(mapKey)) {
+      state.fieldBases.set(mapKey, { [node.path]: revision });
+      writeFieldDraftNow(node, editor.field, editor.draft, {
+        rebase: true,
+        model,
+        surface: editor.surface,
+      });
+    }
+    cancelFieldDraftTimer();
+    const context = {
+      nodeId,
+      field: editor.field,
+      surface: editor.surface,
+      key,
+      draft: editor.draft,
+    };
+    const outcome = await commandDispatcher.dispatch({
+      command: editor.command,
+      targetId: nodeId,
+      key: `field:${editor.command}:${nodeId}:${editor.field}`,
+      fingerprintKey: editor.field,
+      retryScope: state.retryScope,
+      params,
+      actorLabel: "browser-preview",
+      preview: true,
+      onApplied: ({ result }) => {
+        recordAppliedMutation(
+          editor.command,
+          {
+            ...result,
+            files: normalizeFieldResultFiles(result, node.path, revision),
+          },
+          {
+            targetId: nodeId,
+            label: fieldCommandLabel(editor.field),
+          }
+        );
+      },
+      refresh: async () => {
+        await refreshAfterFieldChange(context);
+        return true;
+      },
+      onState: handleFieldFeedback(key, context),
+    });
+    handleBlockedFieldOutcome(key, outcome, context);
+    return outcome;
+  }
+
+  function checklistFeedbackKey(nodeId, offset) {
+    return `${nodeId}:checklist:${offset}`;
+  }
+
+  function checklistUnavailableReason(node, surface, model) {
+    if (!isPaged()) return "Checklist toggling is available on paged task detail and Peek.";
+    if (isConflictsRoute()) return "Read-only conflicts view: checklist toggling is unavailable.";
+    if (state.historyPending) return "Wait for the active undo/redo step to finish before editing.";
+    if (!state.connected) return "Not connected to the local service.";
+    if (!node) return "No managed task is selected.";
+    if (!managedNodeId(node)) {
+      return "This node has no Org ID; checklist toggling is unsupported and no changes were written.";
+    }
+    const caps = state.capabilities || {};
+    const methods = Array.isArray(caps.methods) ? caps.methods : [];
+    if (caps.editing !== true) {
+      return "Vault is read-only; checklist toggling is unavailable and no changes were written.";
+    }
+    if (!methods.includes("node.toggle_checklist")) {
+      return "Unsupported: this service does not provide node.toggle_checklist.";
+    }
+    if (!methods.includes("mutations.retry_scope") || !state.retryScope) {
+      return "Checklist toggling is unavailable: the service did not provide a retry scope.";
+    }
+    if (state.stale) return "Reload the current vault before editing; this view is stale.";
+    if (!fieldSurfaceMatchesRoute(surface) || !fieldSurfaceModel(surface, node)) {
+      return "Open this task in detail or Peek to toggle checklists.";
+    }
+    const data = model || fieldSurfaceModel(surface, node);
+    if (data && data.location && Number(data.location.level) === 0) {
+      return "Checklist toggling requires a task headline; file-level nodes are read-only.";
+    }
+    if (fieldSavePending()) return "Wait for the current field save to finish.";
+    return null;
+  }
+
+  function buildChecklistItems(model, node, surface) {
+    const nodeId = itemId(node);
+    const reason = checklistUnavailableReason(node, surface, model);
+    return (Array.isArray(model.checklists) ? model.checklists : []).map((item) => {
+      const offset = Number(item.offset !== undefined ? item.offset : item.byte_start) || 0;
+      const key = checklistFeedbackKey(nodeId, offset);
+      return {
+        ...item,
+        offset,
+        disabled: Boolean(reason),
+        disabledReason: reason || "",
+        feedbackKey: key,
+        onToggle: () => toggleChecklistItem(node, item, offset, surface, model),
+        onReload: () => reloadVault(),
+      };
+    });
+  }
+
+  async function toggleChecklistItem(node, item, offset, surface, model) {
+    const nodeId = itemId(node);
+    const key = checklistFeedbackKey(nodeId, offset);
+    if (fieldSavePending()) {
+      announce("Save in progress; wait for the result before saving.");
+      return { kind: "suppressed" };
+    }
+    const reason = checklistUnavailableReason(node, surface, model);
+    if (reason) {
+      announce(reason);
+      return { kind: "failed", error: { message: reason } };
+    }
+    const revision = revisionForNode(node, surface);
+    if (!revision) {
+      announce("Cannot find the file revision for this node.");
+      return { kind: "failed", error: { message: "Cannot find the file revision for this node." } };
+    }
+    const nextState = item.state === "checked" ? "unchecked" : "checked";
+    const context = {
+      nodeId,
+      field: "checklist",
+      surface,
+      key,
+      draft: null,
+      offset,
+    };
+    const outcome = await commandDispatcher.dispatch({
+      command: "node.toggle_checklist",
+      targetId: nodeId,
+      key: `checklist:${nodeId}:${offset}`,
+      fingerprintKey: `checklist:${offset}`,
+      retryScope: state.retryScope,
+      params: {
+        id: node.id,
+        offset,
+        state: nextState,
+        expected_revisions: { [node.path]: revision },
+      },
+      actorLabel: "browser-preview",
+      preview: true,
+      onApplied: ({ result }) => {
+        recordAppliedMutation(
+          "node.toggle_checklist",
+          {
+            ...result,
+            files: normalizeFieldResultFiles(result, node.path, revision),
+          },
+          {
+            targetId: nodeId,
+            label: fieldCommandLabel("checklist"),
+          }
+        );
+      },
+      refresh: async () => {
+        await refreshAfterFieldChange(context);
+        return true;
+      },
+      onState: handleFieldFeedback(key, context),
+    });
+    handleBlockedFieldOutcome(key, outcome, context);
+    return outcome;
+  }
+
+  function fieldPropertiesList(model, node, surface) {
+    const fieldsByLabel = {
+      Priority: "priority",
+      Labels: "tags",
+      Scheduled: "scheduled",
+      Deadline: "deadline",
+      Effort: "effort",
+      Energy: "energy",
+    };
+    const list = Array.isArray(model.propertiesList) ? model.propertiesList : [];
+    return list.map((row) => {
+      const field = fieldsByLabel[row && row.label];
+      if (!field) return row;
+      return {
+        label: row.label,
+        control: buildFieldControl(field, node, surface, model),
+      };
+    });
+  }
+
+  function fieldDescriptionControl(field, node, surface, model) {
+    const key = fieldFeedbackKey(itemId(node), field);
+    const active = Boolean(
+      state.fieldEditor &&
+        state.fieldEditor.key === key &&
+        state.fieldEditor.surface === surface
+    );
+    if (!active) return null;
+    return buildFieldEditorControl(state.fieldEditor, node, model);
+  }
+
+  function fieldDescriptionSection(model, node, surface) {
+    const reason = fieldUnavailableReason("body", node, surface, model);
+    const descriptionEditor = fieldDescriptionControl("body", node, surface, model);
+    return {
+      description:
+        model.bodyText !== null && model.bodyText !== undefined
+          ? model.bodyText
+          : [{ text: model.descriptionUnavailable }],
+      descriptionEditor,
+      onEditDescription: () => openFieldEditor("body", node, surface),
+      editDescriptionDisabled: Boolean(reason) && !descriptionEditor,
+      editDescriptionDisabledReason: reason || "",
+    };
+  }
+
+  function afterFieldReload() {
+    for (const [key, feedback] of state.fieldFeedback.entries()) {
+      if (!feedback) continue;
+      if (
+        feedback.phase === "stale" ||
+        feedback.phase === "uncertain" ||
+        feedback.phase === "retry-conflict" ||
+        feedback.phase === "refresh-failed"
+      ) {
+        state.fieldFeedback.set(key, {
+          ...feedback,
+          phase: "reloaded",
+          pending: false,
+          message:
+            state.fieldEditor && state.fieldEditor.key === key
+              ? "Latest revision loaded; save again to reapply."
+              : "Reloaded the latest vault; the previous change was not replayed.",
+          reloadOffer: false,
+          copyOffer: false,
+        });
+      }
+    }
+    if (state.fieldEditor) state.fieldEditor.shouldFocus = true;
+    updateAllFieldFeedbackDom();
+    syncFieldEditorDom();
+  }
+
   function renderDetailView() {
     captureInlineEditorSelection();
+    captureFieldEditorSelection();
     if (state.detailLoading) {
       renderDetailLoading();
       return;
@@ -8830,6 +10977,8 @@ function createApp(options) {
         })
       );
     }
+    const descriptionSection = fieldDescriptionSection(model, model.node, "detail");
+    const checklistReason = checklistUnavailableReason(model.node, "detail", model);
     const detailModel = {
       key: model.key,
       title: model.title,
@@ -8844,12 +10993,17 @@ function createApp(options) {
       effort: model.effort || "No estimate",
       energy: model.node.energy || "Inherit",
       parent: model.node.parent_id ? String(model.node.parent_id) : "No parent",
-      description: [{ text: model.descriptionUnavailable }],
+      description: descriptionSection.description,
+      descriptionEditor: descriptionSection.descriptionEditor,
+      onEditDescription: descriptionSection.onEditDescription,
+      editDescriptionDisabled: descriptionSection.editDescriptionDisabled,
+      editDescriptionDisabledReason: descriptionSection.editDescriptionDisabledReason,
       relations: model.relations,
       activity: model.activity,
-      checklists: model.checklists,
+      checklists: buildChecklistItems(model, model.node, "detail"),
+      checklistsDisabledReason: checklistReason || "",
       diagnostics: model.diagnostics,
-      propertiesList: model.propertiesList,
+      propertiesList: fieldPropertiesList(model, model.node, "detail"),
       breadcrumb: `Tasks / ${model.key}`,
       onBack: () => goBackFromDetail(),
       onCopyLink: () => copyText(`${win && win.location ? win.location.origin : ""}${Modules.workspace.idPath(model.node.id || model.key)}`, "Task link"),
@@ -8929,6 +11083,15 @@ function createApp(options) {
       rememberLastRoute(state.route ? state.route.url : "/tasks");
       setStatus(state.stale ? "Connected — reload required" : "Connected");
       if (!state.stale) setStale(null);
+      if (
+        state.pendingFieldRecovery &&
+        model.node &&
+        String(model.node.id || "") === String(state.pendingFieldRecovery.nodeId)
+      ) {
+        const pending = state.pendingFieldRecovery;
+        state.pendingFieldRecovery = null;
+        openFieldEditor(pending.field, model.node, "detail", { recovered: true });
+      }
       return true;
     } catch (error) {
       if (!detailStillCurrent()) return false;
@@ -9575,6 +11738,7 @@ function createApp(options) {
   function renderPagedPeek() {
     if (!peekRegion) return;
     captureInlineEditorSelection();
+    captureFieldEditorSelection();
     const previousPanel = findByClass(peekRegion, "exp-peek");
     if (previousPanel && state.peekRenderedFrame) {
       const previousBody = findByClass(previousPanel, "exp-peek-body");
@@ -9617,17 +11781,46 @@ function createApp(options) {
     } else if (frame.model) {
       const model = frame.model;
       const peek = Modules.workspace.peekModel(model);
+      const descriptionSection = fieldDescriptionSection(model, model.node, "peek");
+      const checklistReason = checklistUnavailableReason(model.node, "peek", model);
+      const peekProperties = (peek.properties || []).map((row) => {
+        if (!row || !row.label) return row;
+        if (row.label === "Priority") {
+          return { label: row.label, control: buildFieldControl("priority", model.node, "peek", model) };
+        }
+        if (row.label === "Labels") {
+          return { label: row.label, control: buildFieldControl("tags", model.node, "peek", model) };
+        }
+        if (row.label === "Scheduled") {
+          return { label: row.label, control: buildFieldControl("scheduled", model.node, "peek", model) };
+        }
+        if (row.label === "Deadline") {
+          return { label: row.label, control: buildFieldControl("deadline", model.node, "peek", model) };
+        }
+        if (row.label === "Effort") {
+          return { label: row.label, control: buildFieldControl("effort", model.node, "peek", model) };
+        }
+        if (row.label === "Energy") {
+          return { label: row.label, control: buildFieldControl("energy", model.node, "peek", model) };
+        }
+        return row;
+      });
       panel = ExpDom.peekPanel(doc, {
         id: frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek",
         title: model.title,
         titleEditor: inlineTitleEditorFor(model.node, "peek"),
         key: model.key,
         state: model.state,
-        description: peek.description,
-        properties: peek.properties,
+        description: descriptionSection.description,
+        descriptionEditor: descriptionSection.descriptionEditor,
+        onEditDescription: descriptionSection.onEditDescription,
+        editDescriptionDisabled: descriptionSection.editDescriptionDisabled,
+        editDescriptionDisabledReason: descriptionSection.editDescriptionDisabledReason,
+        properties: peekProperties,
         relations: peek.relations,
         subtasks: [],
-        checklists: peek.checklists,
+        checklists: buildChecklistItems(model, model.node, "peek"),
+        checklistsDisabledReason: checklistReason || "",
         activity: peek.activity,
         clamped: true,
         modal: narrow,
@@ -12529,6 +14722,7 @@ function createApp(options) {
       commandDispatcher.reconcile();
       clearHistoryFeedback();
       syncEngineState();
+      afterFieldReload();
       if (state.inlineEditor) {
         const valid = enforceInlineEditorValidity();
         if (!valid && state.inlineEditor) {
@@ -12555,6 +14749,7 @@ function createApp(options) {
       state.inlineEditor = null;
       restoreEditTitleHome();
     }
+    state.fieldEditor = null;
     removeEditorLayers();
     state.mode = "fallback";
     state.fallbackNotice = message || "";

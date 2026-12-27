@@ -941,6 +941,15 @@
         paletteSection: "Actions",
         ...proposed,
       }),
+      makeCommand("node.set_energy", "Set energy", "Priority", {
+        bindings: [],
+        aliases: ["energy", "capacity"],
+        capability: "energy",
+        mutation: true,
+        requiresTarget: true,
+        paletteSection: "Actions",
+        ...proposed,
+      }),
 
       makeCommand("view.filter.open", "Open filter builder", "Views", {
         bindings: [binding("f", "view")],

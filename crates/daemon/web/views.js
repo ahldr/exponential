@@ -367,6 +367,7 @@
 
   function propertyValue(doc, prop) {
     const options = prop || {};
+    if (options.control) return options.control;
     if (options.choice) return options.choice;
     if (options.trigger) return options.trigger;
     if (options.disabledReason) {
@@ -389,8 +390,14 @@
     if (Array.isArray(options.value)) {
       const holder = h(doc, "span", { class: "exp-property-value" });
       for (const entry of options.value) {
-        if (typeof entry === "string") holder.append(tagPill(doc, entry, { inherited: Boolean(options.inherited && options.inherited.includes(entry)) }));
-        else if (entry && entry.node) holder.append(entry.node);
+        if (typeof entry === "string") {
+          holder.append(
+            tagPill(doc, entry, {
+              inherited: Boolean(options.inherited && options.inherited.includes(entry)),
+              source: options.tagSources ? options.tagSources[entry] : undefined,
+            })
+          );
+        } else if (entry && entry.node) holder.append(entry.node);
         else if (entry != null) holder.append(String(entry));
       }
       return holder;

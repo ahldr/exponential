@@ -17,6 +17,7 @@ const STATIC_TYPES = {
   "/boot.js": ["boot.js", "text/javascript; charset=utf-8"],
   "/safe-dom.js": ["safe-dom.js", "text/javascript; charset=utf-8"],
   "/dates.js": ["dates.js", "text/javascript; charset=utf-8"],
+  "/fields.js": ["fields.js", "text/javascript; charset=utf-8"],
   "/signals.js": ["signals.js", "text/javascript; charset=utf-8"],
   "/controls.js": ["controls.js", "text/javascript; charset=utf-8"],
   "/views.js": ["views.js", "text/javascript; charset=utf-8"],
@@ -985,6 +986,7 @@ test("visual fixture requested only local assets and rendered every script witho
   for (const script of [
     "/safe-dom.js",
     "/dates.js",
+    "/fields.js",
     "/signals.js",
     "/controls.js",
     "/views.js",

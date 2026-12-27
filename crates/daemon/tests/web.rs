@@ -769,10 +769,10 @@ fn hostile_vault_text_stays_json_data_and_responses_do_not_leak_tokens_or_bodies
         assert!(!response.contains(&token), "{method}");
         let parsed: Value = serde_json::from_str(body).unwrap();
         assert!(parsed.get("result").is_some(), "{method}: {parsed}");
-        if method != "search.query" {
-            assert!(!body.contains("bodyleak"), "{method}: {body}");
-        } else {
+        if method == "search.query" || method == "node.detail" {
             assert!(body.contains("bodyleak"), "{method}: {body}");
+        } else {
+            assert!(!body.contains("bodyleak"), "{method}: {body}");
         }
         if method == "vault.snapshot" {
             let nodes = parsed["result"]["nodes"].as_array().unwrap();

@@ -2862,3 +2862,176 @@ fn edit_title_response_shape_matches_direct_batch_and_preview() {
     assert_eq!(result["files"][0]["path"], "tasks.org");
     assert_eq!(result["revision"], result["files"][0]["after_revision"]);
 }
+
+#[test]
+fn field_commands_preserve_crlf_drawers_and_undo_exact_bytes() {
+    let vault = Vault::new("view-fields-crlf");
+    let initial = concat!(
+        "#+TITLE: Fixture\r\n",
+        "#+FILETAGS: :home:\r\n",
+        "#+TODO: TODO | DONE\r\n",
+        "* TODO [#B] Alpha :local:\r\n",
+        "SCHEDULED: <2026-12-20 Sun 09:30> DEADLINE: <2026-12-24 Thu>\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: alpha\r\n",
+        ":EXP_RANK: 0010\r\n",
+        ":EFFORT: 0:45\r\n",
+        ":EXP_ENERGY: high\r\n",
+        ":CUSTOM: keep me\r\n",
+        ":END:\r\n",
+        "Sibling note\r\n",
+        "* TODO Beta\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: beta\r\n",
+        ":END:\r\n",
+        "Old note\r\n",
+        "- [ ] one\r\n",
+        "- [ ] two\r\n",
+    );
+    vault.write("tasks.org", initial);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.set_priority",
+            "params": {
+                "id": "alpha",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            }
+        }),
+    );
+    assert_eq!(preview["changed"], true);
+    assert_eq!(
+        preview["files"][0]["hunks"][0]["after"],
+        "* TODO [#A] Alpha :local:\r\n"
+    );
+    assert_eq!(vault.read("tasks.org"), initial);
+
+    let mut apply = |method: &str, key: &str, fields: Value| -> Value {
+        let mut params = fields;
+        params["expected_revisions"] = json!({"tasks.org": vault.revision("tasks.org")});
+        client.result(method, request(&scope, key, method, params))
+    };
+    let priority = apply(
+        "node.set_priority",
+        "f-priority",
+        json!({"id": "alpha", "priority": "high"}),
+    );
+    assert_eq!(priority["changed"], true);
+    let after_priority = initial.replace("* TODO [#B] Alpha :local:", "* TODO [#A] Alpha :local:");
+    assert_eq!(vault.read("tasks.org"), after_priority);
+    assert!(!vault.read("tasks.org").replace("\r\n", "").contains('\n'));
+
+    apply(
+        "node.set_tags",
+        "f-tags",
+        json!({"id": "alpha", "tags": ["local", "next"]}),
+    );
+    let after_tags = after_priority.replace(
+        "* TODO [#A] Alpha :local:",
+        "* TODO [#A] Alpha :local:next:",
+    );
+    assert_eq!(vault.read("tasks.org"), after_tags);
+
+    apply(
+        "node.set_scheduled",
+        "f-scheduled",
+        json!({"id": "alpha", "timestamp": "<2026-12-27 Sun>"}),
+    );
+    let after_scheduled = after_tags.replace(
+        "SCHEDULED: <2026-12-20 Sun 09:30>",
+        "SCHEDULED: <2026-12-27 Sun>",
+    );
+    assert_eq!(vault.read("tasks.org"), after_scheduled);
+
+    apply(
+        "node.set_deadline",
+        "f-deadline",
+        json!({"id": "alpha", "timestamp": "<2027-01-02 Sat>"}),
+    );
+    let after_deadline =
+        after_scheduled.replace("DEADLINE: <2026-12-24 Thu>", "DEADLINE: <2027-01-02 Sat>");
+    assert_eq!(vault.read("tasks.org"), after_deadline);
+
+    apply(
+        "node.set_effort",
+        "f-effort",
+        json!({"id": "alpha", "effort": "1:30"}),
+    );
+    let after_effort = after_deadline.replace(":EFFORT: 0:45\r\n", ":EFFORT: 1:30\r\n");
+    assert_eq!(vault.read("tasks.org"), after_effort);
+
+    apply(
+        "node.set_energy",
+        "f-energy",
+        json!({"id": "alpha", "energy": "low"}),
+    );
+    let after_energy = after_effort.replace(":EXP_ENERGY: high\r\n", ":EXP_ENERGY: low\r\n");
+    assert_eq!(vault.read("tasks.org"), after_energy);
+    for preserved in [
+        ":ID: alpha\r\n",
+        ":EXP_RANK: 0010\r\n",
+        ":CUSTOM: keep me\r\n",
+        ":END:\r\n",
+        "Sibling note\r\n",
+        "* TODO Beta\r\n",
+    ] {
+        assert!(vault.read("tasks.org").contains(preserved), "{preserved}");
+    }
+
+    let body = "New note\n- [ ] first\n- [X] second\n";
+    let body_result = apply(
+        "node.edit_body",
+        "f-body",
+        json!({"id": "beta", "body": body}),
+    );
+    assert_eq!(body_result["changed"], true);
+    let after_body = after_energy.replace(
+        "Old note\r\n- [ ] one\r\n- [ ] two\r\n",
+        "New note\r\n- [ ] first\r\n- [X] second\r\n",
+    );
+    assert_eq!(vault.read("tasks.org"), after_body);
+    assert!(vault.read("tasks.org").contains(":CUSTOM: keep me\r\n"));
+
+    let offset = vault.read("tasks.org").find("- [ ] first").unwrap();
+    let toggled = apply(
+        "node.toggle_checklist",
+        "f-toggle",
+        json!({"id": "beta", "offset": offset, "state": "checked"}),
+    );
+    assert_eq!(toggled["changed"], true);
+    let after_toggle = after_body.replace("- [ ] first\r\n", "- [X] first\r\n");
+    assert_eq!(vault.read("tasks.org"), after_toggle);
+    assert_eq!(vault.read("tasks.org").len(), after_body.len());
+
+    let stale = client.error_code(
+        "node.set_priority",
+        request(
+            &scope,
+            "f-stale",
+            "node.set_priority",
+            json!({
+                "id": "alpha",
+                "priority": "low",
+                "expected_revisions": {"tasks.org": after_energy_revision(&after_energy)},
+            }),
+        ),
+    );
+    assert_eq!(stale, REVISION_CONFLICT);
+    assert_eq!(vault.read("tasks.org"), after_toggle);
+
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "f-undo", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true);
+    assert_eq!(vault.read("tasks.org"), after_body);
+}
+
+fn after_energy_revision(source: &str) -> String {
+    FileRevision::from_bytes(source.as_bytes()).to_string()
+}

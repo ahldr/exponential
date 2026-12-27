@@ -122,6 +122,7 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/boot.js\"",
         "src=\"/safe-dom.js\"",
         "src=\"/dates.js\"",
+        "src=\"/fields.js\"",
         "src=\"/signals.js\"",
         "src=\"/controls.js\"",
         "src=\"/views.js\"",
@@ -192,6 +193,11 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         html.matches("src=\"/history.js\"").count(),
         1,
         "history script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/fields.js\"").count(),
+        1,
+        "fields script tag must appear once"
     );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
@@ -350,6 +356,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/boot.js", "text/javascript"),
         ("/safe-dom.js", "text/javascript"),
         ("/dates.js", "text/javascript"),
+        ("/fields.js", "text/javascript"),
         ("/signals.js", "text/javascript"),
         ("/controls.js", "text/javascript"),
         ("/views.js", "text/javascript"),

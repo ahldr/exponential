@@ -68,13 +68,84 @@
         holder.append(list);
       } else if (entry !== null && entry !== undefined) {
         const text = typeof entry === "object" ? entry.text || "" : String(entry);
-        holder.append(h(doc, "p", { text }));
+        holder.append(
+          h(doc, "p", {
+            class: /\r|\n/.test(text) ? "exp-prose-plain" : undefined,
+            text,
+          })
+        );
       }
     }
     if (holder.children.length === 0) {
       holder.append(h(doc, "div", { class: "exp-prose-empty", text: "No description yet." }));
     }
     return holder;
+  }
+
+  function descriptionEditButton(doc, surface, options) {
+    const node = button(doc, {
+      label: "Edit description",
+      icon: "edit-pencil",
+      size: "sm",
+      className: "exp-field-edit",
+      disabled: options.disabled ? true : undefined,
+      disabledReason: options.disabledReason || undefined,
+      onClick: options.onClick,
+    });
+    node.setAttribute("data-field-trigger", "body");
+    node.setAttribute("data-field-surface", surface);
+    return node;
+  }
+
+  function renderChecklistItem(doc, item) {
+    const state = item.state || (item.checked ? "checked" : "unchecked");
+    const label = String(item.text || "");
+    const row = h(doc, "li", {
+      class: "exp-checklist-item",
+      "data-state": state,
+      "data-checklist-offset": item.offset !== undefined ? String(item.offset) : undefined,
+    });
+    if (item.onToggle) {
+      const checked = state === "checked";
+      const toggle = h(doc, "button", {
+        type: "button",
+        class: "exp-checklist-toggle",
+        role: "checkbox",
+        "aria-checked": state === "partial" ? "mixed" : String(checked),
+        "aria-label": "Toggle checklist item: " + label,
+        "data-field-control": item.feedbackKey || undefined,
+        disabled: item.disabled ? true : undefined,
+        title: item.disabledReason || undefined,
+        on: { click: item.onToggle },
+      });
+      toggle.append(icon(doc, checked ? "check" : "unfold", { size: 12 }));
+      row.append(toggle);
+    } else {
+      row.append(icon(doc, item.checked ? "check" : "unfold", { size: 12 }));
+    }
+    row.append(h(doc, "span", { class: "exp-checklist-text", text: label }));
+    if (item.feedbackKey) {
+      row.append(
+        h(doc, "span", {
+          class: "exp-field-status",
+          "data-field-status": item.feedbackKey,
+          role: "status",
+          "aria-live": "polite",
+        })
+      );
+      if (item.onReload) {
+        const reload = h(doc, "button", {
+          type: "button",
+          class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-reload",
+          "data-field-reload": item.feedbackKey,
+          hidden: true,
+          text: "Reload latest",
+          on: { click: item.onReload },
+        });
+        row.append(reload);
+      }
+    }
+    return row;
   }
 
   function peekPanel(doc, props) {
@@ -164,20 +235,48 @@
     if (properties.length > 0) {
       body.append(propertyList(doc, properties, { className: "exp-peek-properties" }));
     }
-    if (options.description !== undefined && options.description !== null && options.description !== "") {
-      const description = renderBlocks(doc, options.description);
-      description.className = "exp-prose exp-peek-description" + (options.clamped !== false ? " is-clamped" : "");
-      body.append(h(doc, "div", { class: "exp-detail-section" }, [
-        h(doc, "h3", { class: "exp-detail-section-heading", text: "Description" }),
-        description,
-        options.clamped !== false && options.onToggleClamp
-          ? button(doc, {
+    if (
+      options.descriptionEditor ||
+      (options.description !== undefined && options.description !== null && options.description !== "")
+    ) {
+      const heading = h(doc, "h3", { class: "exp-detail-section-heading" });
+      heading.append(h(doc, "span", { text: "Description" }));
+      if (!options.descriptionEditor && options.onEditDescription) {
+        heading.append(
+          descriptionEditButton(doc, "peek", {
+            disabled: options.editDescriptionDisabled,
+            disabledReason: options.editDescriptionDisabledReason,
+            onClick: options.onEditDescription,
+          })
+        );
+      }
+      const children = [heading];
+      if (options.descriptionEditor && !options.editDescriptionDisabled) {
+        children.push(options.descriptionEditor);
+      } else {
+        const description = renderBlocks(doc, options.description);
+        description.className =
+          "exp-prose exp-peek-description" + (options.clamped !== false ? " is-clamped" : "");
+        children.push(description);
+        if (options.clamped !== false && options.onToggleClamp) {
+          children.push(
+            button(doc, {
               label: "Show more",
               size: "sm",
               onClick: options.onToggleClamp,
             })
-          : null,
-      ]));
+          );
+        }
+        if (options.editDescriptionDisabled) {
+          children.push(
+            h(doc, "p", {
+              class: "exp-field-reason",
+              text: options.editDescriptionDisabledReason || "Description editing is unavailable.",
+            })
+          );
+        }
+      }
+      body.append(h(doc, "div", { class: "exp-detail-section" }, children));
     }
     if (Array.isArray(options.relations) && options.relations.length > 0) {
       const relationSection = h(doc, "div", { class: "exp-detail-section" });
@@ -212,15 +311,17 @@
     if (Array.isArray(options.checklists) && options.checklists.length > 0) {
       const checklistSection = h(doc, "div", { class: "exp-detail-section" });
       checklistSection.append(h(doc, "h3", { class: "exp-detail-section-heading", text: "Checklist" }));
+      if (options.checklistsDisabledReason) {
+        checklistSection.append(
+          h(doc, "p", {
+            class: "exp-field-reason",
+            text: options.checklistsDisabledReason,
+          })
+        );
+      }
       const list = h(doc, "ul", { class: "exp-checklist" });
       for (const item of options.checklists) {
-        const row = h(doc, "li", {
-          class: "exp-checklist-item",
-          "data-state": item.state || (item.checked ? "checked" : "unchecked"),
-        });
-        row.append(icon(doc, item.checked ? "check" : "unfold", { size: 12 }));
-        row.append(h(doc, "span", { text: String(item.text || "") }));
-        list.append(row);
+        list.append(renderChecklistItem(doc, item));
       }
       checklistSection.append(list);
       body.append(checklistSection);
@@ -361,27 +462,47 @@
     if (detail.key || detail.expKey) stateRow.append(h(doc, "span", { class: "exp-detail-key exp-mono", text: detail.key || detail.expKey }));
     left.append(stateRow);
 
+    const descriptionNodes = [];
+    if (detail.descriptionEditor && !detail.editDescriptionDisabled) {
+      descriptionNodes.push(detail.descriptionEditor);
+    } else {
+      const hasDescription =
+        (Array.isArray(detail.description) && detail.description.length > 0) ||
+        (typeof detail.description === "string" && detail.description.length > 0) ||
+        (detail.description && typeof detail.description === "object" && Object.keys(detail.description).length > 0);
+      if (!hasDescription) {
+        if (detail.descriptionUnavailable) {
+          descriptionNodes.push(
+            h(doc, "p", { class: "exp-prose-empty-text", text: detail.descriptionUnavailable })
+          );
+        } else {
+          descriptionNodes.push(h(doc, "div", { class: "exp-prose-empty", text: "Add a description…" }));
+        }
+      } else {
+        descriptionNodes.push(renderBlocks(doc, detail.description));
+      }
+      if (detail.editDescriptionDisabled) {
+        descriptionNodes.push(
+          h(doc, "p", {
+            class: "exp-field-reason",
+            text: detail.editDescriptionDisabledReason || "Description editing is unavailable.",
+          })
+        );
+      }
+    }
     left.append(
       h(doc, "section", { class: "exp-detail-section", "aria-label": "Description" }, [
         h(doc, "h2", { class: "exp-detail-section-heading" }, [
           h(doc, "span", { text: "Description" }),
-          detail.onEditDescription
-            ? button(doc, { label: "Edit", icon: "edit-pencil", size: "sm", onClick: detail.onEditDescription })
+          !detail.descriptionEditor && detail.onEditDescription
+            ? descriptionEditButton(doc, "detail", {
+                disabled: detail.editDescriptionDisabled,
+                disabledReason: detail.editDescriptionDisabledReason,
+                onClick: detail.onEditDescription,
+              })
             : null,
         ]),
-        (() => {
-          const hasDescription =
-            (Array.isArray(detail.description) && detail.description.length > 0) ||
-            (typeof detail.description === "string" && detail.description.length > 0) ||
-            (detail.description && typeof detail.description === "object" && Object.keys(detail.description).length > 0);
-          if (!hasDescription) {
-            if (detail.descriptionUnavailable) {
-              return h(doc, "p", { class: "exp-prose-empty-text", text: detail.descriptionUnavailable });
-            }
-            return h(doc, "div", { class: "exp-prose-empty", text: "Add a description…" });
-          }
-          return renderBlocks(doc, detail.description);
-        })(),
+        ...descriptionNodes,
       ])
     );
 
@@ -391,16 +512,16 @@
         "aria-label": "Checklist",
       });
       checklistSection.append(h(doc, "h2", { class: "exp-detail-section-heading", text: "Checklist" }));
-      const checklist = h(doc, "ul", { class: "exp-checklist" });
-      for (const item of detail.checklists) {
-        const row = h(doc, "li", {
-          class: "exp-checklist-item",
-          "data-state": item.state || (item.checked ? "checked" : "unchecked"),
-        });
-        row.append(icon(doc, item.checked ? "check" : "unfold", { size: 12 }));
-        row.append(h(doc, "span", { text: String(item.text || "") }));
-        checklist.append(row);
+      if (detail.checklistsDisabledReason) {
+        checklistSection.append(
+          h(doc, "p", {
+            class: "exp-field-reason",
+            text: detail.checklistsDisabledReason,
+          })
+        );
       }
+      const checklist = h(doc, "ul", { class: "exp-checklist" });
+      for (const item of detail.checklists) checklist.append(renderChecklistItem(doc, item));
       checklistSection.append(checklist);
       left.append(checklistSection);
     }

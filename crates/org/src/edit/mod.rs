@@ -121,6 +121,14 @@ pub fn count_id_occurrences(source: &str, id: &str) -> usize {
         .count()
 }
 
+/// Read the editable body region of a headline without changing it.
+pub fn body_text(current: &str, target: EditTarget<'_>) -> Result<String, EditError> {
+    let doc = parse(current);
+    check_structure(&doc)?;
+    let node = resolve(&doc, target)?;
+    body::editable_body(&doc, node)
+}
+
 /// Apply one source-span edit to `current` if it exactly matches `expected`.
 pub fn edit(
     current: &str,

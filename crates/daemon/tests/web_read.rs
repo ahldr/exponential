@@ -1755,6 +1755,14 @@ fn node_detail_reads_file_level_node_without_returning_body_text() {
     let body_end = detail["body"]["byte_end"].as_u64().unwrap() as usize;
     assert!(source[..body_end].contains("#+TITLE: Project"));
     assert!(!detail.to_string().contains("BODY_SECRET_FILE_PARAGRAPH"));
+    assert_eq!(detail["body"]["editable"], false);
+    assert!(detail["body"]["text"].is_null());
+    assert!(
+        detail["body"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requires a headline")
+    );
     assert_eq!(detail["activity_recorded"], true);
     assert_eq!(detail["activity"][0]["kind"], "clock");
     let property_names: Vec<&str> = detail["properties"]
@@ -1765,6 +1773,60 @@ fn node_detail_reads_file_level_node_without_returning_body_text() {
         .collect();
     assert!(property_names.contains(&"ID"));
     assert!(property_names.contains(&"EXP_SCHEMA"));
+    assert_eq!(vault.snapshot(), before);
+}
+
+#[test]
+fn node_detail_exposes_editable_body_tag_origins_and_checklist_offsets() {
+    let vault = TempVault::new("editable-body");
+    let source = concat!(
+        "#+TITLE: Project\r\n",
+        "#+FILETAGS: :home:\r\n",
+        "#+TODO: TODO NEXT | DONE\r\n",
+        "* TODO Parent :parent:\n",
+        ":PROPERTIES:\n",
+        ":ID: parent\n",
+        ":END:\n",
+        "** TODO Child :local:\n",
+        "SCHEDULED: <2026-12-20 Sun 09:30> DEADLINE: <2026-12-24 Thu>\n",
+        ":PROPERTIES:\n",
+        ":ID: child\n",
+        ":END:\n",
+        "Notes line\n",
+        "- [ ] first\n",
+        "- [X] second\n",
+    );
+    vault.write("tasks.org", source);
+    let before = vault.snapshot();
+    let server = Server::from_vault(&vault, false, None);
+    let detail = server.ok("node.detail", Some(json!({"id": "child"})));
+    assert_eq!(detail["file"]["path"], "tasks.org");
+    assert_eq!(detail["body"]["editable"], true);
+    assert!(detail["body"]["reason"].is_null());
+    let body = detail["body"]["text"].as_str().unwrap();
+    assert!(body.contains("Notes line\n- [ ] first\n- [X] second"));
+    assert!(!body.contains(":PROPERTIES:"));
+    assert!(!body.contains("SCHEDULED:"));
+    assert!(!body.contains("\r"));
+    assert_eq!(detail["tags"], json!(["home", "parent", "local"]));
+    assert_eq!(detail["local_tags"], json!(["local"]));
+    assert_eq!(
+        detail["inherited_tags"],
+        json!([
+            {"tag": "home", "source": "file tags (#+FILETAGS)"},
+            {"tag": "parent", "source": "parent task \"Parent\""}
+        ])
+    );
+    let checklists = detail["checklists"].as_array().unwrap();
+    assert_eq!(checklists.len(), 2);
+    assert_eq!(
+        checklists[0]["offset"].as_u64().unwrap() as usize,
+        source.find("- [ ] first").unwrap()
+    );
+    assert_eq!(
+        checklists[1]["offset"].as_u64().unwrap() as usize,
+        source.find("- [X] second").unwrap()
+    );
     assert_eq!(vault.snapshot(), before);
 }
 
