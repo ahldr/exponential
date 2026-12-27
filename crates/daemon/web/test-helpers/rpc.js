@@ -349,15 +349,32 @@ function createGate(method, mode, message) {
 
 function createGatedClient(server, options = {}) {
   const gates = options.gates || [];
+  const failures = options.failures || [];
   const sent = [];
   return {
     sent,
+    failures,
     async fetch(_url, init) {
       const request = JSON.parse(init.body);
       sent.push({
         method: request.method,
         params: request.params ? clone(request.params) : null,
       });
+      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
+      if (failure) {
+        failure.used = true;
+        if (failure.status) {
+          return {
+            ok: false,
+            status: failure.status,
+            async json() {
+              return {};
+            },
+          };
+        }
+        if (failure.transport) throw new Error(failure.message || "network error");
+        return rpcError(failure.code, failure.message, failure.data);
+      }
       const gate = gates.find((entry) => entry.method === request.method && !entry.used);
       if (gate) gate.used = true;
       if (gate && gate.mode === "before") {
