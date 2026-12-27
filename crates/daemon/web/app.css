@@ -1480,6 +1480,18 @@ svg {
   border-color: var(--border-danger);
 }
 
+.exp-filter-slot {
+  display: contents;
+}
+
+.exp-filter-input[aria-invalid="true"] {
+  border-color: var(--border-danger);
+}
+
+.exp-filter-error {
+  margin: 0;
+}
+
 .exp-filterbar-more {
   min-height: 28px;
   padding: 0 var(--space-2);

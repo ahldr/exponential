@@ -4,6 +4,7 @@ const ExpDom =
   typeof module !== "undefined" && module.exports ? require("./dom.js") : window.ExpDom;
 
 const RECONNECT_INTERVAL_MS = 3000;
+const FILTER_DEBOUNCE_MS = 150;
 const PWA_SERVICE_STATE_EVENT = "exp:pwa-service-state";
 
 const Modules =
@@ -94,6 +95,7 @@ function createApp(options) {
   const draftsCompare = doc.querySelector("#draft-compare");
   const draftStorageStatus = doc.querySelector("#draft-storage-status");
   const connectionGate = doc.querySelector("#connection-gate");
+  const connectionGateMessage = doc.querySelector("#connection-gate-message");
   const sidebar = doc.querySelector("#sidebar");
   const drawerScrim = doc.querySelector("#drawer-scrim");
   const newTaskReason = doc.querySelector("#new-task-reason");
@@ -154,6 +156,7 @@ function createApp(options) {
     activeView: null,
     selectedKey: null,
     connected: false,
+    authRequired: false,
     stale: false,
     serviceUnavailable: false,
     statusText: statusLine ? statusLine.textContent : "",
@@ -207,7 +210,10 @@ function createApp(options) {
     detail: null,
     detailError: null,
     detailLoading: false,
+    detailSeq: 0,
     viewSeq: 0,
+    loadingMore: false,
+    loadMoreSeq: 0,
     peekOpen: false,
     peekFrames: [],
     peekStack: [],
@@ -221,6 +227,7 @@ function createApp(options) {
     peekRenderedFrame: null,
     filterText: "",
     filterTimer: null,
+    filterError: null,
     display: null,
     displayOverrides: {},
     displayModal: null,
@@ -253,6 +260,7 @@ function createApp(options) {
     filterComposing: false,
     fallbackNotice: "",
     reloadError: null,
+    lastRefreshFailure: null,
     reloading: false,
     keymapPrefs: {
       loadedFor: null,
@@ -337,6 +345,12 @@ function createApp(options) {
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  function utf8ByteLength(text) {
+    const value = String(text || "");
+    if (typeof TextEncoder === "function") return new TextEncoder().encode(value).length;
+    return encodeURIComponent(value).replace(/%[0-9A-Fa-f]{2}|./g, "x").length;
   }
 
   function localIsoDate() {
@@ -1285,6 +1299,23 @@ function createApp(options) {
     }
   }
 
+  function requireReauthentication() {
+    const newlyRequired = !state.authRequired;
+    state.authRequired = true;
+    state.connected = false;
+    if (connectionGateMessage) {
+      connectionGateMessage.textContent =
+        "The local service restarted or its token changed. Enter the current access token to reconnect.";
+      connectionGateMessage.hidden = false;
+    }
+    if (newlyRequired) {
+      state.statusText = "Disconnected: authentication required";
+      state.connectionState = "offline";
+      renderConnectionChrome();
+      announceAssertive("Authentication required. Enter the current access token.");
+    }
+  }
+
   function newRetryKey() {
     if (win.crypto && typeof win.crypto.randomUUID === "function") {
       return win.crypto.randomUUID();
@@ -1298,15 +1329,20 @@ function createApp(options) {
     const body = { jsonrpc: "2.0", method, id: state.nextId };
     state.nextId += 1;
     if (params !== undefined) body.params = params;
+    const token = tokenInput ? String(tokenInput.value || "").trim() : "";
     const response = await fetch("/api", {
       method: "POST",
       headers: {
-        "Authorization": `Bearer ${tokenInput.value}`,
+        "Authorization": `Bearer ${token}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(body),
       cache: "no-store",
     });
+    if (response.status === 401) {
+      requireReauthentication();
+      throw new RpcFailure(response.status, `HTTP ${response.status}`);
+    }
     if (!response.ok) {
       throw new RpcFailure(response.status, `HTTP ${response.status}`);
     }
@@ -1351,9 +1387,7 @@ function createApp(options) {
     state.draftReasserted.clear();
     state.draftStore = null;
     state.draftVaultKey = null;
-    if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind === "editor") {
-      engine.closeLayer({ restoreFocus: false });
-    }
+    removeEditorLayers();
     if (state.inlineEditor) {
       state.inlineEditor = null;
       restoreEditTitleHome();
@@ -1428,14 +1462,22 @@ function createApp(options) {
     return revisions;
   }
 
-  function draftIsStale(draft) {
-    if (state.stale) return true;
-    if (draft.kind === "edit" && !snapshotNodeForDraft(draft)) return true;
+  function draftStatus(draft) {
+    if (!draft) return "stale";
+    if (state.stale) return "stale";
     const entries = draftBaseEntries(draft);
-    if (entries.length === 0) return true;
+    if (draft.kind === "edit" && !snapshotNodeForDraft(draft)) {
+      if (isPaged() && entries.length > 0) return "off-view";
+      return "stale";
+    }
+    if (entries.length === 0) return "stale";
     const current = currentDraftRevisions(draft);
-    if (!current || Object.keys(current).length === 0) return true;
-    return !Modules.drafts.baseRevisionsMatch(draft, current);
+    if (!current || Object.keys(current).length === 0) return "stale";
+    return Modules.drafts.baseRevisionsMatch(draft, current) ? "current" : "stale";
+  }
+
+  function draftIsStale(draft) {
+    return draftStatus(draft) === "stale";
   }
 
   function draftCurrentValue(draft) {
@@ -1448,7 +1490,7 @@ function createApp(options) {
     for (const draft of drafts || []) {
       if (draft.kind !== "edit" || draft.field !== "title") continue;
       if (state.localDrafts.has(draft.target)) continue;
-      if (draftIsStale(draft)) continue;
+      if (draftStatus(draft) !== "current") continue;
       const node = snapshotNodeForDraft(draft);
       if (!node || draft.content === node.title) continue;
       state.localDrafts.set(draft.target, draft.content);
@@ -1480,7 +1522,9 @@ function createApp(options) {
     });
     header.append(close);
     children.push(header);
-    const stale = draftIsStale(draft);
+    const status = draftStatus(draft);
+    const stale = status === "stale";
+    const offView = status === "off-view";
     if (stale) {
       children.push(
         element(
@@ -1489,13 +1533,21 @@ function createApp(options) {
           "This draft is based on an older revision and will not be applied automatically. Reload, then reapply explicitly, or discard/copy the text."
         )
       );
+    } else if (offView) {
+      children.push(
+        element(
+          "p",
+          "exp-field-hint",
+          "This task is not loaded in the current view. Open the task to verify its revision before recovering the draft."
+        )
+      );
     }
     const baseEntries = draftBaseEntries(draft);
     const current = currentDraftRevisions(draft) || {};
     if (baseEntries.length > 0) {
       const details = baseEntries
         .map(([path, revision]) => {
-          const nowRevision = current[path] || "(missing)";
+          const nowRevision = current[path] || (offView ? "(not loaded)" : "(missing)");
           return `${path}: draft ${revision} · current ${nowRevision}`;
         })
         .join("\n");
@@ -1516,7 +1568,9 @@ function createApp(options) {
           "pre",
           "exp-draft-diff",
           currentValue === null
-            ? "Task not found in the current snapshot; nothing is applied automatically."
+            ? offView
+              ? "Task is not loaded in the current view; open the task to verify its current title."
+              : "Task not found in the current snapshot; nothing is applied automatically."
             : currentValue
         )
       );
@@ -1585,11 +1639,14 @@ function createApp(options) {
     draftsSection.hidden = false;
     const items = [];
     for (const draft of drafts) {
-      const stale = draftIsStale(draft);
+      const status = draftStatus(draft);
+      const stale = status === "stale";
+      const offView = status === "off-view";
       const item = element("li", "exp-draft-item");
       item.setAttribute("data-draft-id", draft.id);
       item.setAttribute("data-draft-kind", draft.kind);
       item.setAttribute("data-draft-stale", String(stale));
+      item.setAttribute("data-draft-status", status);
       const summary =
         draft.kind === "edit"
           ? `Title edit: ${draft.content}`
@@ -1599,16 +1656,27 @@ function createApp(options) {
         element(
           "span",
           "exp-draft-state",
-          stale ? "Based on an older revision" : "Draft saved locally"
+          stale
+            ? "Based on an older revision"
+            : offView
+              ? "Task not in the current view; open it to verify the draft"
+              : "Draft saved locally"
         )
       );
       const actions = element("div", "exp-draft-actions");
-      if (!stale && draft.kind === "edit") {
+      if (status === "current" && draft.kind === "edit") {
         const recover = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Recover draft");
         recover.type = "button";
         recover.setAttribute("data-draft-action", "recover");
         recover.addEventListener("click", () => recoverDraft(draft));
         actions.append(recover);
+      }
+      if (offView) {
+        const open = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Open task");
+        open.type = "button";
+        open.setAttribute("data-draft-action", "open-task");
+        open.addEventListener("click", () => openDraftTask(draft));
+        actions.append(open);
       }
       if (stale) {
         const compare = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Compare");
@@ -1679,9 +1747,8 @@ function createApp(options) {
     if (!state.workspace && !state.detail) return;
     const store = currentDraftStore();
     if (!store) return;
-    const hydrate = state.draftsHydratedFor !== state.draftVaultKey;
-    if (hydrate) state.draftsHydratedFor = state.draftVaultKey;
-    loadStoredDrafts({ hydrate });
+    state.draftsHydratedFor = state.draftVaultKey;
+    loadStoredDrafts({ hydrate: true });
     renderDrafts();
   }
 
@@ -1949,9 +2016,30 @@ function createApp(options) {
     copyText(draft.content, "Draft text");
   }
 
+  function openDraftTask(draft) {
+    if (!draft || draft.kind !== "edit" || !draft.target) return;
+    if (!isPaged()) return;
+    if (titleEditorActive()) {
+      blockSelectionWhileEditing("Finish or cancel title editing before opening this task.");
+      return;
+    }
+    const target = String(draft.target);
+    if (!target || target.includes("\u0000")) {
+      announce("This task has no durable Org ID for a detail page.");
+      return;
+    }
+    state.draftCompareId = null;
+    navigate(Modules.workspace.idPath(target));
+  }
+
   function recoverDraft(draft) {
     if (!draft) return;
-    if (draftIsStale(draft)) {
+    const status = draftStatus(draft);
+    if (status === "off-view") {
+      announce("The task for this draft is not in the current view. Open the task to verify its revision.");
+      return;
+    }
+    if (status === "stale") {
       state.draftCompareId = draft.id;
       renderDrafts();
       announce(
@@ -1973,9 +2061,8 @@ function createApp(options) {
       state.editBases.set(itemId(node), { ...draft.base_revisions });
       if (state.inlineEditor) {
         closeInlineEditorState({ render: false });
-      }
-      if (engine && engine.topLayer() && engine.topLayer().kind === "editor") {
-        engine.closeLayer({ restoreFocus: false });
+      } else {
+        removeEditorLayers();
       }
       if (isPaged()) {
         const visible = visibleEntries().some((entry) => itemId(entry.node) === itemId(node));
@@ -2204,6 +2291,7 @@ function createApp(options) {
 
   function trapDrawerFocus(event) {
     if (!state.compact || !state.drawerOpen || !sidebar) return;
+    if (event.defaultPrevented) return;
     if (event.key === "Escape") {
       if (typeof event.preventDefault === "function") event.preventDefault();
       if (typeof event.stopPropagation === "function") event.stopPropagation();
@@ -2557,7 +2645,9 @@ function createApp(options) {
   function updateShellControls() {
     updateHistoryControls();
     if (connectionGate) {
-      connectionGate.hidden = Boolean(state.snapshot) || isPaged() || state.serviceUnavailable;
+      connectionGate.hidden =
+        state.serviceUnavailable ||
+        (!state.authRequired && (Boolean(state.snapshot) || isPaged()));
     }
     if (isPaged()) {
       updatePagedControls();
@@ -3370,12 +3460,33 @@ function createApp(options) {
     updatePagedControls();
   }
 
+  function removeEditorLayers() {
+    if (!engine) return 0;
+    if (typeof engine.removeLayersByKind === "function") {
+      const result = engine.removeLayersByKind("editor");
+      return result && typeof result === "object" ? result.removed : Number(result) || 0;
+    }
+    const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "editor") {
+      engine.closeLayer({ restoreFocus: false });
+      return 1;
+    }
+    return 0;
+  }
+
   function closeInlineEditorState(options) {
     if (!state.inlineEditor) return false;
     const surface = state.inlineEditor.surface;
+    const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
     state.inlineEditor = null;
     restoreEditTitleHome();
+    let closed = null;
+    if (top && top.kind === "editor") closed = engine.closeLayer({ restoreFocus: false });
+    else removeEditorLayers();
     if (!options || options.render !== false) refreshTitleEditorSurface(surface);
+    if (closed && closed.layer && typeof restoreDomFocus === "function") {
+      restoreDomFocus(closed.layer.returnTarget);
+    }
     return true;
   }
 
@@ -3420,14 +3531,7 @@ function createApp(options) {
       editTitle.disabled = true;
       editTitle.readOnly = false;
     }
-    if (
-      engine &&
-      engine.topLayer &&
-      engine.topLayer() &&
-      engine.topLayer().kind === "editor"
-    ) {
-      engine.closeLayer({ restoreFocus: false });
-    }
+    removeEditorLayers();
     state.editNotice =
       node && managedNodeId(node) === false
         ? "This node has no Org ID; title editor closed and no changes were written."
@@ -3645,6 +3749,10 @@ function createApp(options) {
     }
     try {
       await rpc("system.ping");
+      if (state.authRequired) {
+        state.authRequired = false;
+        if (connectionGateMessage) connectionGateMessage.hidden = true;
+      }
       const [commandReport, capabilities] = await Promise.all([
         rpc("system.commands"),
         rpc("system.capabilities").catch(() => null),
@@ -3818,15 +3926,27 @@ function createApp(options) {
         announceAssertive(state.editNotice);
       } else if (feedback.phase === "refresh-failed") {
         state.saving = false;
-        state.localDrafts.set(nodeId, title);
-        ensureEditDraftStored(nodeId, title);
-        state.connected = false;
+        const acknowledged = Boolean(feedback.acknowledged);
+        const transport = Boolean(feedback.error && feedback.error.transport);
+        if (acknowledged) {
+          clearEditDraft(nodeId, title);
+          state.localDrafts.delete(nodeId);
+          state.editBases.delete(nodeId);
+        } else {
+          state.localDrafts.set(nodeId, title);
+          ensureEditDraftStored(nodeId, title);
+        }
         const reason = feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
-        setStale(
-          "Save completed, but reloading the vault failed. Reconnect and reload before editing."
-        );
-        state.editNotice = "Save completed, but reloading failed; reconnect and reload.";
-        setStatus(`Disconnected: ${reason}`);
+        if (transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${reason}`);
+        } else {
+          setStatus("Connected — reload failed");
+        }
+        setStale("Save completed, but reloading the vault failed. Reload before editing.");
+        state.editNotice = transport
+          ? "Save completed, but reloading failed; reconnect and reload."
+          : "Save completed, but reloading failed; reload before editing.";
         announceAssertive("Save completed, but reloading the vault failed.");
       } else if (feedback.phase === "failed") {
         state.saving = false;
@@ -3853,6 +3973,7 @@ function createApp(options) {
   async function refreshPagedAfterTitleEdit(surface, nodeId) {
     const route = state.route || {};
     let ok = true;
+    state.lastRefreshFailure = null;
     const viewRoute =
       route.kind === "view" ||
       route.kind === "query" ||
@@ -3873,7 +3994,7 @@ function createApp(options) {
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
     }
-    if (!ok) throw new Error("refresh failed");
+    if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     if (
       state.inlineEditor &&
       !titleEditorTargetEditable(
@@ -3903,8 +4024,9 @@ function createApp(options) {
     }
     if (!editor && !state.snapshot) return;
     captureInlineEditorSelection();
-    const title = editTitle.value;
-    if (!title.trim()) {
+    const rawTitle = editTitle ? editTitle.value : "";
+    const title = rawTitle.trim();
+    if (!title) {
       state.editNotice = "Title must not be blank.";
       updateEditPanel();
       return;
@@ -3913,6 +4035,26 @@ function createApp(options) {
       state.editNotice = "Title must stay on one line.";
       updateEditPanel();
       return;
+    }
+    if (/[\u0000-\u001f\u007f]/.test(title)) {
+      state.editNotice = "Title must not contain control characters.";
+      updateEditPanel();
+      return;
+    }
+    if (utf8ByteLength(title) > 4096) {
+      state.editNotice = "Title must not exceed 4096 bytes.";
+      updateEditPanel();
+      return;
+    }
+    if (editTitle && rawTitle !== title) {
+      editTitle.value = title;
+      if (editor) {
+        editor.draft = title;
+        const top = engine ? engine.topLayer() : null;
+        if (top && top.kind === "editor" && top.data && top.data.fieldId === "edit-title") {
+          engine.updateTopLayerData({ draft: title, dirty: title !== node.title });
+        }
+      }
     }
     const surface = editor ? editor.surface : "auto";
     const revision = revisionForNode(node, surface);
@@ -3993,19 +4135,12 @@ function createApp(options) {
       announce("A save is already in progress.");
       return outcome;
     }
-    if (
-      outcome.kind === "confirmed" &&
-      engine &&
-      engine.topLayer() &&
-      engine.topLayer().kind === "editor"
-    ) {
-      engine.closeLayer({ restoreFocus: true });
-    }
+    if (outcome.kind === "confirmed") removeEditorLayers();
     return outcome;
   }
 
   async function checkPagedConnection() {
-    if (state.checking || !state.attempted || !tokenInput.value.trim()) return;
+    if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
     state.checking = true;
     try {
       if (!state.connected) {
@@ -4028,12 +4163,19 @@ function createApp(options) {
         known_revision: state.snapshotRevision,
       });
       if (result && result.unchanged) {
-        setStatus("Connected");
+        if (isConflictsRoute()) {
+          await loadDiagnostics({ background: true });
+          if (state.connected) setStatus("Connected");
+        } else {
+          setStatus("Connected");
+        }
         return;
       }
       if (result && (result.snapshot_revision || result.known_revision)) {
         const revision = result.snapshot_revision || result.known_revision;
         if (revision && revision !== state.snapshotRevision) {
+          state.editNotice = "";
+          preserveEditorDraftOnExternalChange();
           setStale("The vault state or local date changed. Reload to show current data; the views below may be stale.");
           setStatus("Connected — vault changed");
           return;
@@ -4058,7 +4200,7 @@ function createApp(options) {
   }
 
   async function checkLegacyConnection() {
-    if (state.checking || !state.attempted || !tokenInput.value.trim()) return;
+    if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
     state.checking = true;
     try {
       if (!state.connected) {
@@ -5660,6 +5802,28 @@ function createApp(options) {
     announce("Layout switching is available between the List and Board built-in views.");
   }
 
+  function selectPagedLayout(layout) {
+    if (!isPaged() || !state.workspace) return;
+    if (currentLayout() === layout) return;
+    const route = state.route;
+    if (
+      route &&
+      route.kind === "view" &&
+      (route.viewId === "list" || route.viewId === "board")
+    ) {
+      const viewId = layout === "board" ? "board" : "list";
+      if (route.viewId !== viewId) {
+        dispatchPointerCommand(
+          "view.select",
+          { kind: "view", viewId, ids: [], count: 1 },
+          { viewId }
+        );
+      }
+      return;
+    }
+    pointerInvoke("layout.toggle");
+  }
+
   function routeForCommandLineView(viewId) {
     if (!viewId) return null;
     if (Object.prototype.hasOwnProperty.call(Modules.workspace.BUILTIN_VIEWS, viewId)) {
@@ -7037,7 +7201,7 @@ function createApp(options) {
     }
     if (layoutListButton) {
       layoutListButton.disabled = !hasView;
-      layoutListButton.setAttribute("aria-pressed", String(hasView && currentLayout() !== "board"));
+      layoutListButton.setAttribute("aria-pressed", String(hasView && currentLayout() === "list"));
       layoutListButton.setAttribute("title", hasView ? "List layout (Mod-B)" : "Layout requires a loaded view");
     }
     if (layoutBoardButton) {
@@ -7089,7 +7253,7 @@ function createApp(options) {
         diagnosticCount > 0 ? ` · ${diagnosticCount} diagnostic${diagnosticCount === 1 ? "" : "s"}` : ""
       }`;
     }
-    if (connectionGate) connectionGate.hidden = true;
+    if (connectionGate) connectionGate.hidden = state.serviceUnavailable || !state.authRequired;
     renderPagedTabs();
     updateActiveNav();
     updatePagedControls();
@@ -7143,6 +7307,20 @@ function createApp(options) {
     }
   }
 
+  function cancelFilterDebounce() {
+    if (!state.filterTimer) return;
+    clearScheduledTimeout(state.filterTimer);
+    state.filterTimer = null;
+  }
+
+  function scheduleFilterApply() {
+    cancelFilterDebounce();
+    state.filterTimer = scheduleTimeout(() => {
+      state.filterTimer = null;
+      applyViewFilter(state.filterText);
+    }, FILTER_DEBOUNCE_MS);
+  }
+
   function renderPagedFilterBar() {
     if (!filterBar) return;
     if (!isPaged() || !state.route || !state.workspace) {
@@ -7155,81 +7333,125 @@ function createApp(options) {
       filterBar.replaceChildren();
       return;
     }
-    const active = doc.activeElement;
-    const filterFocused = Boolean(
-      active &&
-        ((typeof filterBar.contains === "function" && filterBar.contains(active)) ||
-          active.id === "view-filter-input")
-    );
-    const selectionStart =
-      filterFocused && typeof active.selectionStart === "number" ? active.selectionStart : null;
-    const selectionEnd =
-      filterFocused && typeof active.selectionEnd === "number" ? active.selectionEnd : null;
-    const selectionDirection =
-      filterFocused && typeof active.selectionDirection === "string" ? active.selectionDirection : undefined;
     filterBar.hidden = false;
-    filterBar.replaceChildren();
-    const queryText = state.workspace.query ? String(state.workspace.query) : "";
-    if (queryText) {
-      filterBar.append(element("span", "exp-filter-query", `View query: ${queryText}`));
-    }
-    const input = element("input", "exp-input exp-filter-input");
-    input.type = "search";
-    input.id = "view-filter-input";
-    input.value = state.filterText || "";
-    input.placeholder = "Filter title, ID, key or shared clause…";
-    input.setAttribute("aria-label", "Filter this view");
-    input.setAttribute("aria-describedby", "view-query");
-    input.setAttribute("autocomplete", "off");
-    input.setAttribute("maxlength", "240");
-    input.addEventListener("compositionstart", () => {
-      state.filterComposing = true;
-    });
-    input.addEventListener("compositionend", () => {
-      state.filterComposing = false;
-    });
-    input.addEventListener("input", (event) => {
-      if (state.filterComposing || (event && event.isComposing)) return;
-      state.filterText = input.value || "";
-      if (state.filterTimer) clearTimeout(state.filterTimer);
-      state.filterTimer = null;
-      applyViewFilter(state.filterText);
-    });
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
-        if (typeof event.preventDefault === "function") event.preventDefault();
-        if (state.filterTimer) clearTimeout(state.filterTimer);
-        state.filterTimer = null;
-        applyViewFilter(input.value || "");
-      } else if (event.key === "Escape") {
-        if (typeof event.preventDefault === "function") event.preventDefault();
-        if (typeof event.stopPropagation === "function") event.stopPropagation();
-        if ((input.value || "").length > 0) {
-          input.value = "";
-          state.filterText = "";
-          applyViewFilter("");
-        } else if (view) {
-          if (typeof view.focus === "function") view.focus();
+    let queryNode = findDescendant(
+      filterBar,
+      (node) => node.classList && node.classList.contains("exp-filter-query")
+    );
+    let input = findDescendant(filterBar, (node) => node && node.id === "view-filter-input");
+    if (!queryNode || !input) {
+      filterBar.replaceChildren();
+      queryNode = element("span", "exp-filter-query");
+      input = element("input", "exp-input exp-filter-input");
+      input.type = "search";
+      input.id = "view-filter-input";
+      input.placeholder = "Filter title, ID, key or shared clause…";
+      input.setAttribute("aria-label", "Filter this view");
+      input.setAttribute("aria-describedby", "view-query");
+      input.setAttribute("autocomplete", "off");
+      input.setAttribute("maxlength", "240");
+      input.addEventListener("compositionstart", () => {
+        state.filterComposing = true;
+      });
+      input.addEventListener("compositionend", () => {
+        state.filterComposing = false;
+        state.filterText = input.value || "";
+        state.filterError = null;
+        scheduleFilterApply();
+        renderPagedFilterBar();
+      });
+      input.addEventListener("input", (event) => {
+        if (state.filterComposing || (event && event.isComposing)) return;
+        state.filterText = input.value || "";
+        state.filterError = null;
+        scheduleFilterApply();
+        renderPagedFilterBar();
+      });
+      input.addEventListener("keydown", (event) => {
+        if (
+          state.filterComposing ||
+          (event && (event.isComposing || event.keyCode === 229 || event.which === 229))
+        ) {
+          return;
         }
-      }
-    });
-    filterBar.append(input);
+        if (event.key === "Enter") {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          cancelFilterDebounce();
+          state.filterText = input.value || "";
+          applyViewFilter(input.value || "");
+        } else if (event.key === "Escape") {
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          if (typeof event.stopPropagation === "function") event.stopPropagation();
+          cancelFilterDebounce();
+          if ((input.value || "").length > 0) {
+            input.value = "";
+            state.filterText = "";
+            state.filterError = null;
+            renderPagedFilterBar();
+            applyViewFilter("");
+          } else if (view) {
+            if (typeof view.focus === "function") view.focus();
+          }
+        }
+      });
+      filterBar.append(queryNode, input);
+    }
+    let errorNode = findDescendant(
+      filterBar,
+      (node) => node.getAttribute && node.getAttribute("data-filter-error") === "true"
+    );
+    if (!errorNode) {
+      errorNode = element("p", "exp-field-error exp-filter-error");
+      errorNode.setAttribute("data-filter-error", "true");
+      errorNode.id = "view-filter-error";
+      errorNode.setAttribute("role", "alert");
+      errorNode.hidden = true;
+      filterBar.append(errorNode);
+    }
+    let chips = findDescendant(
+      filterBar,
+      (node) => node.classList && node.classList.contains("exp-filter-slot")
+    );
+    if (!chips) {
+      chips = element("span", "exp-filter-slot");
+      filterBar.append(chips);
+    }
+    const queryText = state.workspace.query ? String(state.workspace.query) : "";
+    queryNode.textContent = queryText ? `View query: ${queryText}` : "";
+    const rawFilter = state.filterText || "";
+    if (input.value !== rawFilter) input.value = rawFilter;
+    if (state.filterError) {
+      errorNode.textContent = `Invalid filter: ${state.filterError}`;
+      errorNode.hidden = false;
+      input.setAttribute("aria-invalid", "true");
+    } else {
+      errorNode.textContent = "";
+      errorNode.hidden = true;
+      if (typeof input.removeAttribute === "function") input.removeAttribute("aria-invalid");
+      else input.setAttribute("aria-invalid", "false");
+    }
+    if (typeof chips.replaceChildren === "function") chips.replaceChildren();
+    else chips.children = [];
     if (state.filterText.trim()) {
       const chip = element("div", "exp-filter-chip");
+      if (state.filterError) chip.classList.add("exp-filter-chip-invalid");
       chip.append(element("span", "exp-filter-chip-segment exp-filter-chip-property", "Temporary filter"));
       chip.append(element("span", "exp-filter-chip-segment exp-filter-chip-value", state.filterText.trim()));
       const remove = element("button", "exp-filter-chip-remove", "×");
       remove.type = "button";
       remove.setAttribute("aria-label", "Clear temporary filter");
       remove.addEventListener("click", () => {
+        cancelFilterDebounce();
         state.filterText = "";
+        state.filterError = null;
+        if (input) input.value = "";
         applyViewFilter("");
       });
       chip.append(remove);
-      filterBar.append(chip);
+      chips.append(chip);
     }
     if (state.workspace.notice) {
-      filterBar.append(element("span", "exp-filterbar-more", state.workspace.notice));
+      chips.append(element("span", "exp-filterbar-more", state.workspace.notice));
     }
     if (state.display && Modules.workspace.displayHasOverrides(state.display)) {
       const reset = element("button", "exp-filterbar-more", "Reset display overrides");
@@ -7237,31 +7459,28 @@ function createApp(options) {
       reset.addEventListener("click", () => {
         applyDisplayChange(Modules.workspace.defaultDisplay(), { focus: false });
       });
-      filterBar.append(reset);
-    }
-    if (filterFocused && typeof input.focus === "function") {
-      input.focus();
-      if (selectionStart !== null && typeof input.setSelectionRange === "function") {
-        const length = String(input.value || "").length;
-        const start = Math.min(Math.max(0, selectionStart), length);
-        const end = Math.min(Math.max(start, selectionEnd === null ? start : selectionEnd), length);
-        input.setSelectionRange(start, end, selectionDirection);
-      }
+      chips.append(reset);
     }
   }
 
   function applyViewFilter(value) {
     if (!isPaged()) return undefined;
-    state.filterText = String(value === undefined || value === null ? "" : value).trim();
-    const route = replaceRouteQuery({ filter: state.filterText ? state.filterText : null });
+    cancelFilterDebounce();
+    const raw = String(value === undefined || value === null ? "" : value);
+    state.filterText = raw;
+    const normalized = raw.trim();
+    state.filterError = null;
+    const route = replaceRouteQuery({ filter: normalized ? normalized : null });
     if (!route) return undefined;
     const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
     if (!spec) return undefined;
     if (state.stale) {
       setStale(state.staleReason || "The vault state changed. Reload to show current data; the views below may be stale.");
+      renderPagedFilterBar();
       return undefined;
     }
-    return loadViewQuery(spec, { keepSelection: true });
+    if (filterBar && !filterBar.hidden) renderPagedFilterBar();
+    return loadViewQuery(spec, { keepSelection: true, fromFilter: true });
   }
 
   function applyDisplayChange(nextDisplay, options) {
@@ -7556,7 +7775,7 @@ function createApp(options) {
         workspace.sections = sections;
         workspace.nodes = nodes;
       } else {
-        const seen = new Set();
+        const seen = new Set(workspace.nodes.map((node) => nodeKey(node)));
         for (const section of sections) {
           for (const node of section.nodes) {
             const key = nodeKey(node);
@@ -7682,6 +7901,8 @@ function createApp(options) {
       return false;
     }
     state.viewLoading = true;
+    state.loadingMore = false;
+    state.loadMoreSeq += 1;
     if (!reload) state.viewError = null;
     if (!state.workspace || state.workspace.label !== spec.label) updatePagedControls();
     const today = localIsoDate();
@@ -7729,6 +7950,7 @@ function createApp(options) {
       return true;
     } catch (error) {
       if (seq !== state.viewSeq) return false;
+      if (reload) state.lastRefreshFailure = error;
       state.viewLoading = false;
       if (error instanceof RpcFailure) {
         if (error.code === -32601) {
@@ -7753,6 +7975,13 @@ function createApp(options) {
             };
             renderPagedView();
           }
+          updatePagedControls();
+          return false;
+        }
+        if (config.fromFilter && error.code === -32602 && state.workspace) {
+          state.filterError = `${error.message}${Modules.workspace.errorDetailText(error)}`;
+          applyPagedChrome();
+          renderPagedFilterBar();
           updatePagedControls();
           return false;
         }
@@ -7790,10 +8019,29 @@ function createApp(options) {
   }
 
   async function loadMoreView() {
-    if (!isPaged() || !state.workspace || !state.workspace.hasMore || !state.workspace.nextCursor || state.stale) return;
+    if (
+      !isPaged() ||
+      state.loadingMore ||
+      !state.workspace ||
+      !state.workspace.hasMore ||
+      !state.workspace.nextCursor ||
+      state.stale
+    ) {
+      return;
+    }
     const workspace = state.workspace;
     const spec = workspace.spec;
     if (!spec) return;
+    const seq = state.viewSeq;
+    const token = state.loadMoreSeq + 1;
+    state.loadMoreSeq = token;
+    state.loadingMore = true;
+    const routeKey = `${(state.route && state.route.path) || ""}${(state.route && state.route.search) || ""}`;
+    const stillCurrent = () =>
+      seq === state.viewSeq &&
+      state.loadMoreSeq === token &&
+      state.workspace === workspace &&
+      `${(state.route && state.route.path) || ""}${(state.route && state.route.search) || ""}` === routeKey;
     const params = Modules.workspace.buildViewQueryParams(spec, {
       today: workspace.today || localIsoDate(),
       filter: state.filterText,
@@ -7803,10 +8051,12 @@ function createApp(options) {
     });
     try {
       const response = await rpc("view.query", params);
+      if (!stillCurrent()) return;
       if (!response || response.unchanged) return;
       applyViewResponse(spec, response, { append: true });
       announce(`Loaded ${response.returned || 0} more; ${state.workspace.returned} of ${state.workspace.total} shown.`);
     } catch (error) {
+      if (!stillCurrent()) return;
       if (error instanceof RpcFailure) {
         state.viewError = {
           title: "Could not load more results",
@@ -7820,6 +8070,8 @@ function createApp(options) {
         setStatus(`Disconnected: ${error.message}`);
         setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
       }
+    } finally {
+      if (state.loadMoreSeq === token) state.loadingMore = false;
     }
   }
 
@@ -7937,10 +8189,12 @@ function createApp(options) {
       openButton.setAttribute("aria-selected", String(checked));
       if (!titleEditor) {
         openButton.addEventListener("keydown", (event) => {
-          if (event.key === "Enter") {
-            if (typeof event.preventDefault === "function") event.preventDefault();
-            dispatchPointerCommand("detail.open", detailTargetForNode(node), {});
-          }
+          if (!event || event.defaultPrevented) return;
+          if (event.key !== "Enter") return;
+          if (event.isComposing || event.keyCode === 229 || event.which === 229) return;
+          if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          if (typeof event.preventDefault === "function") event.preventDefault();
+          dispatchPointerCommand("detail.open", detailTargetForNode(node), {});
         });
       }
     }
@@ -8581,10 +8835,22 @@ function createApp(options) {
     syncEngineState();
   }
 
+  function detailRouteToken(route) {
+    if (!route) return "";
+    if (route.kind === "key") return `key:${route.key}:${route.path || ""}`;
+    if (route.kind === "detail") return `detail:${route.orgId}:${route.path || ""}`;
+    return `${route.kind || ""}:${route.path || ""}`;
+  }
+
   async function loadDetailTarget(target, options) {
     const config = options || {};
     const reload = Boolean(config.reload);
     if (!isPaged()) return false;
+    const seq = state.detailSeq + 1;
+    state.detailSeq = seq;
+    const requestRouteToken = detailRouteToken(state.route);
+    const detailStillCurrent = () =>
+      seq === state.detailSeq && detailRouteToken(state.route) === requestRouteToken;
     if (state.stale && !reload) {
       state.detailLoading = false;
       state.detailError = {
@@ -8609,6 +8875,7 @@ function createApp(options) {
     const params = target.key !== undefined ? { key: target.key } : { id: target.id };
     try {
       const response = await rpc("node.detail", params);
+      if (!detailStillCurrent()) return false;
       state.connected = true;
       const model = Modules.workspace.detailToModel(response, localIsoDate());
       state.detail = { model, response, requestedId: target.id || null, requestedKey: target.key || null };
@@ -8633,6 +8900,8 @@ function createApp(options) {
       if (!state.stale) setStale(null);
       return true;
     } catch (error) {
+      if (!detailStillCurrent()) return false;
+      if (reload) state.lastRefreshFailure = error;
       state.detailLoading = false;
       if (reload) {
         state.reloadError = error && error.message ? error.message : "detail reload failed";
@@ -9151,6 +9420,7 @@ function createApp(options) {
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
       }
+      if (reload) state.lastRefreshFailure = error;
       frame.loading = false;
       if (error instanceof RpcFailure) {
         frame.error =
@@ -9810,21 +10080,25 @@ function createApp(options) {
       updateSearchRoute(input.value || "", scope.value || "vault", { replace: true });
       runSearch({ append: false });
     });
-    input.addEventListener("input", (event) => {
-      if (event && (event.isComposing || state.searchComposing)) return;
+    const scheduleSearchInput = () => {
       search.q = input.value || "";
       cancelSearchDebounce();
-      search.timer = setTimeout(() => {
+      search.timer = scheduleTimeout(() => {
         search.timer = null;
         updateSearchRoute(search.q, scope.value || "vault", { replace: true });
         runSearch({ append: false });
       }, 150);
+    };
+    input.addEventListener("input", (event) => {
+      if (event && (event.isComposing || state.searchComposing)) return;
+      scheduleSearchInput();
     });
     input.addEventListener("compositionstart", () => {
       state.searchComposing = true;
     });
     input.addEventListener("compositionend", () => {
       state.searchComposing = false;
+      scheduleSearchInput();
     });
     scope.addEventListener("change", () => {
       search.scope = scope.value || "vault";
@@ -9963,7 +10237,7 @@ function createApp(options) {
 
   function cancelSearchDebounce() {
     if (state.search.timer) {
-      clearTimeout(state.search.timer);
+      clearScheduledTimeout(state.search.timer);
       state.search.timer = null;
     }
   }
@@ -11966,10 +12240,17 @@ function createApp(options) {
       };
       save.addEventListener("click", submit);
       input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          if (typeof event.preventDefault === "function") event.preventDefault();
-          submit();
+        if (!event || event.key !== "Enter") return;
+        if (
+          event.isComposing ||
+          event.keyCode === 229 ||
+          event.which === 229 ||
+          (engine && typeof engine.isComposing === "function" && engine.isComposing())
+        ) {
+          return;
         }
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        submit();
       });
       dialog.append(fieldLabel, input, error);
       dialog.append(element("p", "exp-field-hint", "This device only · Not synced. Saving a view never writes to Org or the vault."));
@@ -12042,9 +12323,15 @@ function createApp(options) {
     state.route = route;
     state.filterText = route.filter || "";
     if (pathChanged) {
+      state.detailSeq += 1;
+      state.viewSeq += 1;
+      state.loadMoreSeq += 1;
+      state.loadingMore = false;
       setTitleFeedback("");
       closeViewMenu({ restoreFocus: false });
       state.viewError = null;
+      state.filterError = null;
+      state.filterComposing = false;
       state.detailError = null;
       state.detail = null;
       state.detailLoading = false;
@@ -12053,10 +12340,7 @@ function createApp(options) {
       state.anchorKey = null;
       closePeekForRoute();
       closeModal({ restoreFocus: false });
-      if (state.filterTimer) {
-        clearTimeout(state.filterTimer);
-        state.filterTimer = null;
-      }
+      cancelFilterDebounce();
       cancelSearchDebounce();
     }
     state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[displayKeyForRoute(route)]);
@@ -12070,6 +12354,7 @@ function createApp(options) {
         state.workspace = null;
         state.detail = null;
         state.detailError = null;
+        if (isPaged()) renderDrafts();
         applyPagedChrome();
         renderPagedView();
         return;
@@ -12129,6 +12414,7 @@ function createApp(options) {
       renderPagedFilterBar();
       renderPagedView();
     }
+    if (isPaged()) renderDrafts();
     updateActiveNav();
     if (!config.initial) rememberLastRoute(route.url);
   }
@@ -12230,10 +12516,8 @@ function createApp(options) {
     if (state.inlineEditor) {
       state.inlineEditor = null;
       restoreEditTitleHome();
-      if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind === "editor") {
-        engine.closeLayer({ restoreFocus: false });
-      }
     }
+    removeEditorLayers();
     state.mode = "fallback";
     state.fallbackNotice = message || "";
     state.workspace = null;
@@ -12439,14 +12723,6 @@ function createApp(options) {
       editTitle.addEventListener("select", captureInlineEditorSelection);
       editTitle.addEventListener("click", captureInlineEditorSelection);
     }
-    if (typeof doc.addEventListener === "function") {
-      doc.addEventListener("input", (event) => {
-        if (!editTitle) return;
-        if (!event || event.target === editTitle || doc.activeElement === editTitle) {
-          syncEditorDraft();
-        }
-      });
-    }
     domAdapter = Modules.keys.attachDomAdapter({
       document: doc,
       engine,
@@ -12495,12 +12771,12 @@ function createApp(options) {
   }
   if (layoutListButton && typeof layoutListButton.addEventListener === "function") {
     layoutListButton.addEventListener("click", () => {
-      if (isPaged()) pointerInvoke("layout.toggle");
+      if (isPaged()) selectPagedLayout("list");
     });
   }
   if (layoutBoardButton && typeof layoutBoardButton.addEventListener === "function") {
     layoutBoardButton.addEventListener("click", () => {
-      if (isPaged()) pointerInvoke("layout.toggle");
+      if (isPaged()) selectPagedLayout("board");
     });
   }
   if (viewSearchButton && typeof viewSearchButton.addEventListener === "function") {
@@ -12703,6 +12979,7 @@ function createApp(options) {
   }
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("keydown", (event) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape" && state.compact && state.drawerOpen) {
         if (typeof event.preventDefault === "function") event.preventDefault();
         closeDrawer(true);
