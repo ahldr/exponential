@@ -550,91 +550,233 @@ pub fn parse_args(
     }
 }
 
-fn parse_preview_args(
-    iter: &mut std::slice::Iter<'_, OsString>,
-    mut format: Option<OutputFormat>,
-) -> Result<ParsedInvocation, ParseFailure> {
-    let name = "preview";
-    let fail =
-        |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
-            format: resolve_error_format(format, remaining),
-            command: Some(name),
-            error,
-        };
-    let mut vault = None;
-    let mut positionals = Vec::new();
-    let mut options_ended = false;
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        if !options_ended {
-            if matches!(option.as_ref(), "--help" | "-h") {
-                return Ok(ParsedInvocation {
-                    format: OutputFormat::Human,
-                    invocation: Invocation::Help,
-                });
-            }
-            if option.as_ref() == "--" {
-                options_ended = true;
-                continue;
-            }
-            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => return Err(fail(error, iter.as_slice(), format)),
-            }
-            match option.as_ref() {
-                "--vault" if vault.is_none() => {
-                    let path = next_path(iter, "--vault")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    vault = Some(path);
+struct OptionScanner<'r, 'a> {
+    command: &'static str,
+    iter: &'r mut std::slice::Iter<'a, OsString>,
+    format: Option<OutputFormat>,
+    allow_format: bool,
+    allow_double_dash: bool,
+    options_ended: bool,
+}
+
+enum ScanItem<'a> {
+    Help,
+    Option(&'a OsString),
+    Positional(&'a OsString),
+}
+
+impl<'r, 'a> OptionScanner<'r, 'a> {
+    fn new(
+        command: &'static str,
+        iter: &'r mut std::slice::Iter<'a, OsString>,
+        format: Option<OutputFormat>,
+        allow_format: bool,
+        allow_double_dash: bool,
+    ) -> Self {
+        Self {
+            command,
+            iter,
+            format,
+            allow_format,
+            allow_double_dash,
+            options_ended: false,
+        }
+    }
+
+    fn next_item(&mut self) -> Result<Option<ScanItem<'a>>, ParseFailure> {
+        while let Some(arg) = self.iter.next() {
+            let option = arg.to_string_lossy();
+            if !self.options_ended {
+                if matches!(option.as_ref(), "--help" | "-h") {
+                    return Ok(Some(ScanItem::Help));
+                }
+                if self.allow_double_dash && option.as_ref() == "--" {
+                    self.options_ended = true;
                     continue;
                 }
-                "--vault" => {
-                    return Err(fail(
-                        CliError::usage("specify --vault only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
+                if self.allow_format {
+                    match try_parse_format_flag(option.as_ref(), self.iter, &mut self.format) {
+                        Ok(true) => continue,
+                        Ok(false) => {}
+                        Err(error) => return Err(self.fail(error)),
+                    }
                 }
-                raw if raw.starts_with('-') => {
-                    return Err(fail(
-                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                        iter.as_slice(),
-                        format,
-                    ));
+                if option.starts_with('-') {
+                    return Ok(Some(ScanItem::Option(arg)));
                 }
-                _ => {}
             }
+            return Ok(Some(ScanItem::Positional(arg)));
         }
-        let text = arg.to_str().ok_or_else(|| {
-            fail(
-                CliError::usage(format!("non-UTF-8 argument {option:?}")),
-                iter.as_slice(),
-                format,
-            )
-        })?;
-        positionals.push(text.to_owned());
-        if positionals.len() > 2 {
-            return Err(fail(
-                CliError::usage(format!("unexpected argument {text:?}\n{USAGE}")),
-                iter.as_slice(),
-                format,
-            ));
+        Ok(None)
+    }
+
+    fn fail(&self, error: CliError) -> ParseFailure {
+        ParseFailure {
+            format: resolve_error_format(self.format, self.iter.as_slice()),
+            command: Some(self.command),
+            error,
+        }
+    }
+
+    fn fail_eof(&self, error: CliError) -> ParseFailure {
+        ParseFailure {
+            format: self.format.unwrap_or_default(),
+            command: Some(self.command),
+            error,
+        }
+    }
+
+    fn take_once_path(
+        &mut self,
+        slot: &mut Option<PathBuf>,
+        flag: &str,
+    ) -> Result<(), ParseFailure> {
+        if slot.is_some() {
+            return Err(self.fail(CliError::usage(format!("specify {flag} only once"))));
+        }
+        let path = next_path(self.iter, flag).map_err(|error| self.fail(error))?;
+        *slot = Some(path);
+        Ok(())
+    }
+
+    fn take_once_parsed<T>(
+        &mut self,
+        slot: &mut Option<T>,
+        flag: &str,
+        expected: &str,
+        parse: impl FnOnce(&str) -> Result<T, CliError>,
+    ) -> Result<(), ParseFailure> {
+        if slot.is_some() {
+            return Err(self.fail(CliError::usage(format!("specify {flag} only once"))));
+        }
+        let value = next_str(self.iter, flag, expected).map_err(|error| self.fail(error))?;
+        let parsed = parse(value).map_err(|error| self.fail(error))?;
+        *slot = Some(parsed);
+        Ok(())
+    }
+
+    fn take_once_str(
+        &mut self,
+        slot: &mut Option<String>,
+        flag: &str,
+        expected: &str,
+    ) -> Result<(), ParseFailure> {
+        self.take_once_parsed(slot, flag, expected, |value| Ok(value.to_owned()))
+    }
+
+    fn take_once_flag(&mut self, slot: &mut bool, flag: &str) -> Result<(), ParseFailure> {
+        if *slot {
+            return Err(self.fail(CliError::usage(format!("specify {flag} only once"))));
+        }
+        *slot = true;
+        Ok(())
+    }
+
+    fn utf8_positional(&self, arg: &'a OsString) -> Result<&'a str, ParseFailure> {
+        arg.to_str().ok_or_else(|| {
+            self.fail(CliError::usage(format!(
+                "non-UTF-8 argument {:?}",
+                arg.to_string_lossy()
+            )))
+        })
+    }
+
+    fn unknown_option(&self, raw: &str) -> ParseFailure {
+        self.fail(CliError::usage(format!("unknown option {raw:?}\n{USAGE}")))
+    }
+
+    fn unexpected_arg(&self, raw: &str) -> ParseFailure {
+        self.fail(CliError::usage(format!(
+            "unexpected argument {raw:?}\n{USAGE}"
+        )))
+    }
+
+    fn format(&self) -> OutputFormat {
+        self.format.unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct VaultFlags {
+    vault: Option<PathBuf>,
+    excludes: Vec<PathBuf>,
+}
+
+impl VaultFlags {
+    fn try_parse(
+        &mut self,
+        option: &str,
+        scanner: &mut OptionScanner<'_, '_>,
+        allow_exclude: bool,
+    ) -> Result<bool, ParseFailure> {
+        match option {
+            "--vault" => {
+                scanner.take_once_path(&mut self.vault, "--vault")?;
+                Ok(true)
+            }
+            "--exclude" if allow_exclude => {
+                let path =
+                    next_path(scanner.iter, "--exclude").map_err(|error| scanner.fail(error))?;
+                let normalized =
+                    files::normalize_exclude(path).map_err(|error| scanner.fail(error))?;
+                self.excludes.push(normalized);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn into_files_request(self) -> FilesRequest {
+        FilesRequest {
+            vault: self.vault.unwrap_or_else(|| PathBuf::from(".")),
+            excludes: self.excludes,
+        }
+    }
+}
+
+fn help_invocation() -> ParsedInvocation {
+    ParsedInvocation {
+        format: OutputFormat::Human,
+        invocation: Invocation::Help,
+    }
+}
+
+fn parse_preview_args(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let mut scanner = OptionScanner::new("preview", iter, format, true, true);
+    let mut vault_flags = VaultFlags::default();
+    let mut positionals = Vec::new();
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(help_invocation()),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if !vault_flags.try_parse(option.as_ref(), &mut scanner, false)? {
+                    return Err(scanner.unknown_option(option.as_ref()));
+                }
+            }
+            ScanItem::Positional(arg) => {
+                let text = scanner.utf8_positional(arg)?;
+                positionals.push(text.to_owned());
+                if positionals.len() > 2 {
+                    return Err(scanner.unexpected_arg(text));
+                }
+            }
         }
     }
     if positionals.is_empty() {
-        return Err(fail(
-            CliError::usage(format!("preview requires METHOD [PARAMS_JSON]\n{USAGE}")),
-            &[],
-            format,
-        ));
+        return Err(scanner.fail_eof(CliError::usage(format!(
+            "preview requires METHOD [PARAMS_JSON]\n{USAGE}"
+        ))));
     }
     let method = positionals.remove(0);
     let params = positionals.pop();
     Ok(ParsedInvocation {
-        format: format.unwrap_or_default(),
+        format: scanner.format(),
         invocation: Invocation::Preview(PreviewRequest {
-            vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+            vault: vault_flags.into_files_request().vault,
             method,
             params,
         }),
@@ -643,93 +785,38 @@ fn parse_preview_args(
 
 fn parse_index_rebuild_args(
     iter: &mut std::slice::Iter<'_, OsString>,
-    mut format: Option<OutputFormat>,
+    format: Option<OutputFormat>,
 ) -> Result<ParsedInvocation, ParseFailure> {
-    let name = "index-rebuild";
-    let fail =
-        |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
-            format: resolve_error_format(format, remaining),
-            command: Some(name),
-            error,
-        };
-    let mut vault = None;
-    let mut excludes = Vec::new();
+    let mut scanner = OptionScanner::new("index-rebuild", iter, format, true, false);
+    let mut vault_flags = VaultFlags::default();
     let mut index = None;
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        if matches!(option.as_ref(), "--help" | "-h") {
-            return Ok(ParsedInvocation {
-                format: OutputFormat::Human,
-                invocation: Invocation::Help,
-            });
-        }
-        match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => return Err(fail(error, iter.as_slice(), format)),
-        }
-        match option.as_ref() {
-            "--vault" if vault.is_none() => {
-                let path = next_path(iter, "--vault")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                vault = Some(path);
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(help_invocation()),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if vault_flags.try_parse(option.as_ref(), &mut scanner, true)? {
+                    continue;
+                }
+                match option.as_ref() {
+                    "--index" => scanner.take_once_path(&mut index, "--index")?,
+                    raw => return Err(scanner.unknown_option(raw)),
+                }
             }
-            "--vault" => {
-                return Err(fail(
-                    CliError::usage("specify --vault only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            "--exclude" => {
-                let path = next_path(iter, "--exclude")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                let normalized = files::normalize_exclude(path)
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                excludes.push(normalized);
-            }
-            "--index" if index.is_none() => {
-                let path = next_path(iter, "--index")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                index = Some(path);
-            }
-            "--index" => {
-                return Err(fail(
-                    CliError::usage("specify --index only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            raw if raw.starts_with('-') => {
-                return Err(fail(
-                    CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            _ => {
-                return Err(fail(
-                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
-                    iter.as_slice(),
-                    format,
-                ));
+            ScanItem::Positional(arg) => {
+                return Err(scanner.unexpected_arg(arg.to_string_lossy().as_ref()));
             }
         }
     }
     let Some(index) = index else {
-        return Err(fail(
-            CliError::usage(format!("index rebuild requires --index PATH\n{USAGE}")),
-            &[],
-            format,
-        ));
+        return Err(scanner.fail_eof(CliError::usage(format!(
+            "index rebuild requires --index PATH\n{USAGE}"
+        ))));
     };
     Ok(ParsedInvocation {
-        format: format.unwrap_or_default(),
+        format: scanner.format(),
         invocation: Invocation::IndexRebuild(IndexRebuildRequest {
-            files: FilesRequest {
-                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
-                excludes,
-            },
+            files: vault_flags.into_files_request(),
             index,
         }),
     })
@@ -737,272 +824,99 @@ fn parse_index_rebuild_args(
 
 fn parse_git_links_args(
     iter: &mut std::slice::Iter<'_, OsString>,
-    mut format: Option<OutputFormat>,
+    format: Option<OutputFormat>,
 ) -> Result<ParsedInvocation, ParseFailure> {
-    let name = "git-links";
-    let mut vault = None;
-    let mut excludes = Vec::new();
+    let mut scanner = OptionScanner::new("git-links", iter, format, true, false);
+    let mut vault_flags = VaultFlags::default();
     let mut repo = None;
     let mut cache = None;
     let mut task = None;
     let mut max_commits = None;
     let mut refresh = false;
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        let fail =
-            |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
-                format: resolve_error_format(format, remaining),
-                command: Some(name),
-                error,
-            };
-        if matches!(option.as_ref(), "--help" | "-h") {
-            return Ok(ParsedInvocation {
-                format: OutputFormat::Human,
-                invocation: Invocation::Help,
-            });
-        }
-        match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(error) => return Err(fail(error, iter.as_slice(), format)),
-        }
-        match option.as_ref() {
-            "--vault" if vault.is_none() => {
-                let path = next_path(iter, "--vault")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                vault = Some(path);
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(help_invocation()),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if vault_flags.try_parse(option.as_ref(), &mut scanner, true)? {
+                    continue;
+                }
+                match option.as_ref() {
+                    "--repo" => scanner.take_once_path(&mut repo, "--repo")?,
+                    "--cache" => scanner.take_once_path(&mut cache, "--cache")?,
+                    "--task" => scanner.take_once_str(&mut task, "--task", "an ID or EXP_KEY")?,
+                    "--max-commits" => scanner.take_once_parsed(
+                        &mut max_commits,
+                        "--max-commits",
+                        "a positive integer",
+                        |value| {
+                            value.parse::<usize>().map_err(|_| {
+                                CliError::validation(format!("invalid max commits {value:?}"))
+                            })
+                        },
+                    )?,
+                    "--refresh" => scanner.take_once_flag(&mut refresh, "--refresh")?,
+                    raw => return Err(scanner.unknown_option(raw)),
+                }
             }
-            "--vault" => {
-                return Err(fail(
-                    CliError::usage("specify --vault only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            "--exclude" => {
-                let path = next_path(iter, "--exclude")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                let normalized = files::normalize_exclude(path)
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                excludes.push(normalized);
-            }
-            "--repo" if repo.is_none() => {
-                let path = next_path(iter, "--repo")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                repo = Some(path);
-            }
-            "--repo" => {
-                return Err(fail(
-                    CliError::usage("specify --repo only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            "--cache" if cache.is_none() => {
-                let path = next_path(iter, "--cache")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                cache = Some(path);
-            }
-            "--cache" => {
-                return Err(fail(
-                    CliError::usage("specify --cache only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            "--task" if task.is_none() => {
-                let value = next_str(iter, "--task", "an ID or EXP_KEY")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                task = Some(value.to_owned());
-            }
-            "--task" => {
-                return Err(fail(
-                    CliError::usage("specify --task only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            "--max-commits" if max_commits.is_none() => {
-                let value = next_str(iter, "--max-commits", "a positive integer")
-                    .map_err(|error| fail(error, iter.as_slice(), format))?;
-                let parsed = value.parse::<usize>().map_err(|_| {
-                    fail(
-                        CliError::validation(format!("invalid max commits {value:?}")),
-                        iter.as_slice(),
-                        format,
-                    )
-                })?;
-                max_commits = Some(parsed);
-            }
-            "--max-commits" => {
-                return Err(fail(
-                    CliError::usage("specify --max-commits only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            "--refresh" if !refresh => refresh = true,
-            "--refresh" => {
-                return Err(fail(
-                    CliError::usage("specify --refresh only once"),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            raw if raw.starts_with('-') => {
-                return Err(fail(
-                    CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            _ => {
-                return Err(fail(
-                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
-                    iter.as_slice(),
-                    format,
-                ));
+            ScanItem::Positional(arg) => {
+                return Err(scanner.unexpected_arg(arg.to_string_lossy().as_ref()));
             }
         }
     }
-    let mut request = GitLinksRequest::new(FilesRequest {
-        vault: vault.unwrap_or_else(|| PathBuf::from(".")),
-        excludes,
-    });
+    let mut request = GitLinksRequest::new(vault_flags.into_files_request());
     request.repo = repo;
     request.cache = cache;
     request.refresh = refresh;
     request.task = task;
     request.max_commits = max_commits.unwrap_or(DEFAULT_MAX_COMMITS);
     Ok(ParsedInvocation {
-        format: format.unwrap_or_default(),
+        format: scanner.format(),
         invocation: Invocation::GitLinks(request),
     })
 }
 
 fn parse_copy_branch_args(
     iter: &mut std::slice::Iter<'_, OsString>,
-    mut format: Option<OutputFormat>,
+    format: Option<OutputFormat>,
 ) -> Result<ParsedInvocation, ParseFailure> {
-    let name = "copy-branch";
-    let mut vault = None;
-    let mut excludes = Vec::new();
+    let mut scanner = OptionScanner::new("copy-branch", iter, format, true, true);
+    let mut vault_flags = VaultFlags::default();
     let mut repo = None;
     let mut slug = None;
     let mut selector = None;
-    let mut options_ended = false;
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        let fail =
-            |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
-                format: resolve_error_format(format, remaining),
-                command: Some(name),
-                error,
-            };
-        if !options_ended {
-            if matches!(option.as_ref(), "--help" | "-h") {
-                return Ok(ParsedInvocation {
-                    format: OutputFormat::Human,
-                    invocation: Invocation::Help,
-                });
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(help_invocation()),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if vault_flags.try_parse(option.as_ref(), &mut scanner, true)? {
+                    continue;
+                }
+                match option.as_ref() {
+                    "--repo" => scanner.take_once_path(&mut repo, "--repo")?,
+                    "--slug" => scanner.take_once_str(&mut slug, "--slug", "a branch slug")?,
+                    raw => return Err(scanner.unknown_option(raw)),
+                }
             }
-            if option.as_ref() == "--" {
-                options_ended = true;
-                continue;
-            }
-            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => return Err(fail(error, iter.as_slice(), format)),
-            }
-            match option.as_ref() {
-                "--vault" if vault.is_none() => {
-                    let path = next_path(iter, "--vault")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    vault = Some(path);
-                    continue;
+            ScanItem::Positional(arg) => {
+                let text = scanner.utf8_positional(arg)?;
+                if selector.is_some() {
+                    return Err(scanner.unexpected_arg(text));
                 }
-                "--vault" => {
-                    return Err(fail(
-                        CliError::usage("specify --vault only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                "--exclude" => {
-                    let path = next_path(iter, "--exclude")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    let normalized = files::normalize_exclude(path)
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    excludes.push(normalized);
-                    continue;
-                }
-                "--repo" if repo.is_none() => {
-                    let path = next_path(iter, "--repo")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    repo = Some(path);
-                    continue;
-                }
-                "--repo" => {
-                    return Err(fail(
-                        CliError::usage("specify --repo only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                "--slug" if slug.is_none() => {
-                    let value = next_str(iter, "--slug", "a branch slug")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    slug = Some(value.to_owned());
-                    continue;
-                }
-                "--slug" => {
-                    return Err(fail(
-                        CliError::usage("specify --slug only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                raw if raw.starts_with('-') => {
-                    return Err(fail(
-                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                _ => {}
+                selector = Some(text.to_owned());
             }
         }
-        let text = arg.to_str().ok_or_else(|| {
-            fail(
-                CliError::usage(format!("non-UTF-8 argument {option:?}")),
-                iter.as_slice(),
-                format,
-            )
-        })?;
-        if selector.is_some() {
-            return Err(fail(
-                CliError::usage(format!("unexpected argument {text:?}\n{USAGE}")),
-                iter.as_slice(),
-                format,
-            ));
-        }
-        selector = Some(text.to_owned());
     }
     let Some(selector) = selector else {
-        return Err(ParseFailure {
-            format: format.unwrap_or_default(),
-            command: Some(name),
-            error: CliError::usage(format!("copy-branch requires <ID_OR_KEY>\n{USAGE}")),
-        });
+        return Err(scanner.fail_eof(CliError::usage(format!(
+            "copy-branch requires <ID_OR_KEY>\n{USAGE}"
+        ))));
     };
     Ok(ParsedInvocation {
-        format: format.unwrap_or_default(),
+        format: scanner.format(),
         invocation: Invocation::CopyBranch(CopyBranchRequest {
-            files: FilesRequest {
-                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
-                excludes,
-            },
+            files: vault_flags.into_files_request(),
             selector,
             slug,
             repo,
@@ -1014,87 +928,41 @@ fn parse_mcp_args(
     iter: &mut std::slice::Iter<'_, OsString>,
     format: Option<OutputFormat>,
 ) -> Result<ParsedInvocation, ParseFailure> {
-    let fail = |error: CliError, remaining: &[OsString]| ParseFailure {
-        format: resolve_error_format(format, remaining),
-        command: Some("mcp"),
-        error,
-    };
+    let mut scanner = OptionScanner::new("mcp", iter, format, false, false);
     if format.is_some() {
-        return Err(fail(
-            CliError::usage(
-                "mcp uses the stdio JSON-RPC protocol and does not accept --json or --format",
-            ),
-            iter.as_slice(),
-        ));
+        return Err(scanner.fail(CliError::usage(
+            "mcp uses the stdio JSON-RPC protocol and does not accept --json or --format",
+        )));
     }
-    let mut vault = None;
-    let mut excludes = Vec::new();
+    let mut vault_flags = VaultFlags::default();
     let mut lock_dir = None;
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        if matches!(option.as_ref(), "--help" | "-h") {
-            return Ok(ParsedInvocation {
-                format: OutputFormat::Human,
-                invocation: Invocation::Help,
-            });
-        }
-        match option.as_ref() {
-            "--vault" if vault.is_none() => {
-                let path =
-                    next_path(iter, "--vault").map_err(|error| fail(error, iter.as_slice()))?;
-                vault = Some(path);
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(help_invocation()),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if vault_flags.try_parse(option.as_ref(), &mut scanner, true)? {
+                    continue;
+                }
+                match option.as_ref() {
+                    "--lock-dir" => scanner.take_once_path(&mut lock_dir, "--lock-dir")?,
+                    raw => return Err(scanner.unknown_option(raw)),
+                }
             }
-            "--vault" => {
-                return Err(fail(
-                    CliError::usage("specify --vault only once"),
-                    iter.as_slice(),
-                ));
-            }
-            "--lock-dir" if lock_dir.is_none() => {
-                let path =
-                    next_path(iter, "--lock-dir").map_err(|error| fail(error, iter.as_slice()))?;
-                lock_dir = Some(path);
-            }
-            "--lock-dir" => {
-                return Err(fail(
-                    CliError::usage("specify --lock-dir only once"),
-                    iter.as_slice(),
-                ));
-            }
-            "--exclude" => {
-                let path =
-                    next_path(iter, "--exclude").map_err(|error| fail(error, iter.as_slice()))?;
-                let normalized =
-                    files::normalize_exclude(path).map_err(|error| fail(error, iter.as_slice()))?;
-                excludes.push(normalized);
-            }
-            raw if raw.starts_with('-') => {
-                return Err(fail(
-                    CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                    iter.as_slice(),
-                ));
-            }
-            _ => {
-                return Err(fail(
-                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
-                    iter.as_slice(),
-                ));
+            ScanItem::Positional(arg) => {
+                return Err(scanner.unexpected_arg(arg.to_string_lossy().as_ref()));
             }
         }
     }
     let Some(lock_dir) = lock_dir else {
-        return Err(fail(
-            CliError::usage(format!("mcp requires --lock-dir PATH\n{USAGE}")),
-            &[],
-        ));
+        return Err(scanner.fail_eof(CliError::usage(format!(
+            "mcp requires --lock-dir PATH\n{USAGE}"
+        ))));
     };
     Ok(ParsedInvocation {
         format: OutputFormat::Human,
         invocation: Invocation::Mcp(crate::mcp::Config {
-            files: FilesRequest {
-                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
-                excludes,
-            },
+            files: vault_flags.into_files_request(),
             lock_dir,
         }),
     })
@@ -1102,85 +970,31 @@ fn parse_mcp_args(
 
 fn parse_template_preview(
     iter: &mut std::slice::Iter<'_, OsString>,
-    mut format: Option<OutputFormat>,
+    format: Option<OutputFormat>,
 ) -> Result<ParsedInvocation, ParseFailure> {
     let name = "template-preview";
-    let fail = |error, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
-        format: resolve_error_format(format, remaining),
-        command: Some(name),
-        error,
-    };
-    let mut vault = None;
-    let mut excludes = Vec::new();
+    let mut scanner = OptionScanner::new(name, iter, format, true, true);
+    let mut vault_flags = VaultFlags::default();
     let mut positional = Vec::new();
-    let mut options_ended = false;
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        if !options_ended {
-            if matches!(option.as_ref(), "--help" | "-h") {
-                return Ok(ParsedInvocation {
-                    format: OutputFormat::Human,
-                    invocation: Invocation::Help,
-                });
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(help_invocation()),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if !vault_flags.try_parse(option.as_ref(), &mut scanner, true)? {
+                    return Err(scanner.unknown_option(option.as_ref()));
+                }
             }
-            if option.as_ref() == "--" {
-                options_ended = true;
-                continue;
-            }
-            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => return Err(fail(error, iter.as_slice(), format)),
-            }
-            match option.as_ref() {
-                "--vault" if vault.is_none() => {
-                    let path = next_path(iter, "--vault")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    vault = Some(path);
-                    continue;
-                }
-                "--vault" => {
-                    return Err(fail(
-                        CliError::usage("specify --vault only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                "--exclude" => {
-                    let path = next_path(iter, "--exclude")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    let normalized = files::normalize_exclude(path)
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    excludes.push(normalized);
-                    continue;
-                }
-                raw if raw.starts_with('-') => {
-                    return Err(fail(
-                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                _ => {}
+            ScanItem::Positional(arg) => {
+                let text = scanner.utf8_positional(arg)?;
+                positional.push(text.to_owned());
             }
         }
-        let text = arg.to_str().ok_or_else(|| {
-            fail(
-                CliError::usage(format!("non-UTF-8 argument {option:?}")),
-                iter.as_slice(),
-                format,
-            )
-        })?;
-        positional.push(text.to_owned());
     }
     if !(3..=4).contains(&positional.len()) {
-        return Err(fail(
-            CliError::usage(format!(
-                "{name} requires TEMPLATE FILE TITLE [STATE]\n{USAGE}"
-            )),
-            &[],
-            format,
-        ));
+        return Err(scanner.fail_eof(CliError::usage(format!(
+            "{name} requires TEMPLATE FILE TITLE [STATE]\n{USAGE}"
+        ))));
     }
     let state = if positional.len() == 4 {
         positional.pop()
@@ -1191,12 +1005,9 @@ fn parse_template_preview(
     let file = positional.pop().expect("three positionals");
     let template = positional.pop().expect("three positionals");
     Ok(ParsedInvocation {
-        format: format.unwrap_or_default(),
+        format: scanner.format(),
         invocation: Invocation::TemplatePreview(TemplatePreviewRequest {
-            files: FilesRequest {
-                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
-                excludes,
-            },
+            files: vault_flags.into_files_request(),
             template,
             file,
             title,
@@ -1374,128 +1185,57 @@ fn parse_vault_invocation(
 fn parse_vault_args(
     spec: VaultCommandSpec,
     iter: &mut std::slice::Iter<'_, OsString>,
-    mut format: Option<OutputFormat>,
+    format: Option<OutputFormat>,
 ) -> Result<Option<ParsedVaultArgs>, ParseFailure> {
-    let mut vault = None;
-    let mut excludes = Vec::new();
+    let mut scanner = OptionScanner::new(spec.name, iter, format, true, true);
+    let mut vault_flags = VaultFlags::default();
     let mut today = None;
     let mut positional = None;
-    let mut options_ended = false;
 
-    while let Some(arg) = iter.next() {
-        let option = arg.to_string_lossy();
-        let fail = |error, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
-            format: resolve_error_format(format, remaining),
-            command: Some(spec.name),
-            error,
-        };
-
-        if !options_ended {
-            if matches!(option.as_ref(), "--help" | "-h") {
-                return Ok(None);
-            }
-            if option.as_ref() == "--" {
-                options_ended = true;
-                continue;
-            }
-            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(error) => return Err(fail(error, iter.as_slice(), format)),
-            }
-
-            match option.as_ref() {
-                "--vault" if vault.is_none() => {
-                    let path = next_path(iter, "--vault")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    vault = Some(path);
+    while let Some(item) = scanner.next_item()? {
+        match item {
+            ScanItem::Help => return Ok(None),
+            ScanItem::Option(arg) => {
+                let option = arg.to_string_lossy();
+                if vault_flags.try_parse(option.as_ref(), &mut scanner, true)? {
                     continue;
                 }
-                "--vault" => {
-                    return Err(fail(
-                        CliError::usage("specify --vault only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
+                match option.as_ref() {
+                    "--today" if spec.allow_today => scanner.take_once_parsed(
+                        &mut today,
+                        "--today",
+                        "a YYYY-MM-DD date",
+                        date::parse_iso_date,
+                    )?,
+                    raw => return Err(scanner.unknown_option(raw)),
                 }
-                "--exclude" => {
-                    let path = next_path(iter, "--exclude")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    let normalized = files::normalize_exclude(path)
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    excludes.push(normalized);
-                    continue;
-                }
-                "--today" if spec.allow_today && today.is_none() => {
-                    let value = next_str(iter, "--today", "a YYYY-MM-DD date")
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    let parsed_date = date::parse_iso_date(value)
-                        .map_err(|error| fail(error, iter.as_slice(), format))?;
-                    today = Some(parsed_date);
-                    continue;
-                }
-                "--today" if spec.allow_today => {
-                    return Err(fail(
-                        CliError::usage("specify --today only once"),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                raw if raw.starts_with('-') => {
-                    return Err(fail(
-                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
-                        iter.as_slice(),
-                        format,
-                    ));
-                }
-                _ => {}
             }
-        }
-
-        match spec.positional {
-            PositionalArg::None => {
-                return Err(fail(
-                    CliError::usage(format!("unknown option {option:?}\n{USAGE}")),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
-            PositionalArg::Optional | PositionalArg::Required(_) if positional.is_none() => {
-                let text = arg.to_str().ok_or_else(|| {
-                    fail(
-                        CliError::usage(format!("non-UTF-8 argument {option:?}")),
-                        iter.as_slice(),
-                        format,
-                    )
-                })?;
-                positional = Some(text.to_owned());
-            }
-            PositionalArg::Optional | PositionalArg::Required(_) => {
-                return Err(fail(
-                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
-                    iter.as_slice(),
-                    format,
-                ));
-            }
+            ScanItem::Positional(arg) => match spec.positional {
+                PositionalArg::None => {
+                    return Err(scanner.unknown_option(arg.to_string_lossy().as_ref()));
+                }
+                PositionalArg::Optional | PositionalArg::Required(_) if positional.is_none() => {
+                    positional = Some(scanner.utf8_positional(arg)?.to_owned());
+                }
+                PositionalArg::Optional | PositionalArg::Required(_) => {
+                    return Err(scanner.unexpected_arg(arg.to_string_lossy().as_ref()));
+                }
+            },
         }
     }
 
     if let PositionalArg::Required(label) = spec.positional
         && positional.is_none()
     {
-        return Err(ParseFailure {
-            format: format.unwrap_or_default(),
-            command: Some(spec.name),
-            error: CliError::usage(format!("{} requires <{label}>\n{USAGE}", spec.name)),
-        });
+        return Err(scanner.fail_eof(CliError::usage(format!(
+            "{} requires <{label}>\n{USAGE}",
+            spec.name
+        ))));
     }
 
     Ok(Some(ParsedVaultArgs {
-        format: format.unwrap_or_default(),
-        files: FilesRequest {
-            vault: vault.unwrap_or_else(|| PathBuf::from(".")),
-            excludes,
-        },
+        format: scanner.format(),
+        files: vault_flags.into_files_request(),
         today,
         positional,
     }))
@@ -1572,4 +1312,205 @@ fn has_json_flag(args: &[OsString]) -> bool {
         index += 1;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<ParsedInvocation, ParseFailure> {
+        parse_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn shared_option_scanner_preserves_flag_and_positional_contracts() {
+        let parsed = parse(&[
+            "preview",
+            "--vault",
+            "v",
+            "--json",
+            "--",
+            "node.edit_title",
+            "{}",
+        ])
+        .unwrap();
+        assert_eq!(parsed.format, OutputFormat::Json);
+        assert_eq!(
+            parsed.invocation,
+            Invocation::Preview(PreviewRequest {
+                vault: PathBuf::from("v"),
+                method: "node.edit_title".into(),
+                params: Some("{}".into()),
+            })
+        );
+        assert!(
+            parse(&["preview", "--vault", "a", "--vault", "b", "m"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("specify --vault only once")
+        );
+        assert!(
+            parse(&["preview", "--exclude", "x", "m"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("unknown option \"--exclude\"")
+        );
+
+        let rebuild = parse(&[
+            "index",
+            "rebuild",
+            "--vault",
+            "v",
+            "--exclude",
+            "./archive/",
+            "--index",
+            "idx.sqlite",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        assert_eq!(rebuild.format, OutputFormat::Json);
+        assert_eq!(
+            rebuild.invocation,
+            Invocation::IndexRebuild(IndexRebuildRequest {
+                files: FilesRequest {
+                    vault: PathBuf::from("v"),
+                    excludes: vec![PathBuf::from("archive")],
+                },
+                index: PathBuf::from("idx.sqlite"),
+            })
+        );
+        assert!(
+            parse(&["index-rebuild", "--index", "a", "--index", "b"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("specify --index only once")
+        );
+        assert!(
+            parse(&["index-rebuild", "--", "--index", "a"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("unknown option \"--\"")
+        );
+
+        let links = parse(&[
+            "git-links",
+            "--vault",
+            "v",
+            "--repo",
+            "r",
+            "--cache",
+            "c",
+            "--task",
+            "EXP-1",
+            "--max-commits",
+            "25",
+            "--refresh",
+        ])
+        .unwrap();
+        match links.invocation {
+            Invocation::GitLinks(req) => {
+                assert_eq!(req.files.vault, PathBuf::from("v"));
+                assert_eq!(req.repo, Some(PathBuf::from("r")));
+                assert_eq!(req.cache, Some(PathBuf::from("c")));
+                assert_eq!(req.task.as_deref(), Some("EXP-1"));
+                assert_eq!(req.max_commits, 25);
+                assert!(req.refresh);
+            }
+            other => panic!("unexpected invocation: {other:?}"),
+        }
+        assert!(
+            parse(&["git-links", "--refresh", "--refresh"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("specify --refresh only once")
+        );
+
+        let branch = parse(&[
+            "copy-branch",
+            "--repo",
+            "r",
+            "--slug",
+            "fix",
+            "--",
+            "-literal",
+        ])
+        .unwrap();
+        assert_eq!(
+            branch.invocation,
+            Invocation::CopyBranch(CopyBranchRequest {
+                files: FilesRequest {
+                    vault: PathBuf::from("."),
+                    excludes: Vec::new(),
+                },
+                selector: "-literal".into(),
+                slug: Some("fix".into()),
+                repo: Some(PathBuf::from("r")),
+            })
+        );
+
+        let mcp = parse(&["mcp", "--vault", "v", "--lock-dir", "locks"]).unwrap();
+        assert_eq!(
+            mcp.invocation,
+            Invocation::Mcp(crate::mcp::Config {
+                files: FilesRequest {
+                    vault: PathBuf::from("v"),
+                    excludes: Vec::new(),
+                },
+                lock_dir: PathBuf::from("locks"),
+            })
+        );
+        assert!(
+            parse(&["--json", "mcp", "--lock-dir", "locks"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("does not accept --json or --format")
+        );
+        assert!(
+            parse(&["mcp", "--json", "--lock-dir", "locks"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("unknown option \"--json\"")
+        );
+
+        let tpl = parse(&["template-preview", "--vault", "v", "tpl", "a.org", "Title"]).unwrap();
+        assert_eq!(
+            tpl.invocation,
+            Invocation::TemplatePreview(TemplatePreviewRequest {
+                files: FilesRequest {
+                    vault: PathBuf::from("v"),
+                    excludes: Vec::new(),
+                },
+                template: "tpl".into(),
+                file: "a.org".into(),
+                title: "Title".into(),
+                state: None,
+            })
+        );
+
+        let list = parse(&["list", "--today", "2026-12-27", "--json"]).unwrap();
+        assert_eq!(list.format, OutputFormat::Json);
+        assert!(matches!(list.invocation, Invocation::List(_)));
+        assert!(
+            parse(&["files", "--today", "2026-12-27"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("unknown option \"--today\"")
+        );
+        assert!(
+            parse(&["files", "unexpected"])
+                .unwrap_err()
+                .error
+                .message()
+                .contains("unknown option \"unexpected\"")
+        );
+    }
 }

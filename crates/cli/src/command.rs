@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     ffi::OsString,
     fs,
@@ -7,20 +8,19 @@ use std::{
 };
 
 use exponential_commands::{
-    ApplyError, CommandError, MAX_BATCH_ITEMS, Plan, Snapshot, execute, is_command_method,
-    is_cross_file_move, parse_spec, plan_in_snapshot, precheck_spec, preview as preview_command,
-    response_files, translate_offsets,
+    ApplyError, CommandError, HistoryReplayFile, MAX_BATCH_ITEMS, Plan, Snapshot,
+    apply_report as shared_apply_report, ensure_batch_no_mixed_cross_file_move, execute,
+    history_report, parse_batch_specs, parse_spec, prepare_batch_item, preview as preview_command,
+    record_offset_transforms, replay_history_files,
 };
 use exponential_index::VaultConfig;
-use exponential_org::{
-    RecordedMove as OrgRecordedMove, WriteCoordinator, WriteError, WriterGuard, read_revision,
-};
+use exponential_org::{WriteCoordinator, WriterGuard};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::{
     exit::{CliError, ExitStatus},
-    history::{History, HistoryEntry, RecordedFile, RecordedMove},
+    history::{History, RecordedFile, RecordedMove},
     output::{self, OutputFormat},
 };
 
@@ -99,7 +99,7 @@ pub fn apply(
         }
         _ => None,
     };
-    let report = apply_report(&plan, undo_token);
+    let report = shared_apply_report(&plan, "exp-cli", None, undo_token);
     write_apply_result(
         writer,
         format,
@@ -123,30 +123,23 @@ pub fn batch(
     let lock_path = Path::new(&args[1]);
     let raw_items = read_batch_input(text_arg(args, 2)?)?;
     let items = parse_batch_items(&raw_items)?;
-    let mut specs = Vec::with_capacity(items.len());
-    for item in &items {
-        if !is_command_method(&item.method) {
-            return Err(CliError::validation(format!(
-                "unregistered command method: {}",
-                item.method
-            )));
-        }
-        specs.push(parse_spec(&item.method, Some(item.params.clone())).map_err(map_command_error)?);
-    }
+    let specs = parse_batch_specs(
+        items
+            .iter()
+            .map(|item| (item.method.as_str(), item.params.clone())),
+    )
+    .map_err(map_command_error)?;
     let (vault_root, lock_dir, config, coordinator) = open_write_context(vault_path, lock_path)?;
     let guard = crate::coord::lock_writer(&coordinator, &vault_root, &lock_dir)?;
     let mut snapshot = Snapshot::load(&config).map_err(map_command_error)?;
     let base_revisions = snapshot.base_revisions();
-    if specs.len() > 1 && specs.iter().any(|spec| is_cross_file_move(&snapshot, spec)) {
-        return Err(CliError::validation(
-            "batch cannot combine a potentially cross-file move with other items",
-        ));
-    }
+    ensure_batch_no_mixed_cross_file_move(&snapshot, &specs, "batch").map_err(map_command_error)?;
     let mut history = History::open(&lock_dir, &vault_root)?;
     let mut state = BatchState::default();
     let mut results = Vec::with_capacity(specs.len());
     let mut stopped = false;
     let mut highest_rejection: Option<ExitStatus> = None;
+    let multi_item = specs.len() > 1;
     for (index, spec) in specs.iter().enumerate() {
         let method = spec.method();
         if stopped {
@@ -158,35 +151,14 @@ pub fn batch(
             }));
             continue;
         }
-        let mut translated = spec.clone();
-        if let Err(error) = precheck_spec(&snapshot, &base_revisions, &translated) {
-            record_batch_error(
-                &mut results,
-                &mut stopped,
-                &mut highest_rejection,
-                index,
-                method,
-                error,
-            );
-            continue;
-        }
-        if let Err(error) = translate_offsets(
+        let mut plan = match prepare_batch_item(
             &snapshot,
             &base_revisions,
-            &mut translated,
             &state.offset_transforms,
+            spec,
+            multi_item,
+            "batch",
         ) {
-            record_batch_error(
-                &mut results,
-                &mut stopped,
-                &mut highest_rejection,
-                index,
-                method,
-                error,
-            );
-            continue;
-        }
-        let mut plan = match plan_in_snapshot(&snapshot, &translated, &base_revisions) {
             Ok(plan) => plan,
             Err(error) => {
                 record_batch_error(
@@ -200,19 +172,6 @@ pub fn batch(
                 continue;
             }
         };
-        if specs.len() > 1 && plan.move_pair().is_some() {
-            record_batch_error(
-                &mut results,
-                &mut stopped,
-                &mut highest_rejection,
-                index,
-                method,
-                CommandError::invalid_params(
-                    "batch cannot combine a cross-file move with other items",
-                ),
-            );
-            continue;
-        }
         match execute_batch_item(
             &mut plan,
             &coordinator,
@@ -225,17 +184,14 @@ pub fn batch(
         ) {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                let exit = error_status(&error);
-                if exit == ExitStatus::Conflict {
-                    stopped = true;
-                }
-                highest_rejection = Some(higher_status(highest_rejection, exit));
-                results.push(json!({
-                    "index": index,
-                    "method": method,
-                    "status": "rejected",
-                    "error": error_value(&error),
-                }));
+                record_batch_error(
+                    &mut results,
+                    &mut stopped,
+                    &mut highest_rejection,
+                    index,
+                    method,
+                    error,
+                );
                 continue;
             }
             Err(error) => return Err(error),
@@ -248,7 +204,7 @@ pub fn batch(
             index,
             exponential_commands::apply_plan_in_memory,
         )?;
-        let item_result = apply_report(&plan, None);
+        let item_result = shared_apply_report(&plan, "exp-cli", None, None);
         results.push(json!({
             "index": index,
             "method": method,
@@ -368,12 +324,7 @@ fn record_committed_plan(
     history_files: &mut Vec<RecordedFile>,
     plan: &Plan,
 ) {
-    for file in plan.files.iter().filter(|file| file.changed()) {
-        offset_transforms
-            .entry(file.path.clone())
-            .or_default()
-            .push((file.before.clone(), file.after.clone()));
-    }
+    record_offset_transforms(offset_transforms, plan);
     if let Some((source, destination)) = plan.move_pair() {
         *move_operation = Some(RecordedMove {
             source,
@@ -438,41 +389,30 @@ pub fn history_step(
             "nothing to redo"
         })
     })?;
-    let mut changed_paths = Vec::new();
-    for file in &entry.files {
-        let path = vault_root.join(&file.path);
-        let snapshot = read_revision(&path).map_err(|error| {
-            CliError::conflict(format!("{} changed or unavailable: {error}", file.path))
-        })?;
-        let (expected_revision, expected_bytes) = if undo {
-            (&file.after_revision, file.after_bytes.as_bytes())
-        } else {
-            (&file.before_revision, file.before_bytes.as_bytes())
-        };
-        if snapshot.revision.to_string() != *expected_revision || snapshot.bytes != expected_bytes {
-            changed_paths.push(file.path.clone());
-        }
-    }
-    if !changed_paths.is_empty() {
-        return Err(CliError::conflict(format!(
-            "cannot {}; files changed externally: {}",
-            if undo { "undo" } else { "redo" },
-            changed_paths.join(", ")
-        )));
-    }
-    let journal_retained = if let Some(move_operation) = &entry.move_operation {
-        replay_move_history(
-            &entry,
-            move_operation,
-            undo,
-            &vault_root,
-            &coordinator,
-            &guard,
-        )?
-    } else {
-        apply_history_writes(&entry, undo, &vault_root, &coordinator, &guard)?;
-        false
-    };
+    let replay_files: Vec<HistoryReplayFile<'_>> = entry
+        .files
+        .iter()
+        .map(|file| HistoryReplayFile {
+            path: &file.path,
+            before_bytes: file.before_bytes.as_bytes(),
+            after_bytes: file.after_bytes.as_bytes(),
+            before_revision: Cow::Borrowed(&file.before_revision),
+            after_revision: Cow::Borrowed(&file.after_revision),
+        })
+        .collect();
+    let move_pair = entry
+        .move_operation
+        .as_ref()
+        .map(|op| (op.source.as_str(), op.destination.as_str()));
+    let journal_retained = replay_history_files(
+        &replay_files,
+        move_pair,
+        undo,
+        &vault_root,
+        &coordinator,
+        &guard,
+    )
+    .map_err(map_apply_error)?;
     if undo {
         history.finish_undo().map_err(|error| {
             CliError::uncertain(format!(
@@ -488,130 +428,9 @@ pub fn history_step(
             ))
         })?;
     }
-    let files: Vec<Value> = entry
-        .files
-        .iter()
-        .map(|file| {
-            let (before, after) = if undo {
-                (&file.after_revision, &file.before_revision)
-            } else {
-                (&file.before_revision, &file.after_revision)
-            };
-            json!({
-                "path": file.path,
-                "before_revision": before,
-                "after_revision": after,
-                "changed": true,
-            })
-        })
-        .collect();
-    let mut report = Map::new();
-    report.insert("changed".into(), json!(true));
-    report.insert("files".into(), Value::Array(files));
-    report.insert("actor".into(), json!("exp-cli"));
-    report.insert("actor_label".into(), Value::Null);
-    if journal_retained {
-        report.insert("journal_retained".into(), json!(true));
-    }
-    let report = Value::Object(report);
+    let report = history_report(&replay_files, undo, "exp-cli", None, journal_retained);
     let command = if undo { "undo" } else { "redo" };
     write_history_result(writer, format, command, undo, &report)
-}
-
-fn apply_history_writes(
-    entry: &HistoryEntry,
-    undo: bool,
-    vault_root: &Path,
-    coordinator: &WriteCoordinator,
-    guard: &WriterGuard<'_>,
-) -> Result<(), CliError> {
-    let paths: Vec<PathBuf> = entry
-        .files
-        .iter()
-        .map(|file| vault_root.join(&file.path))
-        .collect();
-    let writes: Vec<exponential_org::BatchWrite<'_>> = entry
-        .files
-        .iter()
-        .zip(&paths)
-        .map(|(file, path)| {
-            let (expected_bytes, contents) = if undo {
-                (file.after_bytes.as_str(), file.before_bytes.as_bytes())
-            } else {
-                (file.before_bytes.as_str(), file.after_bytes.as_bytes())
-            };
-            exponential_org::BatchWrite {
-                path,
-                expected: exponential_org::FileRevision::from_bytes(expected_bytes.as_bytes()),
-                contents,
-            }
-        })
-        .collect();
-    coordinator
-        .write_batch_durable_with_metadata_guard_locked(guard, &writes)
-        .map_err(map_write_error)?;
-    Ok(())
-}
-
-fn replay_move_history(
-    entry: &HistoryEntry,
-    move_operation: &RecordedMove,
-    undo: bool,
-    vault_root: &Path,
-    coordinator: &WriteCoordinator,
-    guard: &WriterGuard<'_>,
-) -> Result<bool, CliError> {
-    if entry.files.len() != 2 {
-        return Err(CliError::conflict(
-            "cannot replay history mixing a cross-file move with other files",
-        ));
-    }
-    let source = entry
-        .files
-        .iter()
-        .find(|file| file.path == move_operation.source)
-        .ok_or_else(|| CliError::conflict("cross-file move source missing from history"))?;
-    let destination = entry
-        .files
-        .iter()
-        .find(|file| file.path == move_operation.destination)
-        .ok_or_else(|| CliError::conflict("cross-file move destination missing from history"))?;
-    let source_path = vault_root.join(&move_operation.source);
-    let destination_path = vault_root.join(&move_operation.destination);
-    let (request_source, request_destination) = if undo {
-        (&destination_path, &source_path)
-    } else {
-        (&source_path, &destination_path)
-    };
-    let (source_before, source_after, destination_before, destination_after) = if undo {
-        (
-            destination.after_bytes.as_bytes(),
-            destination.before_bytes.as_bytes(),
-            source.after_bytes.as_bytes(),
-            source.before_bytes.as_bytes(),
-        )
-    } else {
-        (
-            source.before_bytes.as_bytes(),
-            source.after_bytes.as_bytes(),
-            destination.before_bytes.as_bytes(),
-            destination.after_bytes.as_bytes(),
-        )
-    };
-    coordinator
-        .replay_recorded_move_locked(
-            guard,
-            OrgRecordedMove {
-                source: request_source,
-                destination: request_destination,
-                source_before,
-                source_after,
-                destination_before,
-                destination_after,
-            },
-        )
-        .map_err(|error| map_apply_error(exponential_commands::move_error(error)))?;
-    Ok(true)
 }
 
 fn open_write_context(
@@ -769,30 +588,6 @@ fn merge_plan_history(history_files: &mut Vec<RecordedFile>, plan: &Plan) {
     }
 }
 
-fn apply_report(plan: &Plan, undo_token: Option<String>) -> Value {
-    let mut report = Map::new();
-    report.insert("changed".into(), json!(plan.changed()));
-    report.insert("files".into(), response_files(plan));
-    if plan.files.len() == 1 {
-        report.insert(
-            "revision".into(),
-            json!(plan.files[0].after_revision.to_string()),
-        );
-    }
-    report.insert("actor".into(), json!("exp-cli"));
-    report.insert("actor_label".into(), Value::Null);
-    if let Some(token) = undo_token {
-        report.insert("undo_token".into(), json!(token));
-    }
-    if plan.journal_retained {
-        report.insert("journal_retained".into(), json!(true));
-    }
-    for (key, value) in &plan.extras {
-        report.insert(key.clone(), value.clone());
-    }
-    Value::Object(report)
-}
-
 fn record_batch_error(
     results: &mut Vec<Value>,
     stopped: &mut bool,
@@ -860,10 +655,6 @@ fn map_apply_error(error: ApplyError) -> CliError {
             CliError::uncertain("mutation outcome is uncertain; inspect the vault before retrying")
         }
     }
-}
-
-fn map_write_error(error: WriteError) -> CliError {
-    map_apply_error(exponential_commands::write_error(error))
 }
 
 fn text_arg(args: &[OsString], index: usize) -> Result<&str, CliError> {
@@ -1166,10 +957,12 @@ mod tests {
 
     #[test]
     fn invalid_journal_maps_to_deterministic_io_error_not_uncertain() {
-        let error = map_write_error(WriteError::InvalidJournal {
-            path: PathBuf::from("vault.org"),
-            reason: "entry count must be between 1 and 1024",
-        });
+        let error = map_apply_error(exponential_commands::write_error(
+            exponential_org::WriteError::InvalidJournal {
+                path: PathBuf::from("vault.org"),
+                reason: "entry count must be between 1 and 1024",
+            },
+        ));
         assert_eq!(error.status(), ExitStatus::Io);
         assert!(!error.outcome_uncertain());
         assert!(error.message().contains("invalid write journal"));

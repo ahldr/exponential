@@ -638,208 +638,181 @@ fn run_template_preview_tool(
     )
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateInstantiateArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    template: String,
-    file: String,
-    expected_revision: String,
-    title: String,
-    #[serde(default)]
-    state: Option<String>,
+macro_rules! define_mutation_args {
+    (
+        $struct_name:ident,
+        tool = $tool:literal,
+        fields {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $ty:ty
+            ),* $(,)?
+        },
+        validate($val_self:ident) $validate_body:block,
+        $(excludes($excl_self:ident, $excludes:ident) $excludes_body:block,)?
+        execute($exec_self:ident, $server:ident, $args:ident) $exec_body:block
+    ) => {
+        #[derive(Clone, Deserialize, Serialize)]
+        #[serde(deny_unknown_fields)]
+        struct $struct_name {
+            retry_scope: String,
+            retry_key: String,
+            #[serde(default)]
+            actor_label: Option<String>,
+            $(
+                $(#[$field_meta])*
+                $field: $ty,
+            )*
+        }
+
+        impl MutationArgs for $struct_name {
+            const TOOL: &'static str = $tool;
+
+            fn retry_scope(&self) -> &str {
+                &self.retry_scope
+            }
+
+            fn retry_key(&self) -> &str {
+                &self.retry_key
+            }
+
+            fn actor_label(&self) -> Option<&str> {
+                self.actor_label.as_deref()
+            }
+
+            fn validate(&self) -> Result<(), String> {
+                validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
+                let $val_self = self;
+                $validate_body
+            }
+
+            $(
+                fn validate_excludes(&self, $excludes: &[PathBuf]) -> Result<(), CliError> {
+                    let $excl_self = self;
+                    $excludes_body
+                }
+            )?
+
+            fn execute(&self, $server: &Server) -> Result<Value, CliError> {
+                let $exec_self = self;
+                let mut $args = mutation_args($server);
+                $exec_body
+            }
+        }
+    };
 }
 
-impl MutationArgs for TemplateInstantiateArgs {
-    const TOOL: &'static str = "template_instantiate";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_bounded_text(&self.template, "template", 256)?;
-        validate_file_path(&self.file, "file")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_optional_state(self.state.as_deref())?;
-        validate_title(&self.title)
-    }
-
-    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
-        files::ensure_not_excluded(Path::new(&self.file), excludes)
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    TemplateInstantiateArgs,
+    tool = "template_instantiate",
+    fields {
+        template: String,
+        file: String,
+        expected_revision: String,
+        title: String,
+        #[serde(default)]
+        state: Option<String>,
+    },
+    validate(this) {
+        validate_bounded_text(&this.template, "template", 256)?;
+        validate_file_path(&this.file, "file")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_optional_state(this.state.as_deref())?;
+        validate_title(&this.title)
+    },
+    excludes(this, excludes) {
+        files::ensure_not_excluded(Path::new(&this.file), excludes)
+    },
+    execute(this, server, args) {
         args.extend([
-            self.template.clone().into(),
-            self.file.clone().into(),
-            self.expected_revision.clone().into(),
-            self.title.clone().into(),
+            this.template.clone().into(),
+            this.file.clone().into(),
+            this.expected_revision.clone().into(),
+            this.title.clone().into(),
         ]);
-        if let Some(state) = &self.state {
+        if let Some(state) = &this.state {
             args.push(state.clone().into());
         }
         let report = template::instantiate(&args, &server.files.excludes)?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct CaptureArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    file: String,
-    expected_revision: String,
-    title: String,
-}
-
-impl MutationArgs for CaptureArgs {
-    const TOOL: &'static str = "capture";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_file_path(&self.file, "file")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_title(&self.title)
-    }
-
-    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
-        files::ensure_not_excluded(Path::new(&self.file), excludes)
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    CaptureArgs,
+    tool = "capture",
+    fields {
+        file: String,
+        expected_revision: String,
+        title: String,
+    },
+    validate(this) {
+        validate_file_path(&this.file, "file")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_title(&this.title)
+    },
+    excludes(this, excludes) {
+        files::ensure_not_excluded(Path::new(&this.file), excludes)
+    },
+    execute(this, server, args) {
         args.extend([
-            self.file.clone().into(),
-            self.expected_revision.clone().into(),
-            self.title.clone().into(),
+            this.file.clone().into(),
+            this.expected_revision.clone().into(),
+            this.title.clone().into(),
         ]);
         let report = capture::run(&args, &server.files.excludes)?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct CreateTaskArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    file: String,
-    expected_revision: String,
-    state: String,
-    title: String,
-}
-
-impl MutationArgs for CreateTaskArgs {
-    const TOOL: &'static str = "create_task";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_file_path(&self.file, "file")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_optional_state(Some(&self.state))?;
-        validate_title(&self.title)
-    }
-
-    fn validate_excludes(&self, excludes: &[PathBuf]) -> Result<(), CliError> {
-        files::ensure_not_excluded(Path::new(&self.file), excludes)
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    CreateTaskArgs,
+    tool = "create_task",
+    fields {
+        file: String,
+        expected_revision: String,
+        state: String,
+        title: String,
+    },
+    validate(this) {
+        validate_file_path(&this.file, "file")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_optional_state(Some(&this.state))?;
+        validate_title(&this.title)
+    },
+    excludes(this, excludes) {
+        files::ensure_not_excluded(Path::new(&this.file), excludes)
+    },
+    execute(this, server, args) {
         args.extend([
-            self.file.clone().into(),
-            self.expected_revision.clone().into(),
-            self.state.clone().into(),
-            self.title.clone().into(),
+            this.file.clone().into(),
+            this.expected_revision.clone().into(),
+            this.state.clone().into(),
+            this.title.clone().into(),
         ]);
         let report = create_task::run(&args, &server.files.excludes)?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct EditTitleArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    target: String,
-    expected_revision: String,
-    title: String,
-}
-
-impl MutationArgs for EditTitleArgs {
-    const TOOL: &'static str = "edit_title";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_selector_field(&self.target, "target")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_title(&self.title)
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    EditTitleArgs,
+    tool = "edit_title",
+    fields {
+        target: String,
+        expected_revision: String,
+        title: String,
+    },
+    validate(this) {
+        validate_selector_field(&this.target, "target")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_title(&this.title)
+    },
+    execute(this, server, args) {
         args.extend([
-            self.target.clone().into(),
-            self.expected_revision.clone().into(),
-            self.title.clone().into(),
+            this.target.clone().into(),
+            this.expected_revision.clone().into(),
+            this.title.clone().into(),
         ]);
         let report = mutate::run(
             mutate::MutationKind::EditTitle,
@@ -848,96 +821,52 @@ impl MutationArgs for EditTitleArgs {
         )?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct SetRankArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    target: String,
-    expected_revision: String,
-    rank: String,
-}
-
-impl MutationArgs for SetRankArgs {
-    const TOOL: &'static str = "set_rank";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_selector_field(&self.target, "target")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_rank(&self.rank)
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    SetRankArgs,
+    tool = "set_rank",
+    fields {
+        target: String,
+        expected_revision: String,
+        rank: String,
+    },
+    validate(this) {
+        validate_selector_field(&this.target, "target")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_rank(&this.rank)
+    },
+    execute(this, server, args) {
         args.extend([
-            self.target.clone().into(),
-            self.expected_revision.clone().into(),
-            self.rank.clone().into(),
+            this.target.clone().into(),
+            this.expected_revision.clone().into(),
+            this.rank.clone().into(),
         ]);
         let report = mutate::run(mutate::MutationKind::SetRank, &args, &server.files.excludes)?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct CompleteMutationArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    target: String,
-    expected_revision: String,
-    #[serde(default)]
-    state: Option<String>,
-}
-
-impl MutationArgs for CompleteMutationArgs {
-    const TOOL: &'static str = "complete";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_selector_field(&self.target, "target")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_optional_state(self.state.as_deref())
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    CompleteMutationArgs,
+    tool = "complete",
+    fields {
+        target: String,
+        expected_revision: String,
+        #[serde(default)]
+        state: Option<String>,
+    },
+    validate(this) {
+        validate_selector_field(&this.target, "target")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_optional_state(this.state.as_deref())
+    },
+    execute(this, server, args) {
         args.extend([
-            self.target.clone().into(),
-            self.expected_revision.clone().into(),
+            this.target.clone().into(),
+            this.expected_revision.clone().into(),
         ]);
-        if let Some(state) = &self.state {
+        if let Some(state) = &this.state {
             args.push(state.clone().into());
         }
         let report = mutate::run(
@@ -947,148 +876,162 @@ impl MutationArgs for CompleteMutationArgs {
         )?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ReopenMutationArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    target: String,
-    expected_revision: String,
-    #[serde(default)]
-    state: Option<String>,
-}
-
-impl MutationArgs for ReopenMutationArgs {
-    const TOOL: &'static str = "reopen";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_selector_field(&self.target, "target")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_optional_state(self.state.as_deref())
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    ReopenMutationArgs,
+    tool = "reopen",
+    fields {
+        target: String,
+        expected_revision: String,
+        #[serde(default)]
+        state: Option<String>,
+    },
+    validate(this) {
+        validate_selector_field(&this.target, "target")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_optional_state(this.state.as_deref())
+    },
+    execute(this, server, args) {
         args.extend([
-            self.target.clone().into(),
-            self.expected_revision.clone().into(),
+            this.target.clone().into(),
+            this.expected_revision.clone().into(),
         ]);
-        if let Some(state) = &self.state {
+        if let Some(state) = &this.state {
             args.push(state.clone().into());
         }
         let report = mutate::run(mutate::MutationKind::Reopen, &args, &server.files.excludes)?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RefileArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    target: String,
-    expected_revision: String,
-    parent: String,
-}
-
-impl MutationArgs for RefileArgs {
-    const TOOL: &'static str = "refile";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_selector_field(&self.target, "target")?;
-        validate_revision(&self.expected_revision, "expected_revision")?;
-        validate_selector_field(&self.parent, "parent")
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    RefileArgs,
+    tool = "refile",
+    fields {
+        target: String,
+        expected_revision: String,
+        parent: String,
+    },
+    validate(this) {
+        validate_selector_field(&this.target, "target")?;
+        validate_revision(&this.expected_revision, "expected_revision")?;
+        validate_selector_field(&this.parent, "parent")
+    },
+    execute(this, server, args) {
         args.extend([
-            self.target.clone().into(),
-            self.expected_revision.clone().into(),
-            self.parent.clone().into(),
+            this.target.clone().into(),
+            this.expected_revision.clone().into(),
+            this.parent.clone().into(),
         ]);
         let report = mutate::run(mutate::MutationKind::Refile, &args, &server.files.excludes)?;
         encode_report(&report)
     }
-}
+);
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct MoveArgs {
-    retry_scope: String,
-    retry_key: String,
-    #[serde(default)]
-    actor_label: Option<String>,
-    target: String,
-    source_revision: String,
-    parent: String,
-    destination_revision: String,
-}
-
-impl MutationArgs for MoveArgs {
-    const TOOL: &'static str = "move";
-
-    fn retry_scope(&self) -> &str {
-        &self.retry_scope
-    }
-
-    fn retry_key(&self) -> &str {
-        &self.retry_key
-    }
-
-    fn actor_label(&self) -> Option<&str> {
-        self.actor_label.as_deref()
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        validate_retry(&self.retry_scope, &self.retry_key, self.actor_label())?;
-        validate_selector_field(&self.target, "target")?;
-        validate_revision(&self.source_revision, "source_revision")?;
-        validate_selector_field(&self.parent, "parent")?;
-        validate_revision(&self.destination_revision, "destination_revision")
-    }
-
-    fn execute(&self, server: &Server) -> Result<Value, CliError> {
-        let mut args = mutation_args(server);
+define_mutation_args!(
+    MoveArgs,
+    tool = "move",
+    fields {
+        target: String,
+        source_revision: String,
+        parent: String,
+        destination_revision: String,
+    },
+    validate(this) {
+        validate_selector_field(&this.target, "target")?;
+        validate_revision(&this.source_revision, "source_revision")?;
+        validate_selector_field(&this.parent, "parent")?;
+        validate_revision(&this.destination_revision, "destination_revision")
+    },
+    execute(this, server, args) {
         args.extend([
-            self.target.clone().into(),
-            self.source_revision.clone().into(),
-            self.parent.clone().into(),
-            self.destination_revision.clone().into(),
+            this.target.clone().into(),
+            this.source_revision.clone().into(),
+            this.parent.clone().into(),
+            this.destination_revision.clone().into(),
         ]);
         let report = mutate::cross_file::run_move(&args, &server.files.excludes)?;
         encode_report(&report)
+    }
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exponential_org::FileRevision;
+
+    fn sample_revision() -> String {
+        FileRevision::from_bytes(b"* TODO Sample\n").to_string()
+    }
+
+    #[test]
+    fn mutation_args_preserve_tool_names_field_order_unknown_field_rejection_and_excludes() {
+        let rev = sample_revision();
+        let capture: CaptureArgs = parse_args(
+            "capture",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "key-1",
+                "file": "archive/inbox.org",
+                "expected_revision": rev,
+                "title": "Buy milk",
+            }),
+        )
+        .ok()
+        .expect("capture args parse");
+        assert_eq!(CaptureArgs::TOOL, "capture");
+        assert!(capture.validate().is_ok());
+        assert!(
+            capture
+                .validate_excludes(&[PathBuf::from("archive")])
+                .is_err()
+        );
+        let serialized = serde_json::to_string(&NormalizedRequest {
+            tool: CaptureArgs::TOOL,
+            arguments: &capture,
+        })
+        .unwrap();
+        assert_eq!(
+            serialized,
+            format!(
+                r#"{{"tool":"capture","arguments":{{"retry_scope":"scope-1","retry_key":"key-1","actor_label":null,"file":"archive/inbox.org","expected_revision":"{rev}","title":"Buy milk"}}}}"#
+            )
+        );
+
+        let extra = json!({
+            "retry_scope": "scope-1",
+            "retry_key": "key-1",
+            "target": "EXP-1",
+            "expected_revision": rev,
+            "title": "Updated",
+            "unexpected": true,
+        });
+        assert!(parse_args::<EditTitleArgs>("edit_title", extra).is_err());
+
+        let moved: MoveArgs = parse_args(
+            "move",
+            json!({
+                "retry_scope": "scope-1",
+                "retry_key": "key-2",
+                "actor_label": "agent",
+                "target": "EXP-1",
+                "source_revision": rev,
+                "parent": "EXP-2",
+                "destination_revision": rev,
+            }),
+        )
+        .ok()
+        .expect("move args parse");
+        assert_eq!(MoveArgs::TOOL, "move");
+        assert_eq!(moved.actor_label(), Some("agent"));
+        assert!(moved.validate().is_ok());
+        assert_eq!(TemplateInstantiateArgs::TOOL, "template_instantiate");
+        assert_eq!(CreateTaskArgs::TOOL, "create_task");
+        assert_eq!(EditTitleArgs::TOOL, "edit_title");
+        assert_eq!(SetRankArgs::TOOL, "set_rank");
+        assert_eq!(CompleteMutationArgs::TOOL, "complete");
+        assert_eq!(ReopenMutationArgs::TOOL, "reopen");
+        assert_eq!(RefileArgs::TOOL, "refile");
     }
 }
