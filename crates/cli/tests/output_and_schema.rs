@@ -173,6 +173,9 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "set-rank",
             "show",
             "summary",
+            "template-instantiate",
+            "template-preview",
+            "template-validate",
             "version",
             "views"
         ]

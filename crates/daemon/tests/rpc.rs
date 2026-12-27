@@ -424,3 +424,63 @@ fn unrepresentable_batch_ids_are_rejected_before_handlers_run() {
     assert!(response["id"].is_null());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn invalid_utf8_frames_and_mid_frame_disconnects_keep_server_healthy() {
+    let server = start_server(None);
+    let (mut reader, mut stream) = connect(server.local_addr());
+    stream.write_all(b"\xff\xfe\n").unwrap();
+    stream.flush().unwrap();
+    let invalid = read_json(&mut reader);
+    assert!(invalid["id"].is_null());
+    assert_eq!(invalid["error"]["code"], PARSE_ERROR);
+    send_line(
+        &mut stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "auth.authenticate",
+            "params": { "token": TEST_TOKEN },
+            "id": 1,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        read_json(&mut reader)["result"],
+        json!({ "authenticated": true })
+    );
+
+    let (partial_reader, mut partial_stream) = connect(server.local_addr());
+    partial_stream
+        .write_all(br#"{"jsonrpc":"2.0","method":"auth.authenticate""#)
+        .unwrap();
+    partial_stream.flush().unwrap();
+    drop(partial_stream);
+    drop(partial_reader);
+
+    let (mut next_reader, mut next_stream) = connect(server.local_addr());
+    send_line(
+        &mut next_stream,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "auth.authenticate",
+            "params": { "token": TEST_TOKEN },
+            "id": 2,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        read_json(&mut next_reader)["result"],
+        json!({ "authenticated": true })
+    );
+    send_line(
+        &mut next_stream,
+        r#"{"jsonrpc":"2.0","method":"system.ping","id":3}"#,
+    );
+    assert_eq!(
+        read_json(&mut next_reader)["result"],
+        json!({ "status": "ok" })
+    );
+    drop(next_stream);
+    drop(next_reader);
+    server.shutdown();
+}

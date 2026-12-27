@@ -1,0 +1,1188 @@
+"use strict";
+
+(function (root, factory) {
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = factory();
+  } else {
+    root.ExponentialWorkspace = factory();
+  }
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  const BUILTIN_VIEWS = Object.freeze({
+    inbox: Object.freeze({
+      id: "inbox",
+      label: "Triage",
+      serverLabel: "Inbox",
+      route: "/triage",
+      layout: "list",
+      query: "kind:task state:INBOX archived:false",
+    }),
+    backlog: Object.freeze({
+      id: "backlog",
+      label: "Backlog",
+      route: "/backlog",
+      layout: "backlog",
+      query: "kind:task archived:false",
+    }),
+    outline: Object.freeze({
+      id: "outline",
+      label: "Outline",
+      route: "/outline",
+      layout: "outline",
+      query: "archived:false",
+    }),
+    list: Object.freeze({
+      id: "list",
+      label: "List",
+      route: "/tasks",
+      layout: "list",
+      query: "kind:task archived:false",
+    }),
+    board: Object.freeze({
+      id: "board",
+      label: "Board",
+      route: "/board",
+      layout: "board",
+      query: "kind:task archived:false",
+    }),
+  });
+
+  const VIEW_TAB_ORDER = Object.freeze(["inbox", "backlog", "outline", "list", "board"]);
+  const MY_WORK_TABS = Object.freeze(["focus", "due", "waiting", "triage", "activity"]);
+  const SEARCH_SCOPES = Object.freeze([
+    { value: "vault", label: "Vault" },
+    { value: "task", label: "Tasks" },
+    { value: "project", label: "Projects" },
+    { value: "goal", label: "Goals" },
+    { value: "note", label: "Notes" },
+  ]);
+  const DISPLAY_PROPERTIES = Object.freeze([
+    { key: "id", label: "Key / ID", defaultOn: true },
+    { key: "priority", label: "Priority", defaultOn: true },
+    { key: "labels", label: "Labels", defaultOn: false },
+    { key: "project", label: "Project context", defaultOn: false },
+    { key: "deadline", label: "Deadline", defaultOn: true },
+    { key: "scheduled", label: "Scheduled", defaultOn: false },
+    { key: "energy", label: "Energy", defaultOn: false },
+    { key: "source", label: "Source path", defaultOn: false },
+  ]);
+  const DISABLED_DISPLAY_OPTIONS = Object.freeze([
+    {
+      key: "effort",
+      label: "Effort",
+      reason: "Effort is not included in paged node summaries; open task detail to read EFFORT.",
+    },
+    {
+      key: "created",
+      label: "Created date",
+      reason: "Created dates require explicit timestamps (IDX-9) and are not inferred from mtime or IDs.",
+    },
+    {
+      key: "updated",
+      label: "Updated date",
+      reason: "Updated dates require explicit timestamps (IDX-9) and are not inferred from mtime or IDs.",
+    },
+    {
+      key: "subgrouping",
+      label: "Sub-grouping",
+      reason: "Sub-grouping is not available in this read-only workspace yet.",
+    },
+    {
+      key: "nested",
+      label: "Nested sub-tasks",
+      reason: "Nested sub-task rows are not available in the S1 paged view model yet.",
+    },
+  ]);
+  const DISPLAY_GROUP_OPTIONS = Object.freeze([
+    { value: "none", label: "None" },
+    { value: "state", label: "State" },
+    { value: "priority", label: "Priority" },
+    { value: "kind", label: "Kind" },
+  ]);
+  const DISPLAY_SORT_OPTIONS = Object.freeze([
+    { value: "priority", label: "Priority" },
+    { value: "deadline", label: "Deadline" },
+    { value: "title", label: "Title" },
+    { value: "state", label: "State" },
+  ]);
+
+  function defaultDisplay() {
+    const props = {};
+    for (const entry of DISPLAY_PROPERTIES) props[entry.key] = entry.defaultOn;
+    return {
+      group: null,
+      sort: null,
+      direction: null,
+      props,
+      collapsed: [],
+      countMode: "count",
+    };
+  }
+
+  function normalizeDisplay(input) {
+    const base = defaultDisplay();
+    if (!input || typeof input !== "object") return base;
+    if (typeof input.group === "string" && ["none", "kind", "state", "priority"].includes(input.group)) {
+      base.group = input.group;
+    }
+    if (typeof input.sort === "string" && ["title", "state", "priority", "deadline"].includes(input.sort)) {
+      base.sort = input.sort;
+    }
+    if (input.direction === "asc" || input.direction === "desc") base.direction = input.direction;
+    if (input.props && typeof input.props === "object") {
+      for (const entry of DISPLAY_PROPERTIES) {
+        if (typeof input.props[entry.key] === "boolean") base.props[entry.key] = input.props[entry.key];
+      }
+    }
+    if (Array.isArray(input.collapsed)) {
+      base.collapsed = input.collapsed.filter((value) => typeof value === "string").slice(0, 200);
+    }
+    if (input.countMode === "effort") base.countMode = "count";
+    return base;
+  }
+
+  function displayHasOverrides(display) {
+    const normalized = normalizeDisplay(display);
+    if (normalized.group !== null || normalized.sort !== null || normalized.direction !== null) return true;
+    const defaults = defaultDisplay();
+    return DISPLAY_PROPERTIES.some((entry) => normalized.props[entry.key] !== defaults.props[entry.key]);
+  }
+
+  function quoteTerm(text) {
+    const value = String(text === undefined || text === null ? "" : text);
+    return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  }
+
+  function quoteFilterValue(value) {
+    const text = String(value === undefined || value === null ? "" : value);
+    if (/^[^\s"'()]+$/.test(text)) return text;
+    return quoteTerm(text);
+  }
+
+  function appendFilterToQuery(baseQuery, filterText) {
+    const base = String(baseQuery || "").trim();
+    const filter = String(filterText === undefined || filterText === null ? "" : filterText).trim();
+    if (!filter) return base;
+    const looksLikeClauses =
+      filter.startsWith("filter:") ||
+      filter.startsWith('"') ||
+      /(^|\s)[a-z_][a-z0-9_-]*:/i.test(filter) ||
+      /\b(OR|AND|NOT)\b/.test(filter);
+    const addition = looksLikeClauses ? filter : quoteTerm(filter);
+    return base ? `${base} ${addition}` : addition;
+  }
+
+  function normalizePath(pathname) {
+    const raw = String(pathname || "/");
+    if (raw.length > 1) return raw.replace(/\/+$/, "");
+    return raw || "/";
+  }
+
+  function decodeSegment(raw) {
+    try {
+      return decodeURIComponent(raw);
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function decodeQueryComponent(raw) {
+    try {
+      return decodeURIComponent(String(raw).replace(/\+/g, " "));
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function parseQueryParams(search) {
+    const text = String(search || "");
+    const withoutPrefix = text.startsWith("?") ? text.slice(1) : text;
+    const pairs = [];
+    if (withoutPrefix) {
+      for (const part of withoutPrefix.split("&")) {
+        if (!part) continue;
+        const index = part.indexOf("=");
+        const key = decodeQueryComponent(index < 0 ? part : part.slice(0, index));
+        const value = decodeQueryComponent(index < 0 ? "" : part.slice(index + 1));
+        if (key === null || value === null) continue;
+        pairs.push([key, value]);
+      }
+    }
+    return {
+      get(name) {
+        const found = pairs.find(([key]) => key === name);
+        return found ? found[1] : null;
+      },
+      has(name) {
+        return pairs.some(([key]) => key === name);
+      },
+      entries() {
+        return pairs[Symbol.iterator]();
+      },
+      toString() {
+        return pairs
+          .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+          .join("&");
+      },
+    };
+  }
+
+  function updateUrlQuery(path, updates) {
+    const raw = String(path || "/");
+    const queryIndex = raw.indexOf("?");
+    const pathname = queryIndex < 0 ? raw : raw.slice(0, queryIndex);
+    const search = queryIndex < 0 ? "" : raw.slice(queryIndex);
+    const locRoute = parseRoute(pathname, search);
+    const params = new Map();
+    for (const [key, value] of locRoute.params.entries()) params.set(key, value);
+    for (const [key, value] of Object.entries(updates || {})) {
+      if (value === null || value === undefined || value === "") params.delete(key);
+      else params.set(key, String(value));
+    }
+    const query = Array.from(params.entries())
+      .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+      .join("&");
+    return query ? `${locRoute.path}?${query}` : locRoute.path;
+  }
+
+  function parseRoute(pathname, search) {
+    const path = normalizePath(pathname);
+    const rawSearch = String(search || "");
+    const searchText = rawSearch ? (rawSearch.startsWith("?") ? rawSearch : `?${rawSearch}`) : "";
+    const params = parseQueryParams(searchText);
+    const url = path + searchText;
+    const base = { path, search: searchText, url, params, filter: params.get("filter") || "" };
+    const viewRoute = (viewId, name) => ({
+      ...base,
+      kind: "view",
+      name,
+      viewId,
+      label: viewId === "inbox" && name === "triage" ? "Triage" : BUILTIN_VIEWS[viewId].label,
+      layout: BUILTIN_VIEWS[viewId].layout,
+      baseQuery: BUILTIN_VIEWS[viewId].query,
+    });
+    if (path === "/") return { ...base, kind: "root", name: "root" };
+    if (path === "/triage") return viewRoute("inbox", "triage");
+    if (path === "/tasks" || path === "/list") return viewRoute("list", "list");
+    if (path === "/backlog") return viewRoute("backlog", "backlog");
+    if (path === "/board") return viewRoute("board", "board");
+    if (path === "/outline") return viewRoute("outline", "outline");
+    if (path === "/active") {
+      return {
+        ...base,
+        kind: "query",
+        name: "active",
+        label: "Active",
+        layout: "list",
+        baseQuery: "kind:task archived:false filter:(state:TODO OR state:SOMEDAY OR state:NEXT OR state:ACTIVE)",
+        notice: "Active category membership uses the shared grouped OR query (IDX-8).",
+      };
+    }
+    if (path === "/my-work") {
+      const requested = params.get("tab") || "focus";
+      const tab = MY_WORK_TABS.includes(requested) ? requested : "focus";
+      return { ...base, kind: "my-work", name: "my-work", tab };
+    }
+    if (path === "/inbox") return { ...base, kind: "inbox", name: "inbox" };
+    if (path === "/views") return { ...base, kind: "views", name: "views" };
+    if (path.startsWith("/views/")) {
+      const rawId = path.slice("/views/".length);
+      if (!rawId || rawId.includes("/")) return { ...base, kind: "not-found", name: "not-found" };
+      const id = decodeSegment(rawId);
+      if (!id) return { ...base, kind: "not-found", name: "not-found" };
+      return { ...base, kind: "saved-view", name: "views", viewId: id };
+    }
+    if (path.startsWith("/tasks/")) {
+      const rawId = path.slice("/tasks/".length);
+      if (!rawId || rawId.includes("/")) return { ...base, kind: "not-found", name: "not-found" };
+      const id = decodeSegment(rawId);
+      if (!id) return { ...base, kind: "not-found", name: "not-found" };
+      return { ...base, kind: "detail", name: "detail", orgId: id, panel: params.get("panel") === "1" };
+    }
+    if (path.startsWith("/keys/")) {
+      const rawKey = path.slice("/keys/".length);
+      if (!rawKey || rawKey.includes("/")) return { ...base, kind: "not-found", name: "not-found" };
+      const key = decodeSegment(rawKey);
+      if (!key) return { ...base, kind: "not-found", name: "not-found" };
+      return { ...base, kind: "key", name: "key", key };
+    }
+    if (path === "/search") {
+      return {
+        ...base,
+        kind: "search",
+        name: "search",
+        q: params.get("q") || "",
+        scope: params.get("scope") || "vault",
+      };
+    }
+    if (path === "/settings") return { ...base, kind: "settings", name: "settings" };
+    if (path === "/help") return { ...base, kind: "help", name: "help" };
+    if (path === "/conflicts") return { ...base, kind: "conflicts", name: "conflicts", label: "Conflicts" };
+    if (path === "/tags") return { ...base, kind: "placeholder", name: "tags", label: "Tags" };
+    if (path.startsWith("/tags/")) {
+      const tag = decodeSegment(path.slice("/tags/".length));
+      if (!tag) return { ...base, kind: "not-found", name: "not-found" };
+      return { ...base, kind: "tag", name: "tag", tag };
+    }
+    const placeholderNames = {
+      "/projects": "Projects",
+      "/goals": "Goals",
+      "/areas": "Areas",
+      "/cycles": "Cycles",
+      "/roadmap": "Roadmap",
+      "/calendar": "Calendar",
+      "/notes": "Notes",
+      "/archive": "Archive",
+    };
+    if (Object.prototype.hasOwnProperty.call(placeholderNames, path)) {
+      return { ...base, kind: "placeholder", name: path.slice(1), label: placeholderNames[path] };
+    }
+    if (path.startsWith("/projects/") || path.startsWith("/goals/") || path.startsWith("/areas/") || path.startsWith("/cycles/") || path.startsWith("/notes/")) {
+      return {
+        ...base,
+        kind: "placeholder",
+        name: path.split("/")[1],
+        label: placeholderNames[`/${path.split("/")[1]}`] || "View",
+      };
+    }
+    return { ...base, kind: "not-found", name: "not-found" };
+  }
+
+  function builtinRoutePath(viewId) {
+    const view = BUILTIN_VIEWS[viewId];
+    return view ? view.route : "/views";
+  }
+
+  function builtinTabs() {
+    return VIEW_TAB_ORDER.map((id) => {
+      const view = BUILTIN_VIEWS[id];
+      return { id: view.id, label: view.label, route: view.route, layout: view.layout };
+    });
+  }
+
+  function activeTabId(route) {
+    if (route.kind === "view") return route.viewId;
+    if (route.kind === "my-work" && route.tab === "triage") return "inbox";
+    return null;
+  }
+
+  function idPath(id) {
+    return `/tasks/${encodeURIComponent(String(id))}`;
+  }
+
+  function keyPath(key) {
+    return `/keys/${encodeURIComponent(String(key))}`;
+  }
+
+  function savedViewPath(id) {
+    return `/views/${encodeURIComponent(String(id))}`;
+  }
+
+  function routeQuerySpec(route, savedViews) {
+    if (!route) return null;
+    if (route.kind === "view") {
+      const view = BUILTIN_VIEWS[route.viewId];
+      if (!view) return null;
+      return {
+        mode: "view",
+        viewId: view.id,
+        label: route.name === "triage" ? "Triage" : view.label,
+        layout: view.layout,
+        baseQuery: view.query,
+        group: null,
+        sort: null,
+        direction: null,
+        notice:
+          view.id === "inbox"
+            ? "Built-in Triage queue maps the inbox built-in query (kind:task state:INBOX archived:false) to /triage; notifications live at /inbox."
+            : view.id === "backlog"
+              ? "Backlog uses the built-in non-archived query grouped by epic; narrowed category layout remains follow-up work."
+              : view.id === "board"
+                ? "Board columns and ordering come from the shared built-in view evaluator."
+                : null,
+      };
+    }
+    if (route.kind === "my-work") {
+      if (route.tab === "focus") {
+        return {
+          mode: "query",
+          label: "My Work — Focus",
+          layout: "list",
+          baseQuery: "kind:task archived:false terminal:false filter:(NOT state:INBOX)",
+          group: null,
+          sort: "priority",
+          direction: "asc",
+          derived: "focus",
+          notice: "Focus groups are derived for display from the shared non-terminal, non-intake query; dependency blocking is not part of paged summaries.",
+        };
+      }
+      if (route.tab === "due") {
+        return {
+          mode: "query",
+          label: "My Work — Due",
+          layout: "list",
+          baseQuery: "kind:task archived:false terminal:false filter:(deadline:-36500d OR deadline:today OR deadline:+7d OR scheduled:today OR scheduled:+7d)",
+          group: null,
+          sort: "deadline",
+          direction: "asc",
+          derived: "due",
+          notice: "Due includes overdue deadlines, deadlines or scheduled dates through the next seven days.",
+        };
+      }
+      if (route.tab === "waiting") {
+        return {
+          mode: "query",
+          label: "My Work — Waiting",
+          layout: "list",
+          baseQuery: "kind:task archived:false terminal:false state:WAITING",
+          group: null,
+          sort: "priority",
+          direction: "asc",
+          notice: "Waiting shows tasks in the WAITING workflow state; blocked prerequisites are shown in node detail relations.",
+        };
+      }
+      if (route.tab === "triage") {
+        return {
+          mode: "view",
+          viewId: "inbox",
+          label: "My Work — Triage",
+          layout: "list",
+          baseQuery: BUILTIN_VIEWS.inbox.query,
+          group: null,
+          sort: null,
+          direction: null,
+        };
+      }
+      return {
+        mode: "activity",
+        label: "My Work — Activity",
+        layout: "list",
+        baseQuery: null,
+        group: null,
+        sort: null,
+        direction: null,
+      };
+    }
+    if (route.kind === "query") {
+      return {
+        mode: "query",
+        label: route.label || "Tasks",
+        layout: route.layout || "list",
+        baseQuery: route.baseQuery,
+        group: route.group || null,
+        sort: route.sort || null,
+        direction: route.direction || null,
+        notice: route.notice || null,
+      };
+    }
+    if (route.kind === "tag") {
+      return {
+        mode: "query",
+        label: `Tag #${route.tag}`,
+        layout: "list",
+        baseQuery: `kind:task archived:false tag:${quoteFilterValue(route.tag)}`,
+        group: null,
+        sort: null,
+        direction: null,
+        notice: "Tag membership uses the shared effective-tag query clause.",
+      };
+    }
+    if (route.kind === "saved-view") {
+      const items = Array.isArray(savedViews) ? savedViews : [];
+      if (route.viewId && Object.prototype.hasOwnProperty.call(BUILTIN_VIEWS, route.viewId)) {
+        const view = BUILTIN_VIEWS[route.viewId];
+        return {
+          mode: "view",
+          viewId: view.id,
+          label: view.id === "inbox" ? "Triage" : view.label,
+          layout: view.layout,
+          baseQuery: view.query,
+          group: null,
+          sort: null,
+          direction: null,
+          notice: "Built-in views are read-only definitions.",
+        };
+      }
+      const saved = items.find((entry) => entry && entry.id === route.viewId);
+      if (!saved) return null;
+      return {
+        mode: "query",
+        label: saved.label,
+        layout: saved.layout === "board" ? "board" : "list",
+        baseQuery: saved.query,
+        group: saved.group || null,
+        sort: saved.sort || null,
+        direction: saved.direction || null,
+        saved,
+        notice: "This device only · Not synced to the vault.",
+      };
+    }
+    return null;
+  }
+
+  function buildViewQueryParams(spec, options) {
+    const settings = options || {};
+    const params = {};
+    const display = settings.display ? normalizeDisplay(settings.display) : defaultDisplay();
+    let useQuery = spec.mode === "query";
+    let query = spec.baseQuery;
+    if (settings.filter && String(settings.filter).trim()) {
+      query = appendFilterToQuery(spec.baseQuery, settings.filter);
+      useQuery = true;
+    }
+    if (settings.limit !== undefined && settings.limit !== null) params.limit = settings.limit;
+    if (useQuery) params.query = query;
+    else params.view = spec.viewId;
+    if (settings.today) params.today = settings.today;
+    if (settings.cursor) params.cursor = settings.cursor;
+    else if (settings.offset) params.offset = settings.offset;
+    if (settings.knownRevision) params.known_revision = settings.knownRevision;
+    const group =
+      display.group !== null && display.group !== undefined
+        ? display.group
+        : spec.group || null;
+    if (group) params.group = group;
+    const sort =
+      display.sort !== null && display.sort !== undefined
+        ? display.sort
+        : spec.sort || null;
+    const direction =
+      display.direction !== null && display.direction !== undefined
+        ? display.direction
+        : spec.direction || null;
+    if (sort) {
+      params.sort = `${direction === "desc" ? "-" : "+"}${sort}`;
+    } else if (display.direction !== null && display.direction !== undefined) {
+      params.direction = display.direction;
+    }
+    return params;
+  }
+
+  function buildSearchParams(settings) {
+    const config = settings || {};
+    const params = {
+      query: String(config.query || ""),
+      scope: config.scope || "vault",
+    };
+    if (config.limit !== undefined && config.limit !== null) params.limit = config.limit;
+    if (config.today) params.today = config.today;
+    if (config.cursor) params.cursor = config.cursor;
+    if (config.knownRevision) params.known_revision = config.knownRevision;
+    if (config.archived !== undefined) params.archived = Boolean(config.archived);
+    if (config.sort) {
+      params.sort = config.sort;
+      if (config.direction) params.direction = config.direction;
+    }
+    return params;
+  }
+
+  function nodeKey(node) {
+    if (!node) return "";
+    return `${node.path || ""}\u0000${Number(node.byte_start) || 0}`;
+  }
+
+  function nodeId(node) {
+    if (!node) return "";
+    return node.id || nodeKey(node);
+  }
+
+  function nodeToTaskModel(node, selected) {
+    const item = node || {};
+    return {
+      id: item.id || null,
+      key: item.exp_key || "",
+      shortId: item.id ? String(item.id).slice(0, 8) : "",
+      title: item.title || "(untitled)",
+      keyword: item.keyword || item.kind || "",
+      isTerminal: Boolean(item.is_terminal),
+      priority: item.priority || null,
+      tags: Array.isArray(item.tags) ? item.tags.slice() : [],
+      project: item.epic || "",
+      deadline: item.deadline || "",
+      scheduled: item.scheduled || "",
+      energy: item.energy || "",
+      blocked: Boolean(item.blocked),
+      archived: Boolean(item.archived),
+      path: item.path || "",
+      line: item.line || 0,
+      level: item.level || 1,
+      selected: Boolean(selected),
+      rowState: selected ? "peek-current" : "rest",
+    };
+  }
+
+  function timestampIsoDate(raw) {
+    if (!raw) return null;
+    const match = /(\d{4}-\d{2}-\d{2})/.exec(String(raw));
+    return match ? match[1] : null;
+  }
+
+  function isoDayDifference(iso, todayIso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+    const [year, month, day] = iso.split("-").map(Number);
+    const [todayYear, todayMonth, todayDay] = String(todayIso || "").split("-").map(Number);
+    const date = Date.UTC(year, month - 1, day);
+    const today = Date.UTC(todayYear, todayMonth - 1, todayDay);
+    if (!Number.isFinite(date) || !Number.isFinite(today)) return null;
+    return Math.round((date - today) / 86400000);
+  }
+
+  function priorityRank(priority) {
+    if (priority === "A") return 0;
+    if (priority === "B") return 1;
+    if (priority === "C") return 2;
+    return 3;
+  }
+
+  function compareFocusNodes(left, right) {
+    const priority = priorityRank(left.priority) - priorityRank(right.priority);
+    if (priority !== 0) return priority;
+    const leftDeadline = timestampIsoDate(left.deadline) || "9999-12-31";
+    const rightDeadline = timestampIsoDate(right.deadline) || "9999-12-31";
+    if (leftDeadline !== rightDeadline) return leftDeadline < rightDeadline ? -1 : 1;
+    const leftScheduled = timestampIsoDate(left.scheduled) || "9999-12-31";
+    const rightScheduled = timestampIsoDate(right.scheduled) || "9999-12-31";
+    if (leftScheduled !== rightScheduled) return leftScheduled < rightScheduled ? -1 : 1;
+    const leftRef = `${left.path || ""}\u0000${String(Number(left.byte_start) || 0).padStart(12, "0")}`;
+    const rightRef = `${right.path || ""}\u0000${String(Number(right.byte_start) || 0).padStart(12, "0")}`;
+    return leftRef < rightRef ? -1 : leftRef > rightRef ? 1 : 0;
+  }
+
+  function isTerminalNode(node) {
+    if (node && typeof node.is_terminal === "boolean") return node.is_terminal;
+    const state = String(node && node.keyword ? node.keyword : "").toUpperCase();
+    return ["DONE", "CANCELLED", "CANCELED"].includes(state);
+  }
+
+  function focusGroupForNode(node, todayIso) {
+    const state = String(node.keyword || "").toUpperCase();
+    if (isTerminalNode(node)) return null;
+    if (state === "INBOX") return null;
+    const deadlineDiff = isoDayDifference(timestampIsoDate(node.deadline), todayIso);
+    const scheduledDiff = isoDayDifference(timestampIsoDate(node.scheduled), todayIso);
+    if (deadlineDiff !== null && deadlineDiff < 0) return "Overdue";
+    if (deadlineDiff === 0) return "Due today";
+    if (scheduledDiff !== null && scheduledDiff > 0) return "Upcoming";
+    if (state === "ACTIVE") return "Active";
+    if (state === "NEXT") return "Ready";
+    if (deadlineDiff !== null && deadlineDiff > 0 && deadlineDiff <= 7) return "Upcoming";
+    if (state === "WAITING") return "Waiting";
+    if (state === "TODO") return "Unstarted";
+    if (state === "SOMEDAY") return "Someday";
+    return "Unstarted";
+  }
+
+  function groupFocusNodes(nodes, todayIso) {
+    const order = ["Overdue", "Due today", "Active", "Ready", "Upcoming", "Unstarted", "Waiting", "Someday"];
+    const buckets = new Map(order.map((label) => [label, []]));
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      const label = focusGroupForNode(node, todayIso);
+      if (label) buckets.get(label).push(node);
+    }
+    const groups = [];
+    for (const label of order) {
+      const items = buckets.get(label);
+      if (items.length === 0) continue;
+      items.sort(compareFocusNodes);
+      groups.push({ label, nodes: items });
+    }
+    return groups;
+  }
+
+  function groupDueNodes(nodes, todayIso) {
+    const order = ["Overdue", "Today", "Next 7 days"];
+    const buckets = new Map(order.map((label) => [label, []]));
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      if (isTerminalNode(node)) continue;
+      const deadlineDiff = isoDayDifference(timestampIsoDate(node.deadline), todayIso);
+      const scheduledDiff = isoDayDifference(timestampIsoDate(node.scheduled), todayIso);
+      const diff =
+        deadlineDiff !== null && (scheduledDiff === null || deadlineDiff <= scheduledDiff)
+          ? deadlineDiff
+          : scheduledDiff;
+      if (diff === null) continue;
+      if (diff < 0) buckets.get("Overdue").push(node);
+      else if (diff === 0) buckets.get("Today").push(node);
+      else if (diff <= 7) buckets.get("Next 7 days").push(node);
+    }
+    const groups = [];
+    for (const label of order) {
+      const items = buckets.get(label);
+      if (items.length === 0) continue;
+      items.sort(compareFocusNodes);
+      groups.push({ label, nodes: items });
+    }
+    return groups;
+  }
+
+  function responseToSections(response) {
+    if (!response) return [];
+    if (Array.isArray(response.groups)) {
+      return response.groups.map((group) => ({
+        label: group && group.label !== undefined ? String(group.label) : "",
+        total: Number(group && group.total) || 0,
+        nodes: Array.isArray(group && group.nodes) ? group.nodes : [],
+      }));
+    }
+    const nodes = Array.isArray(response.nodes) ? response.nodes : [];
+    if (nodes.length === 0) return [];
+    return [{ label: null, total: nodes.length, nodes }];
+  }
+
+  function responseNodes(response) {
+    const result = [];
+    for (const section of responseToSections(response)) {
+      for (const node of section.nodes) result.push(node);
+    }
+    return result;
+  }
+
+  function validateSavedViewLabel(rawLabel, existingViews) {
+    const label = String(rawLabel === undefined || rawLabel === null ? "" : rawLabel).trim();
+    if (label.length < 1 || label.length > 80) {
+      return { ok: false, error: "View label must be 1 to 80 characters." };
+    }
+    const lower = label.toLowerCase();
+    for (const builtin of VIEW_TAB_ORDER) {
+      const view = BUILTIN_VIEWS[builtin];
+      if (view.label.toLowerCase() === lower || (view.id === "inbox" && lower === "inbox")) {
+        return { ok: false, error: "A built-in view already uses that label." };
+      }
+    }
+    for (const view of Array.isArray(existingViews) ? existingViews : []) {
+      if (!view || typeof view.label !== "string") continue;
+      if (view.label.trim().toLowerCase() === lower) {
+        return {
+          ok: false,
+          error: view.builtin
+            ? "A built-in view already uses that label."
+            : "A saved view already uses that label.",
+        };
+      }
+    }
+    return { ok: true, label };
+  }
+
+  function priorityLabel(priority) {
+    if (priority === "A") return "High";
+    if (priority === "B") return "Medium";
+    if (priority === "C") return "Low";
+    return "No priority";
+  }
+
+  function stateLabel(node) {
+    const keyword = String((node && (node.keyword || node.state)) || "");
+    if (!keyword) return "Unstarted";
+    const labels = {
+      INBOX: "Triage",
+      SOMEDAY: "Backlog",
+      TODO: "Unstarted",
+      NEXT: "Next",
+      ACTIVE: "Started",
+      WAITING: "Waiting",
+      DONE: "Completed",
+      CANCELLED: "Canceled",
+      CANCELED: "Canceled",
+    };
+    if (labels[keyword.toUpperCase()]) return keyword;
+    return node && node.is_terminal ? keyword : keyword;
+  }
+
+  function relationshipLabel(name, incoming) {
+    const key = String(name || "");
+    if (!incoming) {
+      return (
+        {
+          depends_on: "Blocked by",
+          related_to: "Related to",
+          duplicate_of: "Duplicate of",
+          contributes_to: "Contributes to",
+          part_of: "Part of",
+        }[key] || "Related to"
+      );
+    }
+    return (
+      {
+        depends_on: "Blocking",
+        related_to: "Related to",
+        duplicate_of: "Duplicated by",
+        contributes_to: "Contributed by",
+        part_of: "Children",
+      }[key] || "Related to"
+    );
+  }
+
+  function relationItemText(target, sourceId) {
+    if (target && typeof target === "object") {
+      const key = target.exp_key ? `${target.exp_key} ` : "";
+      const id = target.id ? `(${target.id})` : "";
+      return `${key}${target.title || "(untitled)"} ${id}`.trim();
+    }
+    return sourceId || "missing target";
+  }
+
+  function groupedRelations(relations) {
+    const source = relations || {};
+    const groups = [];
+    const index = new Map();
+    const add = (label, text) => {
+      if (!label) return;
+      let group = index.get(label);
+      if (!group) {
+        group = { label, items: [] };
+        index.set(label, group);
+        groups.push(group);
+      }
+      group.items.push({ title: text });
+    };
+    for (const link of Array.isArray(source.outgoing) ? source.outgoing : []) {
+      const label = relationshipLabel(link.relationship, false);
+      const targets = Array.isArray(link.targets) ? link.targets : [];
+      if (link.resolution === "missing" || targets.length === 0) {
+        add(label, `missing target ${link.target_id || ""}`.trim());
+      } else if (link.resolution === "ambiguous" || targets.length > 1) {
+        add(label, `ambiguous target ${link.target_id || ""} (${targets.length} locations)`);
+      } else {
+        for (const target of targets) add(label, relationItemText(target, link.target_id));
+      }
+    }
+    for (const link of Array.isArray(source.incoming) ? source.incoming : []) {
+      const label = relationshipLabel(link.relationship, true);
+      const text = link.source
+        ? relationItemText(link.source, link.source_id)
+        : `${link.source_title || "(untitled)"} ${link.source_id ? `(${link.source_id})` : ""}`.trim();
+      add(label, text);
+    }
+    return groups;
+  }
+
+  function propertyByName(properties, name) {
+    const list = Array.isArray(properties) ? properties : [];
+    const match = list.find((entry) => entry && String(entry.name || "").toUpperCase() === name);
+    return match ? String(match.value || "") : "";
+  }
+
+  function detailPropertiesList(detail) {
+    const node = (detail && detail.node) || {};
+    const file = (detail && detail.file) || {};
+    const location = (detail && detail.location) || {};
+    const properties = (detail && detail.properties) || [];
+    const effort = propertyByName(properties, "EFFORT");
+    const energy = node.energy || propertyByName(properties, "ENERGY") || "Inherit";
+    const relations = groupedRelations(detail && detail.relations);
+    const relationValue = (label) => {
+      const group = relations.find((entry) => entry.label === label);
+      if (!group || group.items.length === 0) return "None";
+      return group.items.map((item) => item.title).join("; ");
+    };
+    const revision = file.revision ? String(file.revision).split(" ")[0] : "";
+    const sourceText = `${file.path || node.path || "(unknown)"}:${location.line || node.line || 0}${
+      revision ? ` · file rev ${revision.slice(0, 12)}` : ""
+    }${detail && detail.truncated ? " · truncated" : ""}`;
+    const rows = [
+      { label: "State", value: stateLabel(node) },
+      { label: "Priority", value: priorityLabel(node.priority) },
+      { label: "Project", value: node.epic || "No project" },
+      { label: "Milestone", value: "No milestone" },
+      { label: "Cycle", disabledReason: "Cycle not configured", emptyText: "Cycle not configured" },
+      {
+        label: "Labels",
+        value: Array.isArray(detail.tags) ? detail.tags : [],
+        inherited: Array.isArray(detail.local_tags)
+          ? (detail.tags || []).filter((tag) => !detail.local_tags.includes(tag))
+          : [],
+      },
+      { label: "Scheduled", value: node.scheduled || "Not scheduled", emptyText: "Not scheduled" },
+      { label: "Deadline", value: node.deadline || "No deadline", emptyText: "No deadline" },
+      { label: "Effort", value: effort || "No estimate", emptyText: "No estimate" },
+      { label: "Energy", value: energy || "Inherit", emptyText: "Inherit" },
+      { label: "Parent", value: node.parent_id ? String(node.parent_id) : "No parent", emptyText: "No parent" },
+      { label: "Blocked by", value: relationValue("Blocked by"), emptyText: "None" },
+      { label: "Blocking", value: relationValue("Blocking"), emptyText: "None" },
+      { label: "Duplicate of", value: relationValue("Duplicate of"), emptyText: "None" },
+      { label: "Duplicated by", value: relationValue("Duplicated by"), emptyText: "None" },
+      { label: "Related to", value: relationValue("Related to"), emptyText: "None" },
+      { label: "Links & attachments", value: "Not returned by the read API", emptyText: "None" },
+      { label: "Source & timestamps", value: sourceText },
+    ];
+    return rows;
+  }
+
+  function detailToModel(detail, todayIso) {
+    const source = detail || {};
+    const node = source.node || {};
+    const file = source.file || {};
+    const location = source.location || {};
+    const body = source.body || {};
+    const activityRaw = Array.isArray(source.activity) ? source.activity : [];
+    const activity = activityRaw.slice().reverse().map((entry) => ({
+      when: entry && entry.timestamp ? String(entry.timestamp) : "",
+      text: entry && entry.text ? String(entry.text) : "",
+    }));
+    const checklists = (Array.isArray(source.checklists) ? source.checklists : []).map((entry) => ({
+      text: entry && entry.text ? String(entry.text) : "",
+      checked: Boolean(entry && entry.state === "checked"),
+      state: entry && entry.state ? String(entry.state) : "unchecked",
+      line: Number(entry && entry.line) || 0,
+    }));
+    const diagnostics = (Array.isArray(source.diagnostics) ? source.diagnostics : []).map((entry) => ({
+      kind: entry && entry.kind ? String(entry.kind) : "diagnostic",
+      path: entry && entry.path ? String(entry.path) : "",
+      line: entry && entry.line !== null && entry.line !== undefined ? Number(entry.line) : null,
+      byte_start: Number(entry && entry.byte_start) || 0,
+      byte_end: Number(entry && entry.byte_end) || 0,
+      message: entry && entry.message ? String(entry.message) : "",
+      guidance: entry && entry.guidance ? String(entry.guidance) : "",
+    }));
+    const bodySpanText =
+      body.byte_start !== undefined
+        ? `Body text is not returned by node.detail; source span ${file.path || node.path || ""}:${
+            body.line_start || 0
+          }–${body.line_end || 0} (bytes ${body.byte_start}–${body.byte_end}).`
+        : "Body text is not returned by node.detail.";
+    return {
+      node,
+      file,
+      location,
+      body,
+      raw: source,
+      today: todayIso || "",
+      key: node.exp_key || (node.id ? String(node.id) : "NO KEY"),
+      title: node.title || "(untitled)",
+      state: { keyword: node.keyword || "", isTerminal: Boolean(node.is_terminal) },
+      keyword: node.keyword || "",
+      id: node.id || "",
+      archived: Boolean(node.archived),
+      priority: node.priority || null,
+      tags: Array.isArray(source.tags) ? source.tags.slice() : [],
+      localTags: Array.isArray(source.local_tags) ? source.local_tags.slice() : [],
+      inheritedTags: Array.isArray(source.tags)
+        ? source.tags.filter((tag) => !(source.local_tags || []).includes(tag))
+        : [],
+      project: node.epic || "",
+      deadline: node.deadline || "",
+      scheduled: node.scheduled || "",
+      closed: node.closed || "",
+      energy: node.energy || "",
+      effort: propertyByName(source.properties || [], "EFFORT"),
+      relations: groupedRelations(source.relations),
+      activity,
+      activityRecorded: Boolean(source.activity_recorded),
+      checklists,
+      diagnostics,
+      propertiesList: detailPropertiesList(source),
+      descriptionUnavailable: bodySpanText,
+      sourceText: `${file.path || node.path || "(unknown)"}:${location.line || node.line || 0}`,
+      revision: file.revision || "",
+      truncated: Boolean(source.truncated),
+    };
+  }
+
+  function peekModel(model) {
+    const detail = model || {};
+    const properties = (detail.propertiesList || []).filter((row) =>
+      ["Priority", "Deadline", "Scheduled", "Effort", "Energy", "Labels", "Project", "Parent"].includes(row.label)
+    );
+    const relations = (detail.relations || []).map((group) => ({
+      label: group.label,
+      value: (group.items || []).map((item) => item.title).join("; "),
+    }));
+    return {
+      id: detail.id || detail.key,
+      key: detail.key,
+      title: detail.title,
+      state: detail.state,
+      description: detail.descriptionUnavailable,
+      properties,
+      relations,
+      subtasks: [],
+      checklists: detail.checklists || [],
+      activity: detail.activity,
+    };
+  }
+
+  function byteSegments(text, ranges) {
+    const source = String(text === undefined || text === null ? "" : text);
+    const encoder = new TextEncoder();
+    const bytes = encoder.encode(source);
+    const boundaries = [];
+    let offset = 0;
+    for (const character of source) {
+      const length = encoder.encode(character).length;
+      boundaries.push({ byteStart: offset, byteEnd: offset + length, index: boundaries.length });
+      offset += length;
+    }
+    const validRanges = [];
+    for (const range of Array.isArray(ranges) ? ranges : []) {
+      if (!range) continue;
+      const start = Math.max(0, Math.min(bytes.length, Number(range.start) || 0));
+      const end = Math.max(start, Math.min(bytes.length, Number(range.end) || 0));
+      if (end <= start) continue;
+      if (validRanges.length > 0 && start <= validRanges[validRanges.length - 1].end) {
+        validRanges[validRanges.length - 1].end = Math.max(validRanges[validRanges.length - 1].end, end);
+      } else {
+        validRanges.push({ start, end });
+      }
+    }
+    const segments = [];
+    let cursor = 0;
+    const characters = Array.from(source);
+    for (const range of validRanges) {
+      let before = "";
+      let hit = "";
+      while (cursor < boundaries.length && boundaries[cursor].byteEnd <= range.start) {
+        before += characters[cursor];
+        cursor += 1;
+      }
+      while (cursor < boundaries.length && boundaries[cursor].byteStart < range.end) {
+        const boundary = boundaries[cursor];
+        if (boundary.byteStart >= range.start && boundary.byteEnd <= range.end) hit += characters[cursor];
+        else if (boundary.byteStart < range.start) before += characters[cursor];
+        else hit += characters[cursor];
+        cursor += 1;
+      }
+      if (before) segments.push({ text: before, highlight: false });
+      if (hit) segments.push({ text: hit, highlight: true });
+    }
+    let tail = "";
+    while (cursor < boundaries.length) {
+      tail += characters[cursor];
+      cursor += 1;
+    }
+    if (tail) segments.push({ text: tail, highlight: false });
+    if (segments.length === 0 && source) segments.push({ text: source, highlight: false });
+    return segments;
+  }
+
+  function hitModel(hit) {
+    const node = hit || {};
+    const snippets = Array.isArray(node.snippets) ? node.snippets : [];
+    const first = snippets[0] || { field: "title", text: node.title || "", ranges: [] };
+    return {
+      id: node.id || "",
+      key: node.exp_key || "",
+      title: node.title || "(untitled)",
+      keyword: node.keyword || node.kind || "",
+      isTerminal: Boolean(node.is_terminal),
+      priority: node.priority || null,
+      archived: Boolean(node.archived),
+      exact: node.exact || null,
+      ambiguous: Boolean(node.ambiguous),
+      path: node.path || "",
+      line: node.line || 0,
+      byte_start: node.byte_start || 0,
+      matched_fields: Array.isArray(node.matched_fields) ? node.matched_fields.slice() : [],
+      snippets: snippets.map((snippet) => ({
+        field: snippet.field || "title",
+        text: snippet.text || "",
+        segments: byteSegments(snippet.text || "", snippet.ranges || []),
+      })),
+      firstSegments: byteSegments(first.text || node.title || "", first.ranges || []),
+      firstField: first.field || "title",
+    };
+  }
+
+  function normalizeVaultStorageKey(vaultId) {
+    return String(vaultId || "default").replace(/[^a-zA-Z0-9._-]/g, "_");
+  }
+
+  function capabilitiesSupportPaged(capabilities) {
+    if (!capabilities || typeof capabilities !== "object") return false;
+    const methods = Array.isArray(capabilities.methods) ? capabilities.methods : [];
+    return ["view.query", "node.detail", "search.query"].every((method) => methods.includes(method));
+  }
+
+  function limitFrom(capabilities, name, fallback) {
+    if (!capabilities || !capabilities.limits) return fallback;
+    const value = Number(capabilities.limits[name]);
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+  }
+
+  function errorDetailText(error) {
+    if (!error) return "";
+    const data = error.data || {};
+    if (typeof data.start === "number" && typeof data.end === "number") {
+      return ` (bytes ${data.start}–${data.end})`;
+    }
+    if (typeof data.max_bytes === "number") {
+      const field = data.field || "query";
+      const bytes = typeof data.bytes === "number" ? `${data.bytes} bytes; ` : "";
+      return ` (${field}: ${bytes}max bytes ${data.max_bytes})`;
+    }
+    return "";
+  }
+
+  function diagnosticsSummary(diagnostics) {
+    if (!diagnostics || !Array.isArray(diagnostics.diagnostics)) {
+      return { count: 0, lines: [] };
+    }
+    const lines = diagnostics.diagnostics.map((entry) => {
+      const location = `${entry.path || "(vault)"}${entry.line ? `:${entry.line}` : ""}`;
+      return {
+        kind: entry.kind || "diagnostic",
+        scope: entry.scope || "vault",
+        path: entry.path || "",
+        line: entry.line === null || entry.line === undefined ? null : Number(entry.line),
+        location,
+        message: entry.message || "",
+        guidance: entry.guidance || "",
+        byte_start: Number(entry.byte_start) || 0,
+        byte_end: Number(entry.byte_end) || 0,
+      };
+    });
+    return { count: Number(diagnostics.count) || lines.length, lines };
+  }
+
+  return Object.freeze({
+    BUILTIN_VIEWS,
+    VIEW_TAB_ORDER,
+    MY_WORK_TABS,
+    SEARCH_SCOPES,
+    DISPLAY_PROPERTIES,
+    DISABLED_DISPLAY_OPTIONS,
+    DISPLAY_GROUP_OPTIONS,
+    DISPLAY_SORT_OPTIONS,
+    defaultDisplay,
+    normalizeDisplay,
+    displayHasOverrides,
+    quoteTerm,
+    quoteFilterValue,
+    appendFilterToQuery,
+    parseRoute,
+    parseQueryParams,
+    updateUrlQuery,
+    builtinRoutePath,
+    builtinTabs,
+    activeTabId,
+    idPath,
+    keyPath,
+    savedViewPath,
+    routeQuerySpec,
+    buildViewQueryParams,
+    buildSearchParams,
+    nodeKey,
+    nodeId,
+    nodeToTaskModel,
+    timestampIsoDate,
+    isoDayDifference,
+    compareFocusNodes,
+    isTerminalNode,
+    focusGroupForNode,
+    groupFocusNodes,
+    groupDueNodes,
+    responseToSections,
+    responseNodes,
+    validateSavedViewLabel,
+    priorityLabel,
+    stateLabel,
+    groupedRelations,
+    detailToModel,
+    peekModel,
+    byteSegments,
+    hitModel,
+    normalizeVaultStorageKey,
+    capabilitiesSupportPaged,
+    limitFrom,
+    errorDetailText,
+    diagnosticsSummary,
+  });
+});

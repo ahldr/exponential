@@ -6,6 +6,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp, RECONNECT_INTERVAL_MS } = require("./app.js");
+const { createPwaController } = require("./pwa.js");
 
 class FakeElement {
   constructor(tagName, id = "") {
@@ -21,6 +22,7 @@ class FakeElement {
     this.children = [];
     this.listeners = new Map();
     this.ownerDocument = null;
+    this.parentNode = null;
     this.classList = {
       add: (...classes) => {
         const current = this.className ? this.className.split(" ") : [];
@@ -75,7 +77,14 @@ class FakeElement {
   }
 
   setAttribute(name, value) {
-    this.attributes.set(name, String(value));
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "id") {
+      this.id = text;
+      if (this.ownerDocument && this.ownerDocument.elements) {
+        this.ownerDocument.elements.set(this.id, this);
+      }
+    }
   }
 
   getAttribute(name) {
@@ -83,12 +92,34 @@ class FakeElement {
   }
 
   append(...nodes) {
-    this.children.push(...nodes);
+    for (const node of nodes) {
+      if (node && typeof node === "object") node.parentNode = this;
+      this.children.push(node);
+    }
   }
 
   replaceChildren(...nodes) {
     this.children = [];
     this.append(...nodes);
+  }
+
+  remove() {
+    if (this.parentNode) {
+      this.parentNode.children = this.parentNode.children.filter((child) => child !== this);
+    }
+    const removeFromDocument = (node) => {
+      if (
+        node.id &&
+        node.ownerDocument &&
+        node.ownerDocument.elements &&
+        node.ownerDocument.elements.get(node.id) === node
+      ) {
+        node.ownerDocument.elements.delete(node.id);
+      }
+      for (const child of node.children || []) removeFromDocument(child);
+    };
+    removeFromDocument(this);
+    this.parentNode = null;
   }
 
   addEventListener(type, listener) {
@@ -129,12 +160,19 @@ class FakeDocument {
       ["commands", "ul", {}],
       ["app-shell", "div", {}],
       ["connection-pill", "div", {}],
+      ["banner-region", "div", {}],
       ["connection-gate", "section", { hidden: false }],
       ["sidebar", "nav", {}],
       ["sidebar-toggle", "button", {}],
       ["drawer-scrim", "div", { hidden: true }],
       ["new-task", "button", { disabled: true }],
       ["new-task-reason", "span", {}],
+      ["conflicts-nav", "a", {}],
+      ["conflicts-count", "span", { hidden: true }],
+      ["view-count", "span", {}],
+      ["export-csv", "button", { disabled: true }],
+      ["export-markdown", "button", { disabled: true }],
+      ["announcer", "p", {}],
     ]) {
       const element = new FakeElement(tag, id);
       Object.assign(element, initial);
@@ -218,6 +256,8 @@ function createServer(snapshot) {
     editError: null,
     editResult: null,
     afterEdit: null,
+    diagnosticsReport: null,
+    diagnosticsError: null,
   };
   return {
     state,
@@ -241,6 +281,21 @@ function createServer(snapshot) {
           return response({ commands: ["node.edit_title"] });
         case "mutations.retry_scope":
           return response({ retry_scope: "scope-1" });
+        case "diagnostics.list":
+          if (state.diagnosticsError) {
+            return errorResponse(
+              state.diagnosticsError.code,
+              state.diagnosticsError.message
+            );
+          }
+          return response(
+            state.diagnosticsReport || {
+              vault: state.snapshot ? state.snapshot.vault : "TestVault",
+              coordination_checked: true,
+              count: 0,
+              diagnostics: [],
+            }
+          );
         case "vault.snapshot":
           if (
             request.params &&
@@ -388,8 +443,49 @@ function setup(snapshot, overrides = {}) {
       return { callback };
     },
     now: () => new Date(2026, 11, 23, 12, 0, 0),
+    ...(overrides.download ? { download: overrides.download } : {}),
+    ...(overrides.confirm ? { confirm: overrides.confirm } : {}),
   });
-  return { doc, server, app };
+  return { doc, server, app, win };
+}
+
+function createEventWindow() {
+  const listeners = new Map();
+  const events = [];
+  const location = {
+    reloadCalls: 0,
+    reload() {
+      this.reloadCalls += 1;
+    },
+  };
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+  return {
+    location,
+    events,
+    CustomEvent: FakeCustomEvent,
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    removeEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      listeners.set(
+        type,
+        list.filter((entry) => entry !== listener)
+      );
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const listener of listeners.get(event.type) || []) listener(event);
+      return true;
+    },
+  };
 }
 
 async function connect(harness) {
@@ -406,6 +502,11 @@ function selectView(doc, label) {
 test("connect renders vault text as text and builds safe DOM", async () => {
   const snapshot = makeSnapshot();
   snapshot.nodes[0].title = '<img src=x onerror="boom()">';
+  snapshot.nodes[0].path = "TODO<img src=x onerror=path()>.org";
+  snapshot.nodes[0].exp_key = '"><script>boom()</script>';
+  snapshot.nodes[0].tags = ["<marquee onstart=boom()>"];
+  snapshot.nodes[0].epic = '<iframe src="javascript:boom()"></iframe>';
+  snapshot.nodes[0].deadline = "<video onerror=boom()>2026-12-24</video>";
   const { doc, server } = setup(snapshot);
   await connect({ doc, server, app: null });
 
@@ -413,8 +514,9 @@ test("connect renders vault text as text and builds safe DOM", async () => {
   assert.equal(doc.byId("reload").disabled, false);
   assert.equal(doc.byId("stale").hidden, true);
   assert.ok(allText(doc.byId("view")).includes('<img src=x onerror="boom()">'));
-  assert.equal(byTag(doc.byId("view"), "img").length, 0);
-  assert.equal(byTag(doc.byId("view"), "script").length, 0);
+  for (const tag of ["img", "script", "marquee", "iframe", "video"]) {
+    assert.equal(byTag(doc.byId("view"), tag).length, 0, `unexpected ${tag}`);
+  }
   assert.ok(doc.byId("vault-label").textContent.includes("TestVault"));
   assert.ok(doc.byId("vault-label").textContent.includes("2026-12-23"));
   assert.equal(server.state.calls[0].url, "/api");
@@ -493,6 +595,108 @@ test("saving sends the snapshot revision and reloads the updated vault", async (
   assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
   assert.equal(harness.doc.byId("edit-title").value, "Beta");
   assert.ok(harness.doc.byId("edit-status").textContent.includes("Saved"));
+});
+
+test("session tokens and vault text stay out of storage urls and DOM attributes", async () => {
+  const storage = memoryStorage();
+  const location = { href: "http://127.0.0.1:4321/" };
+  const harness = setup(makeSnapshot({ editing: true }), {
+    window: { localStorage: storage, location },
+  });
+  await connect(harness);
+  await selectView(harness.doc, "Outline");
+  await byClass(harness.doc.byId("view"), "node")[0].click();
+  harness.doc.byId("edit-title").value = "Beta";
+  harness.server.state.editResult = { changed: true, revision: "file-rev-2" };
+  harness.server.state.afterEdit = () => changedSnapshot();
+  await harness.doc.byId("save-title").click();
+  await harness.doc.byId("sidebar-toggle").click();
+
+  assert.equal(storage.data.size, 1);
+  for (const [key, value] of storage.data) {
+    assert.equal(key, "exponential.web.sidebar.TestVault");
+    assert.deepEqual(JSON.parse(value), { collapsed: true });
+    for (const forbidden of ["secret-token", "Alpha", "Beta", "TODO.org", "Vault body"]) {
+      assert.equal(key.includes(forbidden), false, `storage key leaked ${forbidden}`);
+      assert.equal(value.includes(forbidden), false, `storage value leaked ${forbidden}`);
+    }
+  }
+  assert.equal(location.href, "http://127.0.0.1:4321/");
+  for (const call of harness.server.state.calls) {
+    assert.equal(call.url, "/api");
+    assert.equal(call.url.includes("secret-token"), false);
+  }
+  for (const element of harness.doc.elements.values()) {
+    assert.equal(String(element.textContent).includes("secret-token"), false);
+    for (const [name, value] of element.attributes) {
+      assert.equal(
+        String(value).includes("secret-token"),
+        false,
+        `DOM attribute ${name} leaked token`
+      );
+    }
+  }
+  assert.equal(harness.doc.byId("token").getAttribute("value"), null);
+});
+
+test("uncertain save outcomes stay stale, preserve drafts and are never replayed", async () => {
+  const scenarios = [
+    {
+      name: "uncertain outcome",
+      status: /Connected — uncertain save/,
+      stale: /outcome is uncertain/,
+      configure(server) {
+        server.state.editError = {
+          code: -32007,
+          message: "mutation is incomplete or outcome is unknown",
+        };
+      },
+    },
+    {
+      name: "retry conflict",
+      status: /Connected — retry conflict/,
+      stale: /Retry conflict/,
+      configure(server) {
+        server.state.editError = {
+          code: -32004,
+          message: "retry key already used for a different request",
+        };
+      },
+    },
+    {
+      name: "disconnect during save",
+      status: /^Disconnected:/,
+      stale: /outcome is uncertain/,
+      configure(server) {
+        server.failNext("node.edit_title", "connection reset");
+      },
+    },
+  ];
+  for (const scenario of scenarios) {
+    const harness = setup(makeSnapshot({ editing: true }));
+    await connect(harness);
+    await selectView(harness.doc, "Outline");
+    await byClass(harness.doc.byId("view"), "node")[0].click();
+    harness.doc.byId("edit-title").value = "Draft";
+    scenario.configure(harness.server);
+
+    await harness.doc.byId("save-title").click();
+
+    const editCalls = () =>
+      harness.server.state.calls.filter((call) => call.request.method === "node.edit_title")
+        .length;
+    assert.equal(editCalls(), 1, scenario.name);
+    assert.equal(harness.doc.byId("edit-title").value, "Draft", scenario.name);
+    assert.equal(harness.doc.byId("stale").hidden, false, scenario.name);
+    assert.match(harness.doc.byId("stale").textContent, scenario.stale, scenario.name);
+    assert.match(harness.doc.byId("status").textContent, scenario.status, scenario.name);
+    assert.ok(allText(harness.doc.byId("view")).includes("Alpha"), scenario.name);
+
+    await harness.app.checkConnection();
+    assert.equal(editCalls(), 1, `${scenario.name} auto-retried`);
+    assert.equal(harness.doc.byId("edit-title").value, "Draft", scenario.name);
+    assert.equal(harness.doc.byId("stale").hidden, false, scenario.name);
+  }
 });
 
 test("stale edit conflict is refused, marks stale, and preserves the old view until reload", async () => {
@@ -918,4 +1122,804 @@ test("pointer controls dispatch the same named commands with explicit targets an
   );
   assert.ok(editCommand);
   assert.deepEqual(editCommand.target.ids, ["task-1"]);
+});
+
+test("PWA availability and app connection checks share state without fighting over gate status or pill", async () => {
+  const harness = setup(null, { window: createEventWindow() });
+  const pwaVersion = "a".repeat(64);
+  let pwaOnline = false;
+  const pwaCalls = [];
+  const pwaFetch = async (url, init) => {
+    pwaCalls.push({ url, init });
+    if (!pwaOnline) throw new TypeError("local service unreachable");
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return { version: pwaVersion };
+      },
+    };
+  };
+  const controller = createPwaController({
+    window: harness.win,
+    document: harness.doc,
+    navigator: {},
+    fetch: pwaFetch,
+    location: harness.win.location,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+
+  harness.doc.byId("token").value = "secret-token";
+  harness.server.failNext("system.ping", "connection refused");
+  await harness.doc.byId("connect").click();
+  assert.equal(harness.app.state.attempted, true);
+  assert.equal(harness.app.state.connected, false);
+  assert.match(harness.doc.byId("status").textContent, /^Disconnected:/);
+  assert.equal(harness.doc.byId("connection-gate").hidden, false);
+
+  await controller.start();
+  assert.equal(controller.state.serviceAvailable, false);
+  assert.equal(harness.app.state.serviceUnavailable, true);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  const unavailable = harness.doc.byId("service-unavailable");
+  assert.equal(unavailable.tagName, "DIV");
+  assert.equal(unavailable.getAttribute("role"), "alert");
+  assert.ok(allText(unavailable).includes("Local service unavailable"));
+  assert.ok(allText(unavailable).includes("exp CLI"));
+  assert.equal(allText(unavailable).match(/Retry/)[0], "Retry");
+
+  harness.server.failNext("system.ping", "still offline");
+  await harness.app.checkConnection();
+  assert.equal(harness.app.state.serviceUnavailable, true);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true, "periodic app probe must not reopen gate offline");
+
+  pwaOnline = true;
+  await controller.refresh();
+  assert.equal(controller.state.serviceAvailable, true);
+  assert.equal(harness.app.state.serviceUnavailable, false);
+  assert.equal(harness.doc.byId("service-unavailable"), undefined);
+  assert.equal(harness.doc.byId("status").textContent, "Disconnected: still offline");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, false, "gate returns after service recovers");
+
+  harness.server.state.snapshot = makeSnapshot({ editing: true });
+  await harness.doc.byId("connect").click();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.doc.byId("status").textContent, "Connected");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "connected");
+  assert.equal(harness.doc.byId("app-shell").getAttribute("data-connection"), "connected");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+
+  pwaOnline = false;
+  await controller.refresh();
+  assert.equal(harness.app.state.serviceUnavailable, true);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, true, "service failure does not invent stale vault data");
+
+  harness.server.failNext("vault.snapshot", "connection lost");
+  await harness.app.checkConnection();
+  assert.equal(harness.app.state.connected, false);
+  assert.equal(harness.doc.byId("status").textContent, "Local service unavailable");
+  assert.equal(harness.doc.byId("connection-pill").getAttribute("data-state"), "offline");
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, false, "app retains its stale banner");
+
+  pwaOnline = true;
+  await controller.refresh();
+  assert.equal(harness.doc.byId("service-unavailable"), undefined);
+  assert.equal(harness.doc.byId("status").textContent, harness.app.state.statusText);
+  assert.match(harness.doc.byId("status").textContent, /^Disconnected:/);
+  assert.equal(
+    harness.doc.byId("connection-pill").getAttribute("data-state"),
+    harness.app.state.connectionState
+  );
+  assert.equal(harness.doc.byId("connection-gate").hidden, true);
+  assert.equal(harness.doc.byId("stale").hidden, false);
+  controller.stop();
+});
+
+test("web view export downloads CSV and Markdown only after explicit confirmation", async () => {
+  const downloads = [];
+  const confirmations = [];
+  const harness = setup(makeSnapshot(), {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+    confirm(message) {
+      confirmations.push(message);
+      return true;
+    },
+  });
+  assert.equal(harness.doc.byId("export-csv").disabled, true);
+  assert.equal(harness.doc.byId("export-markdown").disabled, true);
+  await connect(harness);
+  assert.equal(harness.doc.byId("export-csv").disabled, false);
+  assert.equal(harness.doc.byId("export-markdown").disabled, false);
+  assert.match(harness.doc.byId("export-csv").getAttribute("title"), /leave the protected vault/);
+
+  const callsBefore = harness.server.state.calls.length;
+  await harness.doc.byId("export-csv").click();
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0], /Exports leave the protected vault/);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-inbox-2026-12-23.csv");
+  assert.equal(downloads[0].mimeType, "text/csv;charset=utf-8");
+  assert.equal(downloads[0].text.split("\r\n")[0], [
+    "id", "key", "type", "title", "state", "priority", "tags", "effort",
+    "scheduled", "deadline", "closed", "created", "parent_id", "project_id",
+    "relations", "file_path", "archived",
+  ].join(","));
+  assert.ok(downloads[0].text.includes("Alpha"));
+  assert.ok(!downloads[0].text.includes("Scratch"));
+  assert.ok(!downloads[0].text.includes("secret-token"));
+  assert.match(harness.doc.byId("announcer").textContent, /Exported 1 item as CSV/);
+  assert.match(harness.doc.byId("announcer").textContent, /Exports leave the protected vault/);
+  assert.equal(harness.server.state.calls.length, callsBefore);
+
+  await harness.doc.byId("export-markdown").click();
+  assert.equal(confirmations.length, 2);
+  assert.equal(downloads.length, 2);
+  assert.equal(downloads[1].filename, "exponential-inbox-2026-12-23.md");
+  assert.equal(downloads[1].mimeType, "text/markdown;charset=utf-8");
+  assert.ok(downloads[1].text.startsWith("## Alpha (T-1)"));
+  assert.ok(!downloads[1].text.includes("Scratch"));
+  assert.equal(harness.server.state.calls.length, callsBefore);
+  assert.equal(harness.server.state.calls.filter((call) => call.request.method === "node.edit_title").length, 0);
+});
+
+test("web view export respects selection, cancellation and empty views", async () => {
+  const downloads = [];
+  let allow = false;
+  const harness = setup(makeSnapshot(), {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+    confirm: () => allow,
+  });
+  await connect(harness);
+  await harness.doc.byId("export-csv").click();
+  assert.equal(downloads.length, 0);
+  assert.equal(harness.doc.byId("announcer").textContent, "Export cancelled.");
+
+  allow = true;
+  await harness.app.executeCommand("selection.toggle", { kind: "view" }, { source: "key", args: { count: 1 } });
+  assert.deepEqual(harness.app.state.selectedKeys, ["task-1"]);
+  const selected = await harness.app.executeCommand(
+    "view.exportMarkdown",
+    { kind: "view", viewId: "outline" },
+    { source: "key" }
+  );
+  assert.ok(selected);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-inbox-2026-12-23-selected.md");
+  assert.ok(downloads[0].text.startsWith("## Alpha (T-1)"));
+  assert.ok(!downloads[0].text.includes("Scratch"));
+
+  const emptySnapshot = makeSnapshot();
+  emptySnapshot.views = [
+    { id: "empty", label: "Empty", query: "archived:false", layout: "list", sections: [{ label: null, items: [] }] },
+  ];
+  const empty = setup(emptySnapshot, {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+    confirm: () => true,
+  });
+  await connect(empty);
+  assert.equal(empty.doc.byId("export-csv").disabled, true);
+  assert.match(empty.doc.byId("export-csv").getAttribute("title"), /No items/i);
+  const result = await empty.app.executeCommand(
+    "view.exportCsv",
+    { kind: "view", viewId: "empty" },
+    { source: "key" }
+  );
+  assert.equal(result, null);
+  assert.equal(downloads.length, 1);
+  assert.match(empty.doc.byId("announcer").textContent, /No items to export/);
+});
+
+test("web view export fails closed when confirmation is unavailable", async () => {
+  const downloads = [];
+  const harness = setup(makeSnapshot(), {
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+  });
+  await connect(harness);
+  await harness.doc.byId("export-csv").click();
+  assert.equal(downloads.length, 0);
+  assert.match(harness.doc.byId("announcer").textContent, /confirmation is unavailable/);
+});
+
+test("web view export reports download failure without throwing", async () => {
+  const failing = setup(makeSnapshot(), {
+    download: () => false,
+    confirm: () => true,
+  });
+  await connect(failing);
+  await failing.doc.byId("export-csv").click();
+  assert.equal(failing.doc.byId("announcer").textContent, "Export could not start a download.");
+
+  const missingSelection = setup(makeSnapshot(), {
+    download: () => true,
+    confirm: () => true,
+  });
+  await connect(missingSelection);
+  missingSelection.app.state.selectedKeys = ["missing-id"];
+  const result = await missingSelection.app.executeCommand(
+    "view.exportCsv",
+    { kind: "view", viewId: "inbox" },
+    { source: "key" }
+  );
+  assert.equal(result, null);
+  assert.match(missingSelection.doc.byId("announcer").textContent, /No selected items match/);
+});
+
+function conflictDiagnosticsReport() {
+  const source =
+    "x".repeat(12) +
+    "<<<<<<< HEAD\n";
+  return {
+    vault: "TestVault",
+    coordination_checked: true,
+    count: 7,
+    diagnostics: [
+      {
+        kind: "git_conflict_marker",
+        scope: "vault",
+        path: "a.org",
+        line: 7,
+        byte_start: source.indexOf("<<<<<<< HEAD"),
+        byte_end: source.indexOf("<<<<<<< HEAD") + 7,
+        message: "Git conflict marker",
+        guidance: "Resolve Git conflict markers in an editor; this service is read-only.",
+      },
+      {
+        kind: "duplicate_id",
+        scope: "vault",
+        path: "a.org",
+        line: 3,
+        byte_start: 20,
+        byte_end: 26,
+        message: 'duplicate ID "shared" (2 locations)',
+        guidance: "Every duplicate location is listed.",
+      },
+      {
+        kind: "duplicate_id",
+        scope: "vault",
+        path: "b.org",
+        line: 4,
+        byte_start: 30,
+        byte_end: 36,
+        message: 'duplicate ID "shared" (2 locations)',
+        guidance: "Every duplicate location is listed.",
+      },
+      {
+        kind: "syncthing_conflict_copy",
+        scope: "vault",
+        path: "notes.sync-conflict-20261219-120001-ABC123.org",
+        line: null,
+        byte_start: 0,
+        byte_end: 0,
+        message: "Syncthing conflict copy",
+        guidance: "Compare the conflict copy outside this read-only service.",
+      },
+      {
+        kind: "pending_move_journal",
+        scope: "coordination",
+        path: "move.journal",
+        line: null,
+        byte_start: 0,
+        byte_end: 0,
+        message: "retained move journal present: move.journal",
+        guidance: "Stop writing and inspect with move-inspect; do not delete it.",
+      },
+      {
+        kind: "malformed_org",
+        scope: "vault",
+        path: "broken.org",
+        line: 2,
+        byte_start: 10,
+        byte_end: 14,
+        message: "unclosed Org structure",
+        guidance: "Inspect the source location in an editor.",
+      },
+      {
+        kind: "invalid_utf8",
+        scope: "vault",
+        path: "binary.org",
+        line: null,
+        byte_start: 0,
+        byte_end: 0,
+        message: "file is not valid UTF-8",
+        guidance: "Inspect and repair the file encoding in an editor.",
+      },
+    ],
+  };
+}
+
+function setupConflicts(snapshot, overrides = {}) {
+  const base = setup(snapshot, {
+    ...overrides,
+    window: {
+      location: { pathname: "/conflicts", href: "http://127.0.0.1:4321/conflicts" },
+      ...(overrides.window || {}),
+    },
+  });
+  return base;
+}
+
+test("conflicts route renders deduped diagnostics safely and navigates read-only rows by keyboard", async () => {
+  const report = conflictDiagnosticsReport();
+  report.diagnostics.push({ ...report.diagnostics[0] });
+  report.count = report.diagnostics.length;
+  const harness = setupConflicts(makeSnapshot());
+  harness.server.state.diagnosticsReport = report;
+  await connect(harness);
+
+  const view = harness.doc.byId("view");
+  assert.equal(harness.app.state.route, "conflicts");
+  assert.equal(harness.doc.byId("conflicts-nav").getAttribute("aria-current"), "page");
+  assert.equal(harness.doc.byId("tabs").children.length, 0);
+  assert.equal(harness.doc.byId("edit-panel").hidden, true);
+  assert.equal(harness.doc.byId("export-csv").disabled, true);
+  assert.match(harness.doc.byId("export-csv").getAttribute("title"), /read-only conflicts view/);
+  assert.ok(allText(view).includes("Conflicts & diagnostics"));
+  assert.ok(allText(view).includes("Read-only conflict centre"));
+  assert.ok(allText(view).includes("never resolves, deletes, rewrites or moves"));
+  assert.ok(allText(view).includes("7 findings in"));
+  assert.equal(harness.doc.byId("conflicts-count").textContent, "7");
+  assert.equal(harness.doc.byId("conflicts-count").hidden, false);
+
+  const rows = byClass(view, "exp-conflicts-row");
+  assert.equal(rows.length, 7, "exact duplicate diagnostic record is deduped");
+  assert.equal(rows.filter((row) => allText(row).includes('duplicate ID "shared"')).length, 2);
+  assert.ok(allText(view).includes("a.org:7"));
+  assert.ok(allText(view).includes("b.org:4"));
+  assert.ok(allText(view).includes("bytes 12\u201319"));
+  assert.ok(allText(view).includes("notes.sync-conflict-20261219-120001-ABC123.org"));
+  assert.ok(allText(view).includes("retained move journal present: move.journal"));
+  assert.ok(allText(view).includes("move-inspect"));
+  assert.ok(allText(view).includes("binary.org"));
+  assert.ok(allText(view).includes("Unsupported") === false);
+  assert.ok(allText(view).includes("Schema & workflow") === false);
+
+  // Safe text-only rendering: no markup, links or write controls in rows.
+  for (const tag of ["img", "script", "a", "input", "textarea", "form"]) {
+    assert.equal(byTag(view, tag).length, 0, `unexpected ${tag}`);
+  }
+  for (const row of rows) {
+    assert.equal(byTag(row, "button").length, 0, "diagnostic rows never expose write actions");
+  }
+  assert.equal(rows[0].getAttribute("tabindex"), "0");
+  assert.equal(rows[0].getAttribute("aria-current"), "true");
+  assert.equal(rows[1].getAttribute("tabindex"), "-1");
+
+  const methods = harness.server.state.calls.map((call) => call.request.method);
+  assert.ok(methods.includes("diagnostics.list"));
+  for (const forbidden of [
+    "node.edit_title",
+    "node.delete",
+    "node.archive",
+    "node.set_workflow_state",
+    "batch.apply",
+    "undo.apply",
+  ]) {
+    assert.equal(methods.includes(forbidden), false, `unexpected write ${forbidden}`);
+  }
+
+  await harness.app.executeCommand("motion.next", { kind: "view", count: 2 }, { source: "key", args: { count: 2 } });
+  const movedRows = byClass(harness.doc.byId("view"), "exp-conflicts-row");
+  assert.equal(movedRows[2].getAttribute("aria-current"), "true");
+  assert.equal(movedRows[2].getAttribute("tabindex"), "0");
+  assert.equal(movedRows[0].getAttribute("aria-current"), "false");
+  assert.equal(harness.doc.activeElement, movedRows[2]);
+
+  await harness.app.executeCommand("motion.previous", { kind: "view", count: 1 }, { source: "key", args: { count: 1 } });
+  const previousRows = byClass(harness.doc.byId("view"), "exp-conflicts-row");
+  assert.equal(previousRows[1].getAttribute("aria-current"), "true");
+  assert.equal(harness.doc.activeElement, previousRows[1]);
+
+  await harness.app.executeCommand("motion.last", { kind: "view" }, { source: "key", args: {} });
+  assert.equal(
+    byClass(harness.doc.byId("view"), "exp-conflicts-row").at(-1).getAttribute("aria-current"),
+    "true"
+  );
+  await harness.app.executeCommand("motion.first", { kind: "view" }, { source: "key", args: {} });
+  assert.equal(byClass(harness.doc.byId("view"), "exp-conflicts-row")[0].getAttribute("aria-current"), "true");
+
+  // Mutation and selection commands are refused on the read-only route.
+  const callsBefore = harness.server.state.calls.length;
+  await harness.app.executeCommand(
+    "node.edit_title",
+    { kind: "nodes", ids: ["task-1"] },
+    { source: "command-line" }
+  );
+  await harness.app.executeCommand(
+    "selection.toggle",
+    { kind: "view" },
+    { source: "key" }
+  );
+  assert.equal(harness.server.state.calls.length, callsBefore);
+  assert.match(harness.doc.byId("announcer").textContent, /Read-only conflicts view/);
+  assert.equal(harness.app.engine.getContext().readOnly, true);
+  assert.equal(harness.app.engine.getContext().hasView, true);
+  assert.equal(harness.app.engine.getContext().activeId !== null, true);
+});
+
+test("conflicts route renders empty, loading, unavailable, stale and disconnected states", async () => {
+  const empty = setupConflicts(makeSnapshot());
+  empty.server.state.diagnosticsReport = {
+    vault: "TestVault",
+    coordination_checked: false,
+    count: 0,
+    diagnostics: [],
+  };
+  await connect(empty);
+  assert.ok(allText(empty.doc.byId("view")).includes("No conflicts or diagnostics found"));
+  assert.ok(allText(empty.doc.byId("view")).includes("Coordination directory was not checked"));
+  assert.equal(empty.doc.byId("conflicts-count").hidden, true);
+  assert.equal(empty.doc.byId("conflicts-count").textContent, "0");
+  assert.equal(byClass(empty.doc.byId("view"), "exp-conflicts")[0].getAttribute("data-state"), "ready");
+
+  const unavailable = setupConflicts(makeSnapshot());
+  unavailable.server.state.diagnosticsError = {
+    code: -32601,
+    message: "method not found",
+  };
+  await connect(unavailable);
+  const unavailableRoot = byClass(unavailable.doc.byId("view"), "exp-conflicts")[0];
+  assert.equal(unavailableRoot.getAttribute("data-state"), "error");
+  assert.ok(allText(unavailable.doc.byId("view")).includes("Diagnostics are not available from this service"));
+  assert.ok(allText(unavailable.doc.byId("view")).includes("exp diagnose"));
+  assert.ok(allText(unavailable.doc.byId("view")).includes("never resolves, deletes, rewrites or moves"));
+  assert.equal(unavailable.doc.byId("conflicts-count").hidden, true);
+  assert.equal(unavailable.app.state.connected, true);
+
+  const tooLarge = setupConflicts(makeSnapshot());
+  tooLarge.server.state.diagnosticsError = {
+    code: -32008,
+    message: "response too large",
+  };
+  await connect(tooLarge);
+  assert.ok(allText(tooLarge.doc.byId("view")).includes("Diagnostics response is too large"));
+  assert.ok(allText(tooLarge.doc.byId("view")).includes("exp diagnose"));
+
+  // Loading state while diagnostics.list is pending.
+  const snapshot = makeSnapshot();
+  const report = conflictDiagnosticsReport();
+  const loadingDoc = new FakeDocument();
+  const loadingServer = createServer(snapshot);
+  loadingServer.state.diagnosticsReport = report;
+  let releaseDiagnostics = null;
+  const loadingApp = createApp({
+    document: loadingDoc,
+    window: { location: { pathname: "/conflicts" } },
+    fetch: async (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "diagnostics.list") {
+        await new Promise((resolve) => {
+          releaseDiagnostics = resolve;
+        });
+      }
+      return loadingServer.fetch(url, init);
+    },
+    schedule: () => ({ callback() {} }),
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+  });
+  loadingDoc.byId("token").value = "secret-token";
+  const connecting = loadingDoc.byId("connect").click();
+  for (let attempt = 0; attempt < 20 && !releaseDiagnostics; attempt += 1) {
+    await Promise.resolve();
+  }
+  assert.ok(releaseDiagnostics, "diagnostics request should be pending");
+  const loadingRoot = byClass(loadingDoc.byId("view"), "exp-conflicts")[0];
+  assert.equal(loadingRoot.getAttribute("data-state"), "loading");
+  assert.equal(loadingRoot.getAttribute("aria-busy"), "true");
+  assert.ok(allText(loadingDoc.byId("view")).includes("Loading diagnostics"));
+  releaseDiagnostics();
+  await connecting;
+  assert.equal(byClass(loadingDoc.byId("view"), "exp-conflicts")[0].getAttribute("data-state"), "ready");
+  assert.equal(byClass(loadingDoc.byId("view"), "exp-conflicts")[0].getAttribute("aria-busy"), "false");
+  assert.ok(allText(loadingDoc.byId("view")).includes("a.org:7"));
+
+  // A failed refresh keeps the last loaded report visibly stale in the connected state.
+  const stale = setupConflicts(makeSnapshot());
+  stale.server.state.diagnosticsReport = report;
+  await connect(stale);
+  stale.server.state.diagnosticsError = {
+    code: -32006,
+    message: "vault changed after scan",
+  };
+  await byClass(stale.doc.byId("view"), "exp-conflicts-refresh")[0].click();
+  const staleRoot = byClass(stale.doc.byId("view"), "exp-conflicts")[0];
+  assert.equal(staleRoot.getAttribute("data-state"), "stale");
+  const staleBanner = byClass(stale.doc.byId("view"), "exp-banner")[0];
+  assert.ok(staleBanner);
+  assert.equal(staleBanner.getAttribute("role"), "alert");
+  assert.ok(allText(stale.doc.byId("view")).includes("Diagnostics may be stale"));
+  assert.ok(allText(stale.doc.byId("view")).includes("a.org:7"));
+  assert.equal(stale.app.state.connected, true);
+  assert.equal(byClass(stale.doc.byId("view"), "exp-conflicts-row").length, 7);
+
+  // External vault change marks the route stale until explicit Reload.
+  stale.server.state.diagnosticsError = null;
+  stale.server.state.snapshot = changedSnapshot();
+  await stale.app.checkConnection();
+  const vaultStaleRoot = byClass(stale.doc.byId("view"), "exp-conflicts")[0];
+  assert.equal(vaultStaleRoot.getAttribute("data-state"), "stale");
+  assert.ok(allText(stale.doc.byId("view")).includes("Findings are stale; reload to refresh."));
+  assert.equal(stale.doc.byId("stale").hidden, false);
+  await stale.doc.byId("reload").click();
+  assert.equal(byClass(stale.doc.byId("view"), "exp-conflicts")[0].getAttribute("data-state"), "ready");
+  assert.equal(stale.doc.byId("stale").hidden, true);
+
+  // Network loss during a diagnostics refresh keeps the view and labels it disconnected.
+  stale.server.failNext("diagnostics.list", "connection reset");
+  await byClass(stale.doc.byId("view"), "exp-conflicts-refresh")[0].click();
+  const disconnectedRoot = byClass(stale.doc.byId("view"), "exp-conflicts")[0];
+  assert.equal(disconnectedRoot.getAttribute("data-state"), "disconnected");
+  assert.ok(allText(stale.doc.byId("view")).includes("Disconnected"));
+  assert.ok(allText(stale.doc.byId("view")).includes("a.org:7"));
+  assert.equal(stale.app.state.connected, false);
+  assert.equal(stale.doc.byId("stale").hidden, false);
+});
+
+test("conflicts route escapes hostile diagnostic text and never derives links", async () => {
+  const harness = setupConflicts(makeSnapshot());
+  const hostile = '<img src=x onerror="boom()"><script>alert(1)</script>';
+  harness.server.state.diagnosticsReport = {
+    vault: "TestVault",
+    coordination_checked: true,
+    count: 2,
+    diagnostics: [
+      {
+        kind: "unknown_future_kind",
+        scope: "vault",
+        path: hostile + ".org",
+        line: 3,
+        byte_start: 4,
+        byte_end: 10,
+        message: hostile,
+        guidance: hostile,
+      },
+      {
+        kind: "git_conflict_marker",
+        scope: "vault",
+        path: "javascript:alert(1).org",
+        line: 1,
+        byte_start: 0,
+        byte_end: 7,
+        message: "Git conflict marker",
+        guidance: "Open https://example.invalid in an editor.",
+      },
+    ],
+  };
+  await connect(harness);
+  const view = harness.doc.byId("view");
+  for (const tag of ["img", "script", "a", "iframe"]) {
+    assert.equal(byTag(view, tag).length, 0, `unexpected ${tag}`);
+  }
+  assert.ok(allText(view).includes(hostile));
+  assert.ok(allText(view).includes("Unknown future kind"));
+  assert.ok(allText(view).includes("Other diagnostics"));
+  assert.ok(allText(view).includes("javascript:alert(1).org"));
+  assert.equal(harness.doc.byId("conflicts-count").textContent, "2");
+});
+
+function iterableChildren(nodes) {
+  return {
+    length: nodes.length,
+    item(index) {
+      return nodes[index] || null;
+    },
+    [Symbol.iterator]() {
+      return nodes[Symbol.iterator]();
+    },
+  };
+}
+
+function wrapChildrenWithCollections(node) {
+  const children = Array.from(node.children || []);
+  for (const child of children) wrapChildrenWithCollections(child);
+  node.children = iterableChildren(children);
+  return node;
+}
+
+test("conflicts keyboard navigation focuses rows through HTMLCollection-like iterable children", async () => {
+  const harness = setupConflicts(makeSnapshot());
+  harness.server.state.diagnosticsReport = conflictDiagnosticsReport();
+  const view = harness.doc.byId("view");
+  assert.equal(byClass(view, "exp-conflicts")[0].getAttribute("data-state"), "idle");
+  assert.equal(allText(view).includes("Could not load diagnostics"), false);
+  assert.equal(allText(view).includes("Disconnected; diagnostics are not loaded"), false);
+
+  await connect(harness);
+  wrapChildrenWithCollections(view);
+  assert.equal(Array.isArray(view.children), false);
+  assert.equal(Array.isArray(byClass(view, "exp-conflicts-body")[0].children), false);
+  assert.equal(harness.doc.activeElement, null);
+
+  await harness.app.executeCommand(
+    "motion.next",
+    { kind: "view", count: 2 },
+    { source: "key", args: { count: 2, requestedCount: 2 } }
+  );
+  const movedRows = byClass(view, "exp-conflicts-row");
+  assert.equal(harness.doc.activeElement, movedRows[2]);
+  assert.equal(movedRows[2].getAttribute("aria-current"), "true");
+  assert.equal(movedRows[2].getAttribute("tabindex"), "0");
+
+  await harness.app.executeCommand(
+    "motion.previous",
+    { kind: "view", count: 1 },
+    { source: "key", args: { count: 1, requestedCount: 1 } }
+  );
+  const previousRows = byClass(view, "exp-conflicts-row");
+  assert.equal(harness.doc.activeElement, previousRows[1]);
+  assert.equal(previousRows[1].getAttribute("aria-current"), "true");
+
+  const updated = conflictDiagnosticsReport();
+  updated.diagnostics[0] = {
+    ...updated.diagnostics[0],
+    guidance: "Updated guidance after focus refresh.",
+  };
+  harness.server.state.diagnosticsReport = updated;
+  await byClass(view, "exp-conflicts-refresh")[0].click();
+  const refreshedRows = byClass(view, "exp-conflicts-row");
+  assert.ok(allText(view).includes("Updated guidance after focus refresh."));
+  assert.equal(harness.doc.activeElement, refreshedRows[1]);
+  assert.equal(refreshedRows[1].getAttribute("aria-current"), "true");
+});
+
+test("conflicts route stays loading while snapshot applies and before diagnostics completes", async () => {
+  const doc = new FakeDocument();
+  const server = createServer(makeSnapshot({ editing: true }));
+  server.state.diagnosticsReport = conflictDiagnosticsReport();
+  let releaseRetry = null;
+  const app = createApp({
+    document: doc,
+    window: { location: { pathname: "/conflicts" } },
+    fetch: async (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "mutations.retry_scope") {
+        await new Promise((resolve) => {
+          releaseRetry = resolve;
+        });
+      }
+      return server.fetch(url, init);
+    },
+    schedule: () => ({ callback() {} }),
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+  });
+  doc.byId("token").value = "secret-token";
+  const connecting = doc.byId("connect").click();
+  for (let attempt = 0; attempt < 50 && !releaseRetry; attempt += 1) {
+    await Promise.resolve();
+  }
+  assert.ok(releaseRetry, "connection should pause after snapshot apply");
+  const root = byClass(doc.byId("view"), "exp-conflicts")[0];
+  assert.equal(root.getAttribute("data-state"), "loading");
+  assert.ok(allText(doc.byId("view")).includes("Loading diagnostics"));
+  assert.equal(allText(doc.byId("view")).includes("Could not load diagnostics"), false);
+  assert.equal(allText(doc.byId("view")).includes("Disconnected; diagnostics are not loaded"), false);
+  assert.equal(
+    server.state.calls.some((call) => call.request.method === "diagnostics.list"),
+    false,
+    "diagnostics request has not started yet"
+  );
+
+  releaseRetry();
+  await connecting;
+  assert.equal(byClass(doc.byId("view"), "exp-conflicts")[0].getAttribute("data-state"), "ready");
+  assert.equal(
+    server.state.calls.filter((call) => call.request.method === "diagnostics.list").length,
+    1
+  );
+  assert.equal(app.state.route, "conflicts");
+});
+
+test("conflict navigation aligns count and viewport semantics with workspace", async () => {
+  const harness = setupConflicts(makeSnapshot());
+  const report = conflictDiagnosticsReport();
+  report.diagnostics = report.diagnostics.slice(0, 6);
+  report.count = report.diagnostics.length;
+  harness.server.state.diagnosticsReport = report;
+  await connect(harness);
+
+  const rows = () => byClass(harness.doc.byId("view"), "exp-conflicts-row");
+  const activeIndex = () =>
+    rows().findIndex((row) => row.getAttribute("aria-current") === "true");
+  const run = (commandId, args = {}) =>
+    harness.app.executeCommand(
+      commandId,
+      { kind: "view", count: args.count || 1 },
+      { source: "key", args }
+    );
+
+  assert.equal(rows().length, 6);
+  await run("motion.first", { count: 1, requestedCount: 0 });
+  assert.equal(activeIndex(), 0);
+  await run("motion.first", { count: 3, requestedCount: 3 });
+  assert.equal(activeIndex(), 2, "3gg targets the third finding and clamps to the last");
+  await run("motion.last", { count: 2, requestedCount: 2 });
+  assert.equal(activeIndex(), 1, "2G targets the second finding like the workspace");
+  await run("motion.last", { count: 1, requestedCount: 0 });
+  assert.equal(activeIndex(), 5);
+  await run("motion.middle");
+  assert.equal(activeIndex(), 3, "even-length middle uses floor(length / 2)");
+  await run("motion.top");
+  assert.equal(activeIndex(), 0);
+  await run("motion.bottom");
+  assert.equal(activeIndex(), 5);
+  await run("halfPageUp");
+  assert.equal(activeIndex(), 0);
+  await run("halfPageDown");
+  assert.equal(activeIndex(), 5);
+  await run("motion.first", { count: 99, requestedCount: 99 });
+  assert.equal(activeIndex(), 5, "requested count clamps to the last finding");
+  await run("motion.last", { count: 99, requestedCount: 99 });
+  assert.equal(activeIndex(), 5);
+  assert.equal(harness.doc.activeElement, rows()[5]);
+});
+
+test("conflicts refresh rebuilds empty state and rows when coordination or guidance changes", async () => {
+  const empty = setupConflicts(makeSnapshot());
+  empty.server.state.diagnosticsReport = {
+    vault: "TestVault",
+    coordination_checked: false,
+    count: 0,
+    diagnostics: [],
+  };
+  await connect(empty);
+  assert.ok(allText(empty.doc.byId("view")).includes("Coordination directory was not checked"));
+  assert.ok(allText(empty.doc.byId("view")).includes("pending move journals were not checked"));
+
+  empty.server.state.diagnosticsReport = {
+    vault: "TestVault",
+    coordination_checked: true,
+    count: 0,
+    diagnostics: [],
+  };
+  const callsBefore = empty.server.state.calls.length;
+  await byClass(empty.doc.byId("view"), "exp-conflicts-refresh")[0].click();
+  assert.equal(empty.server.state.calls.length, callsBefore + 1);
+  assert.ok(allText(empty.doc.byId("view")).includes("Coordination directory checked."));
+  assert.equal(
+    allText(empty.doc.byId("view")).includes("Coordination directory was not checked"),
+    false
+  );
+
+  const rows = setupConflicts(makeSnapshot());
+  const report = conflictDiagnosticsReport();
+  rows.server.state.diagnosticsReport = report;
+  await connect(rows);
+  const originalGuidance = report.diagnostics[0].guidance;
+  assert.ok(allText(rows.doc.byId("view")).includes(originalGuidance));
+
+  const updated = conflictDiagnosticsReport();
+  updated.diagnostics[0] = {
+    ...updated.diagnostics[0],
+    guidance: "Fresh guidance after retry.",
+  };
+  rows.server.state.diagnosticsReport = updated;
+  await byClass(rows.doc.byId("view"), "exp-conflicts-refresh")[0].click();
+  assert.ok(allText(rows.doc.byId("view")).includes("Fresh guidance after retry."));
+  assert.equal(allText(rows.doc.byId("view")).includes(originalGuidance), false);
 });

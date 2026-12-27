@@ -256,6 +256,14 @@ fn diagnose_properties<'a>(
                 "malformed managed property value",
             );
         }
+        if name == "EXP_TEMPLATE" && path != crate::TEMPLATE_FILE {
+            push(
+                diagnostics,
+                path,
+                field.name,
+                "EXP_TEMPLATE is only allowed in templates.org",
+            );
+        }
     }
 }
 

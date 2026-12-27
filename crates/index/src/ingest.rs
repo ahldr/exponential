@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use exponential_org::{
-    Document, Headline, PlanningKind, Priority, RelationshipKind, Section, parse,
+    Document, Headline, PlanningKind, Priority, RelationshipKind, Section, TEMPLATE_FILE, parse,
     section_attach_dir, section_roam_aliases,
 };
 use rusqlite::{Transaction, params};
@@ -101,6 +101,10 @@ pub(crate) fn index_file_with_stamp(
         ],
     )?;
 
+    if path == TEMPLATE_FILE {
+        return Ok(());
+    }
+
     if let Some(id) = file_id.as_deref() {
         let external_parent = property(&document.preamble, "EXP_PARENT");
         let title = file_title.unwrap_or("");
@@ -147,9 +151,17 @@ pub(crate) fn index_file_with_stamp(
     }
 
     let mut headline_ids: Vec<Option<&str>> = Vec::with_capacity(document.headlines.len());
+    let mut skipped_template = vec![false; document.headlines.len()];
     for (index, headline) in document.headlines.iter().enumerate() {
         let node_id = property(&headline.section, "ID");
         headline_ids.push(node_id);
+        skipped_template[index] = property(&headline.section, "EXP_TEMPLATE").is_some()
+            || headline
+                .parent
+                .is_some_and(|parent| skipped_template[parent]);
+        if skipped_template[index] {
+            continue;
+        }
 
         let (parent_id, parent_is_external) = resolve_parent(
             &document,

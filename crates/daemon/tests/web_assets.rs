@@ -78,6 +78,8 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "base-uri 'none'",
         "frame-ancestors 'none'",
         "form-action 'none'",
+        "manifest-src 'self'",
+        "worker-src 'self'",
     ] {
         assert!(headers.contains(directive), "missing CSP {directive}");
     }
@@ -124,15 +126,41 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/controls.js\"",
         "src=\"/views.js\"",
         "src=\"/surfaces.js\"",
+        "src=\"/conflicts.js\"",
         "src=\"/dom.js\"",
+        "src=\"/workspace.js\"",
+        "href=\"/favicon.ico\"",
+        "src=\"/pwa-policy.js\"",
+        "src=\"/pwa.js\"",
+        "src=\"/export.js\"",
         "src=\"/app.js\"",
+        "id=\"export-csv\"",
+        "id=\"export-markdown\"",
+        "id=\"export-warning\"",
+        "Exports leave the protected vault",
         "href=\"/app.css\"",
+        "name=\"theme-color\"",
+        "rel=\"manifest\" href=\"/manifest.webmanifest\"",
+        "rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/icon.svg\"",
         "id=\"drawer-scrim\"",
         "id=\"new-task-reason\"",
+        "id=\"conflicts-nav\"",
+        "id=\"conflicts-count\"",
+        "href=\"/conflicts\"",
         "data-kind=\"stale\"",
     ] {
         assert!(html.contains(expected), "shell missing {expected}");
     }
+    assert_eq!(
+        html.matches("src=\"/workspace.js\"").count(),
+        1,
+        "workspace script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/conflicts.js\"").count(),
+        1,
+        "conflicts script tag must appear once"
+    );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
     assert!(!html.contains("https://"));
@@ -234,7 +262,11 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
     assert_eq!(status(&css_headers), 200);
     assert!(css_headers.contains("text/css"));
     assert!(css_headers.contains("no-store"));
+    assert!(css_headers.contains("nosniff"));
+    assert!(css_headers.contains("referrer-policy: no-referrer"));
+    assert!(css_headers.contains("cross-origin-resource-policy: same-origin"));
     assert!(css_headers.contains("default-src 'none'"));
+    assert!(css_headers.contains("frame-ancestors 'none'"));
     let css = text(&css_body);
     for expected in [
         "@font-face",
@@ -289,14 +321,32 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/controls.js", "text/javascript"),
         ("/views.js", "text/javascript"),
         ("/surfaces.js", "text/javascript"),
+        ("/conflicts.js", "text/javascript"),
         ("/dom.js", "text/javascript"),
+        ("/workspace.js", "text/javascript"),
+        ("/pwa-policy.js", "text/javascript"),
+        ("/pwa.js", "text/javascript"),
+        ("/export.js", "text/javascript"),
         ("/app.js", "text/javascript"),
     ] {
         let (headers, body) = get(addr, path);
         assert_eq!(status(&headers), 200, "{path}");
         assert!(headers.contains(expected_type), "{path} content type");
         assert!(headers.contains("no-store"), "{path} no-store");
+        assert!(headers.contains("nosniff"), "{path} nosniff");
+        assert!(
+            headers.contains("referrer-policy: no-referrer"),
+            "{path} referrer"
+        );
+        assert!(
+            headers.contains("cross-origin-resource-policy: same-origin"),
+            "{path} CORP"
+        );
         assert!(headers.contains("font-src 'self'"), "{path} CSP");
+        assert!(
+            headers.contains("frame-ancestors 'none'"),
+            "{path} frame CSP"
+        );
         let source = text(&body);
         for forbidden in [
             "innerHTML",
@@ -325,6 +375,11 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         assert_eq!(status(headers), 200, "{path}");
         assert!(headers.contains("font/woff2"), "{path} content type");
         assert!(headers.contains("no-store"), "{path} no-store");
+        assert!(headers.contains("nosniff"), "{path} nosniff");
+        assert!(
+            headers.contains("cross-origin-resource-policy: same-origin"),
+            "{path} CORP"
+        );
         assert!(body.len() >= minimum, "{path} size");
         assert_eq!(&body[..4], b"wOF2", "{path} WOFF2 magic");
     }
@@ -360,6 +415,8 @@ fn shell_routes_serve_the_app_and_unknown_or_traversal_paths_stay_404() {
     for path in [
         "/my-work",
         "/triage",
+        "/inbox",
+        "/conflicts",
         "/tasks",
         "/tasks/0195a3c0-0000-7000-8000-000000000001",
         "/keys/EXP-1",
@@ -390,4 +447,303 @@ fn shell_routes_serve_the_app_and_unknown_or_traversal_paths_stay_404() {
     let foreign = request(addr, "GET", "/", "Host: localhost\r\n");
     let (headers, _) = split(&foreign);
     assert_eq!(status(headers), 403);
+}
+
+#[test]
+fn pwa_manifest_icons_and_notice_are_bundled_locally_without_remote_assets() {
+    let (server, _) = web_server();
+    let addr = server.local_addr();
+    let (headers, body) = get(addr, "/manifest.webmanifest");
+    assert_eq!(status(&headers), 200);
+    assert!(headers.contains("application/manifest+json"));
+    assert!(headers.contains("no-store"));
+    assert!(headers.contains("nosniff"));
+    assert!(headers.contains("referrer-policy: no-referrer"));
+    assert!(headers.contains("cross-origin-resource-policy: same-origin"));
+    assert!(headers.contains("default-src 'none'"));
+    assert!(headers.contains("manifest-src 'self'"));
+    assert!(headers.contains("worker-src 'self'"));
+    assert!(headers.contains("frame-ancestors 'none'"));
+    assert!(!headers.contains("unsafe-inline"));
+    assert!(!headers.contains("unsafe-eval"));
+
+    let manifest: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(manifest["id"], "/");
+    assert_eq!(manifest["start_url"], "/");
+    assert_eq!(manifest["scope"], "/");
+    assert_eq!(manifest["display"], "standalone");
+    assert_eq!(manifest["theme_color"], "#0B0D11");
+    assert_eq!(manifest["background_color"], "#0B0D11");
+    assert!(manifest["name"].as_str().unwrap().contains("Exponential"));
+    assert!(
+        manifest["short_name"]
+            .as_str()
+            .unwrap()
+            .contains("Exponential")
+    );
+    let serialized = text(&body);
+    assert!(!serialized.contains("http://"));
+    assert!(!serialized.contains("https://"));
+    assert!(!serialized.contains("token"));
+    let icons = manifest["icons"].as_array().unwrap();
+    assert!(icons.len() >= 4);
+    let mut sizes = Vec::new();
+    let mut purposes = Vec::new();
+    for icon in icons {
+        let src = icon["src"].as_str().unwrap();
+        assert!(
+            src.starts_with("/icons/"),
+            "icon outside bundled icon dir: {src}"
+        );
+        let expected_type = icon["type"].as_str().unwrap();
+        let (icon_headers, icon_body) = get(addr, src);
+        assert_eq!(status(&icon_headers), 200, "{src}");
+        assert!(icon_headers.contains(expected_type), "{src} type");
+        assert!(icon_headers.contains("no-store"), "{src} no-store");
+        assert!(icon_headers.contains("nosniff"), "{src} nosniff");
+        assert!(icon_headers.contains("default-src 'none'"), "{src} CSP");
+        assert!(icon_headers.contains("worker-src 'self'"), "{src} CSP");
+        assert!(!icon_headers.contains("unsafe-inline"), "{src} CSP");
+        assert!(icon_body.len() > 100, "{src} non-empty");
+        if expected_type == "image/png" {
+            assert_eq!(&icon_body[..8], b"\x89PNG\r\n\x1a\n", "{src} PNG magic");
+            let width = u32::from_be_bytes(icon_body[16..20].try_into().unwrap());
+            let height = u32::from_be_bytes(icon_body[20..24].try_into().unwrap());
+            assert_eq!(icon["sizes"], format!("{width}x{height}"), "{src} size");
+            assert!(icon_body.len() >= 1000, "{src} non-trivial PNG");
+        } else if expected_type == "image/svg+xml" {
+            let svg = text(&icon_body);
+            assert!(svg.starts_with("<svg "), "{src} SVG root");
+            assert!(svg.contains("viewBox=\"0 0 512 512\""), "{src} viewBox");
+            assert!(!svg.contains("script"), "{src} inert SVG");
+            assert!(
+                !svg.replace("http://www.w3.org/2000/svg", "")
+                    .contains("http://"),
+                "{src} remote SVG reference"
+            );
+            assert_eq!(icon["sizes"], "any");
+        } else {
+            panic!("unexpected manifest icon type for {src}: {expected_type}");
+        }
+        sizes.push(icon["sizes"].as_str().unwrap().to_owned());
+        purposes.push(icon["purpose"].as_str().unwrap().to_owned());
+    }
+    assert!(sizes.contains(&"192x192".to_owned()));
+    assert!(sizes.contains(&"512x512".to_owned()));
+    assert!(purposes.contains(&"maskable".to_owned()));
+    assert!(purposes.contains(&"any".to_owned()));
+
+    let (notice_headers, notice_body) = get(addr, "/icons/NOTICE.txt");
+    assert_eq!(status(&notice_headers), 200);
+    assert!(notice_headers.contains("text/plain"));
+    let notice = text(&notice_body);
+    assert!(notice.contains("original"));
+    assert!(notice.contains("MIT License"));
+    assert!(notice.contains("No third-party"));
+    for missing in [
+        "/icons/missing.png",
+        "/icons/../app.js",
+        "/icons/",
+        "/manifest.webmanifest/extra",
+    ] {
+        let (missing_headers, _) = get(addr, missing);
+        assert_eq!(status(&missing_headers), 404, "{missing}");
+    }
+    let foreign = request(addr, "GET", "/manifest.webmanifest", "Host: localhost\r\n");
+    let (foreign_headers, _) = split(&foreign);
+    assert_eq!(status(foreign_headers), 403);
+}
+
+#[test]
+fn service_worker_and_asset_version_are_versioned_no_store_and_host_checked() {
+    let (server, _) = web_server();
+    let addr = server.local_addr();
+    let (worker_headers, worker_body) = get(addr, "/sw.js");
+    assert_eq!(status(&worker_headers), 200);
+    assert!(worker_headers.contains("text/javascript; charset=utf-8"));
+    assert!(worker_headers.contains("no-store"));
+    assert!(worker_headers.contains("nosniff"));
+    assert!(worker_headers.contains("service-worker-allowed: /"));
+    assert!(worker_headers.contains("referrer-policy: no-referrer"));
+    assert!(worker_headers.contains("cross-origin-resource-policy: same-origin"));
+    assert!(worker_headers.contains("default-src 'none'"));
+    assert!(worker_headers.contains("script-src 'self'"));
+    assert!(worker_headers.contains("worker-src 'self'"));
+    assert!(worker_headers.contains("frame-ancestors 'none'"));
+    assert!(!worker_headers.contains("unsafe-inline"));
+    assert!(!worker_headers.contains("unsafe-eval"));
+    let worker = text(&worker_body);
+    let prefix = "self.__EXP_ASSET_VERSION__ = \"";
+    assert!(
+        worker.starts_with(prefix),
+        "worker starts with version binding"
+    );
+    let rest = &worker[prefix.len()..];
+    let (version, _) = rest.split_once('"').unwrap();
+    assert_eq!(version.len(), 64);
+    assert!(
+        version
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    );
+    for expected in [
+        "importScripts(\"/pwa-policy.js\")",
+        "caches",
+        "createServiceWorker",
+        "SKIP_WAITING",
+        "GET_VERSION",
+    ] {
+        assert!(worker.contains(expected), "worker missing {expected}");
+    }
+    for forbidden in [
+        "http://",
+        "https://",
+        "innerHTML",
+        "localStorage",
+        "sessionStorage",
+        "indexedDB",
+        "Authorization",
+        "Bearer ",
+        "eval(",
+        "new Function",
+    ] {
+        assert!(!worker.contains(forbidden), "worker contains {forbidden}");
+    }
+    assert!(
+        !worker.contains("/api"),
+        "worker policy lives in pwa-policy.js"
+    );
+
+    let (version_headers, version_body) = get(addr, "/asset-version.json");
+    assert_eq!(status(&version_headers), 200);
+    assert!(version_headers.contains("application/json"));
+    assert!(version_headers.contains("no-store"));
+    assert!(version_headers.contains("nosniff"));
+    assert!(version_headers.contains("default-src 'none'"));
+    assert!(version_headers.contains("frame-ancestors 'none'"));
+    let payload: serde_json::Value = serde_json::from_slice(&version_body).unwrap();
+    assert_eq!(payload["version"], version);
+    assert_eq!(
+        text(&version_body),
+        format!("{{\"version\":\"{version}\"}}")
+    );
+    assert!(!text(&version_body).contains("http"));
+
+    let (again_headers, again_body) = get(addr, "/sw.js");
+    assert_eq!(status(&again_headers), 200);
+    assert_eq!(
+        again_body, worker_body,
+        "worker bytes are stable for the same assets"
+    );
+    assert_eq!(text(&version_body).len(), 78);
+
+    for path in ["/sw.js", "/asset-version.json"] {
+        let foreign = request(addr, "GET", path, "Host: localhost\r\n");
+        let (headers, _) = split(&foreign);
+        assert_eq!(status(headers), 403, "{path} host check");
+        let post = request(
+            addr,
+            "POST",
+            path,
+            &format!("Host: {addr}\r\nContent-Length: 0\r\n"),
+        );
+        let (headers, _) = split(&post);
+        assert_eq!(status(headers), 404, "{path} POST");
+    }
+    for path in [
+        "/asset-version.json/extra",
+        "/sw.js/extra",
+        "/sw.js/",
+        "/icons",
+    ] {
+        let (headers, _) = get(addr, path);
+        assert_eq!(status(&headers), 404, "{path}");
+    }
+}
+
+#[test]
+fn pwa_policy_and_controller_assets_are_served_with_strict_csp_no_remote_or_unsafe_dom() {
+    let (server, _) = web_server();
+    let addr = server.local_addr();
+    for (path, expected) in [
+        (
+            "/pwa-policy.js",
+            &[
+                "STATIC_ASSETS",
+                "/manifest.webmanifest",
+                "/icons/icon-maskable-512.png",
+                "/asset-version.json",
+                "classifyRequest",
+                "exponential-shell-",
+            ][..],
+        ),
+        (
+            "/pwa.js",
+            &[
+                "createPwaController",
+                "/asset-version.json",
+                "SERVICE_UNAVAILABLE_MESSAGE",
+                "UPDATE_MESSAGE",
+                "Local service unavailable",
+                "New shell version available",
+                "serviceWorker",
+                "updateViaCache",
+                "GET_VERSION",
+                "SKIP_WAITING",
+                "no-store",
+            ][..],
+        ),
+    ] {
+        let (headers, body) = get(addr, path);
+        assert_eq!(status(&headers), 200, "{path}");
+        assert!(
+            headers.contains("text/javascript; charset=utf-8"),
+            "{path} type"
+        );
+        assert!(headers.contains("no-store"), "{path} no-store");
+        assert!(headers.contains("nosniff"), "{path} nosniff");
+        assert!(headers.contains("referrer-policy: no-referrer"), "{path}");
+        assert!(
+            headers.contains("cross-origin-resource-policy: same-origin"),
+            "{path}"
+        );
+        assert!(headers.contains("default-src 'none'"), "{path} CSP");
+        assert!(headers.contains("worker-src 'self'"), "{path} CSP");
+        assert!(!headers.contains("unsafe-inline"), "{path} CSP");
+        let source = text(&body);
+        for needle in expected {
+            assert!(source.contains(needle), "{path} missing {needle}");
+        }
+        for forbidden in [
+            "http://",
+            "https://",
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+            "eval(",
+            "new Function",
+            "localStorage",
+            "sessionStorage",
+            "indexedDB",
+            "Authorization",
+            "Bearer ",
+        ] {
+            assert!(!source.contains(forbidden), "{path} contains {forbidden}");
+        }
+    }
+    let (policy_headers, policy_body) = get(addr, "/pwa-policy.js");
+    assert_eq!(status(&policy_headers), 200);
+    let policy = text(&policy_body);
+    assert!(
+        policy.contains("\"/api\""),
+        "policy explicitly excludes API"
+    );
+    assert!(policy.contains("\"/api/"));
+    let (controller_headers, controller_body) = get(addr, "/pwa.js");
+    assert_eq!(status(&controller_headers), 200);
+    let controller = text(&controller_body);
+    assert!(!controller.contains("/api"));
+    assert!(!controller.to_ascii_lowercase().contains("token"));
+    assert!(!controller.contains("caches."));
 }

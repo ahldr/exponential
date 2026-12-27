@@ -170,7 +170,7 @@ pub(super) fn validate_energy(energy: &str) -> Result<(), RpcError> {
 }
 
 pub(super) fn validate_property(name: &str, value: &str) -> Result<(), RpcError> {
-    if reserved_property_name(name) {
+    if reserved_property_name(name) || name.eq_ignore_ascii_case("EXP_TEMPLATE") {
         return Err(RpcError::invalid_params(format!(
             "property {name} is reserved"
         )));

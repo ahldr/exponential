@@ -5,11 +5,27 @@
 Run `nix develop -c cargo run --locked -p exponential-daemon --example web --
 --vault PATH` (without `--vault`, the current directory is used). Open the
 printed numeric loopback URL and enter the printed web access token. The bundled
-page loads the five built-in views (Inbox, Backlog, Outline, List and Board)
-from the host vault through the authenticated same-origin API. View membership
-comes from the shared query semantics, and Org text is inserted into the DOM
-as text, never innerHTML or executable code. Press Enter in the terminal to stop
-it. The token is displayed in the terminal, not written to the vault or included
+page is the S1 read-only daily workspace. On connect it performs
+`system.capabilities` and, when the service advertises `view.query`,
+`node.detail` and `search.query`, loads routes from those paged read RPCs
+instead of `vault.snapshot`; `diagnostics.list` feeds the read-only diagnostics
+page. Routes are History API paths served by the shell: `/triage` maps the
+built-in Inbox query (non-archived `kind:task state:INBOX archived:false`) to
+**Triage** (D-01), `/inbox` is the device-local notification inbox,
+`/my-work` has Focus/Due/Waiting/Triage/Activity tabs whose Focus, Due and
+Waiting queries use workflow `terminal:` metadata so custom terminal keywords
+stay closed,
+`/tasks` and `/list` are List, `/active` uses the shared grouped OR query,
+`/backlog`, `/outline` and `/board` use their built-in view evaluators,
+`/tasks/:orgId` and `/keys/:key` deep-link task detail (duplicate IDs/keys list
+every path:line without selection), `/search` is copyable global search, `/tags/:tag`
+filters effective tags, `/views/:viewId` opens built-in or device-local saved
+views, `/tags` is an explicit read-only tag-index placeholder, `/settings`
+shows device preferences and diagnostics, and reserved
+routes show an explicit unavailable state rather than fake data. Unknown IDs,
+ambiguous keys, invalid queries, empty results and server errors render inline
+states with recovery actions. Org text is inserted into the DOM as text, never
+innerHTML or executable code. Press Enter in the terminal to stop it. The token is displayed in the terminal, not written to the vault or included
 in the URL. Do not share it. The page keeps it in the password field until
 closed or cleared; it is not saved in browser storage. Assets are bundled in the
 daemon binary with a strict no-store CSP and no remote resources. The shell
@@ -20,12 +36,48 @@ first paint from device-local preferences, and exposes reusable CSP-safe DOM
 primitives split by responsibility (`safe-dom`, `dates`, `signals`, `controls`,
 `views`, `surfaces`, with `/dom.js` as the combined facade) for task rows, board
 columns, detail/peek, pickers, command palette, toasts, banners and state
-surfaces. Row selection uses native focusable buttons with `peek-current`/
-`checked`/`visual` row states; tab strips use roving tabindex with arrow keys;
-the responsive sidebar drawer manages scrim, focus trap, Escape close, focus
-restore and per-vault device-local collapsed preference. Shell buttons whose
-feature is not wired yet stay disabled with an explicit reason. Vault text is
-always rendered through text nodes and allowlisted links, never markup.
+surfaces. `workspace.js` holds the pure route, query-parameter, filter, display,
+focus-grouping, detail/peek, snippet-range and saved-view helpers. Row selection
+uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
+tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
+manages scrim, focus trap, Escape close, focus restore and per-vault
+device-local collapsed preference. In paged mode the view header wires Filter,
+Display, List/Board, Search, Save view and Peek controls; the in-view filter
+sends shared `view.query` requests and keeps the temporary filter in the URL;
+Display opens a focus-trapped dialog with grouping, ordering, direction and
+property toggles plus disabled unsupported options with named reasons; saved
+views, display overrides, recents and theme/density preferences stay
+device-local under vault-keyed storage (the legacy unscoped preference key is
+migrated on first connect and an absent vault preference falls back to the
+theme/density defaults) and never write Org. Detail pages render
+the fixed 18-field order, checklist, relations with resolution notes, activity,
+diagnostics, archived banners and truncation notices from `node.detail`; peek
+uses the same read with a stack back control. Shell controls whose feature is
+not wired yet stay disabled with an explicit reason. Vault text is always
+rendered through text nodes and allowlisted links, never markup.
+
+The optional PWA shell is a progressive enhancement over the same loopback
+origin: `/manifest.webmanifest` and the original, neutral, MIT-licensed icons
+under `/icons/` describe the standalone shell, and `/pwa-policy.js`, `/pwa.js`
+and `/sw.js` implement registration and a static-only service worker. The
+worker allowlist is exact and local: it caches only the bundled shell HTML,
+JavaScript, CSS, WOFF2 fonts, manifest and icons in a cache named for the
+server's content-derived `/asset-version.json` version. It never intercepts or
+caches `/api`, `/asset-version.json`, `/sw.js`, vault content, search results,
+preferences, drafts or auth material, never queues writes, and never creates a
+second vault database. Online shell navigations use the cached versioned shell
+until the user accepts the new-version Reload prompt; the new worker waits,
+activates on that explicit reload, and removes old shell caches. `/sw.js` is
+served `no-store` with `Service-Worker-Allowed: /` and a version binding, while
+HTML, API responses, the manifest and icons remain `no-store` with strict
+`default-src 'none'` CSP (including `manifest-src 'self'` and
+`worker-src 'self'`). When the local service cannot be reached (including from
+an installed shell loaded from cache), the page shows an explicit "Local
+service unavailable" alert with Retry and CLI guidance, disables the connection
+gate and never shows cached vault data; the standalone `exp` CLI and native
+paths remain the offline editors. New asset content changes `/asset-version.json`
+and `/sw.js` bytes so open pages prompt an explicit reload rather than mixing
+shell versions, and browser storage is never used for the session token.
 
 The browser preview includes the shared key-engine layer from
 `docs/frontend-design.md` §2.7. `commands.js` holds the command registry,
@@ -61,43 +113,91 @@ chords are never intercepted as shortcuts. Cancelled dirty title edits keep a
 recoverable draft in page memory for the session and announce that scope
 honestly; they are not persisted to browser storage or the vault.
 
-The browser preview is read-only by default. On macOS, pass a private,
-device-local coordination directory outside the vault with `--lock-dir PATH` to
-enable revision-checked title edits through the same `VaultMutations` API as
-other writers. The edit panel is hidden unless the service reports editing
-enabled, provides a retry scope, and the selected node has an Org ID. Edits send
-the exact file revision from the current snapshot through `node.edit_title`
-with a fresh retry key. The ledger and pending move journals still apply as
-described below; choosing another coordination directory bypasses other writers.
-The browser preview page still wires only title editing and unmanaged nodes
-without IDs cannot be edited; the validated command, preview, batch and history
-methods below are registered by the same `VaultMutations` service for other
-clients.
+The S1 workspace is always read-only: no create, edit, archive, delete, drag,
+undo or saved-view vault write is sent, even when the service advertises
+mutation methods or a `--lock-dir` coordination directory. The capability gate
+only enables read views; every mutation command stays disabled with a readable
+read-only or unavailable reason. The legacy snapshot-only fallback used when a
+service lacks paged reads keeps the earlier revision-checked `node.edit_title`
+preview path (including `--lock-dir` title edits) for compatibility with
+snapshot-only embedders; it is not used by the bundled service. The ledger and
+pending move journals still apply as described below. Other mutations,
+previews, undo and unmanaged nodes without IDs are not available from
+the bundled S1 workspace yet (WEB-14).
+
+The view header also exposes explicit **CSV** (`#export-csv`) and **Markdown**
+(`#export-markdown`) export buttons for the displayed view or current selection,
+backed by the browser-local `export.js` module and named commands
+`view.exportCsv`/`view.exportMarkdown` (plus `:export csv`,
+`:export markdown`/`:export md`). Each export asks for confirmation with a
+warning that exports leave the protected vault, generates deterministic
+UTF-8/RFC 4180 CSV with formula-prefix neutralisation or escaped inert Markdown,
+and starts one explicit download. Export sends no RPC, writes no vault or
+coordination bytes, never includes the token or device-local state, and bounds
+rows/bytes/cell size. Columns, escaping, Markdown layout, limits and remaining
+limitations are documented in [`docs/web-export.md`](../../docs/web-export.md).
+
+The read-only conflict centre at `/conflicts` (sidebar **Conflicts**, bundled
+asset `/conflicts.js`) renders `diagnostics.list` findings with path:line and
+byte-range locations, server guidance, category grouping, deduped attention
+counts and loading/empty/error/stale/disconnected states. It lists Git conflict
+markers, sync conflict copies, every duplicate ID/`EXP_KEY` location, unsupported
+schema/workflow findings, malformed and non-UTF-8/unreadable files, and retained
+move journals in the coordination directory. It never resolves, deletes,
+rewrites, moves or auto-fixes files, exposes no write controls or commands, and
+falls back to an explicit unavailable state with `exp diagnose` guidance when
+`diagnostics.list` is absent (`-32601`) or the response is too large (`-32008`).
+Keyboard navigation uses the shared motion commands on focusable rows. Schema,
+category, state and verification details are in
+[`docs/web-conflicts.md`](../../docs/web-conflicts.md).
 
 The page shows connection loss, reconnect attempts and stale state explicitly.
-It keeps the last loaded data and any edit draft visible while disconnected or
-after an external change, marks the data stale, and requires an explicit Reload
-before showing or writing current data again. Automatic reconnect attempts only
-probe `system.ping` and report reachability; they never replace the stale views
-or clear the stale marker. A stale title edit returns conflict `-32003` without
-overwriting the file; a disconnected save is reported as uncertain and is never
-retried automatically. A failed Reload leaves Reload available and keeps the
-last data and draft intact.
+Polling uses a bounded `view.query` `known_revision` probe on the current
+revision (or a one-row revision probe after direct deep links). When a poll
+reports a changed revision or the local date changes, the workspace keeps the
+last loaded rows/detail, marks them stale in the `role=alert` banner, disables
+mutations, refuses new view/search reads until an explicit Reload, and labels
+the last data as stale; palette, help and selection remain usable. Automatic
+reconnect attempts only probe `system.ping` and report reachability; they never
+replace stale data or clear the stale marker. A failed Reload retains the last
+data and re-enables Reload. In the legacy snapshot fallback, a stale title edit
+returns conflict `-32003` without overwriting the file and a disconnected save
+is reported as uncertain without auto-retry.
 
 Browser asset checks can be run with `node --check` on each script under
 `crates/daemon/web/` (`app.js`, `boot.js`, `safe-dom.js`, `dates.js`,
-`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `dom.js`) and
+`signals.js`, `controls.js`, `views.js`, `surfaces.js`, `conflicts.js`,
+`workspace.js`, `dom.js`, `export.js`, `pwa-policy.js`, `pwa.js`, `sw.js`) and
 `node --test` on `crates/daemon/web/app.test.js`,
-`crates/daemon/web/components.test.js` and `crates/daemon/web/visual.test.js`.
-The Node rules/component tests drive `createApp` and the DOM primitives with
-minimal DOM/fetch harnesses, checking shell states, keyboard/focus behavior,
-DOM safety, design tokens, contrast and geometry. The visual suite requires a
+`crates/daemon/web/conflicts.test.js`, `crates/daemon/web/export.test.js`,
+`crates/daemon/web/components.test.js`, `crates/daemon/web/pwa.test.js`,
+`crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`
+and `crates/daemon/web/visual.test.js`. The export tests cover strict CSV
+round-trips, formula-injection payloads, Markdown escaping/inert bodies, limits,
+displayed/selection ordering and the explicit download adapter; see
+[`docs/web-export.md`](../../docs/web-export.md). The conflict-centre tests
+cover diagnostics normalization/rendering, all states, safe text-only output
+and zero write commands; see [`docs/web-conflicts.md`](../../docs/web-conflicts.md).
+The Node rules/component/workspace tests drive `createApp`, `workspace.js` and
+the DOM primitives with minimal DOM/fetch harnesses, checking shell states, S1
+paged routes/views/detail/peek/search/filter/display/saved
+views/diagnostics/stale/disconnect/fallback/empty/error states, zero mutation
+calls, keyboard/focus behavior, DOM safety, design tokens, contrast and
+geometry. `pwa.test.js` inspects the service worker cache allowlist and
+contents, fetch interception for API, version, worker, cross-origin and
+navigation requests, cache rotation, asset-version update prompts,
+waiting-worker activation and the offline "local service unavailable" Retry
+flow. The visual suite requires a
 local Chrome/Chromium binary (set `CHROME_PATH` if it is not in a standard
 location); it uses headless Chrome DevTools Protocol and a local fixture server
 to capture deterministic screenshots and measure geometry at desktop, dense,
 light, compact, mobile and 2x DPR viewports. `cargo test -p exponential-daemon
 --test web_assets --locked` verifies the served shell, CSP headers, WOFF2
-fonts/license/notice and route boundaries.
+fonts/license/notice and route boundaries. `cargo test -p exponential-daemon
+--test web_s1 --locked` drives the S1 shell routes, assets and paged RPC
+sequence (capabilities, built-in/custom-workflow views, pagination, detail/key
+ambiguity, search, diagnostics, stale cursor) against a temporary vault and
+asserts zero bytes changed.
 
 Key-engine checks also run with `node --check` on
 `crates/daemon/web/commands.js`, `keys.js`, `palette.js` and `help.js`, and
@@ -115,19 +215,30 @@ over a trusted local channel and keep it out of logs and the vault. Each API
 request requires that token in a bearer authorization header, an exact Origin
 matching the server's numeric loopback address and port, and JSON content.
 All requests require the exact Host, including the port. No CORS access is
-granted. Registered methods have the same authority as on TCP: only register
-handlers that the browser should be allowed to invoke. The body limit is
-65,536 bytes, with a ten-second body-read timeout. HTTP headers and connection
-counts do not yet have application-configured limits; do not expose this service
-through a proxy or to untrusted local users.
+granted. A query string on `/api` is refused with HTTP 400, so bearer tokens are
+never accepted from URLs. Rejected requests drain their bounded request body
+before the connection closes, avoiding reset races on strict TCP stacks.
+Registered methods have the same authority as on TCP: only register handlers
+that the browser should be allowed to invoke. The body limit is 65,536 bytes,
+with a ten-second body-read timeout. HTTP headers and connection counts do not
+yet have application-configured limits; do not expose this service through a
+proxy or to untrusted local users.
 
 The HTTP API accepts one JSON-RPC 2.0 request or batch per `POST /api`; notifications
-return HTTP 204. Authentication is per request, so `auth.authenticate` is not
-available over HTTP. Error envelopes and method registration otherwise match
-the TCP protocol below. Assets (`/`, `/app.js`, `/app.css`, `/boot.js`,
-`/dom.js` and the shell modules, `/commands.js`, `/keys.js`, `/palette.js`,
-`/help.js` and the local fonts) are bundled in the daemon binary. The egui
-preview is not bundled or served by this initial service.
+return HTTP 204. JSON responses, notifications and error statuses carry
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
+is per request, so `auth.authenticate` is not available over HTTP. Error
+envelopes and method registration otherwise match the TCP protocol below.
+return HTTP 204. JSON responses, notifications and error statuses carry
+`Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
+is per request, so `auth.authenticate` is not available over HTTP. Error
+envelopes and method registration otherwise match the TCP protocol below.
+Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
+`/export.js`, `/conflicts.js` and the shell modules, `/commands.js`, `/keys.js`,
+`/palette.js`, `/help.js`, `/pwa-policy.js`, `/pwa.js`, `/sw.js`,
+`/asset-version.json`, `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and
+the local fonts) are bundled in the daemon binary. The egui preview is not bundled or served by this initial
+service.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
 read methods `system.capabilities`, `view.query`, `node.detail`,
@@ -313,11 +424,13 @@ replaced by `-32008`; it does not skip work to fit the response budget.
 
 The optional `WebServer` uses the same JSON-RPC validation, ordered batches,
 notifications, and 1,048,576-byte response limit as TCP. Its request body limit
-is fixed at 65,536 bytes; an oversized body returns HTTP 413, and a body timeout
-returns HTTP 408, without a JSON-RPC envelope. HTTP uses a per-server bearer
-token and exact same-origin checks instead of `auth.authenticate`; that method
-returns `-32601` on HTTP requests. Oversized JSON-RPC responses use `-32008`
-with the original request ID, as on TCP.
+is fixed at 65,536 bytes; a 65,536-byte body is accepted, an oversized body
+returns HTTP 413, and a body timeout returns HTTP 408, without a JSON-RPC
+envelope. Requests to `/api` with a query string return HTTP 400, malformed
+Content-Type returns HTTP 415, and rejected bodies are drained before closing.
+HTTP uses a per-server bearer token and exact same-origin checks instead of
+`auth.authenticate`; that method returns `-32601` on HTTP requests. Oversized
+JSON-RPC responses use `-32008` with the original request ID, as on TCP.
 
 ## Authentication and built-in methods
 
@@ -390,9 +503,11 @@ rejects group- or world-accessible mode bits on the directory and ledger
 exclusive advisory lock on the coordination directory for the ledger's
 lifetime; the embedder must still exclude shared ACLs. Use the same coordination
 directory as other cooperating writers. The default registry and browser
-preview do not install mutations. The same service also registers previews,
-batch apply and process-local undo described below; the retry ledger is not an
-undo store or a second vault replica.
+preview without `--lock-dir` do not install mutations. On macOS, `--lock-dir`
+registers these RPC methods, but the bundled S1 workspace does not call them.
+The service also registers previews, batch apply and process-local undo
+described below; the retry ledger is not an undo store or a second vault
+replica.
 
 After authentication, call `mutations.retry_scope` without parameters. Retain
 the returned `retry_scope` together with a fresh, unique `retry_key` and your
@@ -447,7 +562,7 @@ multi-file undo/redo writes; keep it with the writer locks and retry ledger,
 outside synced vaults. Pending write journals are rolled forward on service open
 or the next coordinated write when files match their recorded before/after
 images; unexpected content retains the journal and blocks writes with
-`-32003`. Do not copy back or delete a unresolved journal.
+`-32003`. Do not copy back or delete an unresolved journal.
 
 ## Validated commands, preview, batch and history
 
@@ -511,8 +626,9 @@ normalizes line endings to the file's style, and validates incoming body
 regions with the Org parser, rejecting structural drawers (including trailing
 whitespace), blocks, comments, directives, file-local sections, headlines or
 file metadata, and rechecking all section metadata before/after.
-`node.set_property` rejects reserved names (`ID`, `EXP_SCHEMA`, `END`) and uses
-the same managed-property validation as dedicated commands for `EXP_TYPE`,
+`node.set_property` rejects reserved names (`ID`, `EXP_SCHEMA`, `END`) and the
+template definition marker `EXP_TEMPLATE`. It uses the same
+managed-property validation as dedicated commands for `EXP_TYPE`,
 `EXP_RANK`, `EXP_ENERGY` and `EFFORT`; `EXP_RANK` is 1–64 ASCII alphanumeric
 bytes and `EFFORT` is `H:MM` within 16 bytes across CLI, Org edits and RPC.
 

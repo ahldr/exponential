@@ -9,13 +9,18 @@ Emacs, or give an agent the same files and commands.
 macOS preview is a retired prototype kept for reference. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`, `views`), captures inbox tasks, creates managed tasks,
-edits titles and ranks, moves subtrees within or between files, and
-completes or reopens tasks with explicit revision checks, prepares separate
-conflict resolutions, manages retained move journals, derives read-only local
-Git links and branch-name suggestions (`git-links`, `copy-branch`), and serves
-local MCP over stdio (`mcp`). The existing browser preview serves the built-in views from the
-local service; the full web shell, paged reads and editing are tracked by
-`WEB-6`–`WEB-14`, `RPC-6` and `VIM-12`.
+edits titles and ranks, validates, previews and instantiates inert Org
+templates, moves subtrees within or between files, and completes or reopens
+tasks with explicit revision checks, prepares separate conflict resolutions,
+manages retained move journals, derives read-only local Git links and
+branch-name suggestions (`git-links`, `copy-branch`), and serves local MCP over
+stdio (`mcp`). The bundled browser frontend implements the S1 read-only daily
+workspace over the paged read RPCs: deep-link routes for tasks by ID or unique
+key, the five built-in views, read-only detail and peek, global search,
+in-view filters, device-local display overrides and saved views, diagnostics,
+and explicit stale/disconnect/reload states. A snapshot fallback remains when a
+service does not advertise the paged reads. S2 mutation editing is tracked by
+`WEB-14`, with `RPC-6` and the shared key engine in `VIM-12`.
 
 ## Roadmap
 
@@ -90,12 +95,30 @@ prints a conventional `<key>-<slug>` branch name for a task; see the
 [Git link reference](crates/cli/README.md#local-git-links-and-branch-names).
 
 The embeddable local TCP and browser preview services are described in the
-[JSON-RPC reference](crates/daemon/README.md). The browser preview is the
-starting point for the web-first local frontend ([ADR 0015](docs/adr/0015-web-first-local-frontend.md)).
-It shows the built-in vault views, reports disconnects and stale edits, and
-supports revision-checked title edits when started with a private coordination
-directory. The browser page still wires title editing only. Embedded services
-can also register the bounded read methods
+[JSON-RPC reference](crates/daemon/README.md). Web view CSV and Markdown export
+is browser-local, confirmed with a protected-vault warning and documented in
+[web view export](docs/web-export.md). The browser preview also serves a
+read-only conflict centre at `/conflicts` fed by `diagnostics.list` for Git
+conflict markers, sync conflict copies, duplicate IDs/keys, schema/malformed
+findings and retained move journals with locations and recovery guidance; it
+never resolves or rewrites files, as documented in
+[web conflict centre](docs/web-conflicts.md). The bundled browser frontend is
+the S1 read-only daily workspace for the web-first direction
+([ADR 0015](docs/adr/0015-web-first-local-frontend.md)). It connects through
+`system.capabilities` and serves routes, built-in views, detail/peek, search,
+filters, display options, device-local saved views, diagnostics and the
+read-only conflict centre from `view.query`, `node.detail`, `search.query` and
+`diagnostics.list` rather than full snapshots; it fails closed to a labelled
+snapshot fallback with a named message when a service lacks those reads.
+Static mode is always read-only: no mutation RPCs are sent and no vault bytes
+are written by navigation, search, filtering, saved views, theme/density
+changes or diagnostics. An optional PWA shell adds a local web manifest,
+bundled original icons and a versioned static-only service worker that caches
+the shell assets but never vault data, API responses, search results or the
+session token; it prompts an explicit reload on asset-version changes and
+shows a local-service unavailable state with CLI guidance when offline. The
+standalone `exp` CLI remains the offline editor. Embedded services can also
+register the bounded read methods
 `system.capabilities`, `view.query`, `node.detail`, `search.query` and
 `diagnostics.list` through `VaultViews`; reads revalidate vault content on each
 request, reuse a bounded in-memory derived snapshot while unchanged, and never

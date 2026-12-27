@@ -198,6 +198,22 @@
       subtasksSection.append(list);
       body.append(subtasksSection);
     }
+    if (Array.isArray(options.checklists) && options.checklists.length > 0) {
+      const checklistSection = h(doc, "div", { class: "exp-detail-section" });
+      checklistSection.append(h(doc, "h3", { class: "exp-detail-section-heading", text: "Checklist" }));
+      const list = h(doc, "ul", { class: "exp-checklist" });
+      for (const item of options.checklists) {
+        const row = h(doc, "li", {
+          class: "exp-checklist-item",
+          "data-state": item.state || (item.checked ? "checked" : "unchecked"),
+        });
+        row.append(icon(doc, item.checked ? "check" : "unfold", { size: 12 }));
+        row.append(h(doc, "span", { text: String(item.text || "") }));
+        list.append(row);
+      }
+      checklistSection.append(list);
+      body.append(checklistSection);
+    }
     if (Array.isArray(options.activity) && options.activity.length > 0) {
       const activitySection = h(doc, "div", { class: "exp-detail-section" });
       activitySection.append(h(doc, "h3", { class: "exp-detail-section-heading", text: "Activity" }));
@@ -302,14 +318,18 @@
         onClick: detail.onCopyId,
       })
     );
-    header.append(
-      iconButton(doc, {
-        label: "Task actions",
-        icon: "more-horizontal",
-        size: 24,
-        onClick: detail.onOverflow,
-      })
-    );
+    const overflow = iconButton(doc, {
+      label: "Task actions",
+      icon: "more-horizontal",
+      size: 24,
+      onClick: detail.onOverflow,
+    });
+    if (!detail.onOverflow) {
+      overflow.disabled = true;
+      overflow.title = "Task actions are not available in this read-only view";
+      overflow.setAttribute("aria-disabled", "true");
+    }
+    header.append(overflow);
     page.append(header);
 
     const grid = h(doc, "div", { class: "exp-detail-grid" });
@@ -335,12 +355,61 @@
             (typeof detail.description === "string" && detail.description.length > 0) ||
             (detail.description && typeof detail.description === "object" && Object.keys(detail.description).length > 0);
           if (!hasDescription) {
+            if (detail.descriptionUnavailable) {
+              return h(doc, "p", { class: "exp-prose-empty-text", text: detail.descriptionUnavailable });
+            }
             return h(doc, "div", { class: "exp-prose-empty", text: "Add a description…" });
           }
           return renderBlocks(doc, detail.description);
         })(),
       ])
     );
+
+    if (Array.isArray(detail.checklists) && detail.checklists.length > 0) {
+      const checklistSection = h(doc, "section", {
+        class: "exp-detail-section",
+        "aria-label": "Checklist",
+      });
+      checklistSection.append(h(doc, "h2", { class: "exp-detail-section-heading", text: "Checklist" }));
+      const checklist = h(doc, "ul", { class: "exp-checklist" });
+      for (const item of detail.checklists) {
+        const row = h(doc, "li", {
+          class: "exp-checklist-item",
+          "data-state": item.state || (item.checked ? "checked" : "unchecked"),
+        });
+        row.append(icon(doc, item.checked ? "check" : "unfold", { size: 12 }));
+        row.append(h(doc, "span", { text: String(item.text || "") }));
+        checklist.append(row);
+      }
+      checklistSection.append(checklist);
+      left.append(checklistSection);
+    }
+
+    if (Array.isArray(detail.diagnostics) && detail.diagnostics.length > 0) {
+      const diagnosticSection = h(doc, "section", {
+        class: "exp-detail-section",
+        "aria-label": "Diagnostics",
+      });
+      diagnosticSection.append(h(doc, "h2", { class: "exp-detail-section-heading", text: "Diagnostics" }));
+      const list = h(doc, "div", { class: "exp-diagnostics-list" });
+      for (const entry of detail.diagnostics) {
+        const row = h(doc, "div", { class: "exp-diagnostic-row" });
+        row.append(h(doc, "span", { class: "exp-diagnostic-kind", text: entry.kind || "diagnostic" }));
+        row.append(
+          h(doc, "span", {
+            class: "exp-diagnostic-location exp-mono",
+            text: `${entry.path || "(unknown)"}${entry.line ? `:${entry.line}` : ""}`,
+          })
+        );
+        row.append(h(doc, "span", { class: "exp-diagnostic-message", text: entry.message || "" }));
+        if (entry.guidance) {
+          row.append(h(doc, "span", { class: "exp-diagnostic-guidance", text: entry.guidance }));
+        }
+        list.append(row);
+      }
+      diagnosticSection.append(list);
+      left.append(diagnosticSection);
+    }
 
     if (Array.isArray(detail.subtasks) && detail.subtasks.length > 0) {
       const section = h(doc, "section", { class: "exp-detail-section", "aria-label": "Sub-tasks" });

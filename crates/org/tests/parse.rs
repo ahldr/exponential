@@ -77,6 +77,25 @@ fn diagnostics_locate_cross_document_duplicates_and_opaque_structures() {
 }
 
 #[test]
+fn template_diagnostics_check_both_kind_and_file() {
+    let prefix = "* Template\n:PROPERTIES:\n:EXP_TYPE: note\n";
+    let invalid_kind = format!("{prefix}:EXP_TEMPLATE: epic\n:END:\n");
+    let valid_kind = format!("{prefix}:EXP_TEMPLATE: task\n:END:\n");
+    let diagnostics = diagnose(&[
+        ("templates.org", invalid_kind.as_str()),
+        ("tasks.org", valid_kind.as_str()),
+    ]);
+    assert_eq!(diagnostics.len(), 2);
+    assert!(diagnostics.iter().any(|item| item.path == "templates.org"
+        && item.message == "malformed managed property value"
+        && &invalid_kind[item.source.clone()] == "epic"));
+    assert!(diagnostics.iter().any(|item| item.path == "tasks.org"
+        && item.message == "EXP_TEMPLATE is only allowed in templates.org"
+        && &valid_kind[item.source.clone()] == "EXP_TEMPLATE"));
+    assert!(diagnose(&[("templates.org", &valid_kind)]).is_empty());
+}
+
+#[test]
 fn diagnostics_share_region_and_property_parsing() {
     let source = concat!(
         "#+begin_quote\n",

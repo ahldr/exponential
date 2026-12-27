@@ -279,6 +279,7 @@ struct SeenClauses {
     deadline: bool,
     closed: bool,
     archived: bool,
+    terminal: bool,
     group: bool,
     sort: bool,
 }
@@ -366,6 +367,7 @@ impl Parser {
                         "deadline" => &mut self.seen.deadline,
                         "closed" => &mut self.seen.closed,
                         "archived" => &mut self.seen.archived,
+                        "terminal" => &mut self.seen.terminal,
                         _ => unreachable!("is_filter_key covered filter clauses"),
                     };
                     if std::mem::replace(seen, true) {
@@ -645,6 +647,40 @@ mod tests {
 
         let desc_title = parse_query("sort:-title").unwrap();
         assert_eq!(desc_title.to_string(), "sort:-title");
+    }
+
+    #[test]
+    fn parses_terminal_filter_and_round_trips() {
+        let query = parse_query("terminal:false filter:(terminal:true OR state:OPEN)").unwrap();
+        assert_eq!(
+            query.saved.filters,
+            vec![
+                QueryFilter::Terminal(false),
+                QueryFilter::Any(vec![
+                    QueryFilter::Terminal(true),
+                    QueryFilter::State("OPEN".into()),
+                ]),
+            ]
+        );
+        assert_eq!(
+            query.to_string(),
+            "terminal:false filter:(terminal:true OR state:OPEN)"
+        );
+        let error = parse_query("terminal:yes").unwrap_err();
+        assert_eq!(
+            error,
+            QueryParseError {
+                span: QuerySpan { start: 9, end: 12 },
+                kind: QueryParseErrorKind::InvalidValue {
+                    key: "terminal".into(),
+                    value: "yes".into(),
+                },
+            }
+        );
+        assert!(matches!(
+            parse_query("terminal:true terminal:false").unwrap_err().kind,
+            QueryParseErrorKind::DuplicateClause { ref key } if key == "terminal"
+        ));
     }
 
     #[test]

@@ -595,6 +595,7 @@ mod tests {
                     DAY_2026_12_21,
                 ))),
                 closed: None,
+                terminal: false,
             },
             parent: Some(node("epic-1")),
             archived: false,

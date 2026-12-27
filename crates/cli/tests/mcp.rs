@@ -210,6 +210,9 @@ fn exposes_shared_queries_and_tools_without_writing_vault() {
         "reopen",
         "refile",
         "move",
+        "template_validate",
+        "template_preview",
+        "template_instantiate",
     ] {
         assert!(names.contains(&name), "missing tool {name}");
     }
@@ -955,5 +958,217 @@ fn partially_applied_move_stays_pending_and_never_replays_terminal_receipt() {
     assert_eq!(
         fs::read_to_string(&destination_path).unwrap(),
         destination_after
+    );
+}
+
+#[test]
+fn template_tools_validate_preview_and_instantiate_with_fresh_ids() {
+    let templates = concat!(
+        "#+TITLE: Templates\n",
+        "* Task template\n",
+        ":PROPERTIES:\n",
+        ":ID: tpl-mcp-task\n",
+        ":EXP_TYPE: note\n",
+        ":EXP_TEMPLATE: task\n",
+        ":END:\n",
+        "#+BEGIN_EXAMPLE\n",
+        "* TODO Template body\n",
+        ":PROPERTIES:\n",
+        ":ID: tpl-mcp-root\n",
+        ":END:\n",
+        "- [ ] Check\n",
+        "#+END_EXAMPLE\n",
+        "\n",
+        "* Custom flow template\n",
+        ":PROPERTIES:\n",
+        ":ID: tpl-mcp-flow\n",
+        ":EXP_TYPE: note\n",
+        ":EXP_TEMPLATE: task\n",
+        ":END:\n",
+        "#+BEGIN_EXAMPLE\n",
+        "#+TODO: TODO NEXT | DONE\n",
+        "* NEXT Flow task\n",
+        ":PROPERTIES:\n",
+        ":ID: tpl-mcp-flow-root\n",
+        ":END:\n",
+        "#+BEGIN_QUOTE\n",
+        "Quote [[id:tpl-mcp-flow-root][self]]\n",
+        "#+END_QUOTE\n",
+        "#+END_EXAMPLE\n",
+    );
+    let flow = concat!(
+        "#+TODO: TODO NEXT | DONE\n",
+        "* NEXT Existing\n",
+        ":PROPERTIES:\n",
+        ":ID: mcp-flow-existing\n",
+        ":END:\n",
+    );
+    let mut fixture = Fixture::with_files(&[
+        ("templates.org", templates),
+        ("tasks.org", BEFORE),
+        ("flow.org", flow),
+    ]);
+    let initialize = fixture.call(
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }),
+    );
+    assert_eq!(initialize["result"]["protocolVersion"], "2025-11-25");
+
+    let validated = fixture.tool("template_validate", json!({}));
+    assert_eq!(validated["isError"], false, "{validated}");
+    assert_eq!(
+        validated["structuredContent"]["templates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        validated["structuredContent"]["templates"][0]["id"],
+        "tpl-mcp-task"
+    );
+    let validated_one = fixture.tool("template_validate", json!({ "selector": "tpl-mcp-task" }));
+    assert_eq!(
+        validated_one["structuredContent"]["templates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let missing = fixture.tool("template_validate", json!({ "selector": "missing" }));
+    assert_eq!(missing["isError"], true);
+    assert_eq!(
+        missing["structuredContent"]["error"]["code"],
+        "validation_error"
+    );
+
+    let preview = fixture.tool(
+        "template_preview",
+        json!({ "template": "tpl-mcp-task", "file": "tasks.org", "title": "From MCP" }),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    let preview_created = preview["structuredContent"]["created"].as_array().unwrap();
+    assert_eq!(preview_created.len(), 1);
+    let preview_id = preview_created[0]["id"].as_str().unwrap();
+    assert_eq!(
+        uuid::Uuid::parse_str(preview_id).unwrap().get_version_num(),
+        7
+    );
+    assert_eq!(
+        fs::read(fixture.path("tasks.org")).unwrap(),
+        BEFORE.as_bytes()
+    );
+
+    let scope = fixture.retry_scope();
+    let revision = fixture.file_revision("tasks.org");
+    let invalid_revision = fixture.call(
+        "tools/call",
+        json!({
+            "name": "template_instantiate",
+            "arguments": {
+                "retry_scope": scope,
+                "retry_key": "template-1",
+                "template": "tpl-mcp-task",
+                "file": "tasks.org",
+                "expected_revision": "not-a-revision",
+                "title": "From MCP"
+            }
+        }),
+    );
+    assert_eq!(
+        invalid_revision["error"]["code"], -32602,
+        "{invalid_revision}"
+    );
+    assert_eq!(
+        fs::read(fixture.path("tasks.org")).unwrap(),
+        BEFORE.as_bytes()
+    );
+    let instantiated = fixture.tool(
+        "template_instantiate",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "template-1",
+            "template": "tpl-mcp-task",
+            "file": "tasks.org",
+            "expected_revision": revision,
+            "title": "From MCP"
+        }),
+    );
+    assert_eq!(instantiated["isError"], false, "{instantiated}");
+    let created = instantiated["structuredContent"]["created"][0]["id"]
+        .as_str()
+        .unwrap();
+    assert_eq!(uuid::Uuid::parse_str(created).unwrap().get_version_num(), 7);
+    assert_ne!(created, preview_id);
+    let after = fs::read_to_string(fixture.path("tasks.org")).unwrap();
+    assert!(after.starts_with(BEFORE));
+    assert!(after.contains("* TODO From MCP\n"));
+    assert!(after.contains(&format!(":ID: {created}\n")));
+    assert_eq!(
+        fs::read(fixture.path("templates.org")).unwrap(),
+        templates.as_bytes()
+    );
+    assert_eq!(instantiated["structuredContent"]["actor"], "mcp-stdio");
+    let replay_scope = fixture.retry_scope();
+    let replay_revision = fixture.file_revision("tasks.org");
+    let replayed = fixture.tool(
+        "template_instantiate",
+        json!({
+            "retry_scope": replay_scope,
+            "retry_key": "template-1",
+            "template": "tpl-mcp-task",
+            "file": "tasks.org",
+            "expected_revision": replay_revision,
+            "title": "From MCP"
+        }),
+    );
+    assert_eq!(replayed["isError"], true, "{replayed}");
+    assert_eq!(
+        replayed["structuredContent"]["error"]["code"],
+        "retry_conflict"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("tasks.org")).unwrap(),
+        after
+    );
+
+    let flow_preview = fixture.tool(
+        "template_preview",
+        json!({ "template": "tpl-mcp-flow", "file": "flow.org", "title": "Flow" }),
+    );
+    assert_eq!(flow_preview["isError"], false, "{flow_preview}");
+    let flow_created = flow_preview["structuredContent"]["created"][0]["id"]
+        .as_str()
+        .unwrap();
+    let flow_inserted = flow_preview["structuredContent"]["edit"]["inserted"]
+        .as_str()
+        .unwrap();
+    assert!(flow_inserted.starts_with("* NEXT Flow\n"));
+    assert!(!flow_inserted.contains("#+TODO"));
+    assert!(flow_inserted.contains(&format!("Quote [[id:{flow_created}][self]]")));
+    assert_eq!(fs::read(fixture.path("flow.org")).unwrap(), flow.as_bytes());
+    let flow_scope = fixture.retry_scope();
+    let flow_revision = fixture.file_revision("flow.org");
+    let flow_instantiated = fixture.tool(
+        "template_instantiate",
+        json!({
+            "retry_scope": flow_scope,
+            "retry_key": "template-flow",
+            "template": "tpl-mcp-flow",
+            "file": "flow.org",
+            "expected_revision": flow_revision,
+            "title": "Flow"
+        }),
+    );
+    assert_eq!(flow_instantiated["isError"], false, "{flow_instantiated}");
+    let flow_created = flow_instantiated["structuredContent"]["created"][0]["id"]
+        .as_str()
+        .unwrap();
+    let flow_after = fs::read_to_string(fixture.path("flow.org")).unwrap();
+    assert_eq!(flow_after.matches("#+TODO:").count(), 1);
+    assert!(flow_after.contains(&format!("Quote [[id:{flow_created}][self]]")));
+    assert_eq!(
+        fs::read(fixture.path("templates.org")).unwrap(),
+        templates.as_bytes()
     );
 }

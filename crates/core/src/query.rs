@@ -12,6 +12,7 @@ pub struct QueryItem {
     pub scheduled: Option<PlanningTime>,
     pub deadline: Option<PlanningTime>,
     pub closed: Option<PlanningTime>,
+    pub terminal: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +43,7 @@ pub enum QueryFilter {
     Deadline(RelativeDate),
     Closed(RelativeDate),
     Archived(bool),
+    Terminal(bool),
     All(Vec<QueryFilter>),
     Any(Vec<QueryFilter>),
     Not(Box<QueryFilter>),
@@ -67,6 +69,7 @@ impl QueryFilter {
                 .map(planning_date)
                 .is_some_and(|date| range.matches(date, today)),
             Self::Archived(value) => archived == *value,
+            Self::Terminal(value) => item.terminal == *value,
             Self::All(filters) => filters
                 .iter()
                 .all(|filter| filter.matches(item, archived, today)),
@@ -260,6 +263,7 @@ mod tests {
             scheduled: None,
             deadline,
             closed: None,
+            terminal: false,
         }
     }
 
@@ -470,5 +474,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["unknown"]
         );
+    }
+
+    #[test]
+    fn terminal_filter_uses_supplied_workflow_terminal_metadata() {
+        let mut shipped = item("shipped", None, None);
+        shipped.terminal = true;
+        shipped.title = "SHIPPED".into();
+        let open = item("open", None, None);
+        let items = [shipped, open];
+        let evaluate = |terminal| {
+            SavedQuery {
+                filters: vec![QueryFilter::Terminal(terminal)],
+                ..SavedQuery::default()
+            }
+            .evaluate(&items, |_| false, LocalDate::from_day_number(0))
+            .flat()
+            .unwrap()
+            .iter()
+            .map(|item| item.title.as_str())
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(evaluate(false), ["open"]);
+        assert_eq!(evaluate(true), ["SHIPPED"]);
     }
 }

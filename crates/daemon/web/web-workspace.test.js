@@ -1,0 +1,2406 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+
+const { createApp } = require("./app.js");
+
+class FakeElement {
+  constructor(tagName, doc, id) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = doc;
+    this.parentNode = null;
+    this.id = id || "";
+    this.className = "";
+    this.textContent = "";
+    this.value = "";
+    this.hidden = false;
+    this.disabled = false;
+    this.type = "";
+    this.selected = false;
+    this.maxLength = 0;
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.selectionDirection = "none";
+    this.attributes = new Map();
+    this.children = [];
+    this.listeners = new Map();
+    const element = this;
+    this.classList = {
+      add(...classes) {
+        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
+        for (const name of classes) if (name && !current.includes(name)) current.push(name);
+        element.className = current.join(" ");
+      },
+      remove(...classes) {
+        element.className = element.className
+          .split(/\s+/)
+          .filter((name) => name && !classes.includes(name))
+          .join(" ");
+      },
+      contains(name) {
+        return element.className.split(/\s+/).includes(name);
+      },
+    };
+  }
+
+  set innerHTML(value) {
+    throw new Error(`innerHTML is forbidden: ${value}`);
+  }
+  get innerHTML() {
+    throw new Error("innerHTML is forbidden");
+  }
+  set outerHTML(value) {
+    throw new Error(`outerHTML is forbidden: ${value}`);
+  }
+  insertAdjacentHTML() {
+    throw new Error("insertAdjacentHTML is forbidden");
+  }
+  set style(value) {
+    throw new Error(`inline style is forbidden: ${value}`);
+  }
+
+  setAttribute(name, value) {
+    const text = String(value);
+    this.attributes.set(name, text);
+    if (name === "class") this.className = text;
+    if (name === "id") this.id = text;
+    if (name === "value") this.value = text;
+    if (name === "hidden") this.hidden = true;
+    if (name === "disabled") this.disabled = true;
+    if (name === "selected") this.selected = true;
+  }
+  getAttribute(name) {
+    return this.attributes.has(name) ? this.attributes.get(name) : null;
+  }
+  hasAttribute(name) {
+    return this.attributes.has(name);
+  }
+  removeAttribute(name) {
+    this.attributes.delete(name);
+    if (name === "hidden") this.hidden = false;
+    if (name === "disabled") this.disabled = false;
+    if (name === "selected") this.selected = false;
+  }
+
+  append(...nodes) {
+    for (const node of nodes) {
+      if (node === null || node === undefined || node === false) continue;
+      if (typeof node === "string") {
+        const text = new FakeElement("#text", this.ownerDocument, "");
+        text.textContent = node;
+        text.parentNode = this;
+        this.children.push(text);
+      } else {
+        node.parentNode = this;
+        this.children.push(node);
+      }
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const child of this.children) child.parentNode = null;
+    this.children = [];
+    this.append(...nodes);
+  }
+  addEventListener(type, listener) {
+    const list = this.listeners.get(type) || [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, listener) {
+    const list = (this.listeners.get(type) || []).filter((entry) => entry !== listener);
+    this.listeners.set(type, list);
+  }
+  emit(type, event) {
+    const payload = {
+      type,
+      target: this,
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.stopped = true;
+      },
+      ...event,
+    };
+    for (const listener of (this.listeners.get(type) || []).slice()) listener(payload);
+    return payload;
+  }
+  async click() {
+    const event = {
+      type: "click",
+      target: this,
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      defaultPrevented: false,
+      stopped: false,
+      preventDefault() {
+        this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.stopped = true;
+      },
+    };
+    let node = this;
+    while (node) {
+      for (const listener of (node.listeners.get("click") || []).slice()) {
+        await listener(event);
+      }
+      if (node.parentNode) {
+        node = node.parentNode;
+      } else if (node.ownerDocument && node !== node.ownerDocument.body) {
+        const docListeners = node.ownerDocument.listeners.get("click") || [];
+        for (const listener of docListeners.slice()) await listener(event);
+        node = null;
+      } else {
+        node = null;
+      }
+    }
+    return event;
+  }
+  focus() {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+  }
+  setSelectionRange(start, end, direction) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+    if (direction) this.selectionDirection = direction;
+  }
+  contains(node) {
+    if (node === this) return true;
+    for (const child of this.children) {
+      if (child.contains && child.contains(node)) return true;
+    }
+    return false;
+  }
+  matchesSimple(selector) {
+    const tag = selector.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
+    if (tag && this.tagName !== tag[0].toUpperCase()) return false;
+    for (const match of selector.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
+      if (!this.classList.contains(match[1])) return false;
+    }
+    for (const match of selector.matchAll(/#([a-zA-Z0-9_-]+)/g)) {
+      if (this.id !== match[1]) return false;
+    }
+    for (const match of selector.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
+      const name = match[1];
+      if (!this.attributes.has(name) && !(name === "disabled" && this.disabled) && !(name === "hidden" && this.hidden)) return false;
+      if (match[2] !== undefined && this.attributes.get(name) !== match[2]) return false;
+    }
+    if (selector.includes(":not([disabled])") && this.disabled) return false;
+    if (selector.includes(":not([tabindex=\"-1\"])")) {
+      if (this.getAttribute("tabindex") === "-1") return false;
+    }
+    if (selector === "[tabindex]") return this.attributes.has("tabindex");
+    if (selector === "[tabindex]:not([tabindex=\"-1\"])") {
+      return this.attributes.has("tabindex") && this.getAttribute("tabindex") !== "-1";
+    }
+    return true;
+  }
+  allDescendants(found = []) {
+    for (const child of this.children) {
+      if (child.tagName !== "#text") {
+        found.push(child);
+        child.allDescendants(found);
+      }
+    }
+    return found;
+  }
+  querySelectorAll(selector) {
+    const parts = selector.split(",").map((part) => part.trim()).filter(Boolean);
+    const found = [];
+    for (const part of parts) {
+      const tokens = part.split(/\s+/).filter(Boolean);
+      const targetSelector = tokens[tokens.length - 1];
+      const ancestors = tokens.slice(0, -1);
+      for (const node of this.allDescendants()) {
+        if (!node.matchesSimple(targetSelector)) continue;
+        if (ancestors.length > 0) {
+          let parent = node.parentNode;
+          let matched = false;
+          while (parent) {
+            if (ancestors.every((ancestor) => parent.matchesSimple(ancestor))) {
+              matched = true;
+              break;
+            }
+            parent = parent.parentNode;
+          }
+          if (!matched) continue;
+        }
+        if (!found.includes(node)) found.push(node);
+      }
+    }
+    return found;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+}
+
+class FakeDocument {
+  constructor() {
+    this.elements = new Map();
+    this.listeners = new Map();
+    this.activeElement = null;
+    this.body = new FakeElement("body", this, "");
+    this.documentElement = new FakeElement("html", this, "");
+    this.documentElement.setAttribute("data-theme", "dark");
+    this.documentElement.setAttribute("data-density", "comfortable");
+    const entries = [
+      ["token", "input", { type: "password", value: "" }],
+      ["connect", "button", {}],
+      ["reload", "button", { disabled: true }],
+      ["status", "p", { textContent: "Not connected" }],
+      ["stale", "p", { hidden: true }],
+      ["vault-label", "p", {}],
+      ["tabs", "div", {}],
+      ["view-title", "h2", {}],
+      ["view-count", "span", { hidden: true }],
+      ["view-query", "p", {}],
+      ["mode-indicator", "p", { textContent: "NORMAL" }],
+      ["view", "div", { tabindex: "-1" }],
+      ["edit-panel", "section", { hidden: true }],
+      ["selection-label", "p", {}],
+      ["edit-title", "input", {}],
+      ["save-title", "button", {}],
+      ["edit-status", "p", {}],
+      ["commands", "ul", {}],
+      ["app-shell", "div", {}],
+      ["connection-pill", "div", {}],
+      ["connection-gate", "section", {}],
+      ["sidebar", "nav", {}],
+      ["sidebar-toggle", "button", {}],
+      ["drawer-scrim", "div", { hidden: true }],
+      ["new-task", "button", { disabled: true }],
+      ["new-task-reason", "span", {}],
+      ["palette-layer", "div", { hidden: true }],
+      ["palette-input", "input", {}],
+      ["palette-listbox", "ul", {}],
+      ["palette-footer", "div", {}],
+      ["palette-close", "button", {}],
+      ["palette-status", "p", {}],
+      ["help-layer", "div", { hidden: true }],
+      ["help-search", "input", {}],
+      ["help-content", "div", {}],
+      ["help-close", "button", {}],
+      ["announcer", "p", {}],
+      ["filter-bar", "div", { hidden: true }],
+      ["filter-toggle", "button", { disabled: true }],
+      ["display-toggle", "button", { disabled: true }],
+      ["layout-list", "button", { disabled: true }],
+      ["layout-board", "button", { disabled: true }],
+      ["view-search", "button", { disabled: true }],
+      ["save-view", "button", { disabled: true, hidden: true }],
+      ["export-csv", "button", { disabled: true }],
+      ["export-markdown", "button", { disabled: true }],
+      ["peek-toggle", "button", { disabled: true }],
+      ["peek-region", "div", {}],
+      ["modal-root", "div", {}],
+      ["toast-viewport", "div", {}],
+      ["search-trigger", "button", { disabled: true }],
+      ["help-trigger", "button", { disabled: true }],
+      ["favorite-view", "button", { disabled: true }],
+      ["view-overflow", "button", { disabled: true }],
+      ["banner-region", "div", {}],
+      ["live-polite", "div", {}],
+      ["live-assertive", "div", {}],
+      ["conflicts-nav", "a", {}],
+      ["conflicts-count", "span", { hidden: true }],
+    ];
+    for (const [id, tag, initial] of entries) {
+      const element = new FakeElement(tag, this, id);
+      element.setAttribute("id", id);
+      Object.assign(element, initial);
+      if (initial.disabled) element.setAttribute("disabled", "");
+      if (initial.hidden) element.setAttribute("hidden", "");
+      if (initial.tabindex !== undefined) element.setAttribute("tabindex", initial.tabindex);
+      this.elements.set(id, element);
+    }
+    const sidebar = this.elements.get("sidebar");
+    const navLink = new FakeElement("a", this, "");
+    navLink.setAttribute("href", "/triage");
+    navLink.setAttribute("class", "exp-nav-item");
+    navLink.textContent = "Triage";
+    sidebar.append(navLink);
+  }
+  createElement(tag) {
+    return new FakeElement(tag, this, "");
+  }
+  createElementNS(namespace, tag) {
+    const element = new FakeElement(tag, this, "");
+    element.namespace = namespace;
+    return element;
+  }
+  querySelector(selector) {
+    if (selector.startsWith("#") && !selector.includes(" ")) {
+      return this.elements.get(selector.slice(1)) || null;
+    }
+    for (const element of this.elements.values()) {
+      const found = element.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
+  }
+  querySelectorAll(selector) {
+    const found = [];
+    for (const element of this.elements.values()) {
+      if (element.matchesSimple && element.matchesSimple(selector) && !found.includes(element)) found.push(element);
+      for (const child of element.querySelectorAll(selector)) {
+        if (!found.includes(child)) found.push(child);
+      }
+    }
+    return found;
+  }
+  addEventListener(type, listener) {
+    const list = this.listeners.get(type) || [];
+    list.push(listener);
+    this.listeners.set(type, list);
+  }
+  removeEventListener(type, listener) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter((entry) => entry !== listener));
+  }
+  emit(type, event) {
+    const payload = event || {};
+    payload.type = type;
+    if (!payload.target) payload.target = this.elements.get("view");
+    if (payload.defaultPrevented === undefined) payload.defaultPrevented = false;
+    if (payload.stopped === undefined) payload.stopped = false;
+    if (typeof payload.preventDefault !== "function") {
+      payload.preventDefault = function preventDefault() {
+        this.defaultPrevented = true;
+      };
+    }
+    if (typeof payload.stopPropagation !== "function") {
+      payload.stopPropagation = function stopPropagation() {
+        this.stopped = true;
+      };
+    }
+    for (const listener of (this.listeners.get(type) || []).slice()) listener(payload);
+    return payload;
+  }
+  byId(id) {
+    return this.elements.get(id);
+  }
+}
+
+function memoryStorage() {
+  const data = new Map();
+  return {
+    data,
+    getItem(key) {
+      return data.has(key) ? data.get(key) : null;
+    },
+    setItem(key, value) {
+      data.set(key, String(value));
+    },
+    removeItem(key) {
+      data.delete(key);
+    },
+  };
+}
+
+function allElements(node, predicate, found = []) {
+  if (node && typeof node === "object") {
+    if (predicate(node)) found.push(node);
+    for (const child of node.children || []) allElements(child, predicate, found);
+  }
+  return found;
+}
+function byClass(node, className) {
+  return allElements(node, (element) => element.classList && element.classList.contains(className));
+}
+function byTag(node, tagName) {
+  return allElements(node, (element) => element.tagName === tagName.toUpperCase());
+}
+function allText(node) {
+  if (typeof node === "string") return node;
+  let text = node.textContent || "";
+  for (const child of node.children || []) text += allText(child);
+  return text;
+}
+
+function response(result) {
+  return {
+    ok: true,
+    status: 200,
+    async json() {
+      return { jsonrpc: "2.0", result, id: 1 };
+    },
+  };
+}
+function errorResponse(code, message, data) {
+  return {
+    ok: true,
+    status: 200,
+    async json() {
+      const error = { code, message };
+      if (data !== undefined) error.data = data;
+      return { jsonrpc: "2.0", error, id: 1 };
+    },
+  };
+}
+
+function fixtureNodes() {
+  const base = (overrides) => ({
+    path: "work.org",
+    line: 1,
+    byte_start: 0,
+    byte_end: 10,
+    level: 1,
+    id: null,
+    parent_id: null,
+    parent_is_external: false,
+    title: "Untitled",
+    kind: "task",
+    keyword: "TODO",
+    is_terminal: false,
+    priority: null,
+    exp_key: null,
+    rank: null,
+    energy: null,
+    scheduled: null,
+    deadline: null,
+    closed: null,
+    tags: [],
+    archived: false,
+    epic: "Work",
+    ...overrides,
+  });
+  return {
+    mail: base({
+      id: "task-mail",
+      exp_key: "IN-1",
+      title: "Triage mail",
+      keyword: "INBOX",
+      priority: "A",
+      tags: ["ops"],
+      deadline: "<2026-12-24 Thu>",
+      line: 10,
+      byte_start: 100,
+      byte_end: 120,
+    }),
+    plan: base({
+      id: "task-plan",
+      exp_key: "PLAN-1",
+      title: "Plan launch",
+      keyword: "TODO",
+      priority: "B",
+      tags: ["ops"],
+      deadline: "<2026-12-26 Sat>",
+      line: 20,
+      byte_start: 200,
+      byte_end: 220,
+    }),
+    active: base({
+      id: "task-active",
+      exp_key: "ACT-1",
+      title: "Active solar guide",
+      keyword: "ACTIVE",
+      priority: "A",
+      scheduled: "<2026-12-22 Tue>",
+      line: 30,
+      byte_start: 300,
+      byte_end: 320,
+    }),
+    done: base({
+      id: "task-done",
+      title: "Finished work",
+      keyword: "DONE",
+      is_terminal: true,
+      priority: null,
+      line: 40,
+      byte_start: 400,
+      byte_end: 420,
+    }),
+    waiting: base({
+      id: "task-wait",
+      exp_key: "WAIT-1",
+      title: "Waiting on input",
+      keyword: "WAITING",
+      priority: "C",
+      line: 50,
+      byte_start: 500,
+      byte_end: 520,
+    }),
+    archived: base({
+      id: "task-archive",
+      title: "Archived work",
+      keyword: "TODO",
+      tags: ["ARCHIVE"],
+      archived: true,
+      line: 60,
+      byte_start: 600,
+      byte_end: 620,
+    }),
+    note: base({
+      id: "note-1",
+      kind: "note",
+      keyword: null,
+      title: "Plain note",
+      path: "notes.org",
+      line: 1,
+      byte_start: 10,
+      byte_end: 20,
+      epic: "",
+    }),
+  };
+}
+
+function detailFor(node, overrides = {}) {
+  return {
+    vault: "TestVault",
+    node,
+    file: { path: node.path, revision: "file-rev-1" },
+    location: { path: node.path, line: node.line, byte_start: node.byte_start, byte_end: node.byte_end, level: node.level },
+    span: { byte_start: node.byte_start, byte_end: node.byte_end, subtree_byte_start: node.byte_start, subtree_byte_end: node.byte_end },
+    body: { byte_start: node.byte_start + 30, byte_end: node.byte_end + 80, line_start: node.line + 1, line_end: node.line + 3, length_bytes: 50 },
+    tags: node.tags,
+    local_tags: node.tags,
+    properties: [
+      { name: "ID", value: node.id || "", line: node.line + 1, byte_start: 1, byte_end: 2, value_byte_start: 1, value_byte_end: 2 },
+      { name: "EFFORT", value: "0:45", line: node.line + 2, byte_start: 3, byte_end: 4, value_byte_start: 3, value_byte_end: 4 },
+    ],
+    planning: [{ kind: "deadline", timestamp: node.deadline || "", line: node.line + 3, byte_start: 5, byte_end: 6, timestamp_byte_start: 5, timestamp_byte_end: 6 }],
+    checklists: [{ state: "checked", text: "- [X] Draft copy", line: node.line + 4, byte_start: 7, byte_end: 8, marker_byte_start: 7, marker_byte_end: 8 }],
+    relations: {
+      outgoing: [
+        {
+          relationship: "depends_on",
+          target_id: "task-plan",
+          resolution: "resolved",
+          targets: [fixtureNodes().plan],
+          line: node.line + 5,
+          byte_start: 9,
+          byte_end: 10,
+        },
+      ],
+      incoming: [],
+    },
+    activity: [{ kind: "state_log", timestamp: "2026-12-20 10:00", text: 'State "TODO" from "INBOX"', line: node.line + 6, byte_start: 11, byte_end: 12 }],
+    activity_recorded: true,
+    diagnostics: [],
+    truncated: false,
+    ...overrides,
+  };
+}
+
+function createPagedServer(options = {}) {
+  const settings = options || {};
+  const fixtures = fixtureNodes();
+  const detailFixtures = {
+    "task-mail": detailFor(fixtures.mail, {
+      diagnostics: [
+        {
+          kind: "duplicate_key",
+          scope: "vault",
+          path: "work.org",
+          line: 3,
+          byte_start: 1,
+          byte_end: 2,
+          message: "duplicate key IN-1",
+          guidance: "Every duplicate location is listed.",
+        },
+      ],
+    }),
+    "task-plan": detailFor(fixtures.plan, { relations: { outgoing: [], incoming: [] } }),
+    "task-active": detailFor(fixtures.active),
+    "task-done": detailFor(fixtures.done, { body: undefined, properties: [], checklists: [], activity: [], activity_recorded: false }),
+    "task-archive": detailFor(fixtures.archived, {
+      tags: ["ARCHIVE"],
+      local_tags: ["ARCHIVE"],
+    }),
+    "note-1": detailFor(fixtures.note, { node: { ...fixtures.note, keyword: null, kind: "note" } }),
+  };
+  const state = {
+    revision: settings.revision || "rev-1",
+    capabilities:
+      settings.capabilities ||
+      {
+        protocol_version: 1,
+        asset_version: "asset-1",
+        vault_id: "vault-test-1",
+        vault: "TestVault",
+        editing: false,
+        search: true,
+        methods: [
+          "changes.poll",
+          "diagnostics.list",
+          "node.detail",
+          "search.query",
+          "system.capabilities",
+          "system.commands",
+          "system.ping",
+          "view.query",
+          "vault.snapshot",
+        ],
+        limits: {
+          request_bytes: 65536,
+          response_bytes: 1048576,
+          view_page_default: 50,
+          view_page_max: 200,
+          search_page_default: 50,
+          search_page_max: 50,
+          search_total_max: 500,
+          query_bytes: 8192,
+          detail_items_max: 200,
+          detail_text_chars: 4096,
+        },
+      },
+    capabilitiesError: settings.capabilitiesError || null,
+    capabilitiesRejected: Boolean(settings.capabilitiesRejected),
+    viewRejected: Boolean(settings.viewRejected),
+    detailFixtures,
+    keys: { "IN-1": "task-mail", "PLAN-1": "task-plan", DUP: null, BROKEN: null },
+    duplicateMatches: [
+      { path: "work.org", line: 2, byte_start: 10, byte_end: 20, title: "Duplicate first", id: "dup-1", exp_key: "DUP" },
+      { path: "other.org", line: 4, byte_start: 30, byte_end: 40, title: "Duplicate second", id: "dup-1", exp_key: "DUP" },
+    ],
+    details: settings.details || detailFixtures,
+    searchHits: null,
+    diagnostics:
+      settings.diagnostics || {
+        vault: "TestVault",
+        coordination_checked: true,
+        count: 1,
+        diagnostics: [
+          {
+            kind: "duplicate_key",
+            scope: "vault",
+            path: "work.org",
+            line: 3,
+            byte_start: 10,
+            byte_end: 20,
+            message: "duplicate key IN-1",
+            guidance: "Every duplicate location is listed; commands refuse ambiguous keys.",
+          },
+        ],
+      },
+    viewOverride: settings.viewOverride || null,
+    searchOverride: settings.searchOverride || null,
+    detailError: settings.detailError || null,
+    searchError: settings.searchError || null,
+    diagnosticsError: settings.diagnosticsError || null,
+    calls: [],
+    failures: [],
+    mutations: [],
+    snapshot: settings.snapshot || null,
+  };
+
+  function viewResponseOf(params) {
+    const today = params.today || "2026-12-23";
+    if (params.known_revision && params.known_revision === state.revision) {
+      return response({ unchanged: true, snapshot_revision: state.revision, known_revision: state.revision, today });
+    }
+    if (state.viewOverride) {
+      const overridden = state.viewOverride(params, state);
+      if (overridden) return overridden;
+    }
+    let nodes;
+    let groups = null;
+    let label = null;
+    let layout = null;
+    if (params.view === "inbox") {
+      nodes = [fixtures.mail];
+      label = "Inbox";
+      layout = "list";
+    } else if (params.view === "backlog") {
+      nodes = [fixtures.plan, fixtures.mail, fixtures.active];
+      groups = [{ label: "Work", total: nodes.length, nodes }];
+      label = "Backlog";
+      layout = "backlog";
+    } else if (params.view === "outline") {
+      nodes = [fixtures.plan, fixtures.mail, fixtures.note];
+      groups = [
+        { label: "work.org", total: 2, nodes: [fixtures.plan, fixtures.mail] },
+        { label: "notes.org", total: 1, nodes: [fixtures.note] },
+      ];
+      label = "Outline";
+      layout = "outline";
+    } else if (params.view === "board") {
+      nodes = [fixtures.mail, fixtures.plan, fixtures.done];
+      groups = [
+        { label: "TO DO", total: 2, nodes: [fixtures.mail, fixtures.plan] },
+        { label: "IN PROGRESS", total: 0, nodes: [] },
+        { label: "WAITING", total: 0, nodes: [] },
+        { label: "COMPLETE", total: 1, nodes: [fixtures.done] },
+      ];
+      label = "Board";
+      layout = "board";
+    } else if (params.view === "list") {
+      nodes = [fixtures.mail, fixtures.plan, fixtures.done];
+      label = "List";
+      layout = "list";
+    } else if (typeof params.query === "string") {
+      const query = params.query;
+      if (query.includes("NOT state:INBOX") && query.includes("terminal:false")) {
+        nodes = [fixtures.plan, fixtures.active, fixtures.waiting];
+      } else if (query.includes("deadline:-36500d")) {
+        nodes = [fixtures.plan, fixtures.mail, fixtures.active];
+      } else if (query.includes("state:WAITING")) {
+        nodes = [fixtures.waiting];
+      } else if (query.includes("state:TODO OR state:SOMEDAY")) {
+        nodes = [fixtures.plan];
+      } else if (query.includes("tag:")) {
+        nodes = [fixtures.mail, fixtures.plan];
+      } else if (query.includes('"Launch"') || query.includes('"launch"')) {
+        nodes = [fixtures.plan];
+      } else if (query.includes("state:INBOX")) {
+        nodes = [fixtures.mail];
+      } else if (query.includes("nothing")) {
+        nodes = [];
+      } else if (query.includes("broken")) {
+        nodes = null;
+      } else if (query.includes("priority:B")) {
+        nodes = [fixtures.plan];
+      } else {
+        nodes = [fixtures.plan, fixtures.mail, fixtures.done];
+      }
+      label = null;
+      layout = null;
+      if (params.group && params.group !== "none") {
+        groups = [{ label: params.group === "priority" ? "PRIORITY A" : "TODO", total: nodes.length, nodes }];
+      }
+    } else {
+      return response({ error: "missing view or query" });
+    }
+    if (typeof params.query === "string" && params.query.includes("broken")) {
+      return errorResponse(-32602, "invalid query; unknown clause", { start: 5, end: 8 });
+    }
+    if (nodes === null) {
+      return errorResponse(-32602, "invalid query; unknown clause", { start: 5, end: 8 });
+    }
+    const total = nodes.length;
+    const offset = params.offset !== undefined ? Number(params.offset) : params.cursor ? Number(String(params.cursor).replace("cursor-", "")) || 0 : 0;
+    const limit = Number(params.limit) || 50;
+    if (groups) {
+      const grouped = groups.map((group) => {
+        const start = Math.max(0, offset);
+        const groupNodes = group.nodes.slice(0, Math.max(0, limit));
+        return { label: group.label, total: group.total, nodes: groupNodes };
+      });
+      return response({
+        view: params.view || null,
+        label,
+        layout,
+        query: params.query || (params.view === "inbox" ? "kind:task state:INBOX" : "kind:task archived:false"),
+        today,
+        known_revision: state.revision,
+        snapshot_revision: state.revision,
+        files: [{ path: "work.org", revision: "file-rev-1" }],
+        total,
+        offset: 0,
+        limit,
+        returned: nodes.length,
+        has_more: false,
+        next_cursor: null,
+        grouped: true,
+        groups: grouped,
+      });
+    }
+    const page = nodes.slice(offset, offset + limit);
+    const hasMore = offset + page.length < total;
+    return response({
+      view: params.view || null,
+      label,
+      layout,
+      query: params.query || (params.view ? "kind:task archived:false" : ""),
+      today,
+      known_revision: state.revision,
+      snapshot_revision: state.revision,
+      files: [{ path: "work.org", revision: "file-rev-1" }],
+      total,
+      offset,
+      limit,
+      returned: page.length,
+      has_more: hasMore,
+      next_cursor: hasMore ? `cursor-${offset + page.length}` : null,
+      grouped: false,
+      nodes: page,
+    });
+  }
+
+  function searchResponseOf(params) {
+    const today = params.today || "2026-12-23";
+    const q = params.query || "";
+    if (state.searchOverride) {
+      const overridden = state.searchOverride(params, state);
+      if (overridden) return overridden;
+    }
+    if (q === "error" || q === "broken") {
+      return errorResponse(-32602, "invalid query: unclosed quote", { start: 0, end: 3 });
+    }
+    if (q === "big") {
+      return errorResponse(-32013, "search query exceeds 1024 bytes", { field: "query", max_bytes: 1024, bytes: 1040 });
+    }
+    const base = {
+      query: q,
+      scope: params.scope || "vault",
+      archived: false,
+      sort: "relevance",
+      direction: null,
+      today,
+      known_revision: state.revision,
+      snapshot_revision: state.revision,
+      files: [{ path: "work.org", revision: "file-rev-1" }],
+      total: 0,
+      truncated: false,
+      offset: 0,
+      limit: Number(params.limit) || 50,
+      returned: 0,
+      has_more: false,
+      next_cursor: null,
+      hits: [],
+    };
+    if (!q.trim()) return response(base);
+    if (q === "DUP") {
+      const hits = state.duplicateMatches.map((match) => ({
+        ...fixtures.plan,
+        id: "dup-1",
+        exp_key: "DUP",
+        title: match.title,
+        path: match.path,
+        line: match.line,
+        exact: "key",
+        ambiguous: true,
+        matched_fields: ["key"],
+        snippets: [{ field: "key", text: "DUP", ranges: [{ start: 0, end: 3 }] }],
+      }));
+      return response({ ...base, total: 2, returned: 2, hits });
+    }
+    if (q === "TASK-MAIL") {
+      return response({
+        ...base,
+        total: 1,
+        returned: 1,
+        hits: [
+          {
+            ...fixtures.mail,
+            exact: "id",
+            ambiguous: false,
+            matched_fields: ["id"],
+            snippets: [{ field: "id", text: "task-mail", ranges: [{ start: 0, end: 9 }] }],
+          },
+        ],
+      });
+    }
+    if (q === "page") {
+      const cursor = params.cursor;
+      const hits = cursor === "page-2"
+        ? [{ ...fixtures.plan, id: "task-plan", title: "Second page", exact: null, ambiguous: false, matched_fields: ["title"], snippets: [{ field: "title", text: "Second page", ranges: [{ start: 0, end: 6 }] }] }]
+        : [{ ...fixtures.plan, id: "task-plan", title: "First page", exact: null, ambiguous: false, matched_fields: ["title"], snippets: [{ field: "title", text: "First page", ranges: [{ start: 0, end: 5 }] }] }];
+      return response({
+        ...base,
+        total: 2,
+        returned: 1,
+        has_more: !cursor,
+        next_cursor: cursor ? null : "page-2",
+        hits,
+      });
+    }
+    if (q === "xss") {
+      return response({
+        ...base,
+        total: 1,
+        returned: 1,
+        hits: [
+          {
+            ...fixtures.plan,
+            id: "task-plan",
+            title: '<img src=x onerror="boom()">',
+            exact: null,
+            ambiguous: false,
+            matched_fields: ["title"],
+            snippets: [{ field: "title", text: '<script>alert(1)</script> solar', ranges: [{ start: 8, end: 17 }] }],
+          },
+        ],
+      });
+    }
+    if (q === "empty") {
+      return response(base);
+    }
+    if (q === "solar") {
+      return response({
+        ...base,
+        total: 2,
+        returned: 2,
+        hits: [
+          {
+            ...fixtures.active,
+            exact: null,
+            ambiguous: false,
+            matched_fields: ["title", "body"],
+            snippets: [
+              { field: "title", text: "Active solar guide", ranges: [{ start: 7, end: 12 }] },
+              { field: "body", text: "Café solar ☀ solar", ranges: [{ start: 6, end: 11 }, { start: 16, end: 21 }] },
+            ],
+          },
+          {
+            ...fixtures.archived,
+            archived: true,
+            exact: null,
+            ambiguous: false,
+            matched_fields: ["body"],
+            snippets: [{ field: "body", text: "Archived solar body", ranges: [{ start: 9, end: 14 }] }],
+          },
+        ],
+      });
+    }
+    const hits = [
+      {
+        ...fixtures.plan,
+        exact: null,
+        ambiguous: false,
+        matched_fields: ["title"],
+        snippets: [{ field: "title", text: fixtures.plan.title, ranges: [] }],
+      },
+    ];
+    return response({
+      ...base,
+      total: 1,
+      returned: 1,
+      hits: q === "none" ? [] : hits,
+    });
+  }
+
+  async function fetchRpc(url, init) {
+    const request = JSON.parse(init.body);
+    state.calls.push({ url, method: request.method, params: request.params || null, init });
+    const failureIndex = state.failures.findIndex((failure) => failure.method === undefined || failure.method === request.method);
+    if (failureIndex >= 0) {
+      const [failure] = state.failures.splice(failureIndex, 1);
+      if (typeof failure.code === "number") {
+        return errorResponse(failure.code, failure.message || "rpc failure", failure.data);
+      }
+      throw new TypeError(failure.message);
+    }
+    switch (request.method) {
+      case "system.ping":
+        return response({ status: "ok" });
+      case "system.commands":
+        return response({
+          commands: [
+            "node.create",
+            "node.set_workflow_state",
+            "node.set_parent",
+            "node.set_rank",
+            "relationship.add",
+            "node.edit_title",
+            "node.archive",
+            "node.delete",
+          ],
+        });
+      case "system.capabilities":
+        if (state.capabilitiesError) return errorResponse(state.capabilitiesError.code, state.capabilitiesError.message);
+        if (state.capabilitiesRejected) return errorResponse(-32601, "method not found");
+        return response(state.capabilities);
+      case "view.query":
+        if (state.viewRejected) return errorResponse(-32601, "method not found");
+        return viewResponseOf(request.params || {});
+      case "node.detail": {
+        if (state.detailError) return errorResponse(state.detailError.code, state.detailError.message, state.detailError.data);
+        const params = request.params || {};
+        if (params.id) {
+          if (params.id === "dup-1") {
+            return errorResponse(-32010, "ambiguous node id dup-1 matches 2 locations", {
+              kind: "id",
+              selector: params.id,
+              matches: state.duplicateMatches,
+            });
+          }
+          const detail = state.details[params.id];
+          if (detail) return response(detail);
+          return errorResponse(-32009, `node id not found: ${params.id}`, { kind: "id", selector: params.id });
+        }
+        if (params.key) {
+          if (params.key === "DUP") {
+            return errorResponse(-32010, "ambiguous node key DUP matches 2 locations", {
+              kind: "key",
+              selector: params.key,
+              matches: state.duplicateMatches,
+            });
+          }
+          if (params.key === "BROKEN") {
+            return errorResponse(-32010, "ambiguous node key BROKEN matches 2 locations", {
+              kind: "key",
+              selector: params.key,
+              matches: state.duplicateMatches,
+            });
+          }
+          const id = state.keys[params.key];
+          if (id && state.details[id]) return response(state.details[id]);
+          return errorResponse(-32009, `node key not found: ${params.key}`, { kind: "key", selector: params.key });
+        }
+        return errorResponse(-32602, "id or key is required");
+      }
+      case "search.query":
+        return searchResponseOf(request.params || {});
+      case "diagnostics.list":
+        if (state.diagnosticsError) return errorResponse(state.diagnosticsError.code, state.diagnosticsError.message);
+        return response(state.diagnostics);
+      case "vault.snapshot":
+        if (!state.snapshot) return errorResponse(-32601, "snapshot unavailable");
+        if (request.params && request.params.known_revision === state.snapshot.snapshot_revision) {
+          return response({
+            unchanged: true,
+            snapshot_revision: state.snapshot.snapshot_revision,
+            today: state.snapshot.today,
+          });
+        }
+        return response(state.snapshot);
+      case "node.edit_title":
+        state.mutations.push(request.params);
+        return response({ changed: true, revision: "file-rev-2" });
+      default:
+        return errorResponse(-32601, "method not found");
+    }
+  }
+
+  return { state, fetch: fetchRpc };
+}
+
+function makeSnapshot() {
+  const fixtures = fixtureNodes();
+  return {
+    vault: "TestVault",
+    snapshot_revision: "snap-1",
+    today: "2026-12-23",
+    editing: false,
+    files: [{ path: "work.org", revision: "file-rev-1" }],
+    nodes: [fixtures.mail, fixtures.plan, fixtures.done],
+    views: [
+      { id: "inbox", label: "Inbox", query: "kind:task state:INBOX", layout: "list", sections: [{ label: null, items: [0] }] },
+      { id: "outline", label: "Outline", query: "archived:false", layout: "outline", sections: [{ label: "work.org", items: [0, 1, 2] }] },
+      { id: "board", label: "Board", query: "kind:task archived:false", layout: "board", sections: [{ label: "TO DO", items: [0, 1] }, { label: "COMPLETE", items: [2] }] },
+    ],
+  };
+}
+
+function makeWindow(options = {}) {
+  const rawPath = options.path || "/my-work";
+  const queryIndex = rawPath.indexOf("?");
+  const pathname = queryIndex < 0 ? rawPath : rawPath.slice(0, queryIndex);
+  const search = options.search || (queryIndex < 0 ? "" : rawPath.slice(queryIndex));
+  const location = {
+    origin: "http://127.0.0.1:1234",
+    pathname,
+    search,
+    href: "",
+  };
+  const historyCalls = [];
+  const history = {
+    pushState(stateValue, title, url) {
+      historyCalls.push({ type: "pushState", url });
+      const index = url.indexOf("?");
+      location.pathname = index < 0 ? url : url.slice(0, index);
+      location.search = index < 0 ? "" : url.slice(index);
+    },
+    replaceState(stateValue, title, url) {
+      historyCalls.push({ type: "replaceState", url });
+      const index = url.indexOf("?");
+      location.pathname = index < 0 ? url : url.slice(0, index);
+      location.search = index < 0 ? "" : url.slice(index);
+    },
+  };
+  const storage = options.storage || memoryStorage();
+  const listeners = new Map();
+  let id = 0;
+  const win = {
+    location,
+    history,
+    historyCalls,
+    localStorage: storage,
+    navigator: {
+      platform: "MacIntel",
+      clipboard: {
+        text: "",
+        async writeText(value) {
+          this.text = String(value);
+        },
+      },
+    },
+    crypto: {
+      randomUUID() {
+        id += 1;
+        return `uuid-${id}`;
+      },
+    },
+    matchMedia() {
+      return { matches: false, addEventListener() {} };
+    },
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    emit(type, event) {
+      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
+    },
+  };
+  return win;
+}
+
+async function flush() {
+  for (let index = 0; index < 10; index += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+async function delay(milliseconds) {
+  await new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+async function setup(options = {}) {
+  const doc = new FakeDocument();
+  const win = makeWindow(options);
+  const server = createPagedServer(options.server || {});
+  if (options.snapshot) server.state.snapshot = options.snapshot;
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: server.fetch,
+    schedule: () => ({ cancel() {} }),
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+  });
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  return { doc, win, server, app };
+}
+
+function keydown(doc, target, code, extras = {}) {
+  const event = {
+    type: "keydown",
+    target,
+    code,
+    key: extras.key || "",
+    keyCode: extras.keyCode || 0,
+    ctrlKey: Boolean(extras.ctrlKey),
+    metaKey: Boolean(extras.metaKey),
+    altKey: Boolean(extras.altKey),
+    shiftKey: Boolean(extras.shiftKey),
+    isComposing: Boolean(extras.isComposing),
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    getModifierState: extras.getModifierState,
+  };
+  doc.emit("keydown", event);
+  return event;
+}
+
+function callsOf(server, method) {
+  return server.state.calls.filter((call) => call.method === method);
+}
+
+test("paged connect uses capabilities, view.query and diagnostics.list without vault.snapshot or writes", async () => {
+  const { doc, server, app } = await setup({ path: "/triage" });
+  assert.equal(app.state.mode, "paged");
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(callsOf(server, "vault.snapshot").length, 0);
+  assert.equal(callsOf(server, "node.edit_title").length, 0);
+  assert.equal(callsOf(server, "system.capabilities").length, 1);
+  assert.equal(callsOf(server, "view.query").length, 1);
+  assert.deepEqual(callsOf(server, "view.query")[0].params.view, "inbox");
+  assert.equal(callsOf(server, "diagnostics.list").length, 1);
+  assert.match(doc.byId("vault-label").textContent, /TestVault/);
+  assert.match(doc.byId("vault-label").textContent, /read-only S1/);
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  assert.equal(doc.byId("new-task").disabled, true);
+  assert.match(doc.byId("new-task").getAttribute("title"), /Read-only/i);
+  assert.equal(doc.byId("edit-panel").hidden, true);
+  assert.equal(doc.byId("search-trigger").disabled, false);
+  assert.equal(doc.byId("help-trigger").disabled, false);
+  assert.equal(doc.byId("filter-toggle").disabled, false);
+  assert.equal(doc.byId("display-toggle").disabled, false);
+  assert.equal(doc.byId("peek-toggle").disabled, false);
+  const tabs = byClass(doc.byId("tabs"), "exp-tab");
+  assert.deepEqual(
+    tabs.map((tab) => allText(tab)),
+    ["Triage", "Backlog", "Outline", "List", "Board"]
+  );
+  assert.equal(tabs[0].getAttribute("aria-selected"), "true");
+  assert.equal(doc.byId("view-title").textContent, "Triage");
+  assert.equal(doc.byId("view-count").textContent, "1");
+  assert.match(doc.byId("view-query").textContent, /kind:task state:INBOX/);
+  assert.equal(doc.byId("sidebar").querySelector(".exp-nav-item").getAttribute("aria-current"), "page");
+});
+
+test("built-in routes query the shared built-in view semantics and render list, board, outline and backlog layouts", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  assert.equal(callsOf(server, "view.query")[0].params.view, "list");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 3);
+  assert.equal(byClass(doc.byId("view"), "exp-board-column").length, 0);
+
+  const boardTab = byClass(doc.byId("tabs"), "exp-tab").find((tab) => allText(tab) === "Board");
+  await boardTab.click();
+  await flush();
+  assert.equal(app.state.route.path, "/board");
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "board");
+  assert.equal(doc.byId("view-title").textContent, "Board");
+  const columns = byClass(doc.byId("view"), "exp-board-column");
+  assert.equal(columns.length, 4);
+  assert.equal(byClass(doc.byId("view"), "exp-card").length, 3);
+  assert.ok(allText(doc.byId("view")).includes("IN PROGRESS"));
+  assert.ok(allText(doc.byId("view")).includes("No tasks"));
+
+  await doc.byId("view").focus();
+  const toggle = keydown(doc, doc.byId("view"), "KeyB", { metaKey: true, key: "b" });
+  assert.equal(toggle.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "list");
+
+  await app.navigate("/outline");
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "outline");
+  assert.ok(allText(doc.byId("view")).includes("notes.org"));
+  assert.equal(byClass(doc.byId("view"), "exp-group").length, 2);
+
+  await app.navigate("/backlog");
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "backlog");
+  assert.ok(allText(doc.byId("view")).includes("Work"));
+
+  await app.navigate("/active");
+  await flush();
+  assert.match(callsOf(server, "view.query").at(-1).params.query, /state:TODO OR state:SOMEDAY/);
+  assert.equal(doc.byId("view-title").textContent, "Active");
+});
+
+test("my work tabs, tags, placeholders, inbox notifications and views index are explicit read-only routes", async () => {
+  const { doc, server, app } = await setup({ path: "/my-work" });
+  assert.equal(app.state.mode, "paged");
+  assert.equal(callsOf(server, "view.query")[0].params.query.includes("terminal:false"), true);
+  assert.equal(callsOf(server, "view.query")[0].params.query.includes("NOT state:INBOX"), true);
+  const labels = byClass(doc.byId("view"), "exp-group-header-label").map((node) => allText(node));
+  assert.deepEqual(labels, ["Active", "Upcoming", "Waiting"]);
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+
+  await app.navigate("/my-work?tab=due");
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.query.includes("deadline:-36500d"), true);
+  await app.navigate("/my-work?tab=triage");
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "inbox");
+  await app.navigate("/my-work?tab=activity");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("No activity feed"));
+
+  await app.navigate("/tags/ops");
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.query, "kind:task archived:false tag:ops");
+  assert.equal(doc.byId("view-title").textContent, "Tag #ops");
+  await app.navigate("/tags");
+  await flush();
+  assert.equal(app.state.route.kind, "placeholder");
+  assert.equal(app.state.route.label, "Tags");
+  assert.ok(allText(doc.byId("view")).includes("Tags is not available in the S1 read-only workspace"));
+  assert.equal(allText(doc.byId("view")).includes("Page not found"), false);
+
+  await app.navigate("/inbox");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("Inbox is empty"));
+  assert.ok(allText(doc.byId("view")).includes("Triage task queue"));
+  await app.navigate("/projects");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("not available in the S1 read-only workspace"));
+  assert.equal(callsOf(server, "vault.snapshot").length, 0);
+
+  await app.navigate("/views");
+  await flush();
+  const viewsText = allText(doc.byId("view"));
+  assert.ok(viewsText.includes("Built-in · read-only"));
+  assert.ok(viewsText.includes("Triage"));
+  assert.ok(viewsText.includes("Backlog"));
+});
+
+test("deep links use node.detail by ID and key, render fixed fields, and list ambiguous matches without selecting one", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks/task-mail" });
+  assert.equal(app.state.route.kind, "detail");
+  const detailCalls = callsOf(server, "node.detail");
+  assert.deepEqual(detailCalls[0].params, { id: "task-mail" });
+  assert.equal(callsOf(server, "vault.snapshot").length, 0);
+  const labels = byClass(doc.byId("view"), "exp-property-label").map((node) => allText(node));
+  assert.deepEqual(labels, [
+    "State",
+    "Priority",
+    "Project",
+    "Milestone",
+    "Cycle",
+    "Labels",
+    "Scheduled",
+    "Deadline",
+    "Effort",
+    "Energy",
+    "Parent",
+    "Blocked by",
+    "Blocking",
+    "Duplicate of",
+    "Duplicated by",
+    "Related to",
+    "Links & attachments",
+    "Source & timestamps",
+  ]);
+  const text = allText(doc.byId("view"));
+  assert.ok(text.includes("Triage mail"));
+  assert.ok(text.includes("IN-1"));
+  assert.ok(text.includes("Blocked by"));
+  assert.ok(text.includes("Plan launch"));
+  assert.ok(text.includes("Draft copy"));
+  assert.ok(text.includes("State \"TODO\" from \"INBOX\""));
+  assert.ok(text.includes("duplicate key IN-1"));
+  assert.ok(text.includes("Body text is not returned by node.detail"));
+  assert.equal(text.toLowerCase().includes("assignee"), false);
+  assert.equal(text.toLowerCase().includes("comment"), false);
+
+  await app.navigate("/keys/PLAN-1");
+  await flush();
+  assert.deepEqual(callsOf(server, "node.detail").at(-1).params, { key: "PLAN-1" });
+  assert.equal(app.state.route.kind, "detail");
+  assert.equal(app.state.route.path, "/tasks/task-plan");
+  assert.equal(doc.byId("view-title").textContent, "Plan launch");
+
+  await app.navigate("/keys/DUP");
+  await flush();
+  assert.equal(app.state.route.kind, "key");
+  assert.equal(app.state.selectedKey, null);
+  const ambiguous = allText(doc.byId("view"));
+  assert.ok(ambiguous.includes("Ambiguous node"));
+  assert.ok(ambiguous.includes("work.org:2"));
+  assert.ok(ambiguous.includes("other.org:4"));
+  assert.ok(ambiguous.includes("Duplicate first"));
+  assert.ok(ambiguous.includes("Duplicate second"));
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 0);
+
+  await app.navigate("/tasks/task-archive");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("Archived task"));
+  assert.ok(allText(doc.byId("view")).includes("Archived work"));
+
+  await app.navigate("/tasks/does-not-exist");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("Not found"));
+  assert.ok(allText(doc.byId("view")).includes("does-not-exist"));
+});
+
+test("detail Back restores the list route, selection and focus", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  const rows = byClass(doc.byId("view"), "node");
+  await rows[1].click();
+  await flush();
+  assert.equal(app.state.selectedKey.includes("work.org"), true);
+  const selectedId = app.state.selectedKey;
+  await doc.byId("view").focus();
+  const enter = keydown(doc, doc.byId("view"), "Enter", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.route.path, "/tasks/task-plan");
+  assert.equal(callsOf(server, "node.detail").length, 1);
+  const back = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button) === "Back");
+  assert.ok(back, "detail Back button missing");
+  await back.click();
+  await flush();
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(app.state.selectedKey, selectedId);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+});
+
+test("route navigation commands and History API cover g routes, search, views, settings and popstate", async () => {
+  const { doc, server, app, win } = await setup({ path: "/tasks" });
+  await doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "KeyG", { key: "g" });
+  keydown(doc, doc.byId("view"), "KeyT", { key: "t" });
+  await flush();
+  assert.equal(app.state.route.path, "/triage");
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "inbox");
+  keydown(doc, doc.byId("view"), "KeyG", { key: "g" });
+  keydown(doc, doc.byId("view"), "KeyB", { key: "b" });
+  await flush();
+  assert.equal(app.state.route.path, "/backlog");
+  keydown(doc, doc.byId("view"), "KeyG", { key: "g" });
+  keydown(doc, doc.byId("view"), "KeyV", { key: "v" });
+  await flush();
+  assert.equal(app.state.route.path, "/views");
+  keydown(doc, doc.byId("view"), "KeyG", { key: "g" });
+  keydown(doc, doc.byId("view"), "KeyA", { key: "a" });
+  await flush();
+  assert.equal(app.state.route.path, "/tasks");
+  await doc.byId("sidebar").querySelector(".exp-nav-item").click();
+  await flush();
+  assert.equal(app.state.route.path, "/triage");
+  assert.ok(win.historyCalls.some((call) => call.type === "pushState" && call.url === "/triage"));
+
+  keydown(doc, doc.byId("view"), "Comma", { metaKey: true, key: "," });
+  await flush();
+  assert.equal(app.state.route.path, "/settings");
+  assert.ok(allText(doc.byId("view")).includes("Read-only S1 workspace"));
+  assert.ok(allText(doc.byId("view")).includes("duplicate key IN-1"));
+  assert.ok(allText(doc.byId("view")).includes("work.org:3"));
+
+  await app.navigate("/tasks");
+  await flush();
+  win.location.pathname = "/board";
+  win.location.search = "";
+  win.emit("popstate", {});
+  await flush();
+  assert.equal(app.state.route.path, "/board");
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "board");
+});
+
+test("settings theme and density preferences persist device-locally without vault writes", async () => {
+  const storage = memoryStorage();
+  const { doc, server, app, win } = await setup({ path: "/settings", storage });
+  const buttons = byClass(doc.byId("view"), "exp-btn");
+  const theme = buttons.find((button) => allText(button).includes("Theme"));
+  const density = buttons.find((button) => allText(button).includes("Density"));
+  await theme.click();
+  await density.click();
+  await flush();
+  assert.equal(doc.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(doc.documentElement.getAttribute("data-density"), "dense");
+  const saved = JSON.parse(win.localStorage.getItem("exponential.web.preferences.vault-test-1"));
+  assert.equal(saved.theme, "light");
+  assert.equal(saved.density, "dense");
+  assert.equal(win.localStorage.getItem("exponential.web.preferences"), null);
+  assert.equal(win.localStorage.getItem("exponential.web.active-vault"), "vault-test-1");
+  assert.equal(callsOf(server, "node.edit_title").length, 0);
+  assert.equal(server.state.mutations.length, 0);
+});
+
+test("in-view filter sends shared view.query requests, preserves filter in URL and handles invalid clauses inline", async () => {
+  const { doc, server, app, win } = await setup({ path: "/tasks" });
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  assert.ok(input, "filter input missing");
+  input.value = "Launch";
+  input.emit("input", { target: input });
+  const enter = input.emit("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  await flush();
+  const filteredCall = callsOf(server, "view.query").at(-1);
+  assert.equal(filteredCall.params.query, 'kind:task archived:false "Launch"');
+  assert.ok(win.location.search.includes("filter=Launch"));
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 1);
+  const chip = byClass(doc.byId("filter-bar"), "exp-filter-chip");
+  assert.equal(chip.length, 1);
+  assert.ok(allText(chip[0]).includes("Temporary filter"));
+  const remove = byClass(doc.byId("filter-bar"), "exp-filter-chip-remove")[0];
+  await remove.click();
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "list");
+  assert.equal(win.location.search, "");
+
+  const input2 = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input2.value = "state:INBOX";
+  input2.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.query, "kind:task archived:false state:INBOX");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+
+  const input3 = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input3.value = "broken:";
+  input3.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("invalid query; unknown clause"));
+  assert.ok(allText(doc.byId("view")).includes("bytes 5–8"));
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 0);
+  assert.equal(app.state.workspace, null);
+});
+
+test("in-view filter empty result shows a named empty state with Clear filters", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.value = "nothing matches";
+  input.emit("keydown", { key: "Enter" });
+  await flush();
+  const text = allText(doc.byId("view"));
+  assert.ok(text.includes("No tasks match"));
+  assert.ok(text.includes("Clear filters"));
+  const clear = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button) === "Clear filters");
+  await clear.click();
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "list");
+});
+
+test("display dialog submits grouping/sort parameters, toggles properties, persists overrides and restores focus", async () => {
+  const storage = memoryStorage();
+  const { doc, server, app, win } = await setup({ path: "/tasks", storage });
+  await doc.byId("display-toggle").click();
+  await flush();
+  const modal = doc.byId("modal-root");
+  const dialog = modal.querySelector(".exp-display-dialog");
+  assert.ok(dialog);
+  assert.equal(dialog.getAttribute("role"), "dialog");
+  assert.equal(dialog.getAttribute("aria-modal"), "true");
+  const buttons = byClass(modal, "exp-display-option");
+  const stateGroup = buttons.find((button) => allText(button) === "State");
+  await stateGroup.click();
+  await flush();
+  const groupedCall = callsOf(server, "view.query").at(-1);
+  assert.equal(groupedCall.params.view, "list");
+  assert.equal(groupedCall.params.group, "state");
+  assert.equal(app.state.display.group, "state");
+  const stored = JSON.parse(win.localStorage.getItem("exponential.web.display.vault-test-1"));
+  assert.equal(stored["view:list"].group, "state");
+  const disabled = byClass(modal, "exp-display-option").find((button) => allText(button) === "Created date");
+  assert.equal(disabled.disabled, true);
+  assert.match(disabled.getAttribute("title"), /IDX-9/);
+  const labelsButton = byClass(modal, "exp-display-option").find((button) => allText(button) === "Labels");
+  assert.equal(labelsButton.getAttribute("aria-pressed"), "false");
+  await labelsButton.click();
+  await flush();
+  const labelsAfter = byClass(modal, "exp-display-option").find((button) => allText(button) === "Labels");
+  assert.equal(labelsAfter.getAttribute("aria-pressed"), "true");
+  assert.equal(app.state.display.props.labels, true);
+  const reset = byClass(modal, "exp-btn").find((button) => allText(button) === "Reset display overrides");
+  await reset.click();
+  await flush();
+  assert.equal(app.state.display.group, null);
+  assert.equal(callsOf(server, "view.query").at(-1).params.group, undefined);
+  const focusEvent = keydown(doc, doc.activeElement || doc.byId("modal-root"), "Escape", { key: "Escape" });
+  assert.equal(focusEvent.defaultPrevented, true);
+  await flush();
+  assert.equal(modal.children.length, 0);
+  assert.equal(doc.activeElement, doc.byId("display-toggle"));
+});
+
+test("global search route opens from slash, queries search.query with debounce, renders safe snippets and exact hits", async () => {
+  const { doc, server, app, win } = await setup({ path: "/tasks" });
+  await doc.byId("view").focus();
+  const slash = keydown(doc, doc.byId("view"), "Slash", { key: "/" });
+  assert.equal(slash.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.route.path, "/search");
+  assert.equal(callsOf(server, "search.query").length, 0);
+  const input = doc.byId("view").querySelector("#search-input");
+  assert.ok(input);
+  assert.equal(doc.activeElement, input);
+  input.value = "solar";
+  input.emit("input", { target: input });
+  await delay(190);
+  await flush();
+  const searchCalls = callsOf(server, "search.query");
+  assert.equal(searchCalls.length, 1);
+  assert.equal(searchCalls[0].params.query, "solar");
+  assert.equal(searchCalls[0].params.scope, "vault");
+  assert.equal(searchCalls[0].params.limit, 50);
+  assert.ok(win.location.search.includes("q=solar"));
+  const view = doc.byId("view");
+  assert.ok(allText(view).includes("Active solar guide"));
+  assert.ok(allText(view).includes("Archived"));
+  assert.ok(allText(view).includes("work.org:30"));
+  const marks = byTag(view, "MARK");
+  assert.ok(marks.length >= 2);
+  assert.ok(marks.some((mark) => mark.textContent === "solar"));
+  assert.ok(allText(view).includes("1 shown of 2") || allText(view).includes("2 shown of 2"));
+  const currentInput = view.querySelector("#search-input");
+  assert.equal(doc.activeElement, currentInput);
+
+  currentInput.value = "xss";
+  currentInput.emit("input", { target: currentInput });
+  await delay(190);
+  await flush();
+  assert.equal(byTag(doc.byId("view"), "IMG").length, 0);
+  assert.equal(byTag(doc.byId("view"), "SCRIPT").length, 0);
+  assert.ok(allText(doc.byId("view")).includes('<img src=x onerror="boom()">'));
+  assert.ok(allText(doc.byId("view")).includes('<script>alert(1)</script> solar'));
+
+  const input3 = doc.byId("view").querySelector("#search-input");
+  input3.value = "TASK-MAIL";
+  const form = byTag(doc.byId("view"), "FORM")[0];
+  input3.emit("input", { target: input3 });
+  form.emit("submit", {});
+  await flush();
+  assert.equal(callsOf(server, "search.query").at(-1).params.query, "TASK-MAIL");
+  const open = byClass(doc.byId("view"), "exp-search-hit-open")[0];
+  assert.ok(open);
+  await open.click();
+  await flush();
+  assert.equal(app.state.route.path, "/tasks/task-mail");
+  assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-mail");
+});
+
+test("search handles ambiguous hits, empty results, paging, scopes and server errors", async () => {
+  const { doc, server, app } = await setup({ path: "/search?q=DUP" });
+  await flush();
+  assert.equal(callsOf(server, "search.query").length, 1);
+  const text = allText(doc.byId("view"));
+  assert.ok(text.includes("Ambiguous match; select none"));
+  assert.ok(text.includes("work.org:2"));
+  assert.ok(text.includes("other.org:4"));
+  assert.equal(byClass(doc.byId("view"), "exp-search-hit-open").length, 0);
+
+  await app.navigate("/search?q=empty");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("No matches for"));
+  await app.navigate("/search?q=page&scope=task");
+  await flush();
+  assert.equal(callsOf(server, "search.query").at(-1).params.scope, "task");
+  assert.ok(allText(doc.byId("view")).includes("First page"));
+  const more = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button) === "More results");
+  assert.ok(more);
+  await more.click();
+  await flush();
+  assert.equal(callsOf(server, "search.query").at(-1).params.cursor, "page-2");
+  assert.ok(allText(doc.byId("view")).includes("First page"));
+  assert.ok(allText(doc.byId("view")).includes("Second page"));
+
+  await app.navigate("/search?q=broken");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("Search failed"));
+  assert.ok(allText(doc.byId("view")).includes("unclosed quote"));
+  await app.navigate("/search?q=big");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("exceeds 1024 bytes"));
+
+  await app.navigate("/search");
+  await flush();
+  const recents = byClass(doc.byId("view"), "exp-recent-searches")[0];
+  assert.ok(recents);
+  const scope = doc.byId("view").querySelector("#search-scope");
+  const input = doc.byId("view").querySelector("#search-input");
+  input.value = "solar";
+  scope.value = "task";
+  scope.emit("change", {});
+  await flush();
+  assert.equal(callsOf(server, "search.query").at(-1).params.scope, "task");
+});
+
+test("Space opens read-only peek with details and stack back, Escape and Space restore row focus, and x is disabled", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  const rows = byClass(doc.byId("view"), "node");
+  await rows[0].click();
+  await flush();
+  await doc.byId("view").focus();
+  const space = keydown(doc, doc.activeElement || doc.byId("view"), "Space", { key: " " });
+  assert.equal(space.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-mail");
+  const peek = doc.byId("peek-region").querySelector(".exp-peek");
+  assert.ok(peek);
+  assert.ok(allText(peek).includes("Triage mail"));
+  assert.ok(allText(peek).includes("Blocked by"));
+  assert.ok(allText(peek).includes("Draft copy"));
+  assert.equal(byClass(peek, "exp-peek-back").length, 0);
+  const close = doc.byId("peek-region").querySelector(".exp-peek-close");
+  doc.activeElement = close;
+  const escape = keydown(doc, close, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.equal(doc.byId("peek-region").children.length, 0);
+  assert.equal(app.engine.getLayers().length, 0);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+
+  const peekButtons = byClass(doc.byId("view"), "exp-row-peek");
+  await peekButtons[0].click();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  await peekButtons[1].click();
+  await flush();
+  assert.equal(app.state.peekStack.length, 1);
+  assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-plan");
+  const back = doc.byId("peek-region").querySelector(".exp-peek-back");
+  assert.ok(back);
+  await back.click();
+  await flush();
+  assert.ok(allText(doc.byId("peek-region")).includes("Triage mail"));
+  assert.equal(app.state.peekStack.length, 0);
+  const closeButton = doc.byId("peek-region").querySelector(".exp-peek-close");
+  await closeButton.click();
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+
+  await app.navigate("/tasks/task-mail");
+  await flush();
+  await doc.byId("view").focus();
+  const beforeCalls = server.state.calls.length;
+  const x = keydown(doc, doc.byId("view"), "KeyX", { key: "x" });
+  assert.equal(x.defaultPrevented, true);
+  assert.match(doc.byId("announcer").textContent, /read-only/i);
+  assert.equal(server.state.calls.length, beforeCalls);
+  assert.equal(server.state.mutations.length, 0);
+});
+
+test("stale poll preserves data, blocks reads until explicit reload, and disconnect reconnect requires reload", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  server.state.revision = "rev-2";
+  await app.checkConnection();
+  assert.equal(app.state.stale, true);
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.match(doc.byId("stale").textContent, /vault state or local date changed/i);
+  assert.equal(doc.byId("status").textContent, "Connected — vault changed");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  assert.equal(callsOf(server, "view.query").at(-1).params.known_revision, "rev-1");
+
+  const callsBeforeFilter = server.state.calls.length;
+  const filterInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  filterInput.value = "Launch";
+  filterInput.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(server.state.calls.length, callsBeforeFilter);
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+
+  const nonKnownBefore = callsOf(server, "view.query").filter((call) => !call.params.known_revision).length;
+  const callsBeforeSearch = server.state.calls.length;
+  await app.navigate("/search?q=solar");
+  await flush();
+  assert.equal(callsOf(server, "search.query").length, 0);
+  assert.ok(allText(doc.byId("view")).includes("stale"));
+  assert.equal(server.state.calls.length, callsBeforeSearch);
+  await app.navigate("/tasks");
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  assert.equal(callsOf(server, "view.query").filter((call) => !call.params.known_revision).length, nonKnownBefore);
+
+  await doc.byId("reload").click();
+  await flush();
+  assert.equal(app.state.stale, false);
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(server.state.revision, "rev-2");
+
+  server.state.revision = "rev-3";
+  server.state.failures.push({ method: "view.query", message: "offline" });
+  await app.checkConnection();
+  assert.equal(app.state.connected, false);
+  assert.match(doc.byId("status").textContent, /^Disconnected:/);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.ok(doc.byId("stale").textContent.includes("last loaded vault data"));
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  assert.equal(doc.byId("reload").disabled, false);
+
+  const callsBeforePing = server.state.calls.length;
+  await app.checkConnection();
+  const newCalls = server.state.calls.slice(callsBeforePing).map((call) => call.method);
+  assert.deepEqual(newCalls, ["system.ping"]);
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("status").textContent, "Connected — reload required");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+
+  server.state.failures.push({ method: "view.query", message: "still offline" });
+  await doc.byId("reload").click();
+  await flush();
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.match(doc.byId("stale").textContent, /Reload failed/);
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  assert.equal(doc.byId("reload").disabled, false);
+  await doc.byId("reload").click();
+  await flush();
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+});
+
+test("manual reload keeps paged data and handles initial capability absence with a named snapshot fallback", async () => {
+  const fallback = await setup({
+    path: "/tasks",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(fallback.app.state.mode, "fallback");
+  assert.equal(callsOf(fallback.server, "vault.snapshot").length, 1);
+  assert.equal(callsOf(fallback.server, "view.query").length, 0);
+  assert.match(fallback.doc.byId("vault-label").textContent, /snapshot fallback/);
+  assert.equal(fallback.doc.byId("status").textContent, "Connected");
+
+  const fallback2 = await setup({
+    path: "/tasks",
+    server: {
+      capabilities: {
+        protocol_version: 1,
+        vault_id: "v",
+        vault: "TestVault",
+        methods: ["system.ping", "system.commands", "view.query"],
+        limits: {},
+      },
+      snapshot: makeSnapshot(),
+    },
+  });
+  assert.equal(fallback2.app.state.mode, "fallback");
+  assert.equal(callsOf(fallback2.server, "vault.snapshot").length, 1);
+  assert.equal(callsOf(fallback2.server, "view.query").length, 0);
+
+  const rejected = await setup({
+    path: "/tasks",
+    server: { viewRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(rejected.app.state.mode, "fallback");
+  assert.equal(callsOf(rejected.server, "vault.snapshot").length, 1);
+  assert.match(rejected.doc.byId("vault-label").textContent, /snapshot fallback/);
+  assert.equal(rejected.server.state.mutations.length, 0);
+});
+
+test("empty views, placeholder routes, view not found and initial connection failure render honest states", async () => {
+  const emptyServer = await setup({
+    path: "/tasks",
+    server: {
+      viewOverride(params) {
+        if (params.view === "list") {
+          return response({
+            view: "list",
+            label: "List",
+            layout: "list",
+            query: "kind:task archived:false",
+            today: "2026-12-23",
+            known_revision: "rev-1",
+            snapshot_revision: "rev-1",
+            files: [],
+            total: 0,
+            offset: 0,
+            limit: 50,
+            returned: 0,
+            has_more: false,
+            next_cursor: null,
+            grouped: false,
+            nodes: [],
+          });
+        }
+        return null;
+      },
+    },
+  });
+  await flush();
+  assert.ok(allText(emptyServer.doc.byId("view")).includes("No tasks in List"));
+
+  await emptyServer.app.navigate("/views/unknown");
+  await flush();
+  assert.ok(allText(emptyServer.doc.byId("view")).includes("View not found"));
+
+  await emptyServer.app.navigate("/missing-page");
+  await flush();
+  assert.ok(allText(emptyServer.doc.byId("view")).includes("Page not found"));
+
+  const failing = await setup({
+    path: "/tasks",
+    server: { failuresInitial: true },
+  });
+  assert.equal(failing.app.state.connected, true);
+  // Connection failure test with a failing ping during connect.
+  const doc = new FakeDocument();
+  const win = makeWindow({ path: "/tasks" });
+  const server = createPagedServer();
+  server.state.failures.push({ method: "system.ping", message: "service offline" });
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: server.fetch,
+    schedule: () => ({ cancel() {} }),
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+  });
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(app.state.connected, false);
+  assert.match(doc.byId("status").textContent, /^Disconnected: service offline/);
+  assert.equal(doc.byId("connect").disabled, false);
+});
+
+test("saved device views validate labels, persist device-locally, query view.query and never write the vault", async () => {
+  const storage = memoryStorage();
+  const { doc, server, app, win } = await setup({ path: "/tasks", storage });
+  const filterInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  filterInput.value = "priority:B";
+  filterInput.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.equal(doc.byId("save-view").hidden, false);
+  await doc.byId("save-view").click();
+  await flush();
+  const modal = doc.byId("modal-root");
+  const input = modal.querySelector("#save-view-label");
+  assert.ok(input);
+  input.value = "Triage";
+  const save = byClass(modal, "exp-btn").find((button) => allText(button) === "Save device-local view");
+  await save.click();
+  await flush();
+  assert.ok(allText(modal).includes("built-in view already uses"));
+  input.value = "Plan review";
+  await save.click();
+  await flush();
+  const stored = JSON.parse(win.localStorage.getItem("exponential.web.views.vault-test-1"));
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].label, "Plan review");
+  assert.equal(stored[0].query, "kind:task archived:false priority:B");
+  assert.equal(app.state.route.path.startsWith("/views/local-"), true);
+  const savedCall = callsOf(server, "view.query").at(-1);
+  assert.equal(savedCall.params.query, "kind:task archived:false priority:B");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.match(doc.byId("view-query").textContent, /This device only/);
+
+  await app.navigate("/views");
+  await flush();
+  const viewsText = allText(doc.byId("view"));
+  assert.ok(viewsText.includes("Plan review"));
+  assert.ok(viewsText.includes("This device only · Not synced"));
+  const remove = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button) === "Remove");
+  await remove.click();
+  await flush();
+  assert.equal(byClass(doc.byId("view"), "exp-btn").some((button) => allText(button) === "Plan review"), false);
+  assert.equal(server.state.mutations.length, 0);
+  assert.equal(byTag(doc.byId("view"), "SCRIPT").length, 0);
+});
+
+test("keyboard selection, counts, palette and help operate on paged rows with read-only disabled reasons", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  await doc.byId("view").focus();
+  const j = keydown(doc, doc.byId("view"), "KeyJ", { key: "j" });
+  assert.equal(j.defaultPrevented, true);
+  assert.equal(app.state.selectedKey.includes("work.org"), true);
+  const first = doc.activeElement;
+  assert.ok(first && first.classList.contains("node"));
+  await delay(0);
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "j" });
+  assert.notEqual(doc.activeElement, first);
+  keydown(doc, doc.byId("view"), "Digit2", { key: "2" });
+  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL 2");
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "j" });
+  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+
+  keydown(doc, doc.byId("view"), "KeyK", { metaKey: true, key: "k" });
+  await flush();
+  assert.equal(doc.byId("palette-layer").hidden, false);
+  const palette = doc.byId("palette-listbox");
+  const options = byClass(palette, "palette-item");
+  assert.ok(options.some((option) => allText(option).includes("Go to Triage")));
+  const disabled = options.find((option) => allText(option).includes("New task"));
+  assert.ok(disabled);
+  assert.equal(disabled.getAttribute("aria-disabled"), "true");
+  assert.match(allText(disabled), /read-only|not available/i);
+  doc.byId("palette-input").focus();
+  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+
+  await doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "Slash", { shiftKey: true, key: "?" });
+  await flush();
+  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.ok(allText(doc.byId("help-content")).includes("Go to Triage"));
+  doc.byId("help-close").focus();
+  await doc.byId("help-close").click();
+  await flush();
+  assert.equal(doc.byId("help-layer").hidden, true);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
+
+  const filterKey = keydown(doc, doc.byId("view"), "KeyF", { metaKey: true, key: "f" });
+  assert.equal(filterKey.defaultPrevented, true);
+  assert.equal(doc.activeElement.id, "view-filter-input");
+  assert.equal(server.state.mutations.length, 0);
+});
+
+test("paged view load more fetches the next cursor and keeps rows bounded", async () => {
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    server: {
+      viewOverride(params) {
+        if (params.query) return null;
+        if (params.view !== "list") return null;
+        const nodes = [
+          { path: "work.org", line: 1, byte_start: 1, byte_end: 5, level: 1, id: "a", title: "Alpha", kind: "task", keyword: "TODO", is_terminal: false, priority: "A", exp_key: "A-1", rank: null, energy: null, scheduled: null, deadline: null, closed: null, tags: [], archived: false, epic: "Work" },
+          { path: "work.org", line: 2, byte_start: 10, byte_end: 15, level: 1, id: "b", title: "Beta", kind: "task", keyword: "TODO", is_terminal: false, priority: "B", exp_key: "B-1", rank: null, energy: null, scheduled: null, deadline: null, closed: null, tags: [], archived: false, epic: "Work" },
+          { path: "work.org", line: 3, byte_start: 20, byte_end: 25, level: 1, id: "c", title: "Gamma", kind: "task", keyword: "TODO", is_terminal: false, priority: "C", exp_key: "C-1", rank: null, energy: null, scheduled: null, deadline: null, closed: null, tags: [], archived: false, epic: "Work" },
+        ];
+        const offset = params.cursor === "cursor-2" ? 2 : 0;
+        const page = nodes.slice(offset, offset + 2);
+        return response({
+          view: "list",
+          label: "List",
+          layout: "list",
+          query: "kind:task archived:false",
+          today: "2026-12-23",
+          known_revision: "rev-1",
+          snapshot_revision: "rev-1",
+          files: [],
+          total: 3,
+          offset,
+          limit: 2,
+          returned: page.length,
+          has_more: offset + page.length < 3,
+          next_cursor: offset + page.length < 3 ? `cursor-${offset + page.length}` : null,
+          grouped: false,
+          nodes: page,
+        });
+      },
+    },
+  });
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 2);
+  assert.equal(doc.byId("view-count").textContent, "2 / 3");
+  const more = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button).startsWith("Load more"));
+  assert.ok(more);
+  await more.click();
+  await flush();
+  assert.equal(callsOf(server, "view.query").at(-1).params.cursor, "cursor-2");
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 3);
+  assert.ok(allText(doc.byId("view")).includes("Gamma"));
+  assert.equal(doc.byId("view-count").textContent, "3");
+});
+
+test("paged failure mapping keeps invalid query and oversized search errors distinct without crashes", async () => {
+  const { doc, server, app } = await setup({ path: "/search?q=big" });
+  await flush();
+  assert.equal(callsOf(server, "search.query").length, 1);
+  assert.ok(allText(doc.byId("view")).includes("Search failed"));
+  assert.ok(allText(doc.byId("view")).includes("bytes 1024"));
+
+  const detail = await setup({ path: "/tasks/task-plan" });
+  detail.server.state.detailError = { code: -32006, message: "vault unavailable" };
+  await detail.app.navigate("/tasks/task-mail");
+  await flush();
+  assert.ok(allText(detail.doc.byId("view")).includes("Could not load task detail"));
+  assert.ok(allText(detail.doc.byId("view")).includes("vault unavailable"));
+  assert.equal(detail.server.state.mutations.length, 0);
+});
+
+test("stale poll blocks detail and peek reads without dropping retained data", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  server.state.revision = "rev-2";
+  await app.checkConnection();
+  assert.equal(app.state.stale, true);
+  const detailCalls = callsOf(server, "node.detail").length;
+  await app.navigate("/tasks/task-mail");
+  await flush();
+  assert.equal(callsOf(server, "node.detail").length, detailCalls);
+  assert.equal(app.state.stale, true);
+  assert.ok(allText(doc.byId("view")).includes("Stale snapshot"));
+  assert.equal(doc.byId("stale").hidden, false);
+
+  await app.navigate("/tasks");
+  await flush();
+  const rows = byClass(doc.byId("view"), "node");
+  assert.ok(rows.length > 0);
+  await rows[0].click();
+  await flush();
+  await doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "Space", { key: " " });
+  await flush();
+  assert.equal(callsOf(server, "node.detail").length, detailCalls);
+  assert.equal(app.state.stale, true);
+  assert.ok(allText(doc.byId("peek-region")).toLowerCase().includes("stale"));
+});
+
+test("failed reload on JSON-RPC errors retains data and stale until retry succeeds", async () => {
+  const view = await setup({ path: "/tasks" });
+  view.server.state.revision = "rev-2";
+  await view.app.checkConnection();
+  assert.equal(view.app.state.stale, true);
+  view.server.state.failures.push({ method: "view.query", code: -32006, message: "vault unavailable" });
+  await view.doc.byId("reload").click();
+  await flush();
+  assert.equal(view.app.state.stale, true);
+  assert.equal(view.doc.byId("stale").hidden, false);
+  assert.match(view.doc.byId("stale").textContent, /Reload failed/);
+  assert.ok(allText(view.doc.byId("view")).includes("Triage mail"));
+  assert.ok(allText(view.doc.byId("view")).includes("Plan launch"));
+  assert.equal(view.doc.byId("reload").disabled, false);
+  await view.doc.byId("reload").click();
+  await flush();
+  assert.equal(view.app.state.stale, false);
+  assert.equal(view.doc.byId("stale").hidden, true);
+  assert.equal(view.doc.byId("status").textContent, "Connected");
+
+  const detail = await setup({ path: "/tasks/task-mail" });
+  detail.server.state.revision = "rev-2";
+  await detail.app.checkConnection();
+  const detailCalls = callsOf(detail.server, "node.detail").length;
+  detail.server.state.failures.push({ method: "node.detail", code: -32001, message: "server error" });
+  await detail.doc.byId("reload").click();
+  await flush();
+  assert.equal(detail.app.state.stale, true);
+  assert.match(detail.doc.byId("stale").textContent, /Reload failed/);
+  assert.ok(allText(detail.doc.byId("view")).includes("Triage mail"));
+  assert.ok(allText(detail.doc.byId("view")).includes("IN-1"));
+  assert.equal(callsOf(detail.server, "node.detail").length, detailCalls + 1);
+  await detail.doc.byId("reload").click();
+  await flush();
+  assert.equal(detail.app.state.stale, false);
+  assert.equal(detail.doc.byId("status").textContent, "Connected");
+
+  const search = await setup({ path: "/search?q=solar" });
+  await flush();
+  search.server.state.revision = "rev-2";
+  await search.app.checkConnection();
+  search.server.state.failures.push({ method: "search.query", code: -32006, message: "vault unavailable" });
+  await search.doc.byId("reload").click();
+  await flush();
+  assert.equal(search.app.state.stale, true);
+  assert.match(search.doc.byId("stale").textContent, /Reload failed/);
+  assert.ok(allText(search.doc.byId("view")).includes("Active solar guide"));
+  await search.doc.byId("reload").click();
+  await flush();
+  assert.equal(search.app.state.stale, false);
+  assert.equal(search.doc.byId("status").textContent, "Connected");
+  assert.ok(allText(search.doc.byId("view")).includes("Active solar guide"));
+});
+
+test("route query strings persist through back navigation, anchors and last-route storage", async () => {
+  const storage = memoryStorage();
+  const { doc, win, server, app } = await setup({ path: "/my-work?tab=due", storage });
+  assert.equal(app.state.route.search, "?tab=due");
+  assert.equal(app.state.route.tab, "due");
+  const row = byClass(doc.byId("view"), "node")[0];
+  assert.ok(row);
+  await row.click();
+  await flush();
+  await doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "Enter", { key: "Enter" });
+  await flush();
+  assert.equal(app.state.route.kind, "detail");
+  assert.ok(app.state.route.path.startsWith("/tasks/"));
+  const back = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button) === "Back");
+  assert.ok(back);
+  await back.click();
+  await flush();
+  assert.equal(app.state.route.path, "/my-work");
+  assert.equal(app.state.route.search, "?tab=due");
+  assert.equal(app.state.route.tab, "due");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(
+    JSON.parse(win.localStorage.getItem("exponential.web.last-route.vault-test-1")),
+    "/my-work?tab=due"
+  );
+
+  const anchor = doc.createElement("a");
+  anchor.setAttribute("href", "/search?q=solar");
+  doc.body.append(anchor);
+  doc.emit("click", {
+    target: anchor,
+    button: 0,
+    metaKey: false,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+  });
+  await flush();
+  assert.equal(app.state.route.path, "/search");
+  assert.equal(app.state.route.search, "?q=solar");
+  assert.equal(app.state.route.q, "solar");
+  assert.equal(callsOf(server, "search.query").at(-1).params.query, "solar");
+  assert.equal(
+    JSON.parse(win.localStorage.getItem("exponential.web.last-route.vault-test-1")),
+    "/search?q=solar"
+  );
+
+  win.location.pathname = "/";
+  win.location.search = "";
+  win.emit("popstate", {});
+  await flush();
+  assert.equal(app.state.route.path, "/search");
+  assert.equal(app.state.route.search, "?q=solar");
+  assert.equal(app.state.route.q, "solar");
+  assert.ok(win.historyCalls.some((call) => call.type === "replaceState" && call.url === "/search?q=solar"));
+});
+
+test("in-view filter and display modal preserve focus and selection across updates", async () => {
+  const { doc, app } = await setup({ path: "/tasks" });
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.focus();
+  input.value = "Launch";
+  input.setSelectionRange(2, 4);
+  input.emit("input", { target: input });
+  await flush();
+  const nextInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  assert.notEqual(nextInput, input);
+  assert.equal(doc.activeElement, nextInput);
+  assert.equal(nextInput.value, "Launch");
+  assert.equal(nextInput.selectionStart, 2);
+  assert.equal(nextInput.selectionEnd, 4);
+  nextInput.emit("keydown", { key: "Enter" });
+  await flush();
+  const afterEnter = doc.byId("filter-bar").querySelector("#view-filter-input");
+  assert.equal(doc.activeElement, afterEnter);
+  assert.equal(afterEnter.selectionStart, 2);
+  assert.equal(afterEnter.selectionEnd, 4);
+
+  await doc.byId("display-toggle").click();
+  await flush();
+  const labelsButton = byClass(doc.byId("modal-root"), "exp-display-option").find(
+    (button) => allText(button) === "Labels"
+  );
+  assert.ok(labelsButton);
+  labelsButton.focus();
+  assert.equal(doc.activeElement, labelsButton);
+  await labelsButton.click();
+  await flush();
+  const labelsAfter = byClass(doc.byId("modal-root"), "exp-display-option").find(
+    (button) => allText(button) === "Labels"
+  );
+  assert.equal(labelsAfter.getAttribute("aria-pressed"), "true");
+  assert.equal(doc.activeElement, labelsAfter);
+  assert.equal(doc.activeElement === doc.byId("display-toggle"), false);
+  assert.equal(doc.byId("sidebar").hasAttribute("inert"), true);
+  await flush();
+  assert.equal(doc.activeElement, labelsAfter);
+});
+
+test("active row cursor is separate from checked selection state in paged rows", async () => {
+  const { doc, app } = await setup({ path: "/tasks" });
+  const row = byClass(doc.byId("view"), "node")[0];
+  assert.ok(row);
+  await row.click();
+  await flush();
+  const container = row.parentNode;
+  const checkbox = () => container.querySelector(".exp-row-checkbox");
+  assert.equal(container.getAttribute("data-state"), "peek-current");
+  assert.equal(checkbox().getAttribute("aria-checked"), "false");
+  assert.equal(row.getAttribute("aria-pressed"), "false");
+  assert.deepEqual(app.state.selectedKeys, []);
+
+  await app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  await flush();
+  assert.deepEqual(app.state.selectedKeys, ["task-mail"]);
+  assert.equal(checkbox().getAttribute("aria-checked"), "true");
+  assert.equal(checkbox().getAttribute("aria-pressed"), "true");
+  assert.equal(row.getAttribute("aria-pressed"), "true");
+  assert.ok(checkbox().children.length > 0);
+
+  await app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  await flush();
+  assert.equal(checkbox().getAttribute("aria-checked"), "false");
+  assert.equal(checkbox().getAttribute("aria-pressed"), "false");
+  assert.equal(row.getAttribute("aria-pressed"), "false");
+  assert.equal(checkbox().children.length, 0);
+
+  await app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  await flush();
+  await app.executeCommand("selection.clear", { kind: "view" }, { source: "key" });
+  await flush();
+  assert.equal(container.getAttribute("data-state"), "peek-current");
+  assert.equal(checkbox().getAttribute("aria-checked"), "false");
+  assert.equal(row.getAttribute("aria-pressed"), "false");
+});
+
+test("vault preferences migrate legacy storage and stay isolated per vault", async () => {
+  const storage = memoryStorage();
+  storage.setItem("exponential.web.preferences", JSON.stringify({ theme: "light", density: "dense" }));
+  const first = await setup({ path: "/settings", storage });
+  assert.equal(first.doc.documentElement.getAttribute("data-theme"), "light");
+  assert.equal(first.doc.documentElement.getAttribute("data-density"), "dense");
+  assert.equal(storage.getItem("exponential.web.preferences"), null);
+  assert.deepEqual(JSON.parse(storage.getItem("exponential.web.preferences.vault-test-1")), {
+    theme: "light",
+    density: "dense",
+  });
+  assert.equal(storage.getItem("exponential.web.active-vault"), "vault-test-1");
+
+  const otherCaps = {
+    protocol_version: 1,
+    vault_id: "vault-other",
+    vault: "OtherVault",
+    methods: [
+      "diagnostics.list",
+      "node.detail",
+      "search.query",
+      "system.capabilities",
+      "system.commands",
+      "system.ping",
+      "view.query",
+    ],
+    limits: { view_page_default: 50, search_page_max: 50 },
+  };
+  const second = await setup({ path: "/settings", storage, server: { capabilities: otherCaps } });
+  assert.equal(second.doc.documentElement.getAttribute("data-theme"), "dark");
+  assert.equal(second.doc.documentElement.getAttribute("data-density"), "comfortable");
+  assert.equal(storage.getItem("exponential.web.active-vault"), "vault-other");
+  assert.equal(JSON.parse(storage.getItem("exponential.web.preferences.vault-test-1")).theme, "light");
+  assert.equal(storage.getItem("exponential.web.preferences.vault-other"), null);
+});
+
+test("paged workspace exports displayed or selected rows locally without RPC writes", async () => {
+  const downloads = [];
+  const confirmations = [];
+  const doc = new FakeDocument();
+  const win = makeWindow({ path: "/tasks" });
+  const server = createPagedServer({});
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: server.fetch,
+    schedule: () => ({ cancel() {} }),
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+    confirm(message) {
+      confirmations.push(message);
+      return true;
+    },
+    download(payload) {
+      downloads.push(payload);
+      return true;
+    },
+  });
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(doc.byId("export-csv").disabled, false);
+  assert.equal(doc.byId("export-markdown").disabled, false);
+  const callsBefore = server.state.calls.length;
+  await doc.byId("export-csv").click();
+  assert.equal(confirmations.length, 1);
+  assert.match(confirmations[0], /Exports leave the protected vault/);
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].filename, "exponential-list-2026-12-23.csv");
+  assert.ok(downloads[0].text.includes("Plan launch"));
+  assert.ok(!downloads[0].text.includes("secret-token"));
+  assert.equal(server.state.calls.length, callsBefore);
+  await app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  assert.deepEqual(app.state.selectedKeys, ["task-mail"]);
+  await doc.byId("export-markdown").click();
+  assert.equal(downloads.length, 2);
+  assert.equal(downloads[1].filename, "exponential-list-2026-12-23-selected.md");
+  assert.ok(downloads[1].text.includes("Triage mail"));
+  assert.ok(!downloads[1].text.includes("Plan launch"));
+  assert.equal(server.state.calls.length, callsBefore);
+  assert.equal(server.state.mutations.length, 0);
+});
+
+test("paged /conflicts route preserves the read-only conflict centre, navigation and stale reload", async () => {
+  const { doc, server, app } = await setup({ path: "/conflicts" });
+  assert.equal(app.state.mode, "paged");
+  assert.equal(app.state.route.kind, "conflicts");
+  assert.equal(callsOf(server, "diagnostics.list").length, 1);
+  const view = doc.byId("view");
+  const root = byClass(view, "exp-conflicts")[0];
+  assert.ok(root);
+  assert.equal(root.getAttribute("data-state"), "ready");
+  assert.ok(allText(view).includes("Conflicts & diagnostics"));
+  assert.ok(allText(view).includes("duplicate key IN-1"));
+  assert.equal(byClass(doc.byId("tabs"), "exp-tab").length, 0);
+  assert.equal(doc.byId("filter-toggle").disabled, true);
+  assert.equal(doc.byId("export-csv").disabled, true);
+  assert.match(doc.byId("export-csv").getAttribute("title"), /read-only conflicts view/);
+  assert.equal(doc.byId("conflicts-count").textContent, "1");
+  assert.equal(doc.byId("conflicts-count").hidden, false);
+  assert.equal(doc.byId("conflicts-nav").getAttribute("aria-current"), "page");
+
+  const callsBefore = server.state.calls.length;
+  await app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  await app.executeCommand("motion.next", { kind: "view", count: 1 }, { source: "key", args: { count: 1 } });
+  assert.match(doc.byId("announcer").textContent, /Read-only conflicts view/);
+  const rows = byClass(view, "exp-conflicts-row");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].getAttribute("aria-current"), "true");
+  assert.equal(server.state.calls.length, callsBefore);
+
+  await doc.byId("conflicts-nav").click();
+  await flush();
+  server.state.revision = "rev-2";
+  await app.checkConnection();
+  assert.equal(app.state.stale, true);
+  const staleRoot = byClass(doc.byId("view"), "exp-conflicts")[0];
+  assert.equal(staleRoot.getAttribute("data-state"), "stale");
+  await doc.byId("reload").click();
+  await flush();
+  assert.equal(app.state.stale, false);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(byClass(doc.byId("view"), "exp-conflicts")[0].getAttribute("data-state"), "ready");
+  assert.equal(server.state.mutations.length, 0);
+});

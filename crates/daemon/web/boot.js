@@ -2,12 +2,15 @@
 
 (function applyDevicePreferences(root, storage, viewport) {
   if (!root) return;
-  const key = "exponential.web.preferences";
   let stored = null;
   if (storage) {
     try {
-      const raw = storage.getItem(key);
-      if (raw) stored = JSON.parse(raw);
+      const active = storage.getItem("exponential.web.active-vault");
+      if (active) {
+        const vault = String(active).replace(/[^a-zA-Z0-9._-]/g, "_");
+        const raw = storage.getItem(`exponential.web.preferences.${vault}`);
+        if (raw) stored = JSON.parse(raw);
+      }
     } catch (error) {
       stored = null;
     }

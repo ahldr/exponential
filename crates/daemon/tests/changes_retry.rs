@@ -1,10 +1,11 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use exponential_daemon::{
-    AuthToken, ChangeFeed, MethodRegistry, RpcServer, ServerConfig, VaultChanges,
+    AuthToken, ChangeFeed, MethodRegistry, RpcServer, ServerConfig, VaultChanges, WebServer,
+    WebToken,
 };
 use exponential_index::{Index, VaultConfig, VaultWatcher};
 use serde_json::{Value, json};
@@ -286,4 +287,87 @@ fn reconciliation_notifies_subscribers_of_external_edits_and_failures() {
     );
     drop(vault);
     fs::remove_dir_all(&temp).unwrap();
+}
+
+#[test]
+fn web_change_feed_enforces_origin_bearer_bounds_and_rejects_query_tokens() {
+    fn post(addr: std::net::SocketAddr, path: &str, headers: &str, body: &str) -> String {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    let feed = ChangeFeed::new("web-feed").unwrap();
+    let mut registry = MethodRegistry::new();
+    feed.register(&mut registry).unwrap();
+    let token = WebToken::generate().unwrap();
+    let secret = token.expose().to_owned();
+    let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
+    let addr = server.local_addr();
+    let valid = format!(
+        "Host: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer {secret}\r\nContent-Type: application/json\r\n"
+    );
+    let subscribe = json!({"jsonrpc":"2.0","method":"changes.subscribe","id":1}).to_string();
+    let response = post(addr, "/api", &valid, &subscribe);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let cursor = body["result"].clone();
+    assert_eq!(cursor["cursor"], 0);
+    assert_eq!(
+        post(
+            addr,
+            "/api",
+            &valid.replace(&format!("Origin: http://{addr}\r\n"), ""),
+            &subscribe
+        )
+        .split_whitespace()
+        .nth(1)
+        .unwrap(),
+        "403"
+    );
+    assert_eq!(
+        post(addr, "/api", &valid.replace(&secret, "wrong"), &subscribe)
+            .split_whitespace()
+            .nth(1)
+            .unwrap(),
+        "401"
+    );
+    assert_eq!(
+        post(addr, &format!("/api?token={secret}"), &valid, &subscribe)
+            .split_whitespace()
+            .nth(1)
+            .unwrap(),
+        "400"
+    );
+
+    for sequence in 1..=5 {
+        feed.publish("editor", json!({"sequence": sequence}))
+            .unwrap();
+    }
+    let poll = json!({"jsonrpc":"2.0","method":"changes.poll","params":cursor,"id":2}).to_string();
+    let response = post(addr, "/api", &valid, &poll);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!response.contains(&secret));
+    let body: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let events = body["result"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(body["result"]["has_more"], true);
+    assert_eq!(body["result"]["cursor"], 3);
+
+    let malformed = json!({"jsonrpc":"2.0","method":"changes.poll","params":{"stream":"x","cursor":"bad"},"id":3}).to_string();
+    let response = post(addr, "/api", &valid, &malformed);
+    assert!(response.contains(r#""code":-32602"#), "{response}");
+    let stale = json!({"jsonrpc":"2.0","method":"changes.poll","params":{"stream":"other","cursor":0},"id":4}).to_string();
+    let response = post(addr, "/api", &valid, &stale);
+    assert!(response.contains(r#""code":-32005"#), "{response}");
 }

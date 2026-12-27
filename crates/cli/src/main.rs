@@ -17,6 +17,7 @@ mod output;
 mod read;
 mod schema;
 mod summary;
+mod template;
 mod vault;
 mod views;
 
@@ -109,6 +110,30 @@ fn execute(parsed: ParsedInvocation) -> Result<(), CliError> {
         Invocation::CreateTask(args) => {
             let report = create_task::run(&args)?;
             create_task::write_result(&mut stdout, parsed.format, &args[0], &report)
+        }
+        Invocation::TemplateValidate(request) => {
+            let report = template::validate(&request)?;
+            template::write_validate_result(&mut stdout, parsed.format, &report)
+        }
+        Invocation::TemplatePreview(request) => {
+            let report = template::preview(&request)?;
+            template::write_plan_result(
+                &mut stdout,
+                parsed.format,
+                "template-preview",
+                &report,
+                false,
+            )
+        }
+        Invocation::TemplateInstantiate(args) => {
+            let report = template::instantiate(&args)?;
+            template::write_plan_result(
+                &mut stdout,
+                parsed.format,
+                "template-instantiate",
+                &report,
+                true,
+            )
         }
         Invocation::SetRank(args) => {
             let report = mutate::run(mutate::MutationKind::SetRank, &args)?;

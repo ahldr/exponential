@@ -342,6 +342,57 @@ fn read_methods_enforce_http_boundaries_and_no_store() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn read_methods_skip_symlinked_vault_content_and_never_leak_outside_files() {
+    use std::os::unix::fs::symlink;
+
+    let vault = TempVault::new("symlink-boundary");
+    let outside = TempVault::new("symlink-outside");
+    outside.write(
+        "secret.org",
+        "* TODO Outside leak\n:PROPERTIES:\n:ID: outside-secret\n:END:\nOutsideLeakMarker\n",
+    );
+    vault.write(
+        "real.org",
+        "* TODO Real item\n:PROPERTIES:\n:ID: real-1\n:END:\nRealMarker\n",
+    );
+    symlink(
+        outside.root.join("secret.org"),
+        vault.root.join("linked.org"),
+    )
+    .unwrap();
+    symlink(&outside.root, vault.root.join("linked-dir")).unwrap();
+    let vault_before = vault.snapshot();
+    let outside_before = outside.snapshot();
+    let server = Server::from_vault(&vault, false, None);
+
+    let snapshot = server.ok("vault.snapshot", Some(json!({"today": "2026-12-23"})));
+    let files = snapshot["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["path"], "real.org");
+    let nodes = snapshot["nodes"].as_array().unwrap();
+    assert!(
+        nodes
+            .iter()
+            .all(|node| node["id"] != "outside-secret" && node["title"] != "Outside leak")
+    );
+
+    let leaked = server.ok(
+        "search.query",
+        Some(json!({"query": "outsideleakmarker", "today": "2026-12-23"})),
+    );
+    assert_eq!(leaked["total"], 0);
+    let found = server.ok(
+        "search.query",
+        Some(json!({"query": "realmarker", "today": "2026-12-23"})),
+    );
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["hits"][0]["id"], "real-1");
+    assert_eq!(vault.snapshot(), vault_before);
+    assert_eq!(outside.snapshot(), outside_before);
+}
+
 const VIEW_WORK: &str = "\
 :PROPERTIES:\n\
 :ID: epic-work\n\

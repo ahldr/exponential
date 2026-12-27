@@ -38,6 +38,7 @@ pub fn valid_managed_property_value(name: &str, value: &str) -> bool {
         "EXP_TYPE" => crate::EntityKind::parse(value).is_some(),
         "EXP_RANK" => valid_rank(value),
         "EXP_ENERGY" => valid_energy(value),
+        "EXP_TEMPLATE" => ["task", "project", "note"].contains(&value),
         "EFFORT" => value.is_empty() || valid_effort(value),
         _ => true,
     }

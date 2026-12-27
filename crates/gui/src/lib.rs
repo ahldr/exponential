@@ -2370,7 +2370,7 @@ DEADLINE: <2026-12-21 Mon>
         assert_eq!(populated.state().active_view().id, "inbox");
         assert_eq!(
             populated.state().active_view().query,
-            parse_query("kind:task state:INBOX").unwrap()
+            parse_query("kind:task state:INBOX archived:false").unwrap()
         );
         assert!(
             populated

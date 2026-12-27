@@ -472,16 +472,30 @@ async function measureConnectedState(browser, profile) {
   const viewSwitch = await evaluate(
     send,
     `(async () => {
+      const rowCount = () => document.querySelectorAll('#view .node, #view [role="option"], #view [role="listitem"]').length;
       const tabs = [...document.querySelectorAll('#tabs [role="tab"], #tabs button')];
       if (tabs.length < 2) return { available: false, reason: "fewer than two view tabs" };
-      const target = tabs.find((tab) => tab.getAttribute("aria-selected") !== "true") || tabs[1];
+      const preferred = tabs.find((tab) => ["List", "Board"].includes((tab.textContent || "").trim()) && tab.getAttribute("aria-selected") !== "true");
+      const target = preferred || tabs.find((tab) => tab.getAttribute("aria-selected") !== "true") || tabs[1];
+      const title = document.querySelector('#view-title');
+      const targetLabel = (target.textContent || "").trim();
       const start = performance.now();
       target.click();
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const deadline = Date.now() + 2000;
+      let updated = false;
+      while (Date.now() < deadline) {
+        const titleReady = !title || !targetLabel || (title.textContent || "").trim().includes(targetLabel);
+        if (titleReady && rowCount() > 0) {
+          updated = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
       return {
         available: true,
         view_switch_ms: performance.now() - start,
-        rendered_rows: document.querySelectorAll('#view .node, #view [role="option"], #view [role="listitem"]').length,
+        rendered_rows: rowCount(),
+        updated,
       };
     })()`,
     { awaitPromise: true },
@@ -501,12 +515,12 @@ async function measureConnectedState(browser, profile) {
         .join("|");
       const before = signature();
       const start = performance.now();
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true, cancelable: true }));
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "j", code: "KeyJ", bubbles: true, cancelable: true }));
+      const elapsed = performance.now() - start;
       return {
         available: true,
         changed: signature() !== before,
-        elapsed_ms: performance.now() - start,
+        elapsed_ms: elapsed,
       };
     })()`,
     { awaitPromise: true },
@@ -533,8 +547,24 @@ async function measureConnectedState(browser, profile) {
       scroll = await evaluate(
         send,
         `(async () => {
-          const frames = [];
+          const baseline = [];
           let previous = performance.now();
+          for (let index = 0; index < 8; index += 1) {
+            await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+            const now = performance.now();
+            baseline.push(now - previous);
+            previous = now;
+          }
+          baseline.sort((left, right) => left - right);
+          const cadence = baseline[Math.floor(baseline.length / 2)];
+          if (cadence > 16.7) {
+            return {
+              available: false,
+              reason: "headless browser animation-frame cadence " + cadence.toFixed(1) + " ms exceeds the 16.7 ms scroll frame budget floor; live scroll frame timing is not measurable here",
+            };
+          }
+          const frames = [];
+          previous = performance.now();
           for (let index = 0; index < 60; index += 1) {
             window.scrollBy(0, 40);
             await new Promise((resolve) => requestAnimationFrame(() => resolve()));

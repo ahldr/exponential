@@ -1974,6 +1974,7 @@ fn generic_properties_share_managed_validation_and_reserved_fields() {
     for (name, value) in [
         ("ID", "changed"),
         ("EXP_SCHEMA", "1"),
+        ("exp_template", "task"),
         ("EXP_RANK", &"a".repeat(65)),
         ("EFFORT", "1234567:00"),
         ("EFFORT", "1:60"),

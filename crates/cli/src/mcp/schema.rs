@@ -237,6 +237,59 @@ pub(super) fn tools() -> Vec<Value> {
             fields(vec![]),
             &[],
         ),
+        read_tool(
+            "template_validate",
+            "Validate inert Org template definitions in templates.org, optionally one exact template ID or EXP_KEY.",
+            fields(vec![(
+                "selector",
+                bounded_string(
+                    "Optional exact template ID or EXP_KEY in templates.org",
+                    256,
+                ),
+            )]),
+            &[],
+        ),
+        read_tool(
+            "template_preview",
+            "Preview instantiating one inert Org template into a destination file without writing: reports fresh candidate UUIDv7 IDs, internal id: link rewrites and exact inserted bytes.",
+            fields(vec![
+                (
+                    "template",
+                    bounded_string("Exact template ID or EXP_KEY in templates.org", 256),
+                ),
+                ("file", file_path()),
+                ("title", title()),
+                (
+                    "state",
+                    bounded_string(
+                        "Optional declared active workflow state override for task templates",
+                        128,
+                    ),
+                ),
+            ]),
+            &["template", "file", "title"],
+        ),
+        mutation_tool(
+            "template_instantiate",
+            "Instantiate one inert Org template into an existing Org file with fresh UUIDv7 IDs and internal id: link rewriting after checking the complete file revision and shared command validation. Leaves templates.org unchanged.",
+            fields(vec![
+                (
+                    "template",
+                    bounded_string("Exact template ID or EXP_KEY in templates.org", 256),
+                ),
+                ("file", file_path()),
+                ("expected_revision", revision()),
+                ("title", title()),
+                (
+                    "state",
+                    bounded_string(
+                        "Optional declared active workflow state override for task templates",
+                        128,
+                    ),
+                ),
+            ]),
+            &["template", "file", "expected_revision", "title"],
+        ),
         mutation_tool(
             "capture",
             "Append an inbox task to an existing Org file after checking its complete revision and shared command validation. Identical active capture is a no-op.",

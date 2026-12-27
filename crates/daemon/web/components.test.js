@@ -191,7 +191,12 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     "href=\"/app.css\"",
     "src=\"/boot.js\"",
     "src=\"/dom.js\"",
+    "src=\"/export.js\"",
+    "src=\"/conflicts.js\"",
     "src=\"/app.js\"",
+    "id=\"export-csv\"",
+    "id=\"export-markdown\"",
+    "id=\"export-warning\"",
   ];
   for (const expected of required) assert.ok(html.includes(expected), `missing ${expected}`);
   assert.ok(html.indexOf("id=\"personal\"") < 0);
@@ -293,7 +298,12 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   assert.ok(text(detail).includes("Unsupported Org block shown as source"));
 
   assert.equal(dom.safeHref("javascript:alert(1)"), null);
+  assert.equal(dom.safeHref("JaVaScRiPt:alert(1)"), null);
+  assert.equal(dom.safeHref(" javascript:alert(1)"), null);
+  assert.equal(dom.safeHref("java\nscript:alert(1)"), null);
   assert.equal(dom.safeHref("data:text/html,boom"), null);
+  assert.equal(dom.safeHref("blob:https://example.invalid/x"), null);
+  assert.equal(dom.safeHref("filesystem:https://example.invalid/x"), null);
   assert.equal(dom.safeHref("file:///etc/passwd"), null);
   assert.equal(dom.safeHref("vbscript:msgbox(1)"), null);
   assert.equal(dom.safeHref("//evil.example/x"), null);
@@ -353,7 +363,10 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "controls.js",
     "views.js",
     "surfaces.js",
+    "conflicts.js",
     "dom.js",
+    "export.js",
+    "workspace.js",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");
@@ -366,10 +379,38 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
       "new Function",
       "http://",
       "https://",
+      "console.",
+      "sessionStorage",
+      "indexedDB",
+      "caches.",
+      "document.cookie",
+      "serviceWorker",
+      "WebSocket",
+      "EventSource",
+      "location.href",
+      "location.search",
+      "URLSearchParams",
     ]) {
       assert.equal(source.includes(forbidden), false, `${file} contains ${forbidden}`);
     }
+    if (file !== "app.js") {
+      assert.equal(source.includes("history."), false, `${file} contains history.`);
+    }
+    if (file !== "app.js" && file !== "boot.js") {
+      assert.equal(source.includes("localStorage"), false, `${file} uses persistent storage`);
+    }
   }
+  const app = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+  assert.ok(app.includes("exponential.web.sidebar."));
+  assert.equal(app.includes("window.history"), false);
+  for (const match of app.matchAll(/history\.([A-Za-z]+)/g)) {
+    assert.ok(["pushState", "replaceState"].includes(match[1]), `unexpected history.${match[1]}`);
+  }
+  const boot = fs.readFileSync(path.join(__dirname, "boot.js"), "utf8");
+  assert.ok(boot.includes("exponential.web.preferences."));
+  assert.ok(boot.includes("exponential.web.active-vault"));
+  assert.equal(boot.includes('getItem("exponential.web.preferences")'), false);
+  assert.equal(boot.includes("setItem"), false);
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.equal(/url\(\s*["']?https?:/i.test(css), false);
   assert.equal(css.includes("@import"), false);
@@ -1047,4 +1088,51 @@ test("design tokens define dark, light and dense values with AA contrast minima"
   }
   assert.equal(css.includes(".ttf"), false);
   assert.ok(css.includes(".exp-banner[data-kind=\"stale\"]"));
+});
+
+test("boot applies vault-keyed preferences only through the active vault pointer", () => {
+  const source = fs.readFileSync(path.join(__dirname, "boot.js"), "utf8");
+  const run = (storage) => {
+    const root = {
+      attributes: {},
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) {
+        return this.attributes[name] || null;
+      },
+    };
+    new Function("document", "localStorage", "matchMedia", source)(
+      { documentElement: root },
+      storage,
+      () => ({ matches: false })
+    );
+    return root.attributes;
+  };
+  const store = (entries) => ({
+    getItem(key) {
+      return Object.prototype.hasOwnProperty.call(entries, key) ? entries[key] : null;
+    },
+  });
+  const scoped = run(
+    store({
+      "exponential.web.active-vault": "vault-a",
+      "exponential.web.preferences.vault-a": JSON.stringify({ theme: "light", density: "dense" }),
+    })
+  );
+  assert.equal(scoped["data-theme"], "light");
+  assert.equal(scoped["data-density"], "dense");
+  const legacyOnly = run(
+    store({ "exponential.web.preferences": JSON.stringify({ theme: "light", density: "dense" }) })
+  );
+  assert.equal(legacyOnly["data-theme"], "dark");
+  assert.equal(legacyOnly["data-density"], "comfortable");
+  const otherVault = run(
+    store({
+      "exponential.web.active-vault": "vault-b",
+      "exponential.web.preferences.vault-a": JSON.stringify({ theme: "light", density: "dense" }),
+    })
+  );
+  assert.equal(otherVault["data-theme"], "dark");
+  assert.equal(otherVault["data-density"], "comfortable");
 });

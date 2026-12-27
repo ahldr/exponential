@@ -75,7 +75,12 @@ impl BuiltInView {
 
     pub fn definition(self) -> ViewDefinition {
         let (id, label, query_source, layout) = match self {
-            Self::Inbox => ("inbox", "Inbox", "kind:task state:INBOX", ViewLayout::List),
+            Self::Inbox => (
+                "inbox",
+                "Inbox",
+                "kind:task state:INBOX archived:false",
+                ViewLayout::List,
+            ),
             Self::Backlog => (
                 "backlog",
                 "Backlog",

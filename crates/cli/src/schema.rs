@@ -302,6 +302,24 @@ pub fn build() -> SchemaDocument {
                 flags: vault_flags(),
             },
             CommandSpec {
+                name: "template-instantiate",
+                summary: "Instantiate one inert Org template into a destination file with fresh UUIDv7 IDs and an expected revision",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "template-preview",
+                summary: "Preview exact template insertion bytes, created IDs and rewritten internal links without writing",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
+                name: "template-validate",
+                summary: "Validate inert Org template definitions in templates.org without writing",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
                 name: "version",
                 summary: "Print CLI and JSON schema versions (alias: --version)",
                 read_only: true,

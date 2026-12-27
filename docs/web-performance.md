@@ -1,6 +1,6 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8 baseline, updated with WEB-9 read-cache results.
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results and the WEB-13 S1 read-only workspace run.
 
 **Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
 baseline was based on master `130895f`; WEB-9 follow-up runs were based on
@@ -96,10 +96,19 @@ personal vault and makes no non-loopback requests.
 
 Measurement definitions:
 
-- **Shell transfer:** GET `/`, `/app.js` and `/app.css` from the local service;
-  gzip size uses default compression. No fonts are bundled yet, so the budget
-  covers HTML+JS+CSS only. Static asset text is also scanned for remote
-  `http://`/`https://` references.
+- **Shell transfer:** GET all 37 shell resources served by the local service:
+  `/`, `/sw.js`, `/asset-version.json`, every bundled JS module (including the
+  conflicts centre, PWA policy/controller and workspace/exporter modules),
+  `/app.css`,
+  `/manifest.webmanifest`, `/favicon.ico`, the local icons and license notices,
+  and all six bundled WOFF2 font files (plus their license/notice text).
+  Default gzip compression is applied to every file; fonts are reported
+  separately because WOFF2 is already compressed and gzip does not shrink it.
+  The budget therefore covers the complete bundled shell and font payload, not
+  only HTML+JS+CSS. HTML, JS, CSS and manifest responses are also scanned for
+  remote `http://`/`https://` references. The historical WEB-8/WEB-9 rows below
+  used the earlier three-file (`/`, `/app.js`, `/app.css`) scope and are kept
+  only as recorded history.
 - **Browser shell:** five measured warm navigations after one warm-up, HTTP
   browser cache disabled, p95 over the runs. FCP comes from the browser paint
   entry. Shell interactive is the time to focus the token input and complete a
@@ -268,8 +277,93 @@ in-memory per `VaultViews` process: the first read after startup or a content
 change still pays parse/index cost, and every read pays file-read plus content
 revision hashing to avoid stale responses. The RPC rows are measured on the
 10k one-file fixture; 1,000-file request revalidation cost is not separately
-timed. The bundled browser preview still uses full `vault.snapshot` and fails
-`-32008` on 10k until the S1 workspace consumes the paged reads; WEB-13
-remaining browser rows stay unavailable. Re-run the harness after WEB-13
-lands; the browser probe already measures shell paint/network, connection, view
-switch and keyboard selection behavior when the loaded view supports them.
+timed. The historical WEB-8/WEB-9 browser preview used full `vault.snapshot` and failed
+`-32008` on 10k; the WEB-13 S1 workspace now consumes the paged read RPCs and
+is measured below.
+
+
+## S1 read-only workspace results (WEB-13)
+
+**Run:** 2026-12-26, release build on the same Apple M1 reference host, shared
+host load from parallel worktrees. Source base: `master` `b8aac71` (with the
+WEB-13 worktree changes rebased onto it, including WEB-10's conflict centre). No synthetic vault was committed;
+every fixture was generated in a temporary directory and removed.
+
+The browser probe now targets the List/Board tab on the connected S1 workspace
+and waits for the rendered target view, measures `j` from keydown to the DOM
+selection update (no animation-frame floor), samples the browser's idle
+animation-frame cadence before attempting the scroll-frame budget, and reports
+the 10k S1 connection status. The workspace itself serves
+`system.capabilities`, `view.query`, `node.detail`, `search.query` and
+`diagnostics.list` with the WEB-9 derived read cache.
+
+The shell transfer measurement now includes every served shell asset and all
+six WOFF2 fonts (37 resources, now including `/conflicts.js` from WEB-10):
+1,097,887 bytes raw and 502,864 bytes gzip (491.08 KB, including 336,335 bytes
+of already-compressed fonts), within the 500 KB budget. Fresh reruns after the reviewer fixes recorded:
+
+- Full browser run exited zero: **15 pass, 0 fail, 15 unavailable, 21 info**.
+- `--no-browser` exited zero: **9 pass, 0 fail, 21 unavailable, 14 info**.
+
+### S1 measured budgets
+
+| Check | Value | Budget | Notes |
+| --- | ---: | ---: | --- |
+| Shell transfer compressed | 491.08 KB | ≤ 500 KB | 37 served shell assets including `/conflicts.js` and 6 WOFF2 fonts; raw 1,097,887 B, gzip 502,864 B, fonts 336,335 B gzip; 0 remote references |
+| Browser FCP p95 | 56.00 ms | ≤ 300 ms | 5 warm loopback shell loads (24–56 ms), HTTP cache disabled |
+| Browser shell interactive p95 | 85.10 ms | ≤ 1,000 ms | token input focus and frame after load |
+| Browser non-loopback requests | 0 | 0 | 30 observed requests, all loopback |
+| Cold index one file | 113.30 ms | ≤ 250 ms | 10,000 nodes |
+| Cold index 1,000 files | 788.68 ms | ≤ 1,000 ms | 10,000 nodes |
+| `view.query` page 50 | 23.54 ms | ≤ 100 ms | 20 samples over the 10k fixture |
+| `node.detail` | 11.39 ms | ≤ 20 ms | 20 samples |
+| `search.query` page 50 | 23.09 ms | ≤ 150 ms | 20 samples |
+| Mutation title including atomic write | 80.98 ms | ≤ 150 ms | 20 samples (76.91–81.01 ms); read-only browser workspace does not send it |
+| Service idle CPU | 0.00% | < 1% | 3.01 s window |
+| 10k S1 connect (info) | 229.50 ms | — | browser `system.capabilities` through first rendered `/my-work` query |
+| 10k view switch p95 | 33.20 ms | ≤ 50 ms | click to rendered target List view, 100 DOM row selectors (50 rows × row+button) |
+| 10k selection move | 3.20 ms | ≤ 16 ms | keydown `j` to selected-row DOM update |
+| 10k tab heap | 9.16 MB | ≤ 150 MB | 12,094 DOM nodes after the S1 view |
+| Mixed S1 connect (info) | 22.30 ms | — | 24 files, 248 nodes |
+| Mixed view switch (info) | 25.60 ms | — | 100 rendered rows |
+| Mixed JS heap (info) | 8.49 MB | — | 10,960 DOM nodes |
+
+### S1 unavailable browser rows recorded honestly
+
+- **Scroll 10,000 tasks:** the headless Chromium used here delivered idle
+  animation frames at a ~33.4 ms cadence, above the 16.7 ms budget floor even
+  before scrolling; the probe records scroll frame rows unavailable rather than
+  reporting a misleading frame-interval failure. Mounted rows stay at 50 rows
+  (100 row/button selectors), well below the 150-row limit, and manual scroll
+  selection independence is covered by DOM tests. Live 60 Hz scroll timing
+  needs a display-rate browser run.
+- **Palette open/filter, in-view filter keystroke and global search first/
+  complete UI budgets are incomplete, not passed.** The harness records
+  `browser_palette_open_ms`, `browser_palette_keystroke_ms`,
+  `browser_in_view_filter_keystroke_ms`, `browser_global_search_first_ms` and
+  `browser_global_search_complete_ms` as explicit unavailable rows because the
+  probe does not yet time those S1 surfaces; they are excluded from the pass
+  count. Behavior, keyboard/focus, IME suppression, debounce and bounded paging
+  are covered by `vim.test.js`, `web-keys.test.js`, `web-workspace.test.js` and
+  the real-service headless smoke check recorded in the ticket. The global
+  search input intentionally debounces 150 ms, so end-to-end first-result
+  latency is not the same measure as the warm `search.query` RPC row. These UI
+  timing budgets remain open follow-up work rather than evidence of S1
+  pass.
+- **Cold process usable on 10k:** the child reaches READY in ~32 ms and the S1
+  browser connects in 229.50 ms, but full cold-process usable timing including
+  browser launch is not measured by this harness.
+- **Search first-result RPC latency:** the single-paged `search.query` response
+  returns the complete page; first-result timing cannot be separated without
+  streaming.
+- **Preview/undo:** `batch.preview`/`history.undo` remain pending `RPC-6`; the
+  S1 workspace sends no mutations.
+- **Resident service RSS for a dedicated 10k view:** the harness records RSS
+  after the failed full-snapshot request (137.56 MB) and after the mixed
+  snapshot (13.20 MB), but does not sample a separate resident 10k paged view.
+- **Unverified platform scope:** manual macOS screen-reader, real IME/clipboard
+  composition and cross-browser keyboard-conflict checks remain follow-up
+  platform verification, not passed by automated headless checks.
+
+The historical WEB-8/WEB-9 results below remain as recorded for those base
+commits; the WEB-9 read-cache RPC values above are from the WEB-13 release run.

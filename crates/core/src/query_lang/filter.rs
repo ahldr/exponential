@@ -9,7 +9,15 @@ use crate::{EntityKind, QueryFilter, RelativeDate};
 pub(super) fn is_filter_key(key: &str) -> bool {
     matches!(
         key,
-        "kind" | "state" | "tag" | "priority" | "scheduled" | "deadline" | "closed" | "archived"
+        "kind"
+            | "state"
+            | "tag"
+            | "priority"
+            | "scheduled"
+            | "deadline"
+            | "closed"
+            | "archived"
+            | "terminal"
     )
 }
 
@@ -75,6 +83,11 @@ pub(super) fn parse_filter_clause(
         "archived" => match value.as_str() {
             "true" => Ok(QueryFilter::Archived(true)),
             "false" => Ok(QueryFilter::Archived(false)),
+            _ => Err(invalid()),
+        },
+        "terminal" => match value.as_str() {
+            "true" => Ok(QueryFilter::Terminal(true)),
+            "false" => Ok(QueryFilter::Terminal(false)),
             _ => Err(invalid()),
         },
         _ => unreachable!("is_filter_key covered all filter clauses"),
@@ -549,6 +562,7 @@ pub(super) fn write_filter_clause(
             write_relative_date(f, *date)
         }
         QueryFilter::Archived(archived) => write!(f, "archived:{archived}"),
+        QueryFilter::Terminal(terminal) => write!(f, "terminal:{terminal}"),
         QueryFilter::All(_) | QueryFilter::Any(_) | QueryFilter::Not(_) => {
             unreachable!("expression nodes are written by write_filter_expression")
         }
