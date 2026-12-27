@@ -447,3 +447,34 @@ test("saved view labels, capabilities, limits and diagnostics summaries validate
   assert.equal(workspace.responseToSections({ nodes: [] }).length, 0);
   assert.equal(workspace.nodeToTaskModel({ id: "task-1", exp_key: "T-1", title: "Alpha", tags: ["ops"] }, true).rowState, "peek-current");
 });
+
+test("peek return selectors match managed IDs and require exact unmanaged source revision and span", () => {
+  const files = [{ path: "a.org", revision: "rev-1" }];
+  const first = { id: "same-title-1", title: "Duplicate", path: "a.org", byte_start: 10, byte_end: 40 };
+  const second = { id: "same-title-2", title: "Duplicate", path: "a.org", byte_start: 50, byte_end: 80 };
+  const firstSelector = workspace.nodeSelector(first, files);
+  assert.equal(firstSelector.id, "same-title-1");
+  assert.equal(workspace.nodeMatchesSelector(first, firstSelector, files), true);
+  assert.equal(workspace.nodeMatchesSelector(second, firstSelector, files), false);
+  assert.equal(workspace.nodeMatchesSelector({ ...second, id: "different", title: "Duplicate" }, firstSelector, files), false);
+
+  const unmanaged = { id: null, title: "Loose line", path: "a.org", byte_start: 100, byte_end: 130 };
+  const unmanagedSelector = workspace.nodeSelector(unmanaged, files);
+  assert.equal(unmanagedSelector.sourceRevision, "rev-1");
+  assert.equal(workspace.nodeMatchesSelector(unmanaged, unmanagedSelector, files), true);
+  assert.equal(workspace.nodeMatchesSelector(unmanaged, unmanagedSelector, [{ path: "a.org", revision: "rev-2" }]), false);
+  assert.equal(workspace.nodeMatchesSelector({ ...unmanaged, byte_end: 131 }, unmanagedSelector, files), false);
+  assert.equal(workspace.nodeMatchesSelector({ ...unmanaged, id: "now-managed" }, unmanagedSelector, files), false);
+  assert.equal(workspace.nodeMatchesSelector({ ...unmanaged, title: "Renamed line" }, unmanagedSelector, files), true);
+
+  const entries = [
+    { node: first },
+    { node: second },
+    { node: { ...second, id: "third" } },
+  ];
+  assert.equal(workspace.findEntryBySelector(entries, workspace.nodeSelector(second, files), files).node, second);
+  assert.equal(workspace.neighborAfterRemoval(["a", "b", "c"], ["a", "c"], "b"), "c");
+  assert.equal(workspace.neighborAfterRemoval(["a", "b", "c"], ["a", "b"], "c"), "b");
+  assert.equal(workspace.neighborAfterRemoval(["a", "b", "c"], ["a"], "b"), "a");
+  assert.equal(workspace.neighborAfterRemoval(["a", "b", "c"], [], "b"), null);
+});

@@ -585,6 +585,67 @@
     return node.id || nodeKey(node);
   }
 
+  function sourceRevisionFor(node, files) {
+    const path = node && node.path ? String(node.path) : "";
+    if (!path || !Array.isArray(files)) return null;
+    const file = files.find((entry) => entry && String(entry.path || "") === path);
+    return file && file.revision !== undefined && file.revision !== null
+      ? String(file.revision)
+      : null;
+  }
+
+  function nodeSelector(node, files) {
+    if (!node) return null;
+    const managedId = node.id !== undefined && node.id !== null && String(node.id) !== ""
+      ? String(node.id)
+      : null;
+    return {
+      id: managedId,
+      path: node.path ? String(node.path) : "",
+      byteStart: Number(node.byte_start) || 0,
+      byteEnd: Number(node.byte_end) || 0,
+      expKey: node.exp_key ? String(node.exp_key) : null,
+      sourceRevision: managedId ? null : sourceRevisionFor(node, files),
+    };
+  }
+
+  function nodeMatchesSelector(node, selector, files) {
+    if (!node || !selector) return false;
+    if (selector.id) {
+      return Boolean(node.id) && String(node.id) === selector.id;
+    }
+    if (node.id) return false;
+    if (!selector.sourceRevision) return false;
+    return (
+      String(node.path || "") === String(selector.path || "") &&
+      (Number(node.byte_start) || 0) === (Number(selector.byteStart) || 0) &&
+      (Number(node.byte_end) || 0) === (Number(selector.byteEnd) || 0) &&
+      sourceRevisionFor(node, files) === selector.sourceRevision
+    );
+  }
+
+  function findEntryBySelector(entries, selector, files) {
+    const list = Array.isArray(entries) ? entries : [];
+    return (
+      list.find((entry) => nodeMatchesSelector(entry && entry.node ? entry.node : entry, selector, files)) ||
+      null
+    );
+  }
+
+  function neighborAfterRemoval(oldIds, newIds, removedId) {
+    const previous = Array.isArray(oldIds) ? oldIds : [];
+    const surviving = new Set(Array.isArray(newIds) ? newIds : []);
+    const index = previous.indexOf(removedId);
+    if (index < 0) return null;
+    for (let cursor = index + 1; cursor < previous.length; cursor += 1) {
+      if (surviving.has(previous[cursor])) return previous[cursor];
+    }
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      if (surviving.has(previous[cursor])) return previous[cursor];
+    }
+    return null;
+  }
+
   function nodeToTaskModel(node, selected) {
     const item = node || {};
     return {
@@ -1161,6 +1222,11 @@
     buildSearchParams,
     nodeKey,
     nodeId,
+    sourceRevisionFor,
+    nodeSelector,
+    nodeMatchesSelector,
+    findEntryBySelector,
+    neighborAfterRemoval,
     nodeToTaskModel,
     timestampIsoDate,
     isoDayDifference,

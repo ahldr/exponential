@@ -1114,6 +1114,7 @@ svg {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   scroll-padding-top: calc(var(--view-header-h) + var(--space-1));
 }
 
@@ -2261,6 +2262,7 @@ svg {
   gap: var(--board-gap);
   padding: 16px 16px 40px;
   overflow-x: auto;
+  overscroll-behavior: contain;
   scroll-padding-inline: 16px;
 }
 
@@ -2393,6 +2395,22 @@ svg {
   font-size: var(--text-2xs);
   line-height: var(--lh-2xs);
   color: var(--text-tertiary);
+}
+
+.exp-card-wrap .exp-card-peek {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.exp-card-wrap:hover .exp-card-peek,
+.exp-card-wrap:focus-within .exp-card-peek,
+.exp-card-wrap:has(.exp-card[data-state="peek-current"]) .exp-card-peek {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .exp-card-title {
@@ -2714,6 +2732,12 @@ svg {
   animation: exp-peek-in var(--dur-3) var(--ease-out);
 }
 
+@media (min-width: 1024px) {
+  .exp-shell[data-peek="open"] .exp-view {
+    clip-path: inset(0 calc(var(--peek-w) - var(--view-pad-x)) 0 0);
+  }
+}
+
 @keyframes exp-peek-in {
   from {
     opacity: 0;
@@ -2757,6 +2781,7 @@ svg {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-4) var(--space-5) 48px;
 }
 

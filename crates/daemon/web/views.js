@@ -290,6 +290,20 @@
     if (item.energy) footer.append(h(doc, "span", { class: "exp-card-energy", text: item.energy }));
     card.append(footer);
     wrapper.append(card);
+    if (opts.onPeek) {
+      wrapper.append(
+        iconButton(doc, {
+          label: "Peek " + title,
+          icon: "panel-right",
+          size: 24,
+          className: "exp-card-peek",
+          onClick: (event) => {
+            stopEvent(event);
+            opts.onPeek(item, event);
+          },
+        })
+      );
+    }
     return wrapper;
   }
 

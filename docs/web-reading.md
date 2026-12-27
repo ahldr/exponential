@@ -4,6 +4,9 @@
 [the frontend design guide](frontend-design.md#29-daily-use-and-visual-direction)
 to `crates/daemon/web/index.html`, `app.css`, `app.js` and `views.js`.
 
+The nested Peek return contract is documented separately in
+[web Peek return](web-peek-return.md).
+
 ## Reading surface
 
 - The view header keeps the view name and count together (`#view-title` plus

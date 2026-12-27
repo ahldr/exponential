@@ -62,6 +62,7 @@ function createApp(options) {
   const viewTitle = doc.querySelector("#view-title");
   const viewQuery = doc.querySelector("#view-query");
   const view = doc.querySelector("#view");
+  const mainContent = doc.querySelector("#main-content");
   const editPanel = doc.querySelector("#edit-panel");
   const selectionLabel = doc.querySelector("#selection-label");
   const editTitle = doc.querySelector("#edit-title");
@@ -168,11 +169,16 @@ function createApp(options) {
     detailLoading: false,
     viewSeq: 0,
     peekOpen: false,
+    peekFrames: [],
     peekStack: [],
     peekDetail: null,
     peekLoading: false,
     peekError: null,
     peekCurrentId: null,
+    peekContext: null,
+    peekRequestSeq: 0,
+    peekPendingReturn: null,
+    peekRenderedFrame: null,
     filterText: "",
     filterTimer: null,
     display: null,
@@ -789,27 +795,28 @@ function createApp(options) {
     if (node && typeof node.focus === "function") node.focus();
   }
 
+  function isFocusableElement(node) {
+    if (!node || typeof node !== "object") return false;
+    if (node.disabled === true || node.hidden === true || node.inert === true) return false;
+    const tag = String(node.tagName || "").toLowerCase();
+    if (["a", "button", "input", "select", "textarea"].includes(tag)) return true;
+    if (typeof node.getAttribute === "function") {
+      const tabindex = node.getAttribute("tabindex");
+      if (tabindex !== null && tabindex !== undefined && String(tabindex) !== "-1") return true;
+    }
+    return false;
+  }
+
   function focusableElements(container) {
     if (!container) return [];
-    if (typeof container.querySelectorAll === "function") {
-      return Array.from(
-        container.querySelectorAll(
-          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        )
-      );
-    }
     const found = [];
     const visit = (node) => {
       if (!node || typeof node !== "object") return;
-      const tag = String(node.tagName || "").toLowerCase();
-      if (
-        ["a", "button", "input", "select", "textarea"].includes(tag) &&
-        !node.disabled &&
-        !node.hidden
-      ) {
-        found.push(node);
+      if (node !== container && isFocusableElement(node)) found.push(node);
+      for (const child of Array.from(node.children || [])) {
+        if (!child || typeof child !== "object" || child.tagName === "#TEXT") continue;
+        visit(child);
       }
-      for (const child of node.children || []) visit(child);
     };
     visit(container);
     return found;
@@ -2415,7 +2422,7 @@ function createApp(options) {
     return true;
   }
 
-  function focusLiveElement(element) {
+  function focusLiveElement(element, options) {
     if (isHiddenFocusTarget(element)) return false;
     if (
       insideModalRoot(element) &&
@@ -2426,18 +2433,30 @@ function createApp(options) {
       return false;
     }
     if (typeof element.focus !== "function") return false;
-    element.focus();
+    const config = options || {};
+    try {
+      if (config.preventScroll) element.focus({ preventScroll: true });
+      else element.focus();
+    } catch (error) {
+      element.focus();
+    }
     return doc.activeElement === element && !isHiddenFocusTarget(element);
   }
 
-  function focusNodeByKey(key) {
+  function focusNodeByKey(key, options) {
     const button = state.nodeButtons.get(key);
-    if (button && focusLiveElement(button)) return true;
+    if (button && focusLiveElement(button, options)) return true;
     return false;
   }
 
   function restoreDomFocus(locator) {
     if (!locator) return false;
+    if (state.peekPendingReturn) {
+      const pending = state.peekPendingReturn;
+      state.peekPendingReturn = null;
+      completePeekReturn(pending);
+      return true;
+    }
     if (locator.triggerId) {
       const trigger =
         (typeof doc.querySelector === "function" ? doc.querySelector(`#${locator.triggerId}`) : null) ||
@@ -2541,6 +2560,7 @@ function createApp(options) {
       tabs,
       viewTitle,
       viewQuery,
+      mainContent,
       view,
       editPanel,
       editTitle,
@@ -2591,10 +2611,12 @@ function createApp(options) {
     const helpOpen = Boolean(helpLayer && !helpLayer.hidden);
     const keymapOpen = state.keymapDialogs.length > 0;
     const modalOpen = Boolean(state.displayModal || state.saveViewModal || keymapOpen);
-    if (paletteOpen) setBackgroundInert("palette");
-    else if (helpOpen) setBackgroundInert("help");
-    else if (modalOpen) setBackgroundInert("modal");
+    const narrowPeekOpen = Boolean(state.peekOpen && detectCompactLayout());
+    const coveringOverlay = paletteOpen || helpOpen || modalOpen;
+    if (coveringOverlay) setBackgroundInert(paletteOpen ? "palette" : helpOpen ? "help" : "modal");
+    else if (narrowPeekOpen) setBackgroundInert("peek");
     else setBackgroundInert(null);
+    if (peekRegion) setElementInert(peekRegion, coveringOverlay);
     if (helpLayer) setElementInert(helpLayer, keymapOpen);
     if (paletteLayer) setElementInert(paletteLayer, keymapOpen);
   }
@@ -3784,11 +3806,27 @@ function createApp(options) {
       }
       case "peek.toggle": {
         if (!isPaged()) return;
-        if (state.peekOpen) {
+        const keyArg = config.args && config.args.nodeKey ? String(config.args.nodeKey) : "";
+        if (state.peekOpen && !keyArg) {
           closePeek({ restoreFocus: true });
           return;
         }
-        const node = selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
+        const node = keyArg
+          ? currentNodes().find((candidate) => nodeKey(candidate) === keyArg || itemId(candidate) === keyArg) || null
+          : selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
+        if (!node) {
+          announce("Select a task before opening Peek.");
+          return;
+        }
+        openPeekForNode(node);
+        return;
+      }
+      case "peek.open": {
+        if (!isPaged()) return;
+        const keyArg = config.args && config.args.nodeKey ? String(config.args.nodeKey) : "";
+        const node = keyArg
+          ? currentNodes().find((candidate) => nodeKey(candidate) === keyArg || itemId(candidate) === keyArg) || null
+          : selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
         if (!node) {
           announce("Select a task before opening Peek.");
           return;
@@ -3802,6 +3840,11 @@ function createApp(options) {
           restoreFocus: config.source !== "key",
           closeLayer: config.source !== "key",
         });
+        return;
+      }
+      case "peek.back": {
+        if (!isPaged()) return;
+        backPeekFrame();
         return;
       }
       case "detail.open": {
@@ -4787,8 +4830,152 @@ function createApp(options) {
     }
   }
 
+  function entriesFromWorkspace(workspace) {
+    const result = [];
+    if (!workspace) return result;
+    const sections = Array.isArray(workspace.sections) ? workspace.sections : [];
+    for (const section of sections) {
+      for (const node of Array.isArray(section.nodes) ? section.nodes : []) {
+        result.push({ key: nodeKey(node), id: itemId(node), node });
+      }
+    }
+    return result;
+  }
+
+  function captureReloadState(existing) {
+    const selected = selectedNode();
+    const entries = entriesFromWorkspace(existing);
+    const selector = selected
+      ? Modules.workspace.nodeSelector(selected, (existing && existing.files) || [])
+      : null;
+    const key = selected ? nodeKey(selected) : null;
+    const element = key ? state.nodeButtons.get(key) : null;
+    const active = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
+    const activeInPeek = Boolean(active && peekRegion && nodeContains(peekRegion, active));
+    const activeInView = Boolean(active && view && nodeContains(view, active));
+    const activeClass = active && typeof active.className === "string" ? active.className : "";
+    let activeRole = "other";
+    if (activeInPeek) {
+      if (/\bexp-peek-back\b/.test(activeClass)) activeRole = "peek-back";
+      else if (/\bexp-peek-close\b/.test(activeClass)) activeRole = "peek-close";
+      else activeRole = "peek-control";
+    } else if (activeInView) {
+      if (/\bexp-row-peek\b|\bexp-card-peek\b/.test(activeClass)) activeRole = "row-peek";
+      else if (/\bexp-row-checkbox\b/.test(activeClass)) activeRole = "row-checkbox";
+      else if (/\bexp-row-open\b|\bexp-board-card\b|\bnode\b/.test(activeClass)) activeRole = "item-control";
+      else activeRole = "view-control";
+    }
+    return {
+      entries,
+      selectedNode: selected,
+      selector,
+      id: selected ? itemId(selected) : null,
+      key,
+      scroll: currentScrollSnapshot(element),
+      activeInPeek,
+      activeInView,
+      activeRole,
+      peekOpen: Boolean(state.peekOpen),
+      peekContext: state.peekOpen ? state.peekContext : null,
+      checkedIds: state.selectedKeys.slice(),
+    };
+  }
+
+  function reconcileReloadState(before, workspace) {
+    const entries = entriesFromWorkspace(workspace);
+    const files = Array.isArray(workspace.files) ? workspace.files : [];
+    let peekReason = null;
+    if (before.peekOpen && before.peekContext && before.peekContext.selector) {
+      const originSelector = before.peekContext.selector;
+      const matched = Modules.workspace.findEntryBySelector(entries, originSelector, files);
+      if (!matched) {
+        peekReason = originSelector.id ? "moved" : "reselect";
+        dismissPeekForReload();
+      } else {
+        for (const frame of state.peekFrames) {
+          if (!frame.identity) continue;
+          const match = Modules.workspace.findEntryBySelector(entries, frame.identity, files);
+          if (!match) continue;
+          frame.identity = Modules.workspace.nodeSelector(match.node, files);
+          frame.nodeKey = match.key;
+          frame.node = { ...(frame.node || {}), ...match.node };
+        }
+      }
+    }
+    const visibleIds = entries.map((entry) => itemId(entry.node));
+    const mergedChecked = [];
+    const seen = new Set();
+    for (const id of [...before.checkedIds, ...state.selectedKeys]) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (visibleIds.includes(id)) mergedChecked.push(id);
+    }
+    state.selectedKeys = mergedChecked;
+    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
+      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
+    }
+    const outcome = {
+      present: false,
+      movedOut: false,
+      reselect: false,
+      peekReason,
+      targetEntry: null,
+      focusEntry: null,
+    };
+    let originOverride = false;
+    if (peekReason && before.peekContext) {
+      originOverride = true;
+      if (peekReason === "moved") {
+        outcome.movedOut = true;
+        const neighborId = Modules.workspace.neighborAfterRemoval(
+          Array.isArray(before.peekContext.orderedIds) ? before.peekContext.orderedIds : [],
+          visibleIds,
+          before.peekContext.itemId
+        );
+        outcome.focusEntry = neighborId
+          ? entries.find((entry) => itemId(entry.node) === neighborId) || null
+          : null;
+        state.selectedKey = outcome.focusEntry ? outcome.focusEntry.key : null;
+      } else {
+        outcome.reselect = true;
+        state.selectedKey = null;
+      }
+    } else if (before.selectedNode && before.selector) {
+      const target = Modules.workspace.findEntryBySelector(entries, before.selector, files);
+      if (target) {
+        state.selectedKey = target.key;
+        outcome.present = true;
+        outcome.targetEntry = target;
+      } else if (before.selector.id) {
+        outcome.movedOut = true;
+        const neighborId = Modules.workspace.neighborAfterRemoval(
+          before.entries.map((entry) => itemId(entry.node)),
+          visibleIds,
+          before.id
+        );
+        outcome.focusEntry = neighborId
+          ? entries.find((entry) => itemId(entry.node) === neighborId) || null
+          : null;
+        state.selectedKey = outcome.focusEntry ? outcome.focusEntry.key : null;
+      } else {
+        outcome.reselect = true;
+        state.selectedKey = null;
+      }
+    } else if (state.selectedKey !== null) {
+      const still = entries.find((entry) => entry.key === state.selectedKey);
+      if (!still) state.selectedKey = entries.length > 0 ? entries[0].key : null;
+    }
+    if (!originOverride && peekReason === "moved") outcome.movedOut = true;
+    if (!originOverride && peekReason === "reselect") outcome.reselect = true;
+    return outcome;
+  }
+
   function applyViewResponse(spec, response, options) {
     const config = options || {};
+    const reconcile = Boolean(config.reconcile);
+    const existing = state.workspace;
+    if (reconcile && state.peekOpen) saveCurrentPeekScroll();
+    const beforeReload = reconcile ? captureReloadState(existing) : null;
     const nodes = Modules.workspace.responseNodes(response);
     let sections = Modules.workspace.responseToSections(response);
     if (spec.derived === "focus" && state.route && state.route.kind === "my-work") {
@@ -4798,7 +4985,6 @@ function createApp(options) {
       const grouped = Modules.workspace.groupDueNodes(nodes, response.today || localIsoDate());
       sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
     }
-    const existing = state.workspace;
     const sameQuery =
       existing &&
       existing.query === (response.query || spec.baseQuery) &&
@@ -4863,16 +5049,21 @@ function createApp(options) {
     state.viewError = null;
     state.viewLoading = false;
     if (workspace.snapshotRevision) state.snapshotRevision = workspace.snapshotRevision;
-    if (state.pendingSelectId) {
-      const match = workspace.nodes.find((node) => node.id === state.pendingSelectId);
-      if (match) {
-        state.selectedKey = nodeKey(match);
-        state.pendingFocus = true;
+    let reloadOutcome = null;
+    if (beforeReload) {
+      reloadOutcome = reconcileReloadState(beforeReload, workspace);
+    } else {
+      if (state.pendingSelectId) {
+        const match = workspace.nodes.find((node) => node.id === state.pendingSelectId);
+        if (match) {
+          state.selectedKey = nodeKey(match);
+          state.pendingFocus = true;
+        }
+        state.pendingSelectId = null;
+      } else if (state.selectedKey !== null) {
+        const still = workspace.nodes.find((node) => nodeKey(node) === state.selectedKey);
+        if (!still) state.selectedKey = workspace.nodes.length > 0 ? nodeKey(workspace.nodes[0]) : null;
       }
-      state.pendingSelectId = null;
-    } else if (state.selectedKey !== null) {
-      const still = workspace.nodes.find((node) => nodeKey(node) === state.selectedKey);
-      if (!still) state.selectedKey = workspace.nodes.length > 0 ? nodeKey(workspace.nodes[0]) : null;
     }
     applyPagedChrome();
     renderPagedFilterBar();
@@ -4882,9 +5073,45 @@ function createApp(options) {
       const match = workspace.nodes.find((node) => node.id === state.returnView.selectedId);
       if (match) state.selectedKey = nodeKey(match);
     }
-    if (state.pendingFocus) {
-      state.pendingFocus = false;
-      focusActiveOrView();
+    if (reloadOutcome) {
+      const entries = entriesFromWorkspace(workspace);
+      const targetEntry =
+        reloadOutcome.targetEntry ||
+        reloadOutcome.focusEntry ||
+        entries.find((entry) => entry.key === state.selectedKey) ||
+        null;
+      const targetElement = targetEntry ? state.nodeButtons.get(targetEntry.key) : null;
+      applyScrollSnapshot(
+        beforeReload.scroll,
+        targetElement,
+        Boolean(reloadOutcome.present)
+      );
+      if (!(beforeReload.activeInPeek && state.peekOpen)) {
+        if (reloadOutcome.movedOut || reloadOutcome.reselect) {
+          if (reloadOutcome.focusEntry) {
+            focusEntryControl(reloadOutcome.focusEntry, "item-control");
+          } else {
+            focusGroupHeaderOrEmptyHeading();
+          }
+        } else if (beforeReload.activeInView) {
+          if (beforeReload.activeRole === "row-peek") {
+            if (targetEntry) focusEntryControl(targetEntry, "peek-button");
+          } else if (beforeReload.activeRole === "row-checkbox") {
+            if (targetEntry) focusEntryControl(targetEntry, "row-checkbox");
+          } else if (targetEntry) {
+            focusEntryControl(targetEntry, "item-control");
+          } else {
+            focusGroupHeaderOrEmptyHeading();
+          }
+        }
+      }
+      if (reloadOutcome.movedOut) announce("Moved out of this view.");
+      else if (reloadOutcome.reselect) announce("The task source changed; reselect the task to continue.");
+    } else {
+      if (state.pendingFocus) {
+        state.pendingFocus = false;
+        focusActiveOrView();
+      }
     }
     rememberLastRoute(state.route ? state.route.url : "/my-work");
   }
@@ -4955,7 +5182,7 @@ function createApp(options) {
         return false;
       }
       state.connected = true;
-      applyViewResponse(spec, response, { append: false });
+      applyViewResponse(spec, response, { append: false, reconcile: Boolean(reload) });
       setStatus(state.stale ? "Connected — reload required" : "Connected");
       if (!state.stale) setStale(null);
       return true;
@@ -5095,6 +5322,7 @@ function createApp(options) {
           const card = ExpDom.boardCard(doc, model, {
             onOpen: node ? () => selectNode(node) : undefined,
             onToggleSelect: node ? () => togglePagedNodeSelection(node) : undefined,
+            onPeek: node ? () => togglePeekForNode(node) : undefined,
           });
           if (node) {
             card.setAttribute("data-selected", String(state.selectedKeys.includes(Modules.workspace.nodeId(node))));
@@ -5142,7 +5370,7 @@ function createApp(options) {
       rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
       onOpen: () => selectNode(node),
       onToggleSelect: () => togglePagedNodeSelection(node),
-      onPeek: () => openPeekForNode(node),
+      onPeek: () => togglePeekForNode(node),
     });
     if (layout === "outline") {
       const level = Math.min(Math.max(Number(node.level) || 1, 1), 6);
@@ -5183,6 +5411,26 @@ function createApp(options) {
     if (Array.isArray(node.tags) && node.tags.length > 0) parts.push(node.tags.map((tag) => `#${tag}`).join(" "));
     if (node.path) parts.push(`${node.path}:${node.line || 0}`);
     return parts.join(" · ");
+  }
+
+  function togglePeekForNode(node) {
+    if (!node) return;
+    const active = activeViewEntry();
+    dispatchPointerCommand(
+      "peek.open",
+      {
+        kind: "nodes",
+        ids: [itemId(node)],
+        activeId: itemId(node),
+        nodeKey: nodeKey(node),
+        viewId: active ? active.id : null,
+        surface: active ? active.layout : null,
+        layout: active ? active.layout : null,
+        selectedIds: state.selectedKeys.slice(),
+        count: 1,
+      },
+      { nodeKey: nodeKey(node) }
+    );
   }
 
   function detailTargetForNode(node) {
@@ -5916,73 +6164,428 @@ function createApp(options) {
     navigate(Modules.workspace.idPath(node.id));
   }
 
-  function openPeekForNode(node) {
-    if (!isPaged() || !node) return;
-    const key = nodeKey(node);
-    state.selectedKey = key;
-    const continuing = state.peekOpen;
-    if (continuing) {
-      if (state.peekCurrentId === (node.id || state.peekCurrentId)) {
-        closePeek({ restoreFocus: true });
-        return;
-      }
-      state.peekStack.push({ id: state.peekCurrentId, model: state.peekDetail });
-      renderPagedView();
-    } else {
-      state.peekStack = [];
+  function workspaceFiles() {
+    return state.workspace && Array.isArray(state.workspace.files) ? state.workspace.files : [];
+  }
+
+  function peekFrameId(frame) {
+    if (!frame || !frame.identity) return null;
+    return frame.identity.id || frame.identity.key || null;
+  }
+
+  function currentPeekFrame() {
+    const frames = state.peekFrames || [];
+    return frames.length > 0 ? frames[frames.length - 1] : null;
+  }
+
+  function syncPeekCompat() {
+    const current = currentPeekFrame();
+    state.peekStack = (state.peekFrames || []).slice(0, -1).map((frame) => ({
+      id: peekFrameId(frame),
+      model: frame.model,
+      frame,
+    }));
+    state.peekDetail = current ? current.model : null;
+    state.peekLoading = current ? Boolean(current.loading) : false;
+    state.peekError = current ? current.error : null;
+    state.peekCurrentId = current ? peekFrameId(current) : null;
+  }
+
+  function peekIsNarrow() {
+    return Boolean(detectCompactLayout());
+  }
+
+  function syncPeekShell() {
+    const open = Boolean(state.peekOpen);
+    const narrow = open && peekIsNarrow();
+    if (appShell) {
+      appShell.setAttribute("data-peek", open ? "open" : "closed");
+      appShell.setAttribute("data-peek-mode", open ? (narrow ? "narrow" : "desktop") : "closed");
     }
-    state.peekOpen = true;
-    state.peekCurrentId = node.id || null;
-    loadPeekDetail(node).then(() => {
-      if (!engine) return;
-      const top = engine.topLayer();
-      if (state.peekOpen && (!top || top.kind !== "peek")) {
-        engine.openLayer({
-          kind: "peek",
-          scope: "task",
-          returnTarget: { ...currentReturnTarget(), itemId: node.id || undefined, triggerId: undefined },
-          data: { id: node.id || null },
-        });
-        syncBackgroundInert();
+    syncBackgroundInert();
+  }
+
+  function createPeekFrame(node) {
+    const identity = Modules.workspace.nodeSelector(node, workspaceFiles());
+    if (identity && !identity.id) identity.key = nodeKey(node);
+    return {
+      identity,
+      nodeKey: nodeKey(node),
+      node: { ...node },
+      model: null,
+      loading: false,
+      error: null,
+      scrollTop: 0,
+      requestToken: 0,
+    };
+  }
+
+  function frameMatchesNode(frame, node) {
+    if (!frame || !frame.identity || !node) return false;
+    const selector = Modules.workspace.nodeSelector(node, workspaceFiles());
+    if (!selector) return false;
+    if (selector.id) return frame.identity.id === selector.id;
+    return (
+      frame.identity.path === selector.path &&
+      frame.identity.byteStart === selector.byteStart &&
+      frame.identity.byteEnd === selector.byteEnd
+    );
+  }
+
+  function closestByPredicate(node, predicate) {
+    let current = node;
+    let guard = 0;
+    while (current && guard < 24) {
+      if (typeof current === "object" && predicate(current)) return current;
+      current = current.parentNode || null;
+      guard += 1;
+    }
+    return null;
+  }
+
+  function rectOfElement(element) {
+    if (!element || typeof element.getBoundingClientRect !== "function") return null;
+    try {
+      const rect = element.getBoundingClientRect();
+      if (!rect) return null;
+      const top = Number(rect.top) || 0;
+      const left = Number(rect.left) || 0;
+      const width = Number(rect.width) || 0;
+      const height = Number(rect.height) || 0;
+      return {
+        top,
+        left,
+        width,
+        height,
+        bottom: rect.bottom !== undefined ? Number(rect.bottom) || 0 : top + height,
+        right: rect.right !== undefined ? Number(rect.right) || 0 : left + width,
+      };
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function mainScrollScroller() {
+    return mainContent || (typeof doc.querySelector === "function" ? doc.querySelector(".exp-main") : null) || view;
+  }
+
+  function boardScrollScroller() {
+    return view && typeof view.querySelector === "function" ? view.querySelector(".exp-board") : null;
+  }
+
+  function currentScrollSnapshot(element) {
+    const main = mainScrollScroller();
+    const board = boardScrollScroller();
+    const mainTop = main ? Number(main.scrollTop) || 0 : 0;
+    const mainLeft = main ? Number(main.scrollLeft) || 0 : 0;
+    const boardTop = board ? Number(board.scrollTop) || 0 : 0;
+    const boardLeft = board ? Number(board.scrollLeft) || 0 : 0;
+    const mainRect = rectOfElement(main);
+    const boardRect = board ? rectOfElement(board) : null;
+    const elementRect = element ? rectOfElement(element) : null;
+    const position = {
+      available: false,
+      boardAvailable: false,
+      visible: false,
+      boardVisible: false,
+      pixelOffset: null,
+      pixelLeft: null,
+      boardPixelLeft: null,
+    };
+    if (elementRect && mainRect && (mainRect.width || mainRect.height)) {
+      position.available = true;
+      position.pixelOffset = elementRect.top - mainRect.top;
+      position.pixelLeft = elementRect.left - mainRect.left;
+      position.visible =
+        elementRect.bottom > mainRect.top &&
+        elementRect.top < mainRect.bottom &&
+        elementRect.right > mainRect.left &&
+        elementRect.left < mainRect.right;
+    }
+    if (elementRect && boardRect && (boardRect.width || boardRect.height)) {
+      position.boardAvailable = true;
+      position.boardPixelLeft = elementRect.left - boardRect.left;
+      position.boardVisible =
+        elementRect.bottom > boardRect.top &&
+        elementRect.top < boardRect.bottom &&
+        elementRect.right > boardRect.left &&
+        elementRect.left < boardRect.right;
+    }
+    return {
+      mainTop,
+      mainLeft,
+      boardTop,
+      boardLeft,
+      windowX: Number(win && win.scrollX) || 0,
+      windowY: Number(win && win.scrollY) || 0,
+      position,
+    };
+  }
+
+  function applyScrollSnapshot(snapshot, element, allowGeometry) {
+    if (!snapshot) return;
+    const main = mainScrollScroller();
+    const board = boardScrollScroller();
+    if (main) {
+      main.scrollTop = snapshot.mainTop;
+      main.scrollLeft = snapshot.mainLeft;
+    }
+    if (board) {
+      board.scrollTop = snapshot.boardTop;
+      board.scrollLeft = snapshot.boardLeft;
+    }
+    if (allowGeometry !== false && snapshot.position && snapshot.position.available && snapshot.position.visible && element) {
+      const mainRect = rectOfElement(main);
+      const elementRect = rectOfElement(element);
+      if (mainRect && elementRect) {
+        const delta = elementRect.top - mainRect.top - snapshot.position.pixelOffset;
+        if (Math.abs(delta) > 0.01 && main) {
+          main.scrollTop = snapshot.mainTop + delta;
+        }
       }
-      renderPagedPeek();
-      syncEngineState();
+      if (board && snapshot.position.boardAvailable && snapshot.position.boardVisible) {
+        const boardRect = rectOfElement(board);
+        const cardRect = rectOfElement(element);
+        if (boardRect && cardRect) {
+          const delta = cardRect.left - boardRect.left - snapshot.position.boardPixelLeft;
+          if (Math.abs(delta) > 0.01) {
+            board.scrollLeft = snapshot.boardLeft + delta;
+          }
+        }
+      }
+    }
+    if (win && typeof win.scrollTo === "function" && (snapshot.windowX || snapshot.windowY)) {
+      try {
+        win.scrollTo(snapshot.windowX, snapshot.windowY);
+      } catch (error) {
+        // Scroll restoration is best effort where the host cannot scroll the window.
+      }
+    }
+  }
+
+  function groupLabelForNode(node) {
+    const selector = Modules.workspace.nodeSelector(node, workspaceFiles());
+    const sections = currentSections();
+    for (const section of sections) {
+      for (const candidate of section.nodes) {
+        if (candidate === node) return section.label === undefined ? null : section.label;
+        if (selector && Modules.workspace.nodeMatchesSelector(candidate, selector, workspaceFiles())) {
+          return section.label === undefined ? null : section.label;
+        }
+      }
+    }
+    return null;
+  }
+
+  function capturePeekContext(node) {
+    const entries = visibleEntries();
+    const selector = Modules.workspace.nodeSelector(node, workspaceFiles());
+    const entry =
+      Modules.workspace.findEntryBySelector(entries, selector, workspaceFiles()) ||
+      entries.find((item) => item.node === node || item.key === nodeKey(node)) ||
+      null;
+    const element = state.nodeButtons.get(entry ? entry.key : nodeKey(node)) || null;
+    const scroll = currentScrollSnapshot(element);
+    const active = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null;
+    const activeClass = active && typeof active.className === "string" ? active.className : "";
+    const activeRow = closestByPredicate(active, (candidate) => {
+      const className = typeof candidate.className === "string" ? candidate.className : "";
+      return /\bexp-row\b|\bexp-card-wrap\b/.test(className);
+    });
+    let role = "other";
+    if (active) {
+      if (/\bexp-row-peek\b|\bexp-card-peek\b/.test(activeClass)) role = "peek-button";
+      else if (/\bexp-row-open\b|\bexp-board-card\b|\bnode\b/.test(activeClass)) role = "item-control";
+      else if (active === peekToggleButton || active.id === "peek-toggle") role = "peek-toggle";
+    }
+    const invokingControl = {
+      triggerId: active && active.id ? String(active.id) : null,
+      focusKey:
+        active && typeof active.getAttribute === "function"
+          ? active.getAttribute("data-focus-key")
+          : null,
+      className: activeClass || null,
+      role,
+      itemId: activeRow ? itemId(node) : null,
+    };
+    return {
+      route: state.route ? state.route.url || state.route.path || "" : "",
+      routePath: state.route ? state.route.path || null : null,
+      query: state.workspace && state.workspace.query ? String(state.workspace.query) : "",
+      group: groupLabelForNode(node),
+      itemId: itemId(node),
+      nodeKey: nodeKey(node),
+      selector,
+      layout: currentLayout(),
+      orderedIds: entries.map((item) => itemId(item.node)),
+      checkedIds: state.selectedKeys.slice(),
+      pixelOffset: scroll.position.available ? scroll.position.pixelOffset : null,
+      pixelLeft: scroll.position.available ? scroll.position.pixelLeft : null,
+      boardScrollLeft: scroll.boardLeft,
+      boardScrollTop: scroll.boardTop,
+      scroll,
+      invokingControl,
+    };
+  }
+
+  function ensurePeekLayer(context) {
+    if (!engine) return;
+    const active = activeViewEntry();
+    const returnTarget = {
+      surface: context.layout || (active ? active.layout : "view"),
+      viewId: active ? active.id : null,
+      itemId: context.itemId,
+      triggerId: context.invokingControl ? context.invokingControl.triggerId : null,
+      fieldId: null,
+      fallbackOrder: ["next", "previous", "first", "heading", "primaryAction"],
+    };
+    const top = engine.topLayer();
+    if (top && top.kind === "peek") {
+      engine.updateTopLayerData({ id: context.itemId, narrow: peekIsNarrow() });
+      return;
+    }
+    engine.openLayer({
+      kind: "peek",
+      scope: "task",
+      returnTarget,
+      data: { id: context.itemId, narrow: peekIsNarrow() },
     });
   }
 
-  async function loadPeekDetail(node, options) {
+  function peekBodyElement() {
+    return peekRegion && typeof peekRegion.querySelector === "function"
+      ? peekRegion.querySelector(".exp-peek-body")
+      : null;
+  }
+
+  function saveCurrentPeekScroll() {
+    const frame = currentPeekFrame();
+    if (!frame) return 0;
+    const body = peekBodyElement();
+    if (body && body.scrollTop !== undefined && body.scrollTop !== null) {
+      frame.scrollTop = Number(body.scrollTop) || 0;
+    }
+    return frame.scrollTop;
+  }
+
+  function syncPeekSelectionForFrame(frame) {
+    if (!frame || !frame.identity) return;
+    const entry = Modules.workspace.findEntryBySelector(
+      visibleEntries(),
+      frame.identity,
+      workspaceFiles()
+    );
+    if (!entry) return;
+    state.selectedKey = entry.key;
+    if (editTitle) editTitle.value = entry.node.title || "";
+    refreshPagedSelectionDom();
+  }
+
+  function openPeekForNode(node) {
+    if (!isPaged() || !node) return;
+    const key = nodeKey(node);
+    const continuing = state.peekOpen;
+    if (continuing) {
+      const current = currentPeekFrame();
+      if (current && frameMatchesNode(current, node)) {
+        closePeek({ restoreFocus: true });
+        return;
+      }
+      saveCurrentPeekScroll();
+      const frame = createPeekFrame(node);
+      state.peekFrames.push(frame);
+      syncPeekCompat();
+      syncPeekSelectionForFrame(frame);
+      if (engine) engine.updateTopLayerData({ id: peekFrameId(frame), narrow: peekIsNarrow() });
+      loadPeekDetailFrame(frame);
+      return;
+    }
+    const context = capturePeekContext(node);
+    state.peekContext = context;
+    state.peekFrames = [createPeekFrame(node)];
+    state.peekOpen = true;
+    const entry = Modules.workspace.findEntryBySelector(
+      visibleEntries(),
+      context.selector,
+      workspaceFiles()
+    );
+    state.selectedKey = entry ? entry.key : key;
+    if (editTitle) editTitle.value = node.title || "";
+    refreshPagedSelectionDom();
+    ensurePeekLayer(context);
+    syncPeekCompat();
+    syncPeekShell();
+    renderPagedPeek();
+    loadPeekDetailFrame(currentPeekFrame());
+  }
+
+  async function loadPeekDetailFrame(frame, options) {
+    if (!frame) return false;
     const config = options || {};
     const reload = Boolean(config.reload);
+    const token = (state.peekRequestSeq = (state.peekRequestSeq || 0) + 1);
+    frame.requestToken = token;
     if (state.stale && !reload) {
-      state.peekLoading = false;
-      state.peekError = "The loaded vault data is stale. Reload before reading task detail; no node detail query was sent.";
-      renderPagedPeek();
-      syncEngineState();
+      frame.loading = false;
+      frame.model = null;
+      frame.error =
+        "The loaded vault data is stale. Reload before reading task detail; no node detail query was sent.";
+      if (currentPeekFrame() === frame) {
+        syncPeekCompat();
+        renderPagedPeek();
+        syncEngineState();
+      }
       return false;
     }
-    state.peekLoading = true;
-    state.peekError = null;
-    state.peekDetail = null;
-    renderPagedPeek();
-    const params = node.id ? { id: node.id } : node.exp_key ? { key: node.exp_key } : null;
-    if (!params) {
-      state.peekLoading = false;
-      state.peekError = "This node has no Org ID or EXP_KEY for a detail read.";
+    const preserveModel = Boolean(config.preserveModel && frame.model);
+    frame.loading = !preserveModel;
+    frame.error = null;
+    if (!preserveModel) frame.model = null;
+    if (currentPeekFrame() === frame && !preserveModel) {
+      syncPeekCompat();
       renderPagedPeek();
+    }
+    const identity = frame.identity || {};
+    const params = identity.id
+      ? { id: identity.id }
+      : identity.expKey
+        ? { key: identity.expKey }
+        : null;
+    if (!params) {
+      frame.loading = false;
+      frame.error = "This node has no Org ID or EXP_KEY for a detail read.";
+      if (currentPeekFrame() === frame) {
+        syncPeekCompat();
+        renderPagedPeek();
+      }
       return false;
     }
     try {
       const response = await rpc("node.detail", params);
-      if (!state.peekOpen) return false;
+      if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
+        return false;
+      }
       state.connected = true;
-      state.peekDetail = Modules.workspace.detailToModel(response, localIsoDate());
-      state.peekLoading = false;
+      const model = Modules.workspace.detailToModel(response, localIsoDate());
+      frame.model = model;
+      frame.loading = false;
+      frame.error = null;
+      if (model.node) {
+        frame.node = { ...(frame.node || {}), ...model.node };
+        const refreshed = Modules.workspace.nodeSelector(model.node, workspaceFiles());
+        if (identity.id && refreshed && refreshed.id === identity.id) frame.identity = refreshed;
+      }
+      syncPeekCompat();
       renderPagedPeek();
       return true;
     } catch (error) {
-      state.peekLoading = false;
+      if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
+        return false;
+      }
+      frame.loading = false;
+      if (preserveModel) return false;
       if (error instanceof RpcFailure) {
-        state.peekError =
+        frame.error =
           error.code === -32010
             ? `Ambiguous node key; ${Array.isArray(error.data && error.data.matches) ? error.data.matches.length : "multiple"} locations were found.`
             : error.code === -32009
@@ -5991,115 +6594,434 @@ function createApp(options) {
       } else {
         state.connected = false;
         setStatus(`Disconnected: ${error.message}`);
-        state.peekError = "Disconnected while reading peek detail.";
+        frame.error = "Disconnected while reading peek detail.";
         setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
       }
+      syncPeekCompat();
       renderPagedPeek();
       return false;
     }
   }
 
+  function backPeekFrame() {
+    if (!state.peekOpen || state.peekFrames.length <= 1) {
+      if (state.peekOpen) announce("No earlier Peek frame.");
+      return false;
+    }
+    saveCurrentPeekScroll();
+    state.peekFrames.pop();
+    syncPeekCompat();
+    const current = currentPeekFrame();
+    syncPeekSelectionForFrame(current);
+    if (engine) engine.updateTopLayerData({ id: peekFrameId(current), narrow: peekIsNarrow() });
+    if (current && !current.model) loadPeekDetailFrame(current);
+    else renderPagedPeek();
+    return true;
+  }
+
+  function createPeekStatusPanel(frame, modal, kind) {
+    const id = peekFrameId(frame) || "peek";
+    const title = (frame && frame.node && frame.node.title) || "Task";
+    const panel = element("section", "exp-peek exp-peek-status");
+    panel.setAttribute("role", modal ? "dialog" : "complementary");
+    panel.setAttribute("aria-modal", modal ? "true" : "false");
+    if (modal) {
+      const titleId = id + "-title";
+      panel.setAttribute("aria-labelledby", titleId);
+      const heading = element("h2", "exp-peek-title exp-visually-hidden", title);
+      heading.id = titleId;
+      panel.append(heading);
+    } else {
+      panel.setAttribute("aria-label", "Peek: " + title);
+    }
+    panel.setAttribute("tabindex", "-1");
+    panel.setAttribute("data-peek-id", id);
+    panel.setAttribute("data-peek-state", kind);
+    const header = element("header", "exp-peek-header");
+    if ((state.peekFrames || []).length > 1) {
+      header.append(
+        ExpDom.iconButton(doc, {
+          label: "Back in peek",
+          icon: "arrow-left",
+          size: 24,
+          className: "exp-peek-back",
+          onClick: () => backPeekFrame(),
+        })
+      );
+    }
+    header.append(element("span", "exp-peek-header-spacer"));
+    header.append(
+      ExpDom.iconButton(doc, {
+        label: "Close peek",
+        icon: "close",
+        size: 24,
+        className: "exp-peek-close",
+        onClick: () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
+      })
+    );
+    panel.append(header);
+    const body = element("div", "exp-peek-body");
+    if (kind === "loading") {
+      body.append(ExpDom.loadingState(doc, { variant: "peek", label: "Loading peek…" }));
+    } else {
+      body.append(element("p", "exp-state-body", frame && frame.error ? frame.error : "Peek is unavailable."));
+    }
+    panel.append(body);
+    return panel;
+  }
+
+  function appendPeekSurface(panel, modal) {
+    if (!peekRegion) return;
+    if (modal) {
+      const layer = element("div", "exp-peek-layer");
+      const scrim = element("div", "exp-scrim");
+      scrim.setAttribute("aria-hidden", "true");
+      scrim.addEventListener("click", () => {
+        dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {});
+      });
+      layer.append(scrim, panel);
+      peekRegion.append(layer);
+    } else {
+      peekRegion.append(panel);
+    }
+  }
+
+  function peekControlByRole(panel, role) {
+    if (!panel) return null;
+    if (role === "back") return findByClass(panel, "exp-peek-back") || findByClass(panel, "exp-peek-close");
+    if (role === "close") return findByClass(panel, "exp-peek-close");
+    if (role === "open") return findByClass(panel, "exp-peek-open");
+    if (role === "resize") return findByClass(panel, "exp-peek-resize");
+    return panel;
+  }
+
   function renderPagedPeek() {
     if (!peekRegion) return;
+    const previousPanel = findByClass(peekRegion, "exp-peek");
+    if (previousPanel && state.peekRenderedFrame) {
+      const previousBody = findByClass(previousPanel, "exp-peek-body");
+      if (previousBody) {
+        state.peekRenderedFrame.scrollTop = Number(previousBody.scrollTop) || 0;
+      }
+    }
+    const active = doc.activeElement;
+    let preserveFocus = null;
+    if (previousPanel && active && nodeContains(previousPanel, active)) {
+      const activeClass = typeof active.className === "string" ? active.className : "";
+      if (/\bexp-peek-back\b/.test(activeClass)) preserveFocus = "back";
+      else if (/\bexp-peek-close\b/.test(activeClass)) preserveFocus = "close";
+      else if (/\bexp-peek-open\b/.test(activeClass)) preserveFocus = "open";
+      else if (/\bexp-peek-resize\b/.test(activeClass)) preserveFocus = "resize";
+      else preserveFocus = "panel";
+    }
     peekRegion.replaceChildren();
     if (!isPaged() || !state.peekOpen) {
+      state.peekRenderedFrame = null;
+      syncPeekShell();
       syncEngineState();
       return;
     }
-    if (state.peekLoading) {
-      peekRegion.append(ExpDom.loadingState(doc, { variant: "peek", label: "Loading peek…" }));
+    const frame = currentPeekFrame();
+    if (!frame) {
+      state.peekRenderedFrame = null;
+      syncPeekShell();
       syncEngineState();
       return;
     }
-    if (state.peekError) {
-      const errorPanel = element("section", "exp-peek");
-      errorPanel.setAttribute("aria-label", "Peek error");
-      const close = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Close peek");
-      close.type = "button";
-      close.addEventListener("click", () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}));
-      errorPanel.append(close, element("p", "exp-state-body", state.peekError));
-      peekRegion.append(errorPanel);
-      syncEngineState();
-      return;
+    const narrow = peekIsNarrow();
+    let panel = null;
+    if (frame.loading) {
+      panel = createPeekStatusPanel(frame, narrow, "loading");
+      appendPeekSurface(panel, narrow);
+    } else if (frame.error) {
+      panel = createPeekStatusPanel(frame, narrow, "error");
+      appendPeekSurface(panel, narrow);
+    } else if (frame.model) {
+      const model = frame.model;
+      const peek = Modules.workspace.peekModel(model);
+      panel = ExpDom.peekPanel(doc, {
+        id: frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek",
+        title: model.title,
+        key: model.key,
+        state: model.state,
+        description: peek.description,
+        properties: peek.properties,
+        relations: peek.relations,
+        subtasks: [],
+        checklists: peek.checklists,
+        activity: peek.activity,
+        clamped: true,
+        modal: narrow,
+        stackDepth: Math.max(1, (state.peekFrames || []).length),
+        onBack: () => {
+          backPeekFrame();
+        },
+        onOpen: () => {
+          if (model.node && model.node.id) {
+            closePeek({ restoreFocus: false });
+            openDetailForNode({ id: model.node.id, path: model.node.path, line: model.node.line, byte_start: model.node.byte_start });
+          } else {
+            announce("This node has no Org ID for a detail page.");
+          }
+        },
+        onCopyId: () => copyText(String((model.node && model.node.id) || model.key), "Task ID"),
+        onClose: () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
+      });
+      appendPeekSurface(panel, narrow);
     }
-    if (!state.peekDetail) return;
-    const model = state.peekDetail;
-    const peek = Modules.workspace.peekModel(model);
-    const panel = ExpDom.peekPanel(doc, {
-      id: state.peekCurrentId || "peek",
-      title: model.title,
-      key: model.key,
-      state: model.state,
-      description: peek.description,
-      properties: peek.properties,
-      relations: peek.relations,
-      subtasks: [],
-      checklists: peek.checklists,
-      activity: peek.activity,
-      clamped: true,
-      stackDepth: Math.max(1, state.peekStack.length + 1),
-      onBack: () => {
-        const previous = state.peekStack.pop();
-        if (previous && previous.model) {
-          state.peekDetail = previous.model;
-          state.peekCurrentId = previous.id;
-          renderPagedPeek();
-        } else if (previous && previous.id) {
-          state.peekCurrentId = previous.id;
-          loadPeekDetail({ id: previous.id });
-        }
-      },
-      onOpen: () => {
-        if (model.node && model.node.id) {
-          closePeek({ restoreFocus: false });
-          openDetailForNode({ id: model.node.id, path: model.node.path, line: model.node.line, byte_start: model.node.byte_start });
-        } else {
-          announce("This node has no Org ID for a detail page.");
-        }
-      },
-      onCopyId: () => copyText(String((model.node && model.node.id) || model.key), "Task ID"),
-      onClose: () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
-    });
-    peekRegion.append(panel);
-    const closeButton = findByClass(panel, "exp-peek-close");
-    if (closeButton && typeof closeButton.focus === "function" && !panel.contains(doc.activeElement)) {
-      closeButton.focus();
+    if (panel) {
+      const body = findByClass(panel, "exp-peek-body");
+      if (body && frame.scrollTop) body.scrollTop = Number(frame.scrollTop) || 0;
+      if (preserveFocus) {
+        const control = peekControlByRole(panel, preserveFocus);
+        if (control) focusLiveElement(control, { preventScroll: true });
+      } else if (!previousPanel) {
+        focusLiveElement(panel, { preventScroll: true });
+      }
     }
+    state.peekRenderedFrame = panel ? frame : null;
+    syncPeekShell();
     syncEngineState();
+  }
+
+  function focusEntryControl(entry, role) {
+    if (!entry) return false;
+    const openButton = state.nodeButtons.get(entry.key);
+    if (!openButton) return false;
+    const container = openButton.parentNode || null;
+    if (role === "peek-button" && container) {
+      const trigger =
+        findByClass(container, "exp-row-peek") || findByClass(container, "exp-card-peek");
+      if (trigger && focusLiveElement(trigger, { preventScroll: true })) return true;
+    }
+    if (role === "row-checkbox" && container) {
+      const checkbox = findByClass(container, "exp-row-checkbox");
+      if (checkbox && focusLiveElement(checkbox, { preventScroll: true })) return true;
+    }
+    return focusLiveElement(openButton, { preventScroll: true });
+  }
+
+  function focusGroupHeaderOrEmptyHeading() {
+    if (!view) return false;
+    const emptyHeading = typeof view.querySelector === "function" ? view.querySelector(".exp-state-title") : null;
+    if (emptyHeading) {
+      if (typeof emptyHeading.getAttribute === "function" && emptyHeading.getAttribute("tabindex") === null) {
+        emptyHeading.setAttribute("tabindex", "-1");
+      }
+      if (focusLiveElement(emptyHeading, { preventScroll: true })) return true;
+    }
+    const groupHeader = typeof view.querySelector === "function" ? view.querySelector(".exp-group-header-title") : null;
+    if (groupHeader && focusLiveElement(groupHeader, { preventScroll: true })) return true;
+    const columnTitle = typeof view.querySelector === "function" ? view.querySelector(".exp-board-column-title") : null;
+    if (columnTitle) {
+      if (typeof columnTitle.getAttribute === "function" && columnTitle.getAttribute("tabindex") === null) {
+        columnTitle.setAttribute("tabindex", "-1");
+      }
+      if (focusLiveElement(columnTitle, { preventScroll: true })) return true;
+    }
+    if (viewTitle) {
+      if (typeof viewTitle.getAttribute === "function" && viewTitle.getAttribute("tabindex") === null) {
+        viewTitle.setAttribute("tabindex", "-1");
+      }
+      if (focusLiveElement(viewTitle, { preventScroll: true })) return true;
+    }
+    return false;
+  }
+
+  function restorePeekReturn(context, options) {
+    const config = options || {};
+    const entries = visibleEntries();
+    const files = workspaceFiles();
+    const selector = context ? context.selector : null;
+    let targetEntry = null;
+    let status = "missing";
+    if (selector) {
+      targetEntry = Modules.workspace.findEntryBySelector(entries, selector, files);
+      if (targetEntry) status = "present";
+      else status = selector.id ? "missing" : "reselect";
+    }
+    const visibleIds = entries.map((entry) => itemId(entry.node));
+    const mergedChecked = [];
+    const seen = new Set();
+    const candidateChecks = [
+      ...(context && Array.isArray(context.checkedIds) ? context.checkedIds : []),
+      ...state.selectedKeys,
+    ];
+    for (const id of candidateChecks) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (visibleIds.includes(id)) mergedChecked.push(id);
+    }
+    state.selectedKeys = mergedChecked;
+    if (state.anchorKey && !mergedChecked.includes(state.anchorKey)) {
+      state.anchorKey = mergedChecked.length > 0 ? mergedChecked[0] : null;
+    }
+    let focusEntry = null;
+    let movedOut = false;
+    let reselect = false;
+    if (status === "present") {
+      state.selectedKey = targetEntry.key;
+    } else if (status === "missing") {
+      movedOut = true;
+      const neighborId = Modules.workspace.neighborAfterRemoval(
+        context && Array.isArray(context.orderedIds) ? context.orderedIds : [],
+        visibleIds,
+        context ? context.itemId : null
+      );
+      focusEntry =
+        (neighborId &&
+          entries.find((entry) => itemId(entry.node) === neighborId)) ||
+        null;
+      state.selectedKey = focusEntry ? focusEntry.key : null;
+    } else {
+      reselect = true;
+      state.selectedKey = null;
+    }
+    if (editTitle) {
+      const activeNode = selectedNode();
+      editTitle.value = activeNode ? activeNode.title || "" : "";
+    }
+    refreshPagedSelectionDom();
+    const scrollEntry = status === "present" ? targetEntry : focusEntry;
+    const scrollElement = scrollEntry ? state.nodeButtons.get(scrollEntry.key) : null;
+    if (context && context.scroll) {
+      applyScrollSnapshot(context.scroll, scrollElement, status === "present");
+    }
+    let focused = false;
+    const role = context && context.invokingControl ? context.invokingControl.role : "other";
+    if (status === "present" && targetEntry) {
+      focused = focusEntryControl(targetEntry, role);
+    } else if (focusEntry) {
+      focused = focusEntryControl(focusEntry, "item-control");
+    } else {
+      focused = focusGroupHeaderOrEmptyHeading();
+    }
+    if (!focused) focused = focusGroupHeaderOrEmptyHeading();
+    if (config.announce !== false) {
+      if (movedOut) announce("Moved out of this view.");
+      else if (reselect) announce("The task source changed; reselect the task to continue.");
+      else if (config.wasOpen) announce("Peek closed.");
+    }
+    return { status, movedOut, reselect, focused, focusEntry, targetEntry };
+  }
+
+  function completePeekReturn(pending) {
+    if (!pending) return false;
+    if (pending.restoreFocus === false) {
+      if (pending.wasOpen && !pending.silent) announce("Peek closed.");
+      syncPeekShell();
+      syncEngineState();
+      updatePagedControls();
+      return true;
+    }
+    restorePeekReturn(pending.context, {
+      wasOpen: pending.wasOpen,
+      announce: !pending.silent,
+    });
+    syncPeekShell();
+    syncEngineState();
+    updatePagedControls();
+    return true;
+  }
+
+  function clearPeekState() {
+    state.peekOpen = false;
+    state.peekFrames = [];
+    state.peekStack = [];
+    state.peekDetail = null;
+    state.peekLoading = false;
+    state.peekError = null;
+    state.peekCurrentId = null;
+    state.peekContext = null;
+    state.peekRequestSeq = (state.peekRequestSeq || 0) + 1;
+    state.peekPendingReturn = null;
+    state.peekRenderedFrame = null;
+    if (peekRegion) peekRegion.replaceChildren();
+    syncPeekCompat();
   }
 
   function closePeek(options) {
     const config = options || {};
+    if (!state.peekOpen) return;
+    saveCurrentPeekScroll();
     const wasOpen = state.peekOpen;
-    state.peekOpen = false;
-    state.peekStack = [];
-    state.peekDetail = null;
-    state.peekError = null;
-    state.peekLoading = false;
-    state.peekCurrentId = null;
-    if (peekRegion) peekRegion.replaceChildren();
-    if (engine && config.closeLayer !== false) {
-      const top = engine.topLayer();
-      if (top && top.kind === "peek") engine.closeLayer({ restoreFocus: config.restoreFocus !== false });
-    }
-    if (wasOpen) announce("Peek closed.");
+    const context = state.peekContext;
+    const engineWillClose = Boolean(engine && config.closeLayer === false);
+    const pending = {
+      context,
+      wasOpen,
+      restoreFocus: engineWillClose ? true : config.restoreFocus !== false,
+      silent: Boolean(config.silent),
+    };
+    clearPeekState();
+    syncPeekShell();
     syncEngineState();
     updatePagedControls();
+    if (engineWillClose) {
+      state.peekPendingReturn = pending;
+      return;
+    }
+    if (engine && config.closeLayer !== false) {
+      const top = engine.topLayer();
+      if (top && top.kind === "peek") engine.closeLayer({ restoreFocus: false });
+    }
+    state.peekPendingReturn = null;
+    completePeekReturn(pending);
   }
 
   function closePeekForRoute() {
     if (!state.peekOpen) return;
-    state.peekOpen = false;
-    state.peekStack = [];
-    state.peekDetail = null;
-    state.peekCurrentId = null;
-    if (peekRegion) peekRegion.replaceChildren();
+    state.peekPendingReturn = null;
+    clearPeekState();
     if (engine) {
       const top = engine.topLayer();
       if (top && top.kind === "peek") engine.closeLayer({ restoreFocus: false });
     }
+    syncPeekShell();
     syncEngineState();
     updatePagedControls();
+  }
+
+  function dismissPeekForReload() {
+    if (!state.peekOpen) return;
+    state.peekPendingReturn = null;
+    clearPeekState();
+    if (engine) {
+      const top = engine.topLayer();
+      if (top && top.kind === "peek") engine.closeLayer({ restoreFocus: false });
+    }
+    syncPeekShell();
+  }
+
+  function trapPeekFocus(event) {
+    if (!state.peekOpen || !event || event.key !== "Tab" || event.defaultPrevented) return;
+    if (!peekIsNarrow()) return;
+    if (paletteModel && paletteModel.getState().open) return;
+    if (helpLayer && !helpLayer.hidden) return;
+    if (state.displayModal || state.saveViewModal || state.keymapDialogs.length > 0) return;
+    const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind !== "peek") return;
+    const panel = peekRegion && typeof peekRegion.querySelector === "function"
+      ? peekRegion.querySelector(".exp-peek")
+      : null;
+    if (!panel) return;
+    const controls = focusableElements(panel).filter((node) => !node.disabled && !node.hidden);
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    if (controls.length === 0) {
+      if (typeof panel.focus === "function") panel.focus();
+      return;
+    }
+    cycleFocusWithin(controls, Boolean(event.shiftKey));
+  }
+
+  function refreshPeekAfterResize() {
+    if (!state.peekOpen) {
+      syncPeekShell();
+      return;
+    }
+    saveCurrentPeekScroll();
+    if (engine) engine.updateTopLayerData({ narrow: peekIsNarrow() });
+    renderPagedPeek();
   }
 
   function searchRecentKey() {
@@ -8506,10 +9428,10 @@ function createApp(options) {
       if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
         const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
         if (spec) {
-          state.pendingSelectId = state.selectedKey
-            ? (currentNodes().find((node) => nodeKey(node) === state.selectedKey) || {}).id || state.pendingSelectId
-            : state.pendingSelectId;
           readOk = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && readOk;
+          if (state.peekOpen && currentPeekFrame()) {
+            await loadPeekDetailFrame(currentPeekFrame(), { reload: true, preserveModel: true });
+          }
         }
       } else if (route.kind === "detail") {
         readOk = (await loadDetailTarget({ id: route.orgId }, { reload: true })) && readOk;
@@ -8566,8 +9488,8 @@ function createApp(options) {
     state.viewError = null;
     state.search = { ...state.search, hits: [], total: 0, loading: false, error: null, timer: null };
     if (modalRoot) modalRoot.replaceChildren();
-    if (peekRegion) peekRegion.replaceChildren();
-    state.peekOpen = false;
+    clearPeekState();
+    syncPeekShell();
     state.stale = false;
     setStale(null);
     if (view) view.replaceChildren();
@@ -8808,6 +9730,7 @@ function createApp(options) {
 
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("keydown", trapModalFocus);
+    doc.addEventListener("keydown", trapPeekFocus, true);
     doc.addEventListener("click", (event) => {
       if (!isPaged() || !event || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -8895,6 +9818,7 @@ function createApp(options) {
   if (win && typeof win.addEventListener === "function") {
     win.addEventListener("resize", () => {
       if (state.viewMenuOpen) positionViewMenu();
+      if (state.peekOpen) refreshPeekAfterResize();
     });
   }
   if (sidebarToggle && appShell) {
@@ -8932,6 +9856,7 @@ function createApp(options) {
           state.drawerOpener = null;
         }
         applySidebarState();
+        if (state.peekOpen) refreshPeekAfterResize();
       });
     }
   }

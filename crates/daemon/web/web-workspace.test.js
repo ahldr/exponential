@@ -22,6 +22,13 @@ class FakeElement {
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.selectionDirection = "none";
+    this.scrollTop = 0;
+    this.scrollLeft = 0;
+    this.scrollHeight = 0;
+    this.scrollWidth = 0;
+    this.clientHeight = 0;
+    this.clientWidth = 0;
+    this.inert = false;
     this.attributes = new Map();
     this.children = [];
     this.listeners = new Map();
@@ -263,6 +270,7 @@ class FakeDocument {
       ["view-count", "span", { hidden: true }],
       ["view-query", "p", {}],
       ["mode-indicator", "p", { textContent: "NORMAL" }],
+      ["main-content", "main", { tabindex: "-1" }],
       ["view", "div", { tabindex: "-1" }],
       ["edit-panel", "section", { hidden: true }],
       ["selection-label", "p", {}],
@@ -1159,7 +1167,11 @@ function makeWindow(options = {}) {
         return `uuid-${id}`;
       },
     },
-    matchMedia() {
+    matchMedia(query) {
+      if (typeof options.matchMedia === "function") return options.matchMedia(query);
+      if (options.compact && String(query || "").includes("max-width: 1023px")) {
+        return { matches: true, addEventListener() {} };
+      }
       return { matches: false, addEventListener() {} };
     },
     addEventListener(type, listener) {
@@ -1189,10 +1201,14 @@ async function setup(options = {}) {
   const win = makeWindow(options);
   const server = createPagedServer(options.server || {});
   if (options.snapshot) server.state.snapshot = options.snapshot;
+  const fetchImpl =
+    typeof options.wrapFetch === "function"
+      ? options.wrapFetch(server.fetch, server)
+      : server.fetch;
   const app = createApp({
     document: doc,
     window: win,
-    fetch: server.fetch,
+    fetch: fetchImpl,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
     ...(options.confirm ? { confirm: options.confirm } : {}),
@@ -2767,4 +2783,590 @@ test("paged /conflicts route preserves the read-only conflict centre, navigation
   assert.equal(doc.byId("status").textContent, "Connected");
   assert.equal(byClass(doc.byId("view"), "exp-conflicts")[0].getAttribute("data-state"), "ready");
   assert.equal(server.state.mutations.length, 0);
+});
+
+
+function peekTestNode(overrides) {
+  const base = {
+    path: "peek.org",
+    line: 1,
+    byte_start: 0,
+    byte_end: 10,
+    level: 1,
+    id: null,
+    parent_id: null,
+    parent_is_external: false,
+    title: "Untitled",
+    kind: "task",
+    keyword: "TODO",
+    is_terminal: false,
+    priority: null,
+    exp_key: null,
+    rank: null,
+    energy: null,
+    scheduled: null,
+    deadline: null,
+    closed: null,
+    tags: [],
+    archived: false,
+    epic: "Field notes",
+    ...overrides,
+  };
+  return base;
+}
+
+function makePeekFixture(options = {}) {
+  const nodes = options.nodes || [
+    peekTestNode({
+      id: "task-a",
+      exp_key: "A-1",
+      title: "Pack spare batteries",
+      byte_start: 100,
+      byte_end: 120,
+      line: 10,
+    }),
+    peekTestNode({
+      id: "task-b",
+      exp_key: "B-1",
+      title: "Pack spare batteries",
+      byte_start: 200,
+      byte_end: 220,
+      line: 20,
+    }),
+    peekTestNode({
+      id: "task-c",
+      exp_key: "C-1",
+      title: "Call the plumber",
+      keyword: "NEXT",
+      priority: "A",
+      byte_start: 300,
+      byte_end: 320,
+      line: 30,
+    }),
+  ];
+  const details = {};
+  for (const node of nodes) {
+    if (!node.id) continue;
+    details[node.id] = detailFor(node, {
+      relations: { outgoing: [], incoming: [] },
+      activity: [
+        {
+          kind: "state_log",
+          timestamp: "2026-12-23 09:00",
+          text: `State log for ${node.id}`,
+          line: node.line,
+          byte_start: 0,
+          byte_end: 1,
+        },
+      ],
+    });
+  }
+  const removed = new Set();
+  const fixture = {
+    nodes,
+    removed,
+    revision: "rev-1",
+    fileRevision: "file-rev-1",
+    details,
+  };
+  const paths = Array.from(new Set(nodes.map((node) => node.path)));
+  fixture.serverOptions = {
+    details,
+    viewOverride(params) {
+      if (params.view !== "list" && params.view !== "board") return null;
+      const visible = fixture.nodes.filter((node) => !removed.has(node.id));
+      const isBoard = params.view === "board";
+      const groups = isBoard
+        ? [
+            {
+              label: "TO DO",
+              total: visible.filter((node) => !node.is_terminal).length,
+              nodes: visible.filter((node) => !node.is_terminal),
+            },
+            {
+              label: "DONE",
+              total: visible.filter((node) => node.is_terminal).length,
+              nodes: visible.filter((node) => node.is_terminal),
+            },
+          ]
+        : [{ label: "Field notes", total: visible.length, nodes: visible }];
+      return response({
+        view: params.view,
+        label: isBoard ? "Board" : "List",
+        layout: isBoard ? "board" : "list",
+        query: "kind:task archived:false",
+        today: "2026-12-23",
+        known_revision: fixture.revision,
+        snapshot_revision: fixture.revision,
+        files: paths.map((path) => ({ path, revision: fixture.fileRevision })),
+        total: visible.length,
+        offset: 0,
+        limit: 50,
+        returned: visible.length,
+        has_more: false,
+        next_cursor: null,
+        grouped: true,
+        groups,
+      });
+    },
+  };
+  return fixture;
+}
+
+function rowFor(doc, id) {
+  return (
+    byClass(doc.byId("view"), "exp-row").find((row) => row.getAttribute("data-id") === id) ||
+    null
+  );
+}
+
+function cardFor(doc, id) {
+  return (
+    byClass(doc.byId("view"), "exp-card-wrap").find((row) => row.getAttribute("data-id") === id) ||
+    null
+  );
+}
+
+function rowPeekButton(doc, id) {
+  const row = rowFor(doc, id);
+  return row ? byClass(row, "exp-row-peek")[0] : null;
+}
+
+function cardPeekButton(doc, id) {
+  const card = cardFor(doc, id);
+  return card ? byClass(card, "exp-card-peek")[0] : null;
+}
+
+function peekPanel(doc) {
+  return doc.byId("peek-region").querySelector(".exp-peek");
+}
+
+function peekBody(doc) {
+  const panel = peekPanel(doc);
+  return panel ? panel.querySelector(".exp-peek-body") : null;
+}
+
+function installViewGeometry(doc, rowHeight) {
+  const main = doc.byId("main-content");
+  main.getBoundingClientRect = () => ({
+    top: 0,
+    left: 0,
+    width: 800,
+    height: 600,
+    bottom: 600,
+    right: 800,
+  });
+  const rectFor = function () {
+    const isRow = this.classList && this.classList.contains("exp-row-main");
+    const isCard = this.classList && this.classList.contains("exp-board-card");
+    if (!isRow && !isCard) {
+      return { top: 0, left: 0, width: 0, height: 0, bottom: 0, right: 0 };
+    }
+    const container = this.parentNode;
+    const peers = isRow
+      ? byClass(doc.byId("view"), "exp-row")
+      : byClass(doc.byId("view"), "exp-card-wrap");
+    const index = Math.max(0, peers.indexOf(container));
+    const height = rowHeight || 40;
+    const base = 260 + index * height;
+    const top = base - (Number(main.scrollTop) || 0);
+    return {
+      top,
+      left: 40,
+      width: 300,
+      height,
+      bottom: top + height,
+      right: 340,
+    };
+  };
+  for (const node of allElements(
+    doc.byId("view"),
+    (element) =>
+      element.classList &&
+      (element.classList.contains("exp-row-main") || element.classList.contains("exp-board-card"))
+  )) {
+    node.getBoundingClientRect = rectFor;
+  }
+  const originalCreate = doc.createElement.bind(doc);
+  doc.createElement = function patchedCreate(tag) {
+    const created = originalCreate(tag);
+    created.getBoundingClientRect = rectFor;
+    return created;
+  };
+  return { main, rectFor };
+}
+
+test("peek return captures context, restores focus/scroll/selection by ID with duplicate titles", async () => {
+  const fixture = makePeekFixture();
+  const { doc, app, server } = await setup({ path: "/tasks", server: fixture.serverOptions });
+  const main = doc.byId("main-content");
+  main.scrollTop = 120;
+  const rowA = rowFor(doc, "task-a");
+  await byClass(rowA, "node")[0].click();
+  await flush();
+  await app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  assert.deepEqual(app.state.selectedKeys, ["task-a"]);
+  main.scrollTop = 120;
+  const rowB = rowFor(doc, "task-b");
+  const rowBOpen = byClass(rowB, "node")[0];
+  rowBOpen.focus();
+  await rowPeekButton(doc, "task-b").click();
+  await flush();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(app.state.peekContext.itemId, "task-b");
+  assert.equal(app.state.peekContext.group, "Field notes");
+  assert.match(app.state.peekContext.route, /^\/tasks/);
+  assert.match(app.state.peekContext.query, /kind:task/);
+  assert.deepEqual(app.state.peekContext.checkedIds, ["task-a"]);
+  assert.deepEqual(app.state.peekContext.orderedIds, ["task-a", "task-b", "task-c"]);
+  assert.equal(app.state.peekCurrentId, "task-b");
+  assert.ok(allText(peekPanel(doc)).includes("B-1"));
+  assert.equal(app.engine.getContext().surface, "peek");
+  assert.equal(peekPanel(doc).getAttribute("role"), "complementary");
+  assert.equal(peekPanel(doc).getAttribute("aria-modal"), "false");
+  assert.equal(byClass(doc.byId("peek-region"), "exp-scrim").length, 0);
+  assert.equal(doc.byId("view").hasAttribute("inert"), false);
+  assert.equal(doc.byId("app-shell").getAttribute("data-peek"), "open");
+  assert.equal(doc.activeElement, peekPanel(doc));
+
+  const escape = keydown(doc, doc.activeElement || peekPanel(doc), "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.equal(doc.byId("peek-region").children.length, 0);
+  assert.equal(app.state.selectedKey, "peek.org\u0000200");
+  const focusedRow = doc.activeElement && doc.activeElement.parentNode;
+  assert.equal(focusedRow.getAttribute("data-id"), "task-b");
+  assert.equal(rowFor(doc, "task-b").getAttribute("data-state"), "peek-current");
+  assert.deepEqual(app.state.selectedKeys, ["task-a"]);
+  const checkedBox = byClass(rowFor(doc, "task-a"), "exp-row-checkbox")[0];
+  assert.equal(checkedBox.getAttribute("aria-checked"), "true");
+  assert.equal(main.scrollTop, 120);
+  assert.equal(server.state.mutations.length, 0);
+  assert.equal(doc.byId("app-shell").getAttribute("data-peek"), "closed");
+});
+
+test("peek stacks A to B to C with per-frame scroll, back command, and ignores late B replies", async () => {
+  const fixture = makePeekFixture();
+  const gates = new Map();
+  const { doc, app } = await setup({
+    path: "/tasks",
+    server: fixture.serverOptions,
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "node.detail" && request.params && gates.has(request.params.id)) {
+        const gate = gates.get(request.params.id);
+        return gate.promise.then(() => baseFetch(url, init));
+      }
+      return baseFetch(url, init);
+    },
+  });
+  await rowPeekButton(doc, "task-a").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-a");
+  peekBody(doc).scrollTop = 140;
+  await rowPeekButton(doc, "task-b").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-b");
+  assert.equal(app.state.peekStack.length, 1);
+  peekBody(doc).scrollTop = 60;
+  await rowPeekButton(doc, "task-c").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-c");
+  assert.equal(app.state.peekStack.length, 2);
+  peekBody(doc).scrollTop = 25;
+
+  const backKey = keydown(doc, doc.activeElement || peekPanel(doc), "BracketLeft", { key: "[" });
+  assert.equal(backKey.defaultPrevented, true);
+  assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "peek.back");
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-b");
+  assert.equal(app.state.peekStack.length, 1);
+  assert.equal(peekBody(doc).scrollTop, 60);
+  const back = byClass(peekPanel(doc), "exp-peek-back")[0];
+  assert.ok(back);
+  await back.click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-a");
+  assert.equal(app.state.peekStack.length, 0);
+  assert.equal(peekBody(doc).scrollTop, 140);
+  assert.equal(byClass(peekPanel(doc), "exp-peek-back").length, 0);
+
+  let releaseB;
+  gates.set("task-b", {
+    promise: new Promise((resolve) => {
+      releaseB = resolve;
+    }),
+  });
+  await rowPeekButton(doc, "task-b").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-b");
+  await rowPeekButton(doc, "task-c").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-c");
+  assert.ok(allText(peekPanel(doc)).includes("C-1"));
+  releaseB();
+  gates.delete("task-b");
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-c");
+  assert.ok(allText(peekPanel(doc)).includes("C-1"));
+  assert.equal(allText(peekPanel(doc)).includes("B-1"), false);
+
+  const backAfterLate = byClass(peekPanel(doc), "exp-peek-back")[0];
+  await backAfterLate.click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-b");
+  assert.ok(allText(peekPanel(doc)).includes("B-1"));
+  const escape = keydown(doc, peekPanel(doc), "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.peekOpen, false);
+  assert.equal(app.state.peekCurrentId, null);
+  assert.equal(rowFor(doc, "task-a").getAttribute("data-state"), "peek-current");
+  assert.equal(doc.activeElement.parentNode.getAttribute("data-id"), "task-a");
+});
+
+test("desktop peek scrolls independently and restores board focus and both-axis scroll; narrow peek traps focus and inerts background", async () => {
+  const fixture = makePeekFixture();
+  const desktop = await setup({ path: "/board", server: fixture.serverOptions });
+  const board = desktop.doc.byId("view").querySelector(".exp-board");
+  assert.ok(board);
+  board.scrollLeft = 90;
+  board.scrollTop = 30;
+  const cardB = cardFor(desktop.doc, "task-b");
+  byClass(cardB, "exp-board-card")[0].focus();
+  await cardPeekButton(desktop.doc, "task-b").click();
+  await flush();
+  assert.equal(desktop.app.state.peekOpen, true);
+  assert.equal(desktop.app.state.peekContext.layout, "board");
+  assert.equal(desktop.app.state.peekContext.group, "TO DO");
+  assert.equal(desktop.app.state.peekContext.boardScrollLeft, 90);
+  assert.equal(desktop.app.state.peekContext.boardScrollTop, 30);
+  assert.equal(desktop.doc.byId("view").hasAttribute("inert"), false);
+  const body = peekBody(desktop.doc);
+  body.scrollTop = 75;
+  assert.equal(board.scrollLeft, 90);
+  assert.equal(board.scrollTop, 30);
+  board.scrollLeft = 140;
+  assert.equal(body.scrollTop, 75);
+  body.scrollTop = 80;
+  assert.equal(board.scrollLeft, 140);
+  board.scrollLeft = 90;
+  await byClass(peekPanel(desktop.doc), "exp-peek-close")[0].click();
+  await flush();
+  assert.equal(desktop.app.state.peekOpen, false);
+  assert.equal(desktop.app.state.selectedKey, "peek.org\u0000200");
+  assert.equal(desktop.doc.activeElement, byClass(cardFor(desktop.doc, "task-b"), "exp-board-card")[0]);
+  assert.equal(board.scrollLeft, 90);
+  assert.equal(board.scrollTop, 30);
+
+  const compact = await setup({ path: "/tasks", server: fixture.serverOptions, compact: true });
+  await rowPeekButton(compact.doc, "task-b").click();
+  await flush();
+  const narrowPanel = peekPanel(compact.doc);
+  assert.equal(narrowPanel.getAttribute("role"), "dialog");
+  assert.equal(narrowPanel.getAttribute("aria-modal"), "true");
+  assert.equal(compact.doc.byId("app-shell").getAttribute("data-peek-mode"), "narrow");
+  assert.ok(byClass(compact.doc.byId("peek-region"), "exp-peek-layer")[0]);
+  assert.equal(byClass(compact.doc.byId("peek-region"), "exp-scrim").length, 1);
+  assert.equal(compact.doc.byId("view").hasAttribute("inert"), true);
+  assert.equal(compact.doc.byId("view").inert, true);
+  const closeButton = byClass(narrowPanel, "exp-peek-close")[0];
+  closeButton.focus();
+  const forward = keydown(compact.doc, closeButton, "Tab", { key: "Tab" });
+  assert.equal(forward.defaultPrevented, true);
+  const resizeHandle = byClass(narrowPanel, "exp-peek-resize")[0];
+  assert.ok(compact.doc.activeElement === resizeHandle);
+  const backward = keydown(compact.doc, resizeHandle, "Tab", { key: "Tab", shiftKey: true });
+  assert.equal(backward.defaultPrevented, true);
+  assert.equal(compact.doc.activeElement, closeButton);
+  const escape = keydown(compact.doc, compact.doc.activeElement, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await flush();
+  assert.equal(compact.app.state.peekOpen, false);
+  assert.equal(compact.doc.byId("view").hasAttribute("inert"), false);
+  assert.equal(compact.doc.byId("app-shell").getAttribute("data-peek-mode"), "closed");
+  assert.equal(rowFor(compact.doc, "task-b").getAttribute("data-state"), "peek-current");
+});
+
+test("explicit reload keeps peek, focus and pixel offset by ID, and deletion selects neighbors on list and board", async () => {
+  const fixture = makePeekFixture();
+  const list = await setup({ path: "/tasks", server: fixture.serverOptions });
+  installViewGeometry(list.doc, 40);
+  const main = list.doc.byId("main-content");
+  main.scrollTop = 160;
+  const mainRect = main.getBoundingClientRect();
+  const rowC = rowFor(list.doc, "task-c");
+  const rowCOpen = byClass(rowC, "node")[0];
+  rowCOpen.focus();
+  const beforeOffset = rowCOpen.getBoundingClientRect().top - mainRect.top;
+  await rowPeekButton(list.doc, "task-c").click();
+  await flush();
+  assert.equal(list.app.state.peekOpen, true);
+  assert.equal(list.app.state.peekCurrentId, "task-c");
+  peekBody(list.doc).scrollTop = 48;
+  fixture.removed.add("task-a");
+  fixture.revision = "rev-2";
+  fixture.fileRevision = "file-rev-2";
+  await list.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(list.app.state.peekOpen, true, "peek stays open while its target survives reload");
+  assert.equal(list.app.state.peekCurrentId, "task-c");
+  assert.equal(peekBody(list.doc).scrollTop, 48);
+  assert.equal(list.app.state.selectedKey, "peek.org\u0000300");
+  assert.ok(peekPanel(list.doc).contains(list.doc.activeElement));
+  await byClass(peekPanel(list.doc), "exp-peek-close")[0].click();
+  await flush();
+  const afterRowC = byClass(rowFor(list.doc, "task-c"), "node")[0];
+  const afterRect = afterRowC.getBoundingClientRect();
+  const afterMainRect = main.getBoundingClientRect();
+  const afterOffset = afterRect.top - afterMainRect.top;
+  assert.ok(Math.abs(afterOffset - beforeOffset) <= 1, `same visible ID within 1px: ${beforeOffset} vs ${afterOffset}`);
+  assert.equal(list.doc.activeElement, afterRowC);
+
+  const second = makePeekFixture();
+  const list2 = await setup({ path: "/tasks", server: second.serverOptions });
+  await byClass(rowFor(list2.doc, "task-a"), "node")[0].click();
+  await flush();
+  await list2.app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  await byClass(rowFor(list2.doc, "task-b"), "node")[0].click();
+  await flush();
+  await list2.app.executeCommand("selection.toggle", { kind: "view" }, { source: "key" });
+  await rowPeekButton(list2.doc, "task-b").click();
+  await flush();
+  second.removed.add("task-b");
+  second.revision = "rev-2";
+  second.fileRevision = "file-rev-2";
+  const focusBefore = byClass(rowFor(list2.doc, "task-b"), "node")[0];
+  focusBefore.focus();
+  await list2.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(list2.app.state.peekOpen, false);
+  assert.equal(list2.app.state.selectedKey, "peek.org\u0000300");
+  assert.equal(list2.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.deepEqual(list2.app.state.selectedKeys, ["task-a"]);
+  assert.equal(byClass(rowFor(list2.doc, "task-a"), "exp-row-checkbox")[0].getAttribute("aria-checked"), "true");
+  assert.equal(list2.doc.activeElement.parentNode.getAttribute("data-id"), "task-c");
+
+  const third = makePeekFixture();
+  const list3 = await setup({ path: "/tasks", server: third.serverOptions });
+  await rowPeekButton(list3.doc, "task-c").click();
+  await flush();
+  third.removed.add("task-c");
+  third.revision = "rev-2";
+  await list3.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(list3.app.state.peekOpen, false);
+  assert.equal(list3.app.state.selectedKey, "peek.org\u0000200");
+  assert.equal(list3.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.equal(list3.doc.activeElement.parentNode.getAttribute("data-id"), "task-b");
+
+  const boardFixture = makePeekFixture();
+  const boardRun = await setup({ path: "/board", server: boardFixture.serverOptions });
+  let boardEl = boardRun.doc.byId("view").querySelector(".exp-board");
+  boardEl.scrollLeft = 77;
+  boardEl.scrollTop = 22;
+  await cardPeekButton(boardRun.doc, "task-a").click();
+  await flush();
+  boardFixture.removed.add("task-a");
+  boardFixture.revision = "rev-2";
+  boardRun.doc.activeElement.focus();
+  await boardRun.app.reloadCurrentRoute();
+  await flush();
+  boardEl = boardRun.doc.byId("view").querySelector(".exp-board");
+  assert.equal(boardRun.app.state.peekOpen, false);
+  assert.equal(boardRun.app.state.selectedKey, "peek.org\u0000200");
+  assert.equal(boardRun.doc.byId("announcer").textContent, "Moved out of this view.");
+  assert.equal(boardRun.doc.activeElement, byClass(cardFor(boardRun.doc, "task-b"), "exp-board-card")[0]);
+  assert.equal(boardEl.scrollLeft, 77);
+  assert.equal(boardEl.scrollTop, 22);
+});
+
+test("peek ignores late replies on board and unmanaged return requires exact source revision and span", async () => {
+  const fixture = makePeekFixture();
+  const gates = new Map();
+  const { doc, app } = await setup({
+    path: "/board",
+    server: fixture.serverOptions,
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "node.detail" && request.params && gates.has(request.params.id)) {
+        const gate = gates.get(request.params.id);
+        return gate.promise.then(() => baseFetch(url, init));
+      }
+      return baseFetch(url, init);
+    },
+  });
+  let releaseB;
+  gates.set("task-b", {
+    promise: new Promise((resolve) => {
+      releaseB = resolve;
+    }),
+  });
+  await cardPeekButton(doc, "task-a").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-a");
+  await cardPeekButton(doc, "task-b").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-b");
+  await cardPeekButton(doc, "task-c").click();
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-c");
+  releaseB();
+  gates.delete("task-b");
+  await flush();
+  assert.equal(app.state.peekCurrentId, "task-c");
+  assert.ok(allText(peekPanel(doc)).includes("C-1"));
+  assert.equal(allText(peekPanel(doc)).includes("B-1"), false);
+
+  const unmanaged = peekTestNode({
+    id: null,
+    exp_key: null,
+    title: "Loose captured line",
+    path: "inbox.org",
+    line: 4,
+    byte_start: 40,
+    byte_end: 65,
+  });
+  const managed = peekTestNode({
+    id: "task-m",
+    exp_key: "M-1",
+    title: "Managed task",
+    path: "inbox.org",
+    line: 9,
+    byte_start: 100,
+    byte_end: 120,
+  });
+  const unmanagedFixture = makePeekFixture({ nodes: [unmanaged, managed] });
+  const run = await setup({ path: "/tasks", server: unmanagedFixture.serverOptions });
+  const looseRow = byClass(run.doc.byId("view"), "exp-row")[0];
+  assert.ok(looseRow);
+  await byClass(looseRow, "node")[0].click();
+  await flush();
+  assert.equal(run.app.state.selectedKey, "inbox.org\u000040");
+  unmanagedFixture.fileRevision = "file-rev-2";
+  unmanagedFixture.revision = "rev-2";
+  await run.app.reloadCurrentRoute();
+  await flush();
+  assert.match(run.doc.byId("announcer").textContent, /reselect/i);
+  assert.equal(run.app.state.selectedKey, null);
+  assert.equal(run.app.state.selectedKeys.length, 0);
+});
+
+test("reload keeps a manually scrolled-offscreen cursor from pulling the viewport back", async () => {
+  const fixture = makePeekFixture();
+  const { doc, app } = await setup({ path: "/tasks", server: fixture.serverOptions });
+  installViewGeometry(doc, 40);
+  const main = doc.byId("main-content");
+  const rowA = rowFor(doc, "task-a");
+  await byClass(rowA, "node")[0].click();
+  await flush();
+  main.scrollTop = 1400;
+  assert.equal(app.state.selectedKey, "peek.org\u0000100");
+  await app.reloadCurrentRoute();
+  await flush();
+  assert.equal(main.scrollTop, 1400);
+  assert.equal(app.state.selectedKey, "peek.org\u0000100");
+  assert.equal(app.state.peekOpen, false);
+  assert.equal(doc.byId("announcer").textContent.includes("Moved out"), false);
 });

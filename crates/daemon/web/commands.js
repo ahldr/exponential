@@ -998,11 +998,24 @@
         fixed: true,
         hiddenFromPalette: true,
       }),
+      makeCommand("peek.open", "Open Peek for item", "Views", {
+        bindings: [],
+        aliases: ["preview item"],
+        capability: "peek",
+        fixed: true,
+        hiddenFromPalette: true,
+      }),
       makeCommand("peek.close", "Close Peek", "Views", {
         bindings: [],
         aliases: ["dismiss peek"],
         capability: "peek",
         fixed: true,
+        hiddenFromPalette: true,
+      }),
+      makeCommand("peek.back", "Back in Peek", "Views", {
+        bindings: [binding("[", "task")],
+        aliases: ["previous peek"],
+        capability: "peek",
         hiddenFromPalette: true,
       }),
       makeCommand("view.loadMore", "Load more results", "Views", {
