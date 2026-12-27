@@ -1675,7 +1675,7 @@ function createApp(options) {
     } else if (state.stale) {
       editStatus.textContent = "Reload the current vault before saving; this view is stale.";
     } else if (awaitingRefresh) {
-      editStatus.textContent = "Save confirmed; refreshing the current vault…";
+      editStatus.textContent = "Save accepted; refreshing the current vault…";
     } else if (savingVisible) {
       editStatus.textContent = "Saving…";
     } else {
@@ -1740,6 +1740,7 @@ function createApp(options) {
         state.localDrafts.set(id, preservedDraft);
         editTitle.value = preservedDraft;
       } else {
+        if (state.localDrafts.get(id) === node.title) state.localDrafts.delete(id);
         editTitle.value = node.title;
       }
     }
@@ -1816,6 +1817,7 @@ function createApp(options) {
         ? "Paged read methods are unavailable from this service; using the read-only snapshot fallback."
         : "Paged read methods are unavailable from this service; using the read-only snapshot fallback.";
       await refreshSnapshot();
+      commandDispatcher.reconcile();
       if (vaultLabel && state.fallbackNotice) {
         vaultLabel.textContent += " · snapshot fallback";
       }
@@ -1872,7 +1874,7 @@ function createApp(options) {
       if (feedback.phase === "pending" || feedback.phase === "saving") {
         state.editNotice = "";
       } else if (feedback.phase === "acknowledged") {
-        state.editNotice = "Save confirmed; refreshing the current vault…";
+        state.editNotice = "Save accepted; refreshing the current vault…";
       } else if (feedback.phase === "confirmed") {
         state.saving = false;
         state.localDrafts.delete(nodeId);
@@ -1986,6 +1988,27 @@ function createApp(options) {
       },
       onState: handleTitleFeedback(nodeId, title),
     });
+    if (outcome.kind === "blocked") {
+      state.saving = false;
+      state.localDrafts.set(nodeId, title);
+      state.editNotice = "We couldn’t confirm the previous save. Check the file before trying again.";
+      if (state.connected) setStatus("Connected — uncertain save");
+      setStale(
+        "Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. We couldn’t confirm the save. Check the file before trying again."
+      );
+      announceAssertive(state.editNotice);
+      updateEditPanel();
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      state.saving = Boolean(state.commandFeedback && state.commandFeedback.pending);
+      if (!state.saving) {
+        state.editNotice = "A save is already in progress.";
+        updateEditPanel();
+      }
+      announce("A save is already in progress.");
+      return outcome;
+    }
     if (
       outcome.kind === "confirmed" &&
       engine &&

@@ -173,6 +173,7 @@ class FakeDocument {
       ["export-csv", "button", { disabled: true }],
       ["export-markdown", "button", { disabled: true }],
       ["announcer", "p", {}],
+      ["live-assertive", "p", {}],
     ]) {
       const element = new FakeElement(tag, id);
       Object.assign(element, initial);
@@ -687,6 +688,13 @@ test("uncertain save outcomes stay stale, preserve drafts and are never replayed
         .length;
     assert.equal(editCalls(), 1, scenario.name);
     assert.equal(harness.doc.byId("edit-title").value, "Draft", scenario.name);
+    if (scenario.name !== "retry conflict") {
+      assert.equal(
+        harness.doc.byId("live-assertive").textContent,
+        "We couldn’t confirm the save. Check the file before trying again.",
+        scenario.name
+      );
+    }
     assert.equal(harness.doc.byId("stale").hidden, false, scenario.name);
     assert.match(harness.doc.byId("stale").textContent, scenario.stale, scenario.name);
     assert.match(harness.doc.byId("status").textContent, scenario.status, scenario.name);
@@ -715,6 +723,10 @@ test("stale edit conflict is refused, marks stale, and preserves the draft acros
   assert.equal(harness.doc.byId("status").textContent, "Connected — stale edit conflict");
   assert.equal(harness.doc.byId("stale").hidden, false);
   assert.ok(harness.doc.byId("stale").textContent.includes("Stale edit conflict"));
+  assert.equal(
+    harness.doc.byId("live-assertive").textContent,
+    "This file changed. Your draft is here."
+  );
   assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
   assert.equal(harness.doc.byId("edit-title").value, "Draft");
   assert.equal(harness.doc.byId("save-title").disabled, true);

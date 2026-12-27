@@ -24,24 +24,31 @@ For a command such as `node.edit_title`:
 2. **Pending.** The affected control immediately disables and carries
    `data-pending="true"` and `aria-busy="true"`; the authoritative snapshot and
    rendered rows keep the previous confirmed value. Duplicate submits for the
-   same dispatch key are suppressed and return without another RPC. After
-   300 ms of an unfinished attempt, the field shows `Saving…`. Timer hooks are
-   injectable for deterministic tests.
+   same dispatch key (button, Enter or Mod-Enter) are suppressed and return
+   without another RPC; if a suppressed outcome reaches `saveTitle` directly it
+   preserves pending state and announces that a save is already in progress.
+   After 300 ms of an unfinished attempt, the field shows `Saving…`. Timer
+   hooks are injectable for deterministic tests.
 3. **Apply.** The command is sent with the captured `retry_scope`, a fresh
    `retry_key`, the command parameters (including the exact captured file
    revision(s)) and optional `actor_label`.
 4. **Acknowledged, awaiting refresh.** After an apply response the dispatcher
-   announces `Save confirmed; refreshing the current vault…` and keeps the
-   pending control disabled. It does not announce success yet.
+   announces `Save accepted; refreshing the current vault…` and keeps the
+   pending control disabled. It does not announce success or claim confirmation
+   before the refresh completes.
 5. **Confirmed refresh.** `vault.snapshot` (or a later surface's equivalent
-   refresh) must complete successfully. Only then does the dispatcher emit the
+   refresh) must complete successfully. The caller must provide a refresh
+   callback; a missing callback fails closed into `refresh-failed` instead of
+   confirming. Only after a successful refresh does the dispatcher emit the
    confirmed phase: the browser clears the preserved draft, shows the changed
    authoritative value, announces `Saved.` politely and lets the new view speak
    for itself. A refresh failure is reported separately as acknowledged but
    not reflected; the draft is preserved and no `Saved` state is shown.
 
 A preview that reports `changed: false` skips apply, still refreshes, and
-confirms as `No change` rather than claiming a write.
+confirms as `No change` rather than claiming a write. It clears any reconciled
+retry-key entry for that intent before confirming so a later explicit change
+gets a fresh key.
 
 ## Stale and lost replies
 
@@ -58,22 +65,28 @@ confirms as `No change` rather than claiming a write.
   `-32007`/`-32008` outcomes that may have executed. The field shows `We
   couldn’t confirm the save. Check the file before trying again.`, keeps the
   last readable view and draft, does not optimistically update the snapshot and
-  blocks resubmit until an explicit Reload reconciles the view. Automatic
+  blocks resubmit until an explicit Reload or a successful fallback Connect
+  refresh reconciles the view. A blocked dispatch is never silent: `saveTitle`
+  restores the stale/uncertain feedback and assertive announcement. Automatic
   reconnect/poll probes send only `system.ping`/revision reads and zero
   mutations; timers never replay.
-- After explicit Reload, a reconciled uncertain intent is unlocked. If the
-  user explicitly resubmits identical command parameters, the dispatcher reuses
-  the original retry key as RPC-6 requires; a different intent gets a fresh
-  key. An explicit resubmit whose preview shows the lost write already landed
-  becomes a confirmed no-op without a second apply.
+- After explicit Reload (or a successful fallback Connect refresh), a
+  reconciled uncertain intent is unlocked. If the user explicitly resubmits
+  identical command parameters, the dispatcher reuses the original retry key
+  as RPC-6 requires; a different intent gets a fresh key. An explicit resubmit
+  whose preview shows the lost write already landed becomes a confirmed no-op
+  without a second apply, and its reconciled retry-key entry is cleared.
 
 ## Draft preservation
 
 Dirty title input is kept in session memory and preserved across snapshot
 refresh and failed/retried Reload; the snapshot refresh never overwrites a
 dirty draft with a different authoritative title. Confirmed refresh removes
-the draft. No vault content or token is written to browser storage by this
-module, and no optimistic vault write or second vault state exists.
+the draft. If a refresh makes the authoritative title equal a stored draft,
+the stored draft entry is removed too so a later edit does not report a
+non-dirty ghost draft as recovered. No vault content or token is written to
+browser storage by this module, and no optimistic vault write or second vault
+state exists.
 
 ## Verification
 
@@ -85,23 +98,32 @@ node --test crates/daemon/web/web-feedback.test.js
 
 `dispatcher.test.js` covers the generic state machine: delayed preview, 300 ms
 Saving timing, duplicate suppression, preview-before-apply, refresh-gated
-confirmation, unchanged preview no-op, uncertain lock/reconcile, retry-key
-reuse only for identical intent and `-32601` preview fallback.
+confirmation, missing-refresh refusal, unchanged preview no-op clearing a
+reconciled retry key, uncertain lock/reconcile, retry-key reuse only for
+identical intent and `-32601` preview fallback.
 
 `web-feedback.test.js` drives `createApp` with a deterministic DOM, clock and
 delayed transport:
 
-- preview ordering, immediate pending attributes, no duplicate send on
-  repeated submit, exact `Saving…` timing, delayed apply and held refresh with
-  no optimistic view update and no success before refresh;
+- preview ordering, immediate pending attributes, exact `Saving…` timing,
+  delayed apply and held refresh with `Save accepted; refreshing…` (never
+  `Save confirmed`/`Saved`) and no optimistic view update before refresh;
+- repeated button and keyboard Enter/Mod-Enter submits with held gates sending
+  exactly one preview and one apply while keeping pending/`aria-busy` state;
 - two tabs sharing a vault where stale preview preserves the draft, sends zero
-  apply, and requires explicit Reload before resubmit;
+  apply, announces the exact stale copy assertively and requires explicit
+  Reload before resubmit;
 - two tabs where a delayed apply races another tab’s write, returns stale,
   keeps the draft and never replays;
 - a lost reply after the write and a transport failure before the write,
-  preserving the draft, showing the exact uncertain copy, sending zero
-  mutations on reconnect, reconciling on explicit Reload and (for the
-  pre-write failure) reusing the retry key only on explicit resubmit.
+  preserving the draft, showing/announcing the exact uncertain copy, sending
+  zero mutations on reconnect, clearing a ghost draft when the refreshed title
+  matches it, reconciling on explicit Reload, blocked/suppressed visible
+  feedback, successful fallback Connect reconciliation and (for the pre-write
+  failure) reusing the retry key only on explicit resubmit.
+
+`web-workspace.test.js` additionally asserts that paged S1 edit attempts and
+Reload send zero `command.preview` and `node.edit_title` RPCs.
 
 All tests use temporary in-memory fixtures, never `TODO.org` or a personal
 vault.

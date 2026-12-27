@@ -713,6 +713,7 @@ function createPagedServer(options = {}) {
     diagnosticsError: settings.diagnosticsError || null,
     calls: [],
     failures: [],
+    previews: [],
     mutations: [],
     snapshot: settings.snapshot || null,
   };
@@ -1078,6 +1079,9 @@ function createPagedServer(options = {}) {
           });
         }
         return response(state.snapshot);
+      case "command.preview":
+        state.previews.push(request.params);
+        return errorResponse(-32601, "method not found");
       case "node.edit_title":
         state.mutations.push(request.params);
         return response({ changed: true, revision: "file-rev-2" });
@@ -1232,7 +1236,10 @@ test("paged connect uses capabilities, view.query and diagnostics.list without v
   assert.equal(doc.byId("status").textContent, "Connected");
   assert.equal(doc.byId("stale").hidden, true);
   assert.equal(callsOf(server, "vault.snapshot").length, 0);
+  assert.equal(callsOf(server, "command.preview").length, 0);
   assert.equal(callsOf(server, "node.edit_title").length, 0);
+  assert.equal(server.state.previews.length, 0);
+  assert.equal(server.state.mutations.length, 0);
   assert.equal(callsOf(server, "system.capabilities").length, 1);
   assert.equal(callsOf(server, "view.query").length, 1);
   assert.deepEqual(callsOf(server, "view.query")[0].params.view, "inbox");
@@ -1258,6 +1265,34 @@ test("paged connect uses capabilities, view.query and diagnostics.list without v
   assert.equal(doc.byId("view-count").textContent, "1");
   assert.match(doc.byId("view-query").textContent, /kind:task state:INBOX/);
   assert.equal(doc.byId("sidebar").querySelector(".exp-nav-item").getAttribute("aria-current"), "page");
+});
+
+test("paged S1 edit attempts and reloads send zero preview or mutation RPCs", async () => {
+  const { doc, server, app } = await setup({ path: "/tasks" });
+  assert.equal(app.state.mode, "paged");
+  await doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "j" });
+  assert.equal(app.state.selectedKey.includes("work.org"), true);
+  const before = server.state.calls.length;
+  await app.saveTitle();
+  await app.executeCommand(
+    "node.edit_title",
+    { kind: "nodes", ids: ["task-plan"], count: 1 },
+    { source: "key", args: { action: "commit" } }
+  );
+  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  await flush();
+  assert.equal(doc.byId("edit-panel").hidden, true);
+  assert.equal(doc.byId("save-title").disabled, true);
+  await doc.byId("reload").click();
+  await flush();
+  assert.equal(callsOf(server, "command.preview").length, 0);
+  assert.equal(callsOf(server, "node.edit_title").length, 0);
+  assert.equal(server.state.previews.length, 0);
+  assert.equal(server.state.mutations.length, 0);
+  const sent = server.state.calls.slice(before).map((call) => call.method);
+  assert.equal(sent.includes("command.preview"), false);
+  assert.equal(sent.includes("node.edit_title"), false);
 });
 
 test("built-in routes query the shared built-in view semantics and render list, board, outline and backlog layouts", async () => {
@@ -1499,7 +1534,9 @@ test("settings theme and density preferences persist device-locally without vaul
   assert.equal(saved.density, "dense");
   assert.equal(win.localStorage.getItem("exponential.web.preferences"), null);
   assert.equal(win.localStorage.getItem("exponential.web.active-vault"), "vault-test-1");
+  assert.equal(callsOf(server, "command.preview").length, 0);
   assert.equal(callsOf(server, "node.edit_title").length, 0);
+  assert.equal(server.state.previews.length, 0);
   assert.equal(server.state.mutations.length, 0);
 });
 

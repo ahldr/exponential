@@ -165,6 +165,7 @@
       }
       if (preview && preview.changed === false) {
         clearSavingTimer(state);
+        retryAttempts.delete(key);
         update(intent, state, {
           preview,
           phase: "acknowledged",
@@ -338,7 +339,9 @@
     }
 
     async function refreshAfterApply(intent, result, preview) {
-      if (typeof intent.refresh !== "function") return true;
+      if (typeof intent.refresh !== "function") {
+        throw new Error("refresh callback is required before confirming a command");
+      }
       const refreshed = await intent.refresh({ result, preview: preview || null });
       if (refreshed === false) throw new Error("refresh failed");
       return true;

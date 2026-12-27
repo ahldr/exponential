@@ -143,6 +143,80 @@ test("dispatcher treats an unchanged preview as confirmed after refresh without 
   assert.deepEqual(calls, ["command.preview"]);
 });
 
+test("dispatcher fails instead of confirming when the refresh callback is missing", async () => {
+  const calls = [];
+  const phases = [];
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method) => {
+      calls.push(method);
+      if (method === "command.preview") {
+        return { command: "node.edit_title", changed: true };
+      }
+      return { changed: true, revision: "rev-2" };
+    },
+    createRetryKey: () => "key-1",
+  });
+  const outcome = await dispatcher.dispatch({
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+    onState: (state) => phases.push(state.phase),
+  });
+  assert.equal(outcome.kind, "refresh-failed");
+  assert.equal(outcome.stage, "refresh");
+  assert.match(outcome.error.message, /refresh callback is required/);
+  assert.equal(outcome.state.phase, "refresh-failed");
+  assert.equal(outcome.state.pending, false);
+  assert.equal(phases.includes("confirmed"), false);
+  assert.deepEqual(phases, ["pending", "acknowledged", "refresh-failed"]);
+  assert.deepEqual(calls, ["command.preview", "node.edit_title"]);
+});
+
+test("dispatcher clears a reconciled retry key when an unchanged preview confirms without apply", async () => {
+  const applyKeys = [];
+  let previewChanged = true;
+  let loseApply = true;
+  let retryCounter = 0;
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      if (method === "command.preview") {
+        return { command: "node.edit_title", changed: previewChanged };
+      }
+      applyKeys.push(params.retry_key);
+      if (loseApply) {
+        loseApply = false;
+        throw new Error("connection reset");
+      }
+      return { changed: true, revision: "rev-2" };
+    },
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+  });
+  const base = {
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+    refresh: async () => true,
+  };
+
+  const lost = await dispatcher.dispatch(base);
+  assert.equal(lost.kind, "uncertain");
+  assert.deepEqual(applyKeys, ["key-1"]);
+  assert.equal(dispatcher.reconcile(), 1);
+
+  previewChanged = false;
+  const unchanged = await dispatcher.dispatch(base);
+  assert.equal(unchanged.kind, "confirmed");
+  assert.equal(unchanged.result.changed, false);
+  assert.deepEqual(applyKeys, ["key-1"]);
+
+  previewChanged = true;
+  const retried = await dispatcher.dispatch(base);
+  assert.equal(retried.kind, "confirmed");
+  assert.deepEqual(applyKeys, ["key-1", "key-2"]);
+});
+
 test("dispatcher locks uncertain outcomes until reconcile and reuses the retry key only for the same intent", async () => {
   const calls = [];
   let failures = 1;
