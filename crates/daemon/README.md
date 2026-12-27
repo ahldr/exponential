@@ -46,7 +46,10 @@ route and last-route persistence if location replacement is unavailable. Once
 stripped, the token is not kept in the address bar or history before any RPC,
 is not placed in browser storage, DOM attributes, API URLs or service-worker
 cache, and is not logged by the service; invalid tokens show the normal
-connection error and manual retry remains available. Residual limits: the
+connection error and manual retry remains available. RPC requests trim the
+submitted token value, and an HTTP 401 after the daemon restarts with a new
+token re-reveals the connection gate with a token-changed message and pauses
+background polling until a manual Connect succeeds. Residual limits: the
 initial launch URL is briefly visible before deferred scripts run and may
 appear in browser session/restore internals; `open`/`xdg-open` receives it in
 process arguments visible to local process listings; a stale cached shell from
@@ -73,8 +76,10 @@ state. `drafts.js` stores capture and edit drafts device-locally per vault in
 browser storage with required base revisions, 300 ms debounce and default
 seven-day expiry; the sidebar Drafts section renders only non-empty drafts,
 recovers current-revision edits across reload/restart, treats missing or empty
-base revisions as stale, offers read-only Compare, Discard and Copy text for
-older-revision drafts and never auto-applies them. Tokens and vault snapshots
+base revisions as stale, distinguishes paged off-view drafts (with Open task
+and `node.detail` revision verification before per-draft hydration), offers
+read-only Compare, Discard and Copy text for older-revision drafts and never
+auto-applies them. Tokens and vault snapshots
 are never persisted there; corrupt stored envelopes are reported and left
 untouched on read until a later save replaces them, while unavailable or
 throwing storage and rejected writes surface a status notice and fall back to
@@ -98,10 +103,18 @@ view name and count together, wires Filter, Display, List/Board, Search and
 Peek, and exposes a keyboard-accessible **More** overflow menu with the
 protected-vault warning and **Export → CSV / Markdown** items; the unsupported
 toolbar Save view control is omitted (device-local save stays available through
-`Alt-V`, the palette, `:save` and the modal, whose dismissal restores a live
-opener). The in-view filter shows the readable
-active query and temporary-filter chips, sends shared `view.query` requests
-and keeps the temporary filter in the URL;
+`Alt-V`, including macOS Option+V, the palette, `:save` and the modal, whose
+dismissal restores a live opener). The in-view filter shows the readable
+active query and temporary-filter chips, sends debounced shared `view.query`
+requests, keeps raw focused input text/selection mounted across replies, shows
+partial-clause validation errors inline without clearing the loaded workspace,
+and keeps the temporary filter in the URL; layout segments are explicit and
+clicking the active segment does not toggle. Save View and Filter Enter ignore
+IME composition, compositionend triggers deferred filter/search queries, and
+title submission trims outer whitespace and rejects blank/control/multi-line/
+oversized C0/C1/DEL titles before dispatch; acknowledged saves whose refresh
+failed clear the written draft, only mark disconnected on transport errors, and
+keep HTTP 401 refresh failures in authentication-required state.
 Display opens a focus-trapped dialog with grouping, ordering, direction and
 property toggles plus disabled unsupported options with named reasons; saved
 views, display overrides, recents and theme/density preferences stay
@@ -125,7 +138,10 @@ caches `/api`, `/asset-version.json`, `/sw.js`, vault content, search results,
 preferences, drafts or auth material, never queues writes, and never creates a
 second vault database. Online shell navigations use the cached versioned shell
 until the user accepts the new-version Reload prompt; the new worker waits,
-activates on that explicit reload, and removes old shell caches. `/sw.js` is
+activates on that explicit reload, and removes old shell caches; the controller
+clears its tracked installing worker on installed/activated/redundant so the
+Reload action never stalls, and system-light boot preference application runs
+before first paint. `/sw.js` is
 served `no-store` with `Service-Worker-Allowed: /` and a version binding, while
 HTML, API responses, the manifest and icons remain `no-store` with strict
 `default-src 'none'` CSP (including `manifest-src 'self'` and

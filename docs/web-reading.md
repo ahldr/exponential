@@ -25,9 +25,15 @@ The nested Peek return contract is documented separately in
   focus untouched while open.
 - The active query remains in `#view-query` and is also shown in the filter bar
   as a readable query label, with the filter input linked to `#view-query`;
-  active temporary constraints remain removable chips. `#modal-root` and the
-  display/save dialogs are unchanged except for using the bundled `save-view`
-  icon in the save-view dialog heading.
+  active temporary constraints remain removable chips. Filter input sends
+  debounced `view.query` requests, keeps the raw focused input text and
+  selection mounted across replies, triggers a query on IME composition end,
+  and shows partial-clause validation errors inline in the filter bar without
+  clearing the last valid workspace or disabling Filter. The List/Board layout
+  segments are explicit: clicking the active segment is a no-op. `#modal-root`
+  and the display/save dialogs are unchanged except for using the bundled
+  `save-view` icon in the save-view dialog heading and ignoring composing Enter
+  while saving a view label.
 - Rows use the §2.6 grid with a fixed action slot reserved for Peek/overflow
   controls, a stable gutter, padded priority slot shown only when set (low
   priority keeps its status glyph), right-aligned tabular dates, a single

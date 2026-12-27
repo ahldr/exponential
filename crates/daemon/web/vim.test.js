@@ -1459,13 +1459,13 @@ test("single-key navigation preference uses one strict eligibility predicate for
   assert.equal(allowedColon.functional, true);
 });
 
-test("composed characters, Option glyphs and key/code mismatches never dispatch shortcuts", () => {
+test("composed characters, unmapped Option glyphs and key/code mismatches never dispatch shortcuts", () => {
   const harness = createHarness();
   const { engine, sent, announcements } = harness;
   for (const [code, extras] of [
     ["KeyJ", { key: "あ" }],
     ["KeyE", { key: "é" }],
-    ["KeyC", { key: "ç", altKey: true }],
+    ["KeyN", { key: "ñ", altKey: true }],
     ["KeyJ", { key: "k" }],
     ["Slash", { key: ":", shiftKey: true }],
     ["Digit1", { key: "!" }],
@@ -1494,6 +1494,126 @@ test("composed characters, Option glyphs and key/code mismatches never dispatch 
   assert.equal(engine.getPending().tokens.length, 0);
   assert.equal(engine.getIndicator(), "NORMAL");
   assert.equal(sent.length, 3);
+});
+
+test("macOS Option letter shortcuts resolve bound Alt chords before composed or dead-key suppression", () => {
+  const v = createHarness({ env: { viewDirty: true } });
+  const optionV = v.engine.handleKey(
+    keyEvent("KeyV", { key: "√", altKey: true })
+  );
+  assert.equal(optionV.commandId, "view.save");
+  assert.equal(optionV.dispatched, true);
+  assert.equal(optionV.prevented, true);
+  assert.equal(v.sent.length, 1);
+
+  const optionC = v.engine.handleKey(
+    keyEvent("KeyC", { key: "ç", altKey: true })
+  );
+  assert.equal(optionC.commandId, "composer.fromTemplate");
+  assert.equal(optionC.disabled, true);
+  assert.equal(optionC.prevented, true);
+  assert.equal(v.sent.length, 1);
+
+  const inbox = createHarness({
+    env: { targetKind: "inbox", surface: "inbox" },
+    view: { surface: "inbox", targetKind: "inbox" },
+  });
+  const optionU = inbox.engine.handleKey(
+    keyEvent("KeyU", { key: "Dead", altKey: true })
+  );
+  assert.equal(optionU.commandId, "inbox.markAllRead");
+  assert.equal(optionU.dispatched, true);
+  assert.equal(optionU.prevented, true);
+  assert.equal(inbox.sent.length, 1);
+
+  const editable = createHarness({ env: { viewDirty: true } });
+  const editableOption = editable.engine.handleKey(
+    keyEvent("KeyV", { key: "√", altKey: true, editable: true })
+  );
+  assert.equal(editableOption.suppressed, true);
+  assert.equal(editableOption.reason, "composed-key");
+  assert.equal(editable.sent.length, 0);
+
+  const unboundDead = v.engine.handleKey(keyEvent("KeyE", { key: "Dead", altKey: true }));
+  assert.equal(unboundDead.reason, "dead-key");
+  const afterDead = v.engine.handleKey(keyEvent("KeyE", { key: "e" }));
+  assert.equal(afterDead.reason, "dead-key");
+  assert.equal(v.sent.length, 1);
+
+  const nonMac = createHarness({ platform: "non-mac", env: { viewDirty: true } });
+  const nonMacOption = nonMac.engine.handleKey(
+    keyEvent("KeyV", { key: "√", altKey: true })
+  );
+  assert.equal(nonMacOption.suppressed, true);
+  assert.equal(nonMacOption.reason, "composed-key");
+  assert.equal(nonMac.sent.length, 0);
+
+  const altGraphHarness = createHarness({ env: { viewDirty: true } });
+  const altGraphOption = altGraphHarness.engine.handleKey(
+    keyEvent("KeyV", {
+      key: "√",
+      altKey: true,
+      getModifierState: (name) => name === "AltGraph",
+    })
+  );
+  assert.equal(altGraphOption.suppressed, true);
+  assert.equal(altGraphOption.reason, "altgr");
+  assert.equal(altGraphHarness.sent.length, 0);
+});
+
+test("deadKeyPending clears on focus, input, modifier keys and clearPending", () => {
+  const focusHarness = createHarness();
+  focusHarness.engine.handleKey(keyEvent("Quote", { key: "Dead" }));
+  focusHarness.engine.focusChanged();
+  const afterFocus = focusHarness.engine.handleKey(keyEvent("KeyJ", { key: "j" }));
+  assert.equal(afterFocus.commandId, "motion.next");
+  assert.equal(afterFocus.dispatched, true);
+
+  const modifierHarness = createHarness();
+  modifierHarness.engine.handleKey(keyEvent("Quote", { key: "Dead" }));
+  const modifier = modifierHarness.engine.handleKey(
+    keyEvent("ShiftLeft", { key: "Shift", shiftKey: true })
+  );
+  assert.equal(modifier.reason, "modifier");
+  assert.equal(modifier.suppressed, undefined);
+  const afterModifier = modifierHarness.engine.handleKey(keyEvent("KeyJ", { key: "j" }));
+  assert.equal(afterModifier.commandId, "motion.next");
+  assert.equal(afterModifier.dispatched, true);
+
+  const inputHarness = createHarness();
+  inputHarness.engine.handleKey(keyEvent("Quote", { key: "Dead" }));
+  inputHarness.engine.inputChanged();
+  const afterInput = inputHarness.engine.handleKey(keyEvent("KeyJ", { key: "j" }));
+  assert.equal(afterInput.commandId, "motion.next");
+
+  const clearHarness = createHarness();
+  clearHarness.engine.handleKey(keyEvent("Quote", { key: "Dead" }));
+  clearHarness.engine.invoke("motion.next", { source: "command" });
+  const afterClear = clearHarness.engine.handleKey(keyEvent("KeyJ", { key: "j" }));
+  assert.equal(afterClear.commandId, "motion.next");
+  assert.equal(clearHarness.sent.length, 2);
+});
+
+test("removeLayersByKind clears an editor layer beneath a palette without orphaning it", () => {
+  const harness = createHarness();
+  const { engine } = harness;
+  engine.openLayer({
+    kind: "editor",
+    scope: "editor",
+    returnTarget: { surface: "view", viewId: "view-1", itemId: "a" },
+    data: { multiline: false },
+  });
+  engine.openLayer({
+    kind: "palette",
+    scope: "palette",
+    returnTarget: { surface: "editor", viewId: "view-1", fieldId: "edit-title" },
+    data: { query: "", pageCount: 1 },
+  });
+  assert.deepEqual(engine.getLayers().map((layer) => layer.kind), ["editor", "palette"]);
+  const removed = engine.removeLayersByKind("editor");
+  assert.deepEqual(removed, { removed: 1, restored: null });
+  assert.deepEqual(engine.getLayers().map((layer) => layer.kind), ["palette"]);
+  assert.equal(engine.topLayer().kind, "palette");
 });
 
 test("remap validation covers Mod++ zoom, Esc, non-mac Ctrl+Tab/Mod+Tab, scopes and unknown unmaps", () => {

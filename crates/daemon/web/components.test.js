@@ -1217,6 +1217,31 @@ test("boot applies vault-keyed preferences only through the active vault pointer
   );
   assert.equal(otherVault["data-theme"], "dark");
   assert.equal(otherVault["data-density"], "comfortable");
+
+  const systemLight = (() => {
+    const root = {
+      attributes: {},
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      },
+      getAttribute(name) {
+        return this.attributes[name] || null;
+      },
+    };
+    let queried = null;
+    new Function("document", "localStorage", "matchMedia", source)(
+      { documentElement: root },
+      null,
+      (query) => {
+        queried = query;
+        return { matches: query === "(prefers-color-scheme: light)" };
+      }
+    );
+    return { root: root.attributes, queried };
+  })();
+  assert.equal(systemLight.queried, "(prefers-color-scheme: light)");
+  assert.equal(systemLight.root["data-theme"], "light", "system light preference must apply before first paint");
+  assert.equal(systemLight.root["data-density"], "comfortable");
 });
 
 

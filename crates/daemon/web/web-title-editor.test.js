@@ -693,6 +693,15 @@ function createClient(server, options = {}) {
       const failure = failures.find((entry) => entry.method === request.method && !entry.used);
       if (failure) {
         failure.used = true;
+        if (failure.status) {
+          return {
+            ok: false,
+            status: failure.status,
+            async json() {
+              return {};
+            },
+          };
+        }
         if (failure.transport) throw new Error(failure.message || "network error");
         return rpcError(failure.code, failure.message, failure.data);
       }
@@ -2371,4 +2380,380 @@ test("confirmed paged title feedback clears on navigation, reload and stale tran
   await settle();
   assert.equal(harness.app.state.stale, true);
   assert.equal(doc.byId("title-feedback").hidden, true);
+});
+
+test("title save trims outer whitespace and rejects control characters before preview or apply", async () => {
+  const harness = await setupPagedEditing();
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "  Trimmed paged title  ");
+  const outcome = await harness.app.saveTitle();
+  await settle();
+  assert.equal(outcome.kind, "confirmed");
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+  const preview = harness.client.sent.find((entry) => entry.method === "command.preview");
+  const apply = harness.client.sent.find((entry) => entry.method === "node.edit_title");
+  assert.equal(preview.params.params.title, "Trimmed paged title");
+  assert.equal(apply.params.title, "Trimmed paged title");
+  assert.equal(harness.server.state.pagedNode.title, "Trimmed paged title");
+  assert.equal(input.value, "Trimmed paged title");
+
+  const control = await setupPagedEditing();
+  const controlDoc = control.doc;
+  await byClass(rowForPaged(controlDoc), "node")[0].click();
+  await settle();
+  keydown(controlDoc, controlDoc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  const controlInput = controlDoc.byId("edit-title");
+  typeInto(controlDoc, controlInput, "Bad\u0007title");
+  await control.app.saveTitle();
+  await settle();
+  assert.equal(countSent(control.client, "command.preview"), 0);
+  assert.equal(countSent(control.client, "node.edit_title"), 0);
+  assert.equal(control.server.state.writes, 0);
+  assert.match(
+    byClass(inlineEditorFor(controlDoc, "row"), "exp-inline-title-status")[0].textContent,
+    /control characters/
+  );
+  typeInto(controlDoc, controlInput, "   ");
+  await control.app.saveTitle();
+  await settle();
+  assert.equal(countSent(control.client, "command.preview"), 0);
+  assert.equal(countSent(control.client, "node.edit_title"), 0);
+  assert.equal(control.server.state.writes, 0);
+  assert.match(
+    byClass(inlineEditorFor(controlDoc, "row"), "exp-inline-title-status")[0].textContent,
+    /must not be blank/
+  );
+});
+
+test("paged off-view drafts offer Open task, hydrate after node.detail verification and recover", async () => {
+  const storage = memoryStorage();
+  const first = await setupPagedEditing({ storage });
+  const firstDoc = first.doc;
+  await byClass(rowForPaged(firstDoc), "node")[0].click();
+  await settle();
+  keydown(firstDoc, firstDoc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  typeInto(firstDoc, firstDoc.byId("edit-title"), "Off-view draft");
+  first.clock.advance(300);
+  assert.ok(storage.getItem("exponential.web.drafts.vault-paged"));
+
+  const harness = await setupPagedEditing({ storage, pathname: "/settings" });
+  const doc = harness.doc;
+  assert.equal(harness.app.state.workspace, null);
+  assert.equal(harness.app.state.localDrafts.size, 0);
+  const item = () =>
+    allElements(
+      doc.byId("drafts-list"),
+      (element) =>
+        element.getAttribute &&
+        element.getAttribute("data-draft-id") === "edit:task-paged:title"
+    )[0];
+  assert.ok(item());
+  assert.equal(item().getAttribute("data-draft-status"), "off-view");
+  assert.equal(item().getAttribute("data-draft-stale"), "false");
+  assert.match(allText(item()), /Task not in the current view/);
+  assert.ok(draftButton(doc, "open-task"));
+  assert.equal(draftButton(doc, "compare"), undefined);
+  assert.equal(draftButton(doc, "recover"), undefined);
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+
+  const detailCalls = countSent(harness.client, "node.detail");
+  await draftButton(doc, "open-task").click();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.route.kind, "detail");
+  assert.equal(harness.app.state.detail.model.node.id, "task-paged");
+  assert.equal(countSent(harness.client, "node.detail"), detailCalls + 1);
+  assert.equal(item().getAttribute("data-draft-status"), "current");
+  assert.equal(item().getAttribute("data-draft-stale"), "false");
+  assert.match(allText(item()), /Draft saved locally/);
+  assert.ok(draftButton(doc, "recover"));
+  assert.equal(draftButton(doc, "open-task"), undefined);
+  assert.equal(harness.app.state.localDrafts.get("task-paged"), "Off-view draft");
+
+  await draftButton(doc, "recover").click();
+  await settle();
+  assert.equal(doc.byId("edit-title").value, "Off-view draft");
+  assert.ok(inlineEditorFor(doc, "detail"));
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  assert.equal(harness.server.state.writes, 0);
+});
+
+test("paged connection poll preserves a draft typed within the debounce window before marking stale", async () => {
+  const storage = memoryStorage();
+  const harness = await setupPagedEditing({ storage });
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, view, "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  typeInto(doc, input, "Debounce window draft");
+  assert.equal(storage.getItem("exponential.web.drafts.vault-paged"), null);
+  harness.server.state.writes = 1;
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(input.value, "Debounce window draft");
+  assert.equal(harness.app.state.localDrafts.get("task-paged"), "Debounce window draft");
+  const envelope = JSON.parse(storage.getItem("exponential.web.drafts.vault-paged"));
+  assert.equal(envelope.drafts.length, 1);
+  assert.equal(envelope.drafts[0].content, "Debounce window draft");
+  assert.deepEqual(envelope.drafts[0].base_revisions, {
+    "paged.org": "file-rev-paged-1",
+  });
+  assert.equal(harness.server.state.writes, 1);
+});
+
+test("acknowledged refresh-failed keeps the written title out of stale drafts and only disconnects on transport errors", async () => {
+  for (const [name, failure, expected] of [
+    [
+      "non-transport rpc",
+      { method: "view.query", code: -32602, message: "refresh rejected" },
+      {
+        connected: true,
+        authRequired: false,
+        gateHidden: true,
+        status: /^Connected — reload failed$/,
+      },
+    ],
+    [
+      "transport",
+      { method: "view.query", transport: true, message: "network down" },
+      {
+        connected: false,
+        authRequired: false,
+        gateHidden: true,
+        status: /^Disconnected:/,
+      },
+    ],
+    [
+      "http 401",
+      { method: "view.query", status: 401, message: "HTTP 401" },
+      {
+        connected: false,
+        authRequired: true,
+        gateHidden: false,
+        status: /^Disconnected: authentication required$/,
+      },
+    ],
+  ]) {
+    const storage = memoryStorage();
+    const harness = await setupPagedEditing({ storage });
+    const doc = harness.doc;
+    const view = doc.byId("view");
+    await byClass(rowForPaged(doc), "node")[0].click();
+    await settle();
+    keydown(doc, view, "KeyE", { key: "e" });
+    await settle();
+    const input = doc.byId("edit-title");
+    typeInto(doc, input, "Acknowledged title");
+    harness.client.failures.push({ ...failure });
+    const outcome = await harness.app.saveTitle();
+    await settle();
+    await settle();
+    assert.equal(outcome.kind, "refresh-failed", name);
+    assert.equal(harness.server.state.writes, 1, name);
+    assert.equal(harness.app.state.commandFeedback.phase, "refresh-failed", name);
+    assert.equal(harness.app.state.commandFeedback.acknowledged, true, name);
+    assert.equal(harness.app.state.stale, true, name);
+    assert.equal(harness.app.state.localDrafts.has("task-paged"), false, name);
+    const raw = storage.getItem("exponential.web.drafts.vault-paged");
+    const drafts = raw ? JSON.parse(raw).drafts || [] : [];
+    assert.equal(
+      drafts.some((draft) => draft.content === "Acknowledged title"),
+      false,
+      `${name} must not re-store the written title as a stale draft`
+    );
+    assert.equal(harness.app.state.connected, expected.connected, `${name} connection state`);
+    assert.equal(harness.app.state.authRequired, expected.authRequired, `${name} auth state`);
+    assert.equal(doc.byId("connection-gate").hidden, expected.gateHidden, `${name} gate visibility`);
+    assert.match(doc.byId("status").textContent, expected.status, name);
+    assert.equal(harness.app.state.history.undoCount(), 1, `${name} acknowledged history entry`);
+    assert.equal(harness.app.state.localDrafts.has("task-paged"), false, `${name} session draft`);
+  }
+});
+
+test("inline editor syncs once per input and palette cleanup removes the editor layer by kind", async () => {
+  const single = await setupPagedEditing();
+  await byClass(rowForPaged(single.doc), "node")[0].click();
+  await settle();
+  keydown(single.doc, single.doc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  const engine = single.app.engine;
+  let draftUpdates = 0;
+  const originalUpdate = engine.updateTopLayerData.bind(engine);
+  engine.updateTopLayerData = (partial) => {
+    if (partial && Object.prototype.hasOwnProperty.call(partial, "draft")) draftUpdates += 1;
+    return originalUpdate(partial);
+  };
+  typeInto(single.doc, single.doc.byId("edit-title"), "Single sync");
+  assert.equal(draftUpdates, 1, "one input event must sync the editor draft once");
+
+  const paletteHarness = await setupPagedEditing();
+  const doc = paletteHarness.doc;
+  await byClass(rowForPaged(doc), "node")[0].click();
+  await settle();
+  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  const input = doc.byId("edit-title");
+  input.focus();
+  keydown(doc, input, "KeyK", { metaKey: true, key: "k" });
+  await settle();
+  assert.deepEqual(
+    paletteHarness.app.engine.getLayers().map((layer) => layer.kind),
+    ["editor", "palette"]
+  );
+  assert.ok(paletteHarness.app.state.inlineEditor);
+  paletteHarness.app.state.capabilities.editing = false;
+  await paletteHarness.app.reloadCurrentRoute();
+  await settle();
+  assert.equal(paletteHarness.app.state.inlineEditor, null);
+  const kinds = paletteHarness.app.engine.getLayers().map((layer) => layer.kind);
+  assert.equal(kinds.includes("editor"), false, "editor layer beneath palette must not be orphaned");
+  assert.deepEqual(kinds, ["palette"]);
+});
+
+test("title validation matches daemon C1 control, UTF-8 byte boundary and BOM whitespace parity", async () => {
+  const openEditor = async () => {
+    const harness = await setupPagedEditing();
+    const doc = harness.doc;
+    await byClass(rowForPaged(doc), "node")[0].click();
+    await settle();
+    keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+    await settle();
+    return { harness, doc, input: doc.byId("edit-title") };
+  };
+
+  const c1 = await openEditor();
+  typeInto(c1.doc, c1.input, "Bad\u0085title");
+  await c1.harness.app.saveTitle();
+  await settle();
+  assert.equal(countSent(c1.harness.client, "command.preview"), 0);
+  assert.equal(countSent(c1.harness.client, "node.edit_title"), 0);
+  assert.equal(c1.harness.server.state.writes, 0);
+  assert.match(
+    byClass(inlineEditorFor(c1.doc, "row"), "exp-inline-title-status")[0].textContent,
+    /control characters/
+  );
+
+  const exact = await openEditor();
+  const title4096 = "é".repeat(2048);
+  assert.equal(Buffer.byteLength(title4096, "utf8"), 4096);
+  typeInto(exact.doc, exact.input, title4096);
+  const accepted = await exact.harness.app.saveTitle();
+  await settle();
+  assert.equal(accepted.kind, "confirmed");
+  assert.equal(countSent(exact.harness.client, "command.preview"), 1);
+  assert.equal(countSent(exact.harness.client, "node.edit_title"), 1);
+  const acceptedPreview = exact.harness.client.sent.find(
+    (entry) => entry.method === "command.preview"
+  );
+  assert.equal(acceptedPreview.params.params.title, title4096);
+  assert.equal(exact.harness.server.state.pagedNode.title, title4096);
+
+  const over = await openEditor();
+  const title4097 = "a" + "é".repeat(2048);
+  assert.equal(Buffer.byteLength(title4097, "utf8"), 4097);
+  typeInto(over.doc, over.input, title4097);
+  await over.harness.app.saveTitle();
+  await settle();
+  assert.equal(countSent(over.harness.client, "command.preview"), 0);
+  assert.equal(countSent(over.harness.client, "node.edit_title"), 0);
+  assert.equal(over.harness.server.state.writes, 0);
+  assert.match(
+    byClass(inlineEditorFor(over.doc, "row"), "exp-inline-title-status")[0].textContent,
+    /4096 bytes/
+  );
+
+  const unicode = await openEditor();
+  typeInto(unicode.doc, unicode.input, "  Café ☕  项目  ");
+  const unicodeOutcome = await unicode.harness.app.saveTitle();
+  await settle();
+  assert.equal(unicodeOutcome.kind, "confirmed");
+  const unicodePreview = unicode.harness.client.sent.find(
+    (entry) => entry.method === "command.preview"
+  );
+  assert.equal(unicodePreview.params.params.title, "Café ☕  项目");
+  assert.equal(unicode.input.value, "Café ☕  项目");
+  assert.equal(unicode.harness.server.state.pagedNode.title, "Café ☕  项目");
+
+  const bom = await openEditor();
+  typeInto(bom.doc, bom.input, " \ufeffPlan ");
+  const bomOutcome = await bom.harness.app.saveTitle();
+  await settle();
+  assert.equal(bomOutcome.kind, "confirmed");
+  const bomPreview = bom.harness.client.sent.find(
+    (entry) => entry.method === "command.preview"
+  );
+  assert.equal(bomPreview.params.params.title, "\ufeffPlan", "BOM is not trimmed by the daemon whitespace set");
+
+  const nel = await openEditor();
+  typeInto(nel.doc, nel.input, " \u0085Plan\u0085 ");
+  const nelOutcome = await nel.harness.app.saveTitle();
+  await settle();
+  assert.equal(nelOutcome.kind, "confirmed");
+  const nelPreview = nel.harness.client.sent.find(
+    (entry) => entry.method === "command.preview"
+  );
+  assert.equal(nelPreview.params.params.title, "Plan", "Rust whitespace trims edge U+0085");
+});
+
+test("missing task detail verification marks an off-view draft stale with Compare", async () => {
+  const storage = memoryStorage();
+  const first = await setupPagedEditing({ storage });
+  await byClass(rowForPaged(first.doc), "node")[0].click();
+  await settle();
+  keydown(first.doc, first.doc.byId("view"), "KeyE", { key: "e" });
+  await settle();
+  typeInto(first.doc, first.doc.byId("edit-title"), "Missing task draft");
+  first.clock.advance(300);
+
+  const harness = await setupPagedEditing({ storage, pathname: "/settings" });
+  const doc = harness.doc;
+  const item = () =>
+    allElements(
+      doc.byId("drafts-list"),
+      (element) =>
+        element.getAttribute &&
+        element.getAttribute("data-draft-id") === "edit:task-paged:title"
+    )[0];
+  assert.equal(item().getAttribute("data-draft-status"), "off-view");
+  harness.client.failures.push({
+    method: "node.detail",
+    code: -32009,
+    message: "node id not found: task-paged",
+    data: { kind: "id", selector: "task-paged" },
+  });
+  await draftButton(doc, "open-task").click();
+  await settle();
+  await settle();
+  assert.equal(harness.app.state.route.kind, "detail");
+  assert.equal(harness.app.state.detail, null);
+  assert.equal(harness.app.state.detailError.title, "Not found");
+  assert.equal(harness.app.state.detailMissingIds.has("task-paged"), true);
+  assert.equal(harness.app.state.localDrafts.has("task-paged"), false);
+  assert.equal(item().getAttribute("data-draft-status"), "stale");
+  assert.equal(item().getAttribute("data-draft-stale"), "true");
+  assert.match(allText(item()), /Based on an older revision/);
+  assert.ok(draftButton(doc, "compare"));
+  assert.equal(draftButton(doc, "open-task"), undefined);
+  assert.equal(draftButton(doc, "recover"), undefined);
+  assert.ok(allText(doc.byId("view")).includes("Not found"));
+  assert.equal(countSent(harness.client, "node.edit_title"), 0);
+  assert.equal(harness.server.state.writes, 0);
+  await draftButton(doc, "compare").click();
+  assert.equal(doc.byId("draft-compare").hidden, false);
+  assert.match(allText(doc.byId("draft-compare")), /not be applied automatically/);
 });

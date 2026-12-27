@@ -283,6 +283,7 @@ class FakeDocument {
       ["app-shell", "div", {}],
       ["connection-pill", "div", {}],
       ["connection-gate", "section", {}],
+      ["connection-gate-message", "p", { hidden: true }],
       ["sidebar", "nav", {}],
       ["sidebar-toggle", "button", {}],
       ["drawer-scrim", "div", { hidden: true }],
@@ -1233,6 +1234,9 @@ async function setup(options = {}) {
     fetch: fetchImpl,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
+    ...(options.setTimeout
+      ? { setTimeout: options.setTimeout, clearTimeout: options.clearTimeout }
+      : {}),
     ...(options.confirm ? { confirm: options.confirm } : {}),
     ...(options.download ? { download: options.download } : {}),
   });
@@ -1887,10 +1891,14 @@ test("in-view filter sends shared view.query requests, preserves filter in URL a
   input3.value = "broken:";
   input3.emit("keydown", { key: "Enter" });
   await flush();
-  assert.ok(allText(doc.byId("view")).includes("invalid query; unknown clause"));
-  assert.ok(allText(doc.byId("view")).includes("bytes 5–8"));
-  assert.equal(byClass(doc.byId("view"), "exp-row").length, 0);
-  assert.equal(app.state.workspace, null);
+  assert.ok(allText(doc.byId("filter-bar")).includes("invalid query; unknown clause"));
+  assert.ok(allText(doc.byId("filter-bar")).includes("bytes 5–8"));
+  assert.ok(app.state.workspace, "invalid filter keeps the last valid workspace");
+  assert.equal(app.state.filterError !== null, true);
+  assert.equal(doc.byId("filter-toggle").disabled, false);
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 1);
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+  assert.equal(doc.byId("filter-bar").querySelector("#view-filter-input"), input3);
 });
 
 test("in-view filter empty result shows a named empty state with Clear filters", async () => {
@@ -2620,7 +2628,7 @@ test("in-view filter and display modal preserve focus and selection across updat
   input.emit("input", { target: input });
   await flush();
   const nextInput = doc.byId("filter-bar").querySelector("#view-filter-input");
-  assert.notEqual(nextInput, input);
+  assert.equal(nextInput, input, "focused filter input stays mounted");
   assert.equal(doc.activeElement, nextInput);
   assert.equal(nextInput.value, "Launch");
   assert.equal(nextInput.selectionStart, 2);
@@ -2628,6 +2636,7 @@ test("in-view filter and display modal preserve focus and selection across updat
   nextInput.emit("keydown", { key: "Enter" });
   await flush();
   const afterEnter = doc.byId("filter-bar").querySelector("#view-filter-input");
+  assert.equal(afterEnter, input);
   assert.equal(doc.activeElement, afterEnter);
   assert.equal(afterEnter.selectionStart, 2);
   assert.equal(afterEnter.selectionEnd, 4);
@@ -4096,4 +4105,744 @@ test("reload pruning a non-current nested peek frame keeps the current frame scr
   assert.equal(doc.byId("announcer").textContent.includes("Moved out"), false);
   assert.equal(callsOf(server, "node.detail").length, detailCalls + 1);
   assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-c");
+});
+
+function manualTimers() {
+  let now = 0;
+  let next = 1;
+  const tasks = new Map();
+  return {
+    setTimeout(callback, milliseconds) {
+      const id = next;
+      next += 1;
+      tasks.set(id, { at: now + Math.max(0, Number(milliseconds) || 0), callback });
+      return id;
+    },
+    clearTimeout(id) {
+      tasks.delete(id);
+    },
+    advance(milliseconds) {
+      now += Number(milliseconds) || 0;
+      const due = Array.from(tasks.entries())
+        .filter(([, task]) => task.at <= now)
+        .sort((left, right) => left[1].at - right[1].at);
+      for (const [id, task] of due) {
+        if (!tasks.has(id)) continue;
+        tasks.delete(id);
+        task.callback();
+      }
+    },
+  };
+}
+
+function pagedOverviewNode(id, title, byteStart) {
+  return {
+    path: "work.org",
+    line: Math.max(1, byteStart / 10),
+    byte_start: byteStart,
+    byte_end: byteStart + 10,
+    level: 1,
+    id,
+    parent_id: null,
+    parent_is_external: false,
+    title,
+    kind: "task",
+    keyword: "TODO",
+    is_terminal: false,
+    priority: null,
+    exp_key: id.toUpperCase(),
+    rank: null,
+    energy: null,
+    scheduled: null,
+    deadline: null,
+    closed: null,
+    tags: [],
+    archived: false,
+    epic: "Work",
+  };
+}
+
+test("in-view filter debounces input and preserves raw focused text while a reply is in flight", async () => {
+  const timers = manualTimers();
+  let release = null;
+  let held = false;
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (
+        request.method === "view.query" &&
+        request.params &&
+        typeof request.params.query === "string" &&
+        request.params.query.includes('"Launch"') &&
+        !held
+      ) {
+        held = true;
+        return new Promise((resolve) => {
+          release = () => resolve(baseFetch(url, init));
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.focus();
+  const initialCalls = callsOf(server, "view.query").length;
+  input.value = "Launch ";
+  input.emit("input", { target: input });
+  assert.equal(callsOf(server, "view.query").length, initialCalls);
+  assert.equal(app.state.filterText, "Launch ");
+  timers.advance(149);
+  assert.equal(callsOf(server, "view.query").length, initialCalls);
+  timers.advance(1);
+  await flush();
+  assert.equal(typeof release, "function", "debounced query is in flight");
+  assert.equal(callsOf(server, "view.query").length, initialCalls);
+  assert.equal(doc.activeElement, input);
+
+  input.value = "Launch now";
+  input.emit("input", { target: input });
+  assert.equal(app.state.filterText, "Launch now");
+  release();
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, initialCalls + 1);
+  assert.equal(callsOf(server, "view.query").at(-1).params.query, 'kind:task archived:false "Launch"');
+  const sameInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  assert.equal(sameInput, input, "focused filter input is not rebuilt on reply");
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.value, "Launch now");
+  assert.equal(app.state.filterText, "Launch now");
+  timers.advance(150);
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, initialCalls + 2);
+  assert.equal(callsOf(server, "view.query").at(-1).params.query, 'kind:task archived:false "Launch now"');
+});
+
+test("in-view filter keeps the workspace and shows an inline validation error for partial clauses", async () => {
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (
+        request.method === "view.query" &&
+        request.params &&
+        typeof request.params.query === "string" &&
+        request.params.query.includes("tag:")
+      ) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              jsonrpc: "2.0",
+              id: 1,
+              error: { code: -32602, message: "invalid query; incomplete clause", data: { start: 0, end: 4 } },
+            };
+          },
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const rowsBefore = byClass(doc.byId("view"), "exp-row").length;
+  assert.equal(rowsBefore, 3);
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.focus();
+  input.value = "tag:";
+  const enter = input.emit("keydown", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  await flush();
+  assert.ok(app.state.workspace, "partial clause must not clear the loaded workspace");
+  assert.equal(app.state.viewError, null);
+  assert.equal(doc.byId("filter-toggle").disabled, false);
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, rowsBefore);
+  const error = allElements(
+    doc.byId("filter-bar"),
+    (node) => node.getAttribute && node.getAttribute("data-filter-error") === "true"
+  )[0];
+  assert.ok(error);
+  assert.equal(error.hidden, false);
+  assert.equal(error.getAttribute("role"), "alert");
+  assert.match(allText(error), /incomplete clause/);
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+  assert.equal(doc.byId("filter-bar").querySelector("#view-filter-input"), input);
+  assert.equal(doc.activeElement, input);
+  assert.equal(byClass(doc.byId("filter-bar"), "exp-filter-chip-invalid").length, 1);
+});
+
+test("filter IME compositionend triggers the debounced query and Enter is ignored while composing", async () => {
+  const timers = manualTimers();
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.focus();
+  const initial = callsOf(server, "view.query").length;
+  const composingEnter = input.emit("keydown", { key: "Enter", isComposing: true });
+  assert.equal(composingEnter.defaultPrevented, false);
+  const code229 = input.emit("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(code229.defaultPrevented, false);
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, initial);
+
+  input.emit("compositionstart", {});
+  input.value = "state:INBOX";
+  input.emit("input", { target: input, isComposing: true });
+  assert.equal(callsOf(server, "view.query").length, initial);
+  input.emit("compositionend", {});
+  timers.advance(150);
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, initial + 1);
+  assert.equal(callsOf(server, "view.query").at(-1).params.query, "kind:task archived:false state:INBOX");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+});
+
+test("search compositionend triggers a debounced search.query", async () => {
+  const timers = manualTimers();
+  const { doc, server } = await setup({
+    path: "/search",
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+  });
+  const input = doc.byId("view").querySelector("#search-input");
+  assert.ok(input);
+  input.focus();
+  input.emit("compositionstart", {});
+  input.value = "solar";
+  input.emit("input", { target: input, isComposing: true });
+  assert.equal(callsOf(server, "search.query").length, 0);
+  input.emit("compositionend", {});
+  timers.advance(150);
+  await flush();
+  assert.equal(callsOf(server, "search.query").length, 1);
+  assert.equal(callsOf(server, "search.query")[0].params.query, "solar");
+  assert.ok(allText(doc.byId("view")).includes("Active solar guide"));
+});
+
+test("load more guards duplicate clicks and seeds seen from existing workspace nodes", async () => {
+  let release = null;
+  let cursorAttempts = 0;
+  const alpha = pagedOverviewNode("task-a", "Alpha", 10);
+  const beta = pagedOverviewNode("task-b", "Beta", 20);
+  const gamma = pagedOverviewNode("task-g", "Gamma", 30);
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    server: {
+      viewOverride(params) {
+        if (params.view !== "list") return null;
+        const second = params.cursor === "cursor-2";
+        return response({
+          view: "list",
+          label: "List",
+          layout: "list",
+          query: "kind:task archived:false",
+          today: "2026-12-23",
+          known_revision: "rev-1",
+          snapshot_revision: "rev-1",
+          files: [{ path: "work.org", revision: "file-rev-1" }],
+          total: 3,
+          offset: second ? 2 : 0,
+          limit: 2,
+          returned: 2,
+          has_more: !second,
+          next_cursor: second ? null : "cursor-2",
+          grouped: false,
+          nodes: second ? [alpha, gamma] : [alpha, beta],
+        });
+      },
+    },
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "view.query" && request.params && request.params.cursor === "cursor-2") {
+        cursorAttempts += 1;
+        return new Promise((resolve) => {
+          release = () => resolve(baseFetch(url, init));
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const loadMoreButton = () => byClass(doc.byId("view"), "exp-btn").find((button) => allText(button).startsWith("Load more"));
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 2);
+  await loadMoreButton().click();
+  await loadMoreButton().click();
+  await flush();
+  assert.equal(cursorAttempts, 1, "double click sends one paged request");
+  assert.equal(app.state.loadingMore, true);
+  release();
+  await flush();
+  assert.equal(callsOf(server, "view.query").filter((call) => call.params.cursor === "cursor-2").length, 1);
+  assert.equal(app.state.loadingMore, false);
+  assert.equal(app.state.workspace.nodes.length, 3);
+  assert.deepEqual(app.state.workspace.nodes.map((node) => node.id), ["task-a", "task-b", "task-g"]);
+  assert.equal(byClass(doc.byId("view"), "exp-row").length, 3);
+});
+
+test("load more ignores replies after navigating to another route", async () => {
+  let release = null;
+  const alpha = pagedOverviewNode("task-a", "Alpha", 10);
+  const beta = pagedOverviewNode("task-b", "Beta", 20);
+  const gamma = pagedOverviewNode("task-g", "Gamma", 30);
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    server: {
+      viewOverride(params) {
+        if (params.view !== "list") return null;
+        const second = params.cursor === "cursor-2";
+        return response({
+          view: "list",
+          label: "List",
+          layout: "list",
+          query: "kind:task archived:false",
+          today: "2026-12-23",
+          known_revision: "rev-1",
+          snapshot_revision: "rev-1",
+          files: [{ path: "work.org", revision: "file-rev-1" }],
+          total: 3,
+          offset: second ? 2 : 0,
+          limit: 2,
+          returned: 2,
+          has_more: !second,
+          next_cursor: second ? null : "cursor-2",
+          grouped: false,
+          nodes: second ? [alpha, gamma] : [alpha, beta],
+        });
+      },
+    },
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "view.query" && request.params && request.params.cursor === "cursor-2") {
+        return new Promise((resolve) => {
+          release = () => resolve(baseFetch(url, init));
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const more = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button).startsWith("Load more"));
+  await more.click();
+  await flush();
+  assert.equal(typeof release, "function");
+  await app.navigate("/triage");
+  await flush();
+  assert.equal(app.state.route.viewId, "inbox");
+  assert.equal(app.state.workspace.label, "Triage");
+  assert.equal(app.state.workspace.nodes.length, 1);
+  release();
+  await flush();
+  assert.equal(app.state.route.viewId, "inbox");
+  assert.equal(app.state.workspace.label, "Triage");
+  assert.deepEqual(app.state.workspace.nodes.map((node) => node.id), ["task-mail"]);
+  assert.equal(allText(doc.byId("view")).includes("Gamma"), false);
+  assert.equal(callsOf(server, "view.query").some((call) => call.params.cursor === "cursor-2"), true);
+});
+
+test("detail navigation ignores out-of-order replies and never rewrites the route back", async () => {
+  const gates = new Map();
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "node.detail" && request.params && gates.has(request.params.id)) {
+        const gate = gates.get(request.params.id);
+        return gate.promise.then(() => baseFetch(url, init));
+      }
+      return baseFetch(url, init);
+    },
+  });
+  let releaseMail;
+  gates.set("task-mail", {
+    promise: new Promise((resolve) => {
+      releaseMail = resolve;
+    }),
+  });
+  const mailNavigation = app.navigate("/tasks/task-mail");
+  await flush();
+  await app.navigate("/tasks/task-plan");
+  await flush();
+  assert.equal(app.state.route.kind, "detail");
+  assert.equal(app.state.route.orgId, "task-plan");
+  assert.equal(app.state.detail.model.node.id, "task-plan");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  releaseMail();
+  gates.delete("task-mail");
+  await mailNavigation;
+  await flush();
+  assert.equal(app.state.route.kind, "detail");
+  assert.equal(app.state.route.orgId, "task-plan");
+  assert.equal(app.state.detail.model.node.id, "task-plan");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(allText(doc.byId("view")).includes("Triage mail"), false);
+
+  let releaseActive;
+  gates.set("task-active", {
+    promise: new Promise((resolve) => {
+      releaseActive = resolve;
+    }),
+  });
+  const activeNavigation = app.navigate("/tasks/task-active");
+  await flush();
+  await app.navigate("/tasks");
+  await flush();
+  assert.equal(app.state.route.kind, "view");
+  releaseActive();
+  gates.delete("task-active");
+  await activeNavigation;
+  await flush();
+  assert.equal(app.state.route.kind, "view");
+  assert.equal(app.state.workspace.label, "List");
+  assert.equal(allText(doc.byId("view")).includes("Plan launch"), true);
+  assert.equal(callsOf(server, "node.detail").filter((call) => call.params.id === "task-active").length, 1);
+});
+
+test("paged row Enter opens detail once and ignores composing or modified activation", async () => {
+  const { doc, win, server, app } = await setup({ path: "/tasks" });
+  const row = byClass(doc.byId("view"), "exp-row")[0];
+  const openButton = byClass(row, "node")[0];
+  assert.ok(openButton);
+  await openButton.click();
+  await flush();
+  openButton.focus();
+  const event = {
+    type: "keydown",
+    target: openButton,
+    code: "Enter",
+    key: "Enter",
+    keyCode: 13,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {},
+  };
+  doc.emit("keydown", event);
+  assert.equal(event.defaultPrevented, true);
+  openButton.emit("keydown", event);
+  await flush();
+  assert.equal(
+    win.historyCalls.filter((call) => call.type === "pushState" && call.url === "/tasks/task-mail").length,
+    1
+  );
+  assert.equal(callsOf(server, "node.detail").length, 1);
+  assert.equal(app.state.route.kind, "detail");
+
+  await app.navigate("/tasks");
+  await flush();
+  const secondRow = byClass(doc.byId("view"), "exp-row")[0];
+  const secondOpen = byClass(secondRow, "node")[0];
+  const detailCalls = callsOf(server, "node.detail").length;
+  const composing = {
+    type: "keydown",
+    target: secondOpen,
+    code: "Enter",
+    key: "Enter",
+    keyCode: 13,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: true,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {},
+  };
+  doc.emit("keydown", composing);
+  secondOpen.emit("keydown", composing);
+  await flush();
+  assert.equal(composing.defaultPrevented, false);
+  assert.equal(callsOf(server, "node.detail").length, detailCalls);
+  const modified = { ...composing, isComposing: false, altKey: true };
+  doc.emit("keydown", modified);
+  secondOpen.emit("keydown", modified);
+  await flush();
+  assert.equal(callsOf(server, "node.detail").length, detailCalls);
+});
+
+test("layout segments are explicit and never toggle when clicking the active segment", async () => {
+  const { doc, win, server, app } = await setup({ path: "/tasks" });
+  const listButton = doc.byId("layout-list");
+  const boardButton = doc.byId("layout-board");
+  assert.equal(listButton.getAttribute("aria-pressed"), "true");
+  assert.equal(boardButton.getAttribute("aria-pressed"), "false");
+  const callsBefore = callsOf(server, "view.query").length;
+  const historyBefore = win.historyCalls.length;
+  await listButton.click();
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, callsBefore);
+  assert.equal(win.historyCalls.length, historyBefore);
+  assert.equal(app.state.route.viewId, "list");
+
+  await boardButton.click();
+  await flush();
+  assert.equal(app.state.route.path, "/board");
+  assert.equal(app.state.route.viewId, "board");
+  assert.equal(app.state.workspace.layout, "board");
+  assert.equal(callsOf(server, "view.query").at(-1).params.view, "board");
+  assert.equal(listButton.getAttribute("aria-pressed"), "false");
+  assert.equal(boardButton.getAttribute("aria-pressed"), "true");
+
+  const boardCalls = callsOf(server, "view.query").length;
+  const boardHistory = win.historyCalls.length;
+  await boardButton.click();
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, boardCalls);
+  assert.equal(win.historyCalls.length, boardHistory);
+  assert.equal(app.state.route.viewId, "board");
+
+  await listButton.click();
+  await flush();
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(app.state.route.viewId, "list");
+  assert.equal(app.state.workspace.layout, "list");
+  assert.equal(listButton.getAttribute("aria-pressed"), "true");
+  assert.equal(boardButton.getAttribute("aria-pressed"), "false");
+});
+
+test("paged conflicts route polls diagnostics in the background when the revision is unchanged", async () => {
+  const { doc, server, app } = await setup({ path: "/conflicts" });
+  const before = callsOf(server, "diagnostics.list").length;
+  await app.checkConnection();
+  await flush();
+  assert.equal(app.state.stale, false);
+  assert.equal(callsOf(server, "diagnostics.list").length, before + 1);
+  assert.equal(doc.byId("status").textContent, "Connected");
+});
+
+test("HTTP 401 reveals token re-authentication, pauses polling and trims the submitted token", async () => {
+  let reject = false;
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    skipConnect: true,
+    wrapFetch: (baseFetch) => (url, init) => {
+      if (reject) {
+        return Promise.resolve({
+          ok: false,
+          status: 401,
+          async json() {
+            return {};
+          },
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const token = doc.byId("token");
+  token.value = "  spaced-token  ";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(app.state.connected, true);
+  const ping = server.state.calls.find((call) => call.method === "system.ping");
+  assert.equal(ping.init.headers.Authorization, "Bearer spaced-token");
+
+  reject = true;
+  await app.checkConnection();
+  await flush();
+  assert.equal(app.state.authRequired, true);
+  assert.equal(app.state.connected, false);
+  assert.equal(doc.byId("connection-gate").hidden, false);
+  const gateMessage = doc.byId("connection-gate-message");
+  assert.equal(gateMessage.hidden, false);
+  assert.match(gateMessage.textContent, /token changed/i);
+  assert.match(doc.byId("status").textContent, /Disconnected: HTTP 401/);
+
+  const callsWhilePaused = server.state.calls.length;
+  await app.checkConnection();
+  await flush();
+  assert.equal(server.state.calls.length, callsWhilePaused, "polling is paused until re-authenticated");
+
+  reject = false;
+  token.value = " new-token ";
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(app.state.authRequired, false);
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.byId("connection-gate").hidden, true);
+  assert.equal(doc.byId("connection-gate-message").hidden, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  const newPing = server.state.calls.filter((call) => call.method === "system.ping").at(-1);
+  assert.equal(newPing.init.headers.Authorization, "Bearer new-token");
+
+  const callsAfterReconnect = server.state.calls.length;
+  await app.checkConnection();
+  await flush();
+  assert.ok(server.state.calls.length > callsAfterReconnect, "polling resumes after reconnect");
+});
+
+test("macOS Option letter glyphs reach workspace commands without breaking editable text", async () => {
+  const storage = memoryStorage();
+  const { doc, app } = await setup({ path: "/tasks", storage });
+  const filterInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  filterInput.value = "priority:B";
+  filterInput.emit("keydown", { key: "Enter" });
+  await flush();
+  doc.byId("view").focus();
+  const optionV = keydown(doc, doc.byId("view"), "KeyV", { altKey: true, key: "√" });
+  assert.equal(optionV.defaultPrevented, true);
+  await flush();
+  const modal = doc.byId("modal-root");
+  assert.ok(modal.querySelector("#save-view-label"), "Option+V opens Save view");
+  keydown(doc, doc.byId("view"), "Escape", { key: "Escape" });
+  await flush();
+
+  await app.navigate("/inbox");
+  await flush();
+  doc.byId("view").focus();
+  const optionU = keydown(doc, doc.byId("view"), "KeyU", { altKey: true, key: "Dead" });
+  assert.equal(optionU.defaultPrevented, true);
+  assert.equal(app.engine.getLastResult().commandId, "inbox.markAllRead");
+  assert.equal(app.engine.getLastResult().dispatched, true);
+
+  const logBefore = app.state.commandLog.length;
+  const editableOption = keydown(doc, filterInput, "KeyV", { altKey: true, key: "√" });
+  assert.equal(editableOption.defaultPrevented, false);
+  assert.equal(app.state.commandLog.length, logBefore);
+});
+
+test("save view modal ignores composing Enter and saves on plain Enter", async () => {
+  const storage = memoryStorage();
+  const { doc, win, app } = await setup({ path: "/tasks", storage });
+  const filterInput = doc.byId("filter-bar").querySelector("#view-filter-input");
+  filterInput.value = "priority:B";
+  filterInput.emit("keydown", { key: "Enter" });
+  await flush();
+  doc.byId("view").focus();
+  await app.executeCommand("view.save", { kind: "view" }, { source: "key" });
+  await flush();
+  const modal = doc.byId("modal-root");
+  const input = modal.querySelector("#save-view-label");
+  assert.ok(input);
+  input.focus();
+  input.value = "IME review";
+  const composing = input.emit("keydown", { key: "Enter", isComposing: true });
+  assert.equal(composing.defaultPrevented, false);
+  await flush();
+  assert.ok(modal.querySelector("#save-view-label"));
+  assert.equal(win.localStorage.getItem("exponential.web.views.vault-test-1"), null);
+  const code229 = input.emit("keydown", { key: "Enter", keyCode: 229 });
+  assert.equal(code229.defaultPrevented, false);
+  await flush();
+  assert.ok(modal.querySelector("#save-view-label"));
+  assert.equal(win.localStorage.getItem("exponential.web.views.vault-test-1"), null);
+  const plain = input.emit("keydown", { key: "Enter" });
+  assert.equal(plain.defaultPrevented, true);
+  await flush();
+  assert.equal(modal.children.length, 0);
+  const stored = JSON.parse(win.localStorage.getItem("exponential.web.views.vault-test-1"));
+  assert.equal(stored[0].label, "IME review");
+});
+
+test("compact drawer Escape ignores defaultPrevented events consumed by overlays", async () => {
+  const { doc, app } = await setup({ path: "/tasks", compact: true });
+  const toggle = doc.byId("sidebar-toggle");
+  await toggle.click();
+  await flush();
+  assert.equal(app.state.drawerOpen, true);
+  doc.byId("view").focus();
+  keydown(doc, doc.byId("view"), "KeyK", { metaKey: true, key: "k" });
+  await flush();
+  assert.equal(app.state.paletteModel ? true : true, true);
+  assert.equal(app.paletteModel.getState().open, true);
+  const overlayEscape = keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  assert.equal(overlayEscape.defaultPrevented, true);
+  await flush();
+  assert.equal(app.paletteModel.getState().open, false);
+  assert.equal(app.state.drawerOpen, true, "drawer stays open when an overlay consumes Escape");
+  keydown(doc, doc.byId("view"), "Escape", { key: "Escape" });
+  await flush();
+  assert.equal(app.state.drawerOpen, false);
+});
+
+test("same-path filter route changes clear inline errors and cancel pending debounce on popstate", async () => {
+  const timers = manualTimers();
+  const { doc, server, win, app } = await setup({
+    path: "/tasks?filter=priority:B",
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (
+        request.method === "view.query" &&
+        request.params &&
+        typeof request.params.query === "string" &&
+        request.params.query.includes("tag:")
+      ) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              jsonrpc: "2.0",
+              id: 1,
+              error: {
+                code: -32602,
+                message: "invalid query; incomplete clause",
+                data: { start: 0, end: 4 },
+              },
+            };
+          },
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(app.state.route.filter, "priority:B");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.focus();
+  input.value = "tag:";
+  input.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.ok(app.state.filterError);
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+  const error = allElements(
+    doc.byId("filter-bar"),
+    (node) => node.getAttribute && node.getAttribute("data-filter-error") === "true"
+  )[0];
+  assert.equal(error.hidden, false);
+
+  win.location.pathname = "/tasks";
+  win.location.search = "?filter=priority:B";
+  win.emit("popstate", {});
+  await flush();
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(app.state.route.filter, "priority:B");
+  assert.equal(app.state.filterError, null);
+  assert.equal(input.getAttribute("aria-invalid"), null);
+  assert.equal(error.hidden, true);
+  assert.equal(input.value, "priority:B");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(doc.byId("filter-toggle").disabled, false);
+
+  input.focus();
+  input.value = "Launch";
+  input.emit("input", { target: input });
+  win.location.pathname = "/tasks";
+  win.location.search = "?filter=state%3AINBOX";
+  win.emit("popstate", {});
+  await flush();
+  const queriesBeforeAdvance = callsOf(server, "view.query").length;
+  timers.advance(200);
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, queriesBeforeAdvance);
+  assert.equal(
+    callsOf(server, "view.query").some(
+      (call) => typeof call.params.query === "string" && call.params.query.includes("Launch")
+    ),
+    false
+  );
+  assert.equal(input.value, "state:INBOX");
+  assert.equal(app.state.route.filter, "state:INBOX");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
 });
