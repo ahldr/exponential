@@ -1176,6 +1176,54 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
   assert.equal(findId(doc, "keymap-binding-chord"), null);
   assert.equal(doc.activeElement, search);
 
+  const activeBeforeModifiers = search.getAttribute("aria-activedescendant");
+  for (const [code, extras] of [
+    ["ArrowDown", { key: "ArrowDown", metaKey: true }],
+    ["ArrowDown", { key: "ArrowDown", ctrlKey: true }],
+    ["ArrowDown", { key: "ArrowDown", shiftKey: true }],
+    ["ArrowDown", { key: "ArrowDown", altKey: true }],
+    ["Enter", { key: "Enter", metaKey: true }],
+    ["Enter", { key: "Enter", ctrlKey: true }],
+    ["Enter", { key: "Enter", shiftKey: true }],
+  ]) {
+    const event = keydown(doc, search, code, extras);
+    assert.equal(event.defaultPrevented, false, `${code} with modifiers`);
+    assert.equal(search.getAttribute("aria-activedescendant"), activeBeforeModifiers);
+    assert.equal(findId(doc, "keymap-binding-chord"), null);
+  }
+
+  const dead = keydown(doc, search, "Backquote", { key: "Dead" });
+  assert.equal(dead.defaultPrevented, false);
+  const deadArrow = keydown(doc, search, "ArrowDown", { key: "ArrowDown" });
+  assert.equal(deadArrow.defaultPrevented, false);
+  assert.equal(search.getAttribute("aria-activedescendant"), activeBeforeModifiers);
+  keydown(doc, search, "Backquote", { key: "Dead" });
+  const deadEnter = keydown(doc, search, "Enter", { key: "Enter" });
+  assert.equal(deadEnter.defaultPrevented, false);
+  assert.equal(findId(doc, "keymap-binding-chord"), null);
+
+  const altGraphDown = keydown(doc, search, "ArrowDown", {
+    key: "ArrowDown",
+    ctrlKey: true,
+    altKey: true,
+    getModifierState: (name) => name === "AltGraph",
+  });
+  assert.equal(altGraphDown.defaultPrevented, false);
+  assert.equal(search.getAttribute("aria-activedescendant"), activeBeforeModifiers);
+  const altGraphEnter = keydown(doc, search, "Enter", {
+    key: "Enter",
+    ctrlKey: true,
+    altKey: true,
+    getModifierState: (name) => name === "AltGraph",
+  });
+  assert.equal(altGraphEnter.defaultPrevented, false);
+  assert.equal(findId(doc, "keymap-binding-chord"), null);
+
+  const composedEnter = keydown(doc, search, "KeyJ", { key: "Enter" });
+  assert.equal(composedEnter.defaultPrevented, false);
+  assert.equal(findId(doc, "keymap-binding-chord"), null);
+  assert.equal(doc.activeElement, search);
+
   const arrow = keydown(doc, search, "ArrowDown", { key: "ArrowDown" });
   assert.equal(arrow.defaultPrevented, true);
   assert.equal(findId(doc, "keymap-binding-chord"), null);
@@ -1319,6 +1367,95 @@ test("reset reports saved-map removal failures honestly", async () => {
   await findId(doc, "keymap-confirm-accept").click();
   assert.match(allText(findId(doc, "keymap-status")), /could not be removed/);
   assert.ok(storage.getItem("exponential.web.keymap.TestVault"));
+  const prefs = app.state.keymapPrefs;
+  assert.equal(prefs.persisted, true);
+  assert.equal(prefs.loaded, true);
+  assert.ok(prefs.savedDocument);
+  await findId(doc, "keymap-dialog-close").click();
+  assert.equal(dialog(doc), null);
+  const remapButton = allElements(doc.byId("help-content"), (node) => node.id === "help-remap-open")[0];
+  assert.ok(remapButton);
+  await remapButton.click();
+  assert.ok(dialog(doc));
+  const reopenedStatus = allText(findId(doc, "keymap-status"));
+  assert.match(reopenedStatus, /could not be removed/);
+  assert.equal(/Using default shortcuts|Saved on this device/.test(reopenedStatus), false);
+  assert.equal(app.state.keymapPrefs.persisted, true);
+  assert.ok(app.state.keymapPrefs.savedDocument);
+
+  const registry = Commands.createRegistry();
+  const savedMap = Keys.createKeymap({ registry, platform: "mac" });
+  savedMap.addBinding("task.moveGoal", "Mod+Shift+G", { scope: "global" });
+  const backing = memoryStorage();
+  backing.setItem(
+    "exponential.web.keymap.TestVault",
+    JSON.stringify({
+      schema: "exponential.web.keymap",
+      schemaVersion: 1,
+      document: savedMap.exportDocument(),
+    })
+  );
+  const flaky = {
+    failRead: false,
+    getItem(key) {
+      if (this.failRead) throw new Error("busy");
+      return backing.getItem(key);
+    },
+    setItem: (key, value) => backing.setItem(key, value),
+    removeItem: (key) => backing.removeItem(key),
+  };
+  const revertSetup = await setup({ storage: flaky });
+  assert.ok(
+    revertSetup.app.keymap
+      .bindingsForCommand("task.moveGoal")
+      .some((binding) => binding.chord === "Mod+Shift+G")
+  );
+  await openKeymapEditor(revertSetup.doc, revertSetup.app);
+  const search = findId(revertSetup.doc, "keymap-search");
+  search.value = "move to area";
+  search.emit("input", { target: search });
+  keydown(revertSetup.doc, search, "Enter", { key: "Enter" });
+  const chord = findId(revertSetup.doc, "keymap-binding-chord");
+  chord.value = "Mod+Shift+A";
+  chord.emit("input", { target: chord });
+  await findId(revertSetup.doc, "keymap-binding-save").click();
+  assert.ok(
+    revertSetup.app.keymap
+      .bindingsForCommand("task.moveArea")
+      .some((binding) => binding.chord === "Mod+Shift+A")
+  );
+  const revertPrefs = revertSetup.app.state.keymapPrefs;
+  assert.equal(revertPrefs.persisted, true);
+  assert.equal(revertPrefs.loaded, true);
+  const savedSnapshot = revertPrefs.savedDocument;
+  assert.ok(savedSnapshot);
+  flaky.failRead = true;
+  await findId(revertSetup.doc, "keymap-revert").click();
+  assert.ok(
+    revertSetup.app.keymap
+      .bindingsForCommand("task.moveArea")
+      .some((binding) => binding.chord === "Mod+Shift+A")
+  );
+  assert.equal(revertPrefs.persisted, true);
+  assert.equal(revertPrefs.loaded, true);
+  assert.equal(revertPrefs.savedDocument, savedSnapshot);
+  assert.ok(revertPrefs.storageWarning);
+  assert.match(allText(findId(revertSetup.doc, "keymap-status")), /Could not read saved shortcuts/);
+  await findId(revertSetup.doc, "keymap-dialog-close").click();
+  assert.equal(dialog(revertSetup.doc), null);
+  const revertRemapButton = allElements(
+    revertSetup.doc.byId("help-content"),
+    (node) => node.id === "help-remap-open"
+  )[0];
+  await revertRemapButton.click();
+  assert.ok(dialog(revertSetup.doc));
+  const revertReopenedStatus = allText(findId(revertSetup.doc, "keymap-status"));
+  assert.match(revertReopenedStatus, /Could not read saved shortcuts/);
+  assert.match(revertReopenedStatus, /saved state were kept/);
+  assert.equal(revertPrefs.persisted, true);
+  assert.equal(revertPrefs.loaded, true);
+  assert.ok(revertPrefs.savedDocument);
+  assert.equal(/Using default shortcuts|Saved on this device/.test(revertReopenedStatus), false);
 });
 
 function createPagedServer() {

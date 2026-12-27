@@ -80,9 +80,14 @@ profile has its own map. Session tokens are never stored there.
   the stored value until **Reset all…** clears the current vault's key. It is
   never silently applied or overwritten: **Save to this device** is disabled
   while the saved entry is unreadable, and **Revert to saved** re-reads storage
-  and reports a corrupt entry honestly instead of using a cached map. Reset
-  removes only the current vault's key and never deletes another profile's
-  legacy global key.
+  and reports a corrupt entry honestly instead of using a cached map. If
+  storage cannot be read (unavailable or throwing), **Revert to saved** keeps
+  the live session map and the persisted/loaded state intact and records a
+  persistent storage warning shown again when the editor reopens. If **Reset
+  all…** cannot remove the saved key, the session resets to defaults while the
+  saved-document/persisted state is kept consistent and the removal failure is
+  recorded as a persistent warning. Reset removes only the current vault's key
+  and never deletes another profile's legacy global key.
 - No storage available (for example private storage denied) degrades to
   session-only editing and save reports the storage error.
 
@@ -211,7 +216,8 @@ persistence and legacy migrations, corrupt storage recovery, command search
 over generated help, dialog focus trapping, Esc restoration, inert background,
 session-versus-saved semantics, import/export preview and IME/text-input
 suppression. Rust `web_assets`/`web` tests cover serving `/remap.js` under the
-strict CSP, PWA allowlist coverage and the shell script tag. Real-browser IME
-locale checks, screen-reader dialog announcements, native file-picker behavior
-and browser-specific shortcut conflicts remain platform verification in
-`VIM-6`/`WEB-4` rather than claimed by the DOM harness.
+strict CSP and the shell script tag with no inline execution; Node
+`pwa.test.js` covers the PWA allowlist and `STATIC_ASSETS` assertions.
+Real-browser IME locale checks, screen-reader dialog announcements, native
+file-picker behavior and browser-specific shortcut conflicts remain platform
+verification in `VIM-6`/`WEB-4` rather than claimed by the DOM harness.

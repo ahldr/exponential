@@ -6059,18 +6059,26 @@ function createApp(options) {
     const prefs = state.keymapPrefs;
     const notice = state.keymapUi.notice || "";
     const dirty = keymapDirty();
+    const storageWarning = prefs.storageWarning ? prefs.storageWarning.message : "";
+    const pushStorageWarning = (parts) => {
+      if (storageWarning && !parts.includes(storageWarning)) parts.push(storageWarning);
+    };
     if (keymapCorrupt()) {
       const first = prefs.loadErrors[0];
       const parts = [
         `Saved shortcuts for this vault could not be loaded (${first.message}). Using defaults; Reset all clears the saved entry before saving.`,
       ];
-      if (prefs.storageWarning) parts.push(prefs.storageWarning.message);
+      pushStorageWarning(parts);
       if (notice) parts.push(notice);
       if (dirty) parts.push("Session changes are not saved to this device yet. Vault files unchanged.");
       return parts.join(" ");
     }
     if (dirty) {
-      return `${notice ? `${notice} ` : ""}Session changes are not saved to this device yet. Vault files unchanged.`;
+      const parts = [];
+      if (notice) parts.push(notice);
+      pushStorageWarning(parts);
+      parts.push("Session changes are not saved to this device yet. Vault files unchanged.");
+      return parts.join(" ");
     }
     if (prefs.storageWarning) return prefs.storageWarning.message;
     if (notice) return notice;
@@ -6132,7 +6140,22 @@ function createApp(options) {
     if (event.isComposing) return true;
     if (event.keyCode === 229 || event.which === 229) return true;
     if (event.key === "Process" || event.key === "Dead") return true;
+    if (
+      typeof event.getModifierState === "function" &&
+      event.getModifierState("AltGraph")
+    ) {
+      return true;
+    }
     if (engine && typeof engine.isComposing === "function" && engine.isComposing()) return true;
+    const last =
+      engine && typeof engine.getLastResult === "function" ? engine.getLastResult() : null;
+    if (
+      last &&
+      last.suppressed &&
+      ["composition", "dead-key", "altgr", "composed-key"].includes(last.reason)
+    ) {
+      return true;
+    }
     return false;
   }
 
@@ -6412,6 +6435,7 @@ function createApp(options) {
     searchInput.addEventListener("keydown", (event) => {
       if (!event) return;
       if (keymapKeyEventComposing(event)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       const key = event.key || "";
       if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Enter") return;
       const results = keymapSearchResults();
@@ -7167,8 +7191,8 @@ function createApp(options) {
         state.keymapUi.binding = null;
         prefs.baseline = keymap.exportDocument();
         if (!cleared.ok) {
-          prefs.savedDocument = null;
           const message = `Reset keyboard shortcuts to defaults for this session, but the saved map could not be removed: ${cleared.error}`;
+          prefs.storageWarning = { code: "reset-remove-failed", message };
           state.keymapUi.notice = message;
           announce(message);
           closeKeymapNestedToRoot({ focusKey: "keymap-reset-all" });
@@ -7235,28 +7259,26 @@ function createApp(options) {
     const prefs = state.keymapPrefs;
     const stored = readPersistedKeymapDocument();
     state.keymapUi.binding = null;
+    if (stored.unavailable) {
+      const message = `Could not read saved shortcuts: ${stored.error || "device storage is unavailable"}. Session shortcuts and saved state were kept.`;
+      prefs.storageWarning = { code: "storage-read-failed", message };
+      state.keymapUi.notice = message;
+      announce(message);
+      renderKeymapModal("keymap-revert");
+      return;
+    }
     if (!stored.ok) {
       keymap.resetAll();
       prefs.baseline = keymap.exportDocument();
-      if (stored.corrupt) {
-        prefs.loadErrors = stored.errors || [];
-        prefs.loaded = false;
-        prefs.persisted = false;
-        prefs.migrated = false;
-        prefs.migratedFrom = null;
-        prefs.savedDocument = null;
-        prefs.storageWarning = null;
-        const first = prefs.loadErrors[0];
-        const message = `Saved shortcuts on this device could not be read (${first ? first.message : "invalid keymap"}); restored default shortcuts for this session. Reset all clears the saved entry.`;
-        state.keymapUi.notice = message;
-        announce(message);
-        renderKeymapModal("keymap-revert");
-        return;
-      }
-      prefs.persisted = false;
+      prefs.loadErrors = stored.errors || [];
       prefs.loaded = false;
+      prefs.persisted = false;
+      prefs.migrated = false;
+      prefs.migratedFrom = null;
       prefs.savedDocument = null;
-      const message = `Could not read saved shortcuts: ${stored.error || "device storage is unavailable"}. Restored default shortcuts for this session.`;
+      prefs.storageWarning = null;
+      const first = prefs.loadErrors[0];
+      const message = `Saved shortcuts on this device could not be read (${first ? first.message : "invalid keymap"}); restored default shortcuts for this session. Reset all clears the saved entry.`;
       state.keymapUi.notice = message;
       announce(message);
       renderKeymapModal("keymap-revert");

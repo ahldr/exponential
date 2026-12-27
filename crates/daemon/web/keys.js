@@ -1771,21 +1771,29 @@
         input.keyCode === 229 ||
         input.key === "Process";
       if (composing) {
-        return suppress("composition");
+        const result = suppress("composition");
+        state.lastResult = result;
+        return result;
       }
       if (input.key === "Dead") {
         state.deadKeyPending = true;
-        return suppress("dead-key");
+        const result = suppress("dead-key");
+        state.lastResult = result;
+        return result;
       }
       if (state.deadKeyPending) {
         state.deadKeyPending = false;
-        return suppress("dead-key");
+        const result = suppress("dead-key");
+        state.lastResult = result;
+        return result;
       }
       const altGraph =
         (typeof input.getModifierState === "function" && input.getModifierState("AltGraph")) ||
         (Boolean(input.ctrlKey) && Boolean(input.altKey));
       if (altGraph) {
-        return suppress("altgr");
+        const result = suppress("altgr");
+        state.lastResult = result;
+        return result;
       }
       if (isComposedOrMismatchedKey(input)) {
         const hadPending = state.pending.tokens.length > 0 || state.pending.count > 0;
