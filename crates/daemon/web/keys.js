@@ -395,7 +395,7 @@
   function macOptionLetterChord(event, platform) {
     if (platform !== "mac") return null;
     if (!event || event.editable) return null;
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+    if (!event.altKey || event.ctrlKey || event.metaKey) return null;
     if (
       typeof event.getModifierState === "function" &&
       event.getModifierState("AltGraph")
@@ -404,7 +404,8 @@
     }
     const code = typeof event.code === "string" ? event.code : "";
     if (!/^Key[A-Z]$/.test(code)) return null;
-    return `Alt+${code.slice(3)}`;
+    const letter = code.slice(3);
+    return event.shiftKey ? `Alt+Shift+${letter}` : `Alt+${letter}`;
   }
 
   function formatSingleToken(token, platform) {
@@ -1134,7 +1135,7 @@
         if (top.kind === "palette") base = top.data && top.data.commandLine ? "COMMAND" : "PALETTE";
         else if (top.kind === "help") base = "HELP";
         else if (top.kind === "modal") base = "MODAL";
-        else if (top.kind === "editor") base = "EDIT";
+        else if (top.kind === "editor" || top.kind === "composer") base = "EDIT";
         else if (top.kind === "peek") base = "PEEK";
         else if (top.kind === "detail") base = "NORMAL";
         else base = String(top.kind || "NORMAL").toUpperCase();
@@ -1240,7 +1241,7 @@
         historyPending: Boolean(env.historyPending),
         editorPending: Boolean(env.editorPending),
         viewDirty: Boolean(env.viewDirty),
-        editorActive: hasLayer("editor"),
+        editorActive: hasLayer("editor") || hasLayer("composer"),
         dragging: Boolean(env.dragging),
         filterOpen: Boolean(env.filterOpen),
         frozenTargets: Boolean(env.frozenTargets),
@@ -1266,6 +1267,7 @@
         if (top.kind === "palette") return ["palette"];
         if (top.kind === "help") return ["help"];
         if (top.kind === "editor") return ["editor"];
+        if (top.kind === "composer") return ["composer"];
         if (top.kind === "modal") return ["modal"];
         if (top.kind === "peek" || top.kind === "detail") return ["task", "global"];
         return [top.scope || "modal"];
@@ -1443,6 +1445,10 @@
       if (command.id === "node.set_rank") {
         args.direction = binding.chord.includes("Shift+J") ? "down" : "up";
       }
+      if (command.id === "node.reorder_subtree") {
+        if (binding.chord.includes("Alt+Shift+J")) args.direction = "down";
+        else if (binding.chord.includes("Alt+Shift+K")) args.direction = "up";
+      }
       const dispatched = dispatchPayload(command.id, target, {
         args,
         count: appliedCount,
@@ -1572,6 +1578,29 @@
 
     function handleEscape() {
       const top = topLayer();
+      if (top && top.kind === "composer") {
+        const data = top.data || {};
+        const target = buildLayerTarget(top, { commandId: "editor.cancel" });
+        const dispatched = dispatchPayload("editor.cancel", target, {
+          source: "key",
+          args: {
+            dirty: Boolean(data.dirty),
+            multiline: Boolean(data.multiline),
+            draft: data.draft === undefined ? null : data.draft,
+          },
+          chord: "Esc",
+        });
+        clearPending({ emit: false });
+        return {
+          handled: true,
+          prevented: true,
+          commandId: "editor.cancel",
+          payload: dispatched.payload,
+          result: dispatched.result,
+          layerClosed: false,
+          indicator: indicatorLabel(),
+        };
+      }
       if (top && ["palette", "help", "modal", "peek", "picker"].includes(top.kind)) {
         if (top.kind === "palette") {
           const data = top.data || {};
@@ -1758,7 +1787,7 @@
       const top = topLayer();
       if (chord === "Esc") {
         if (!top) return suppress("editable");
-        if (["palette", "help", "modal", "editor", "peek"].includes(top.kind)) {
+        if (["palette", "help", "modal", "editor", "composer", "peek"].includes(top.kind)) {
           return handleEscape();
         }
         return suppress("editable");
@@ -1798,6 +1827,10 @@
         if (chord === "Mod+Enter") return fieldInvoke("editor.commit", {}, chord);
         if (chord === "Mod+K") return fieldInvoke("palette.open", {}, chord);
         if (chord === "Enter" && data.multiline === false) return fieldInvoke("editor.commit", {}, chord);
+        return suppress("editable");
+      }
+      if (top.kind === "composer") {
+        if (chord === "Mod+Enter") return fieldInvoke("editor.commit", {}, chord);
         return suppress("editable");
       }
       if (top.kind === "modal") {

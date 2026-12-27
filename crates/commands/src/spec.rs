@@ -22,6 +22,9 @@ pub const COMMAND_METHODS: &[&str] = &[
     "node.reopen",
     "node.set_rank",
     "node.set_parent",
+    "node.promote_subtree",
+    "node.demote_subtree",
+    "node.reorder_subtree",
     "node.set_priority",
     "node.set_tags",
     "node.set_scheduled",
@@ -174,6 +177,8 @@ struct CreateSpec {
     expected_revisions: BTreeMap<String, String>,
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    priority: Option<PriorityParam>,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +305,17 @@ struct TargetSpec {
     expected_revisions: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReorderSpec {
+    id: String,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+    expected_revisions: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Spec {
     EditTitle {
@@ -313,6 +329,7 @@ pub enum Spec {
         title: String,
         expected_revisions: BTreeMap<String, String>,
         id: Option<String>,
+        priority: Option<PriorityParam>,
     },
     Capture {
         path: String,
@@ -342,6 +359,20 @@ pub enum Spec {
     SetParent {
         id: String,
         parent: String,
+        expected_revisions: BTreeMap<String, String>,
+    },
+    PromoteSubtree {
+        id: String,
+        expected_revisions: BTreeMap<String, String>,
+    },
+    DemoteSubtree {
+        id: String,
+        expected_revisions: BTreeMap<String, String>,
+    },
+    ReorderSubtree {
+        id: String,
+        before: Option<String>,
+        after: Option<String>,
         expected_revisions: BTreeMap<String, String>,
     },
     SetPriority {
@@ -442,6 +473,15 @@ impl Spec {
             | Self::SetParent {
                 expected_revisions, ..
             }
+            | Self::PromoteSubtree {
+                expected_revisions, ..
+            }
+            | Self::DemoteSubtree {
+                expected_revisions, ..
+            }
+            | Self::ReorderSubtree {
+                expected_revisions, ..
+            }
             | Self::SetPriority {
                 expected_revisions, ..
             }
@@ -497,6 +537,9 @@ impl Spec {
             Self::Reopen { .. } => "node.reopen",
             Self::SetRank { .. } => "node.set_rank",
             Self::SetParent { .. } => "node.set_parent",
+            Self::PromoteSubtree { .. } => "node.promote_subtree",
+            Self::DemoteSubtree { .. } => "node.demote_subtree",
+            Self::ReorderSubtree { .. } => "node.reorder_subtree",
             Self::SetPriority { .. } => "node.set_priority",
             Self::SetTags { .. } => "node.set_tags",
             Self::SetScheduled { .. } => "node.set_scheduled",
@@ -553,6 +596,7 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                 title: parsed.title,
                 expected_revisions: parsed.expected_revisions,
                 id: parsed.id,
+                priority: parsed.priority,
             }
         }
         "inbox.capture" => {
@@ -623,6 +667,62 @@ pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, Com
                 id: parsed.id,
                 parent: parsed.parent,
                 expected_revisions: parsed.expected_revisions,
+            }
+        }
+        "node.promote_subtree" | "node.demote_subtree" => {
+            let parsed: TargetSpec = serde_json::from_value(value).map_err(params_error)?;
+            validate_id_field(&parsed.id)?;
+            validate_expected_revisions(&parsed.expected_revisions)?;
+            if method == "node.promote_subtree" {
+                Spec::PromoteSubtree {
+                    id: parsed.id,
+                    expected_revisions: parsed.expected_revisions,
+                }
+            } else {
+                Spec::DemoteSubtree {
+                    id: parsed.id,
+                    expected_revisions: parsed.expected_revisions,
+                }
+            }
+        }
+        "node.reorder_subtree" => {
+            let parsed: ReorderSpec = serde_json::from_value(value).map_err(params_error)?;
+            validate_id_field(&parsed.id)?;
+            validate_expected_revisions(&parsed.expected_revisions)?;
+            match (parsed.before.as_deref(), parsed.after.as_deref()) {
+                (Some(before), None) => {
+                    validate_id_field(before)?;
+                    if before == parsed.id {
+                        return Err(CommandError::invalid_params(
+                            "reorder anchor must differ from target",
+                        ));
+                    }
+                    Spec::ReorderSubtree {
+                        id: parsed.id,
+                        before: Some(before.to_owned()),
+                        after: None,
+                        expected_revisions: parsed.expected_revisions,
+                    }
+                }
+                (None, Some(after)) => {
+                    validate_id_field(after)?;
+                    if after == parsed.id {
+                        return Err(CommandError::invalid_params(
+                            "reorder anchor must differ from target",
+                        ));
+                    }
+                    Spec::ReorderSubtree {
+                        id: parsed.id,
+                        before: None,
+                        after: Some(after.to_owned()),
+                        expected_revisions: parsed.expected_revisions,
+                    }
+                }
+                _ => {
+                    return Err(CommandError::invalid_params(
+                        "node.reorder_subtree requires exactly one of before or after",
+                    ));
+                }
             }
         }
         "node.set_priority" => {

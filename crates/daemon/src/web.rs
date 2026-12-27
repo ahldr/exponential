@@ -583,6 +583,11 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/history.js"),
     },
     StaticAsset {
+        path: "/composer.js",
+        content_type: "text/javascript; charset=utf-8",
+        body: include_bytes!("../web/composer.js"),
+    },
+    StaticAsset {
         path: "/favicon.ico",
         content_type: "image/x-icon",
         body: include_bytes!("../web/favicon.ico"),

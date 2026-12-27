@@ -1955,3 +1955,130 @@ function limitedCommand(commandId, harness) {
     { source: "key", args: {} }
   );
 }
+
+function paletteCommandRow(doc, text) {
+  return allElements(
+    doc.byId("palette-listbox"),
+    (node) =>
+      node &&
+      node.classList &&
+      node.classList.contains("palette-item") &&
+      allText(node).includes(text)
+  )[0] || null;
+}
+
+async function runPaletteQuery(doc, query) {
+  const paletteInput = doc.byId("palette-input");
+  paletteInput.value = query;
+  paletteInput.emit("input", { target: paletteInput });
+  await settle();
+  const row = paletteCommandRow(doc, query);
+  assert.ok(row, `palette row for ${query}`);
+  await row.click();
+  await settle();
+}
+
+test("palette commands that open a field editor keep focus on the new field input", async () => {
+  const harness = await setupFields();
+  const { doc, app } = harness;
+  const view = doc.byId("view");
+  assert.ok(view);
+  for (const [query, field] of [
+    ["Set energy", "energy"],
+    ["Set priority", "priority"],
+  ]) {
+    keydown(doc, view, "KeyK", { key: "k", metaKey: true });
+    await settle();
+    assert.equal(app.paletteModel.getState().open, true);
+    await runPaletteQuery(doc, query);
+    assert.equal(app.state.fieldEditor && app.state.fieldEditor.field, field);
+    const input = fieldEditorInput(doc, "detail", field);
+    assert.ok(input, `field input for ${field}`);
+    assert.ok(doc.activeElement === input, `${query} focus stays on field input`);
+    assert.notEqual(doc.activeElement, doc.byId("view-title"));
+    assert.equal(app.engine.topLayer().kind, "editor");
+    keydown(doc, input, "Escape", { key: "Escape" });
+    await settle();
+    assert.equal(app.state.fieldEditor, null);
+  }
+});
+
+test("palette refused command or reload while editing a field keeps focus in the field input", async () => {
+  const harness = await setupFields();
+  const { doc, app } = harness;
+  await fieldControl(doc, "detail", "effort").click();
+  await settle();
+  let input = fieldEditorInput(doc, "detail", "effort");
+  typeInto(doc, input, "1:45");
+
+  keydown(doc, input, "KeyK", { key: "k", metaKey: true });
+  await settle();
+  assert.equal(app.paletteModel.getState().open, true);
+  await runPaletteQuery(doc, "Edit title");
+  assert.equal(app.state.fieldEditor.field, "effort");
+  assert.equal(doc.activeElement, input);
+  assert.equal(input.value, "1:45");
+  assert.equal(app.engine.topLayer().kind, "editor");
+  assert.match(doc.byId("announcer").textContent, /Finish or cancel the active field edit/);
+
+  // Command-line :reload while the field editor is open refreshes without stealing focus.
+  app.executeCommand(
+    "commandLine.open",
+    { kind: "app", ids: [], count: 1 },
+    { source: "key", args: {} }
+  );
+  await settle();
+  const paletteInput = doc.byId("palette-input");
+  assert.ok(doc.activeElement === paletteInput);
+  paletteInput.value = ":reload";
+  paletteInput.emit("input", { target: paletteInput });
+  await settle();
+  keydown(doc, paletteInput, "Enter", { key: "Enter" });
+  for (let index = 0; index < 30 && app.state.reloading; index += 1) await settle();
+  await settle();
+  await settle();
+  assert.equal(app.state.fieldEditor && app.state.fieldEditor.field, "effort");
+  input = fieldEditorInput(doc, "detail", "effort");
+  assert.ok(input);
+  assert.equal(input.value, "1:45");
+  assert.ok(doc.activeElement === input, "reload keeps focus in the field input");
+  assert.notEqual(doc.activeElement, doc.byId("view-title"));
+  assert.equal(app.engine.topLayer().kind, "editor");
+});
+
+test("title retry-scope refusal names retry_scope and combined editing labels include fields", async () => {
+  const harness = await setupFields();
+  const { doc, app } = harness;
+  assert.match(doc.byId("vault-label").textContent, /title editing/);
+  assert.match(doc.byId("vault-label").textContent, /field editing/);
+  assert.match(doc.byId("new-task").getAttribute("title"), /title editing and field editing/);
+
+  const methods = [
+    "system.capabilities",
+    "view.query",
+    "node.detail",
+    "search.query",
+    "diagnostics.list",
+    "node.edit_title",
+    "command.preview",
+  ];
+  const missingRetry = await setupFields({ methods });
+  missingRetry.app.executeCommand(
+    "node.edit_title",
+    { kind: "nodes", ids: ["task-paged"], activeId: "task-paged", count: 1 },
+    { source: "key", args: {} }
+  );
+  await settle();
+  assert.match(
+    missingRetry.doc.byId("announcer").textContent,
+    /retry_scope/
+  );
+  assert.equal(
+    missingRetry.doc.byId("announcer").textContent.includes(
+      "does not provide node.edit_title"
+    ),
+    false
+  );
+  assert.equal(missingRetry.app.state.inlineEditor, null);
+  assert.equal(countSent(missingRetry.client, "node.edit_title"), 0);
+});

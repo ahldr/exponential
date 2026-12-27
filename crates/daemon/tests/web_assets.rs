@@ -134,6 +134,7 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "src=\"/dispatcher.js\"",
         "src=\"/drafts.js\"",
         "src=\"/history.js\"",
+        "src=\"/composer.js\"",
         "id=\"drafts-section\"",
         "id=\"drafts-list\"",
         "id=\"draft-storage-status\"",
@@ -198,6 +199,11 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         html.matches("src=\"/fields.js\"").count(),
         1,
         "fields script tag must appear once"
+    );
+    assert_eq!(
+        html.matches("src=\"/composer.js\"").count(),
+        1,
+        "composer script tag must appear once"
     );
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
@@ -368,6 +374,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ("/dispatcher.js", "text/javascript"),
         ("/drafts.js", "text/javascript"),
         ("/history.js", "text/javascript"),
+        ("/composer.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
         ("/pwa.js", "text/javascript"),
         ("/export.js", "text/javascript"),

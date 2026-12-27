@@ -1851,3 +1851,170 @@ fn cross_file_exp_parent_cycle_is_refused_through_apply_and_batch() {
     assert!(!fixture.locks().join("move.journal").exists());
     assert!(!fixture.locks().join("write.journal").exists());
 }
+#[test]
+fn in_file_structure_commands_have_preview_apply_batch_and_undo_parity() {
+    let fixture = Fixture::new("structure");
+    const BEFORE: &str = "#+TITLE: Structure\r\n* TODO One\r\n:PROPERTIES:\r\n:ID: one\r\n:END:\r\n* TODO Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n** TODO Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n#+begin_src text\r\nopaque 🚀 bytes\r\n#+end_src\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    fixture.write("tasks.org", BEFORE);
+    let rev = revision(BEFORE);
+    let reorder_params = json!({
+        "id": "two",
+        "before": "one",
+        "expected_revisions": {"tasks.org": rev},
+    })
+    .to_string();
+    let (code, payload, output) = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.reorder_subtree",
+        &reorder_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    let file = &payload["data"]["files"][0];
+    const REORDERED: &str = "#+TITLE: Structure\r\n* TODO Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n** TODO Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n#+begin_src text\r\nopaque 🚀 bytes\r\n#+end_src\r\n* TODO One\r\n:PROPERTIES:\r\n:ID: one\r\n:END:\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    assert_eq!(
+        reconstruct(BEFORE, file["hunks"].as_array().unwrap()),
+        REORDERED
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, applied, output) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.reorder_subtree",
+        &reorder_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["changed"], true);
+    assert_eq!(applied["data"]["actor"], "exp-cli");
+    assert_eq!(fixture.read("tasks.org"), REORDERED);
+
+    let rev2 = revision(REORDERED);
+    // node.set_parent moves Three under Child in the same file with shared bytes.
+    let parent_params = json!({
+        "id": "three",
+        "parent": "two",
+        "expected_revisions": {"tasks.org": rev2},
+    })
+    .to_string();
+    let (code, preview_parent, output) = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.set_parent",
+        &parent_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    let previewed = reconstruct(
+        REORDERED,
+        preview_parent["data"]["files"][0]["hunks"]
+            .as_array()
+            .unwrap(),
+    );
+    assert!(previewed.contains("** TODO Three\r\n"));
+    assert_eq!(fixture.read("tasks.org"), REORDERED);
+    assert!(!fixture.locks().join("move.journal").exists());
+    let (code, parented, output) =
+        fixture.json(&["apply", "vault", "locks", "node.set_parent", &parent_params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(fixture.read("tasks.org"), previewed);
+    assert_eq!(parented["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), previewed);
+
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), REORDERED);
+    let (code, undone2, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(undone2["data"]["changed"], true);
+
+    // Shared command parity includes demote and promote through batch.
+    let rev3 = revision(BEFORE);
+    let items = json!([
+        {
+            "method": "node.demote_subtree",
+            "params": {
+                "id": "three",
+                "expected_revisions": {"tasks.org": rev3},
+            },
+        },
+        {
+            "method": "node.promote_subtree",
+            "params": {
+                "id": "three",
+                "expected_revisions": {"tasks.org": rev3},
+            },
+        }
+    ])
+    .to_string();
+    let (code, batch, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(batch["data"]["changed"], true);
+    assert_eq!(batch["data"]["results"][0]["status"], "applied");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+}
+#[test]
+fn structure_refusals_and_noops_match_daemon_parity_without_history() {
+    let fixture = Fixture::new("structure-refusals");
+    const BEFORE: &str = "#+TODO: TODO | DONE\n* TODO One\n:PROPERTIES:\n:ID: one\n:END:\n* TODO Two\n:PROPERTIES:\n:ID: two\n:END:\n** TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let rev = revision(BEFORE);
+    let apply = |method: &str, params: Value| {
+        fixture.json(&["apply", "vault", "locks", method, &params.to_string()])
+    };
+    for (method, params) in [
+        (
+            "node.promote_subtree",
+            json!({"id": "one", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.demote_subtree",
+            json!({"id": "missing", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "one", "before": "two", "after": "child", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "one", "before": "missing", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "two", "after": "child", "expected_revisions": {"tasks.org": rev}}),
+        ),
+        (
+            "node.reorder_subtree",
+            json!({"id": "child", "before": "one", "expected_revisions": {"tasks.org": rev}}),
+        ),
+    ] {
+        let (code, payload, output) = apply(method, params);
+        assert_eq!(code, Some(3), "{method}: {output:?}");
+        assert_eq!(
+            payload["error"]["code"], "validation_error",
+            "{method}: {payload}"
+        );
+        assert_eq!(fixture.read("tasks.org"), BEFORE, "{method} wrote bytes");
+    }
+    let (code, noop, output) = apply(
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "two", "expected_revisions": {"tasks.org": rev}}),
+    );
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(noop["data"]["changed"], false, "{noop}");
+    assert!(noop["data"]["undo_token"].is_null(), "{noop}");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, undo, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(undo["error"]["code"], "validation_error");
+    assert!(
+        undo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+}

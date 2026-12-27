@@ -223,7 +223,9 @@ impl MethodRegistry {
         let methods: Vec<&str> = methods.into_keys().collect();
         json!({
             "protocol": crate::protocol::JSONRPC_VERSION,
-            "editing": self.handlers.contains_key("node.edit_title"),
+            "editing": self.handlers.contains_key("node.edit_title")
+                || self.handlers.contains_key("inbox.capture")
+                || self.handlers.contains_key("node.create"),
             "previews": self.handlers.contains_key("command.preview"),
             "undo": self.handlers.contains_key("history.undo"),
             "notifications": false,

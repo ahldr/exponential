@@ -951,6 +951,7 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
         "dispatcher.js",
         "drafts.js",
         "history.js",
+        "composer.js",
         "app.js",
     ] {
         assert!(
@@ -962,6 +963,7 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
         ("/dispatcher.js", "createCommandDispatcher"),
         ("/drafts.js", "createDraftStore"),
         ("/history.js", "createHistory"),
+        ("/composer.js", "createComposerApi"),
         ("/commands.js", "SHARED_DOMAIN_COMMANDS"),
         ("/keys.js", "createKeyEngine"),
         ("/palette.js", "createPaletteModel"),

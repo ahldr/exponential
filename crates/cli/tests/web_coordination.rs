@@ -1529,3 +1529,376 @@ fn web_title_edit_preview_and_apply_preserve_surrounding_vault_bytes() {
     );
     server.shutdown();
 }
+#[test]
+fn web_structure_edits_preview_apply_undo_and_stale_refusal_preserve_exact_vault_bytes() {
+    const BEFORE: &str = "#+TITLE: Structure\r\n#+TODO: TODO NEXT | DONE\r\n* TODO One\r\n:PROPERTIES:\r\n:ID: one\r\n:EXTRA: keep\r\n:END:\r\nUnicode café ☕ and emoji 🚀\r\n#+begin_src org\r\n* decoy\r\n#+end_src\r\n# comment\r\n| a | b |\r\n* NEXT Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n** TODO Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const REORDERED: &str = "#+TITLE: Structure\r\n#+TODO: TODO NEXT | DONE\r\n* NEXT Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n** TODO Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n* TODO One\r\n:PROPERTIES:\r\n:ID: one\r\n:EXTRA: keep\r\n:END:\r\nUnicode café ☕ and emoji 🚀\r\n#+begin_src org\r\n* decoy\r\n#+end_src\r\n# comment\r\n| a | b |\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const PROMOTED: &str = "#+TITLE: Structure\r\n#+TODO: TODO NEXT | DONE\r\n* NEXT Two\r\n:PROPERTIES:\r\n:ID: two\r\n:END:\r\n* TODO Child\r\n:PROPERTIES:\r\n:ID: child\r\n:END:\r\n* TODO One\r\n:PROPERTIES:\r\n:ID: one\r\n:EXTRA: keep\r\n:END:\r\nUnicode café ☕ and emoji 🚀\r\n#+begin_src org\r\n* decoy\r\n#+end_src\r\n# comment\r\n| a | b |\r\n* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n";
+    const OTHER: &str = "* TODO Other file\n:PROPERTIES:\n:ID: other\n:END:\n";
+    let fixture = Fixture::new("vim4-structure-bytes");
+    fixture.write("tasks.org", BEFORE);
+    fixture.write("other.org", OTHER);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let rev0 = fixture.revision("tasks.org");
+    let other_rev = fixture.revision("other.org");
+
+    let preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.reorder_subtree",
+            "params": {
+                "id": "one",
+                "after": "two",
+                "expected_revisions": {"tasks.org": rev0},
+            },
+        }),
+    );
+    assert_eq!(preview["result"]["changed"], true, "{preview}");
+    let hunks = preview["result"]["files"][0]["hunks"].as_array().unwrap();
+    let mut reconstructed = BEFORE.to_owned();
+    for hunk in hunks.iter().rev() {
+        let start = hunk["before_start"].as_u64().unwrap() as usize;
+        let end = hunk["before_end"].as_u64().unwrap() as usize;
+        assert_eq!(&reconstructed[start..end], hunk["before"].as_str().unwrap());
+        reconstructed.replace_range(start..end, hunk["after"].as_str().unwrap());
+    }
+    assert_eq!(reconstructed, REORDERED);
+    assert_eq!(
+        preview["result"]["files"][0]["after_revision"],
+        FileRevision::from_bytes(REORDERED.as_bytes()).to_string()
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    assert_eq!(fixture.read("other.org"), OTHER);
+
+    let reordered = api(
+        addr,
+        &token,
+        "node.reorder_subtree",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-reorder-1",
+            "id": "one",
+            "after": "two",
+            "expected_revisions": {"tasks.org": rev0},
+            "actor_label": "browser-structure",
+        }),
+    );
+    assert_eq!(reordered["result"]["changed"], true, "{reordered}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        REORDERED.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    assert_eq!(fixture.revision("other.org"), other_rev);
+    let rev1 = fixture.revision("tasks.org");
+    assert_eq!(reordered["result"]["files"][0]["before_revision"], rev0);
+    assert_eq!(reordered["result"]["files"][0]["after_revision"], rev1);
+
+    let preview_promote = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.promote_subtree",
+            "params": {
+                "id": "child",
+                "expected_revisions": {"tasks.org": rev1},
+            },
+        }),
+    );
+    assert_eq!(
+        preview_promote["result"]["changed"], true,
+        "{preview_promote}"
+    );
+    assert_eq!(fixture.read("tasks.org"), REORDERED);
+    let promoted = api(
+        addr,
+        &token,
+        "node.promote_subtree",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-promote-1",
+            "id": "child",
+            "expected_revisions": {"tasks.org": rev1},
+            "actor_label": "browser-structure",
+        }),
+    );
+    assert_eq!(promoted["result"]["changed"], true, "{promoted}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        PROMOTED.as_bytes()
+    );
+    let rev2 = fixture.revision("tasks.org");
+
+    let demoted = api(
+        addr,
+        &token,
+        "node.demote_subtree",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-demote-1",
+            "id": "child",
+            "expected_revisions": {"tasks.org": rev2},
+            "actor_label": "browser-structure",
+        }),
+    );
+    assert_eq!(demoted["result"]["changed"], true, "{demoted}");
+    let demoted_bytes = fixture.read("tasks.org");
+    assert_eq!(
+        demoted_bytes,
+        PROMOTED.replace("* TODO Child\r\n", "** TODO Child\r\n")
+    );
+    let rev3 = fixture.revision("tasks.org");
+
+    let moved = api(
+        addr,
+        &token,
+        "node.reorder_subtree",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-move-1",
+            "id": "three",
+            "before": "one",
+            "expected_revisions": {"tasks.org": rev3},
+            "actor_label": "browser-structure",
+        }),
+    );
+    assert_eq!(moved["result"]["changed"], true, "{moved}");
+    let moved_bytes = fixture.read("tasks.org");
+    assert!(
+        moved_bytes
+            .contains("* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n* TODO One\r\n")
+    );
+    let rev4 = fixture.revision("tasks.org");
+
+    let parent_preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "node.set_parent",
+            "params": {
+                "id": "three",
+                "parent": "two",
+                "expected_revisions": {"tasks.org": rev4},
+            },
+        }),
+    );
+    assert_eq!(
+        parent_preview["result"]["changed"], true,
+        "{parent_preview}"
+    );
+    assert_eq!(fixture.read("tasks.org"), moved_bytes);
+    let parented = api(
+        addr,
+        &token,
+        "node.set_parent",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-parent-1",
+            "id": "three",
+            "parent": "two",
+            "expected_revisions": {"tasks.org": rev4},
+            "actor_label": "browser-structure",
+        }),
+    );
+    assert_eq!(parented["result"]["changed"], true, "{parented}");
+    let parented_bytes = fixture.read("tasks.org");
+    assert!(parented_bytes.contains("** TODO Three\r\n"));
+    assert!(!fixture.state.join("move.journal").exists());
+
+    let undo_parent = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-undo-parent",
+            "actor_label": "browser-history",
+        }),
+    );
+    assert_eq!(undo_parent["result"]["changed"], true, "{undo_parent}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        moved_bytes.as_bytes()
+    );
+    let undo_move = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-undo-move",
+            "actor_label": "browser-history",
+        }),
+    );
+    assert_eq!(undo_move["result"]["changed"], true, "{undo_move}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        demoted_bytes.as_bytes()
+    );
+    let redo_move = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-redo-move",
+            "actor_label": "browser-history",
+        }),
+    );
+    assert_eq!(redo_move["result"]["changed"], true, "{redo_move}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        moved_bytes.as_bytes()
+    );
+
+    // A stale structural write changes zero bytes and leaves other files untouched.
+    let stale = api(
+        addr,
+        &token,
+        "node.reorder_subtree",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-stale-reorder",
+            "id": "two",
+            "after": "three",
+            "expected_revisions": {"tasks.org": rev0},
+            "actor_label": "browser-structure",
+        }),
+    );
+    assert_eq!(stale["error"]["code"], -32003, "{stale}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        moved_bytes.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    assert_eq!(fixture.revision("other.org"), other_rev);
+
+    // A cross-file target for reorder is rejected before writing.
+    let cross = api(
+        addr,
+        &token,
+        "node.reorder_subtree",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "vim4-cross-reorder",
+            "id": "two",
+            "after": "other",
+            "expected_revisions": {
+                "tasks.org": fixture.revision("tasks.org"),
+                "other.org": fixture.revision("other.org"),
+            },
+        }),
+    );
+    assert_eq!(cross["error"]["code"], -32602, "{cross}");
+    assert_eq!(
+        fs::read(fixture.vault.join("tasks.org")).unwrap(),
+        moved_bytes.as_bytes()
+    );
+    assert_eq!(fixture.read("other.org"), OTHER);
+    server.shutdown();
+}
+
+#[test]
+fn web_inbox_capture_matches_cli_bytes_and_undo_restores() {
+    const BEFORE: &str = "#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n";
+    const AFTER: &str =
+        "#+TODO: INBOX TODO | DONE\r\n* Inbox\r\n** TODO Existing\r\n* INBOX Buy milk\r\n";
+    let cli_fixture = Fixture::new("cli-capture-parity");
+    cli_fixture.write("inbox.org", BEFORE);
+    let cli_revision = cli_fixture.revision("inbox.org");
+    let cli_output = cli_fixture.run_json(&[
+        "capture",
+        cli_fixture.vault.to_str().unwrap(),
+        cli_fixture.state.to_str().unwrap(),
+        "inbox.org",
+        &cli_revision,
+        "Buy milk",
+    ]);
+    assert!(
+        cli_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli_output.stderr)
+    );
+    let cli_bytes = cli_fixture.read_bytes("inbox.org");
+    assert_eq!(cli_bytes, AFTER.as_bytes());
+
+    let fixture = Fixture::new("web-capture-parity");
+    fixture.write("inbox.org", BEFORE);
+    let (server, token) = start_web(&fixture);
+    let addr = server.local_addr();
+    let scope = retry_scope(addr, &token);
+    let revision = fixture.revision("inbox.org");
+    let preview = api(
+        addr,
+        &token,
+        "command.preview",
+        json!({
+            "command": "inbox.capture",
+            "params": {
+                "path": "inbox.org",
+                "title": "Buy milk",
+                "expected_revisions": {"inbox.org": revision},
+            },
+        }),
+    );
+    assert_eq!(preview["result"]["command"], "inbox.capture", "{preview}");
+    assert_eq!(preview["result"]["changed"], true, "{preview}");
+    assert_eq!(preview["result"]["state"], "INBOX", "{preview}");
+    assert_eq!(fixture.read("inbox.org"), BEFORE);
+
+    let applied = api(
+        addr,
+        &token,
+        "inbox.capture",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "web-capture-parity-1",
+            "actor_label": "browser-capture",
+            "path": "inbox.org",
+            "title": "Buy milk",
+            "expected_revisions": {"inbox.org": revision},
+        }),
+    );
+    assert_eq!(applied["result"]["changed"], true, "{applied}");
+    assert_eq!(applied["result"]["state"], "INBOX", "{applied}");
+    assert!(applied["result"]["undo_token"].is_string(), "{applied}");
+    let web_bytes = fixture.read_bytes("inbox.org");
+    assert_eq!(web_bytes, cli_bytes);
+    let written = String::from_utf8(web_bytes).unwrap();
+    assert_eq!(written.matches("* INBOX Buy milk").count(), 1);
+    assert!(!written.contains(":PROPERTIES:"));
+    assert!(!written.contains(":ID:"));
+
+    let undone = api(
+        addr,
+        &token,
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "web-capture-parity-undo",
+            "actor_label": "browser-capture",
+        }),
+    );
+    assert_eq!(undone["result"]["changed"], true, "{undone}");
+    assert_eq!(fixture.read("inbox.org"), BEFORE);
+    assert_eq!(fixture.read_bytes("inbox.org"), BEFORE.as_bytes());
+    let redone = api(
+        addr,
+        &token,
+        "history.redo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "web-capture-parity-redo",
+            "actor_label": "browser-capture",
+        }),
+    );
+    assert_eq!(redone["result"]["changed"], true, "{redone}");
+    assert_eq!(fixture.read_bytes("inbox.org"), cli_bytes);
+    server.shutdown();
+}

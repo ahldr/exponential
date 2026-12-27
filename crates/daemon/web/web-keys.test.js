@@ -430,10 +430,15 @@ test("app wires the key engine, palette, help and pointer commands to named comm
   assert.ok(selected && selected.startsWith("TODO.org"));
   assert.equal(doc.byId("edit-panel").hidden, false);
 
-  const disabledCreate = keydown("KeyC");
-  assert.equal(disabledCreate.defaultPrevented, true);
-  assert.match(doc.byId("announcer").textContent, /not available/);
-  assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "motion.next");
+  const createEvent = keydown("KeyC");
+  assert.equal(createEvent.defaultPrevented, true);
+  assert.equal(app.engine.topLayer().kind, "composer");
+  assert.equal(doc.activeElement.getAttribute("id"), "composer-title");
+  assert.match(doc.byId("announcer").textContent, /Title focused/);
+  const escapeComposer = domEvent(doc.activeElement, "Escape", {});
+  doc.emit("keydown", escapeComposer);
+  assert.equal(app.engine.topLayer(), null);
+  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL");
 
   const paletteEvent = keydown("KeyK", { metaKey: true });
   assert.equal(paletteEvent.defaultPrevented, true);

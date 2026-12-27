@@ -393,6 +393,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "dispatcher.js",
     "drafts.js",
     "history.js",
+    "composer.js",
     "remap.js",
   ];
   for (const file of files) {
@@ -557,6 +558,28 @@ test("task row uses native focusable buttons with selection states and overflow"
   assert.equal(attr(byClass(lowOpen, "exp-row-priority")[0], "data-level"), "low");
   assert.ok(byClass(lowOpen, "exp-status-glyph")[0], "low priority keeps the workflow silhouette");
   assert.match(attr(lowOpen, "aria-label"), /Low priority/);
+
+  let folded = false;
+  const branch = dom.taskRow(
+    makeDoc(),
+    { id: "branch", title: "Branch with child", keyword: "TODO", selected: false },
+    { fold: { collapsed: true, onToggle: () => (folded = true) } }
+  );
+  const foldButton = byClass(branch, "exp-row-fold")[0];
+  assert.ok(foldButton);
+  assert.equal(foldButton.tagName, "BUTTON");
+  assert.equal(attr(foldButton, "aria-expanded"), "false");
+  assert.match(attr(foldButton, "aria-label"), /Expand Branch with child/);
+  assert.ok(byClass(branch, "exp-row-gutter")[0].children.includes(foldButton));
+  await foldButton.click({
+    type: "click",
+    target: foldButton,
+    stopped: false,
+    stopPropagation() {
+      this.stopped = true;
+    },
+  });
+  assert.equal(folded, true);
 });
 
 test("board column and card primitives expose labels, drop states and empty placeholders", async () => {
@@ -1159,7 +1182,15 @@ test("design tokens define dark, light and dense values with AA contrast minima"
   assert.ok(css.includes(".exp-banner[data-kind=\"stale\"]"));
   // Reading row geometry: actions reserve space without hover/focus reflow, the
   // Peek rail lives off box-shadow, and the focus outline stays independent.
-  assert.match(css, /\.exp-row\.exp-row-has-actions[^}]*grid-template-columns:\s*24px minmax\(0, 1fr\) 26px/);
+  assert.match(css, /\.exp-row\.exp-row-has-actions[^}]*grid-template-columns:\s*var\(--row-gutter-w\) minmax\(0, 1fr\) 26px/);
+  assert.match(css, /\.exp-row-fold[^}]*min-width:\s*24px[^}]*min-height:\s*24px/);
+  assert.match(css, /\.exp-row-fold[^}]*width:\s*24px[^}]*height:\s*24px/);
+  assert.match(css, /--row-gutter-w:\s*56px/);
+  assert.match(css, /@media \(pointer: coarse\)[\s\S]*?\.exp-row-fold\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/);
+  assert.match(css, /\.exp-structure-layer\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center[^}]*justify-content:\s*center/);
+  assert.match(css, /\.exp-structure-picker\s*\{[^}]*width:\s*min\(440px/);
+  assert.match(css, /\.exp-structure-options\s*\{[^}]*overflow-y:\s*auto/);
+  assert.match(css, /\.exp-structure-option\s*\{[^}]*min-height:\s*32px/);
   assert.match(css, /\.exp-row-actions[^}]*pointer-events:\s*none/);
   assert.match(css, /\.exp-row:hover \.exp-row-actions[^}]*pointer-events:\s*auto/);
   assert.match(css, /\.exp-row-grip[^}]*visibility:\s*hidden/);

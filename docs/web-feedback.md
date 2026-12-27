@@ -5,7 +5,8 @@ for revision-checked writes. It implements the §2.9 Feedback lifecycle over
 the RPC-6 command surface and is wired to the inline DOM title editor in both
 the bundled paged workspace and the snapshot fallback, and to the detail/Peek
 field editors (priority, labels, scheduled/deadline dates, effort, energy,
-body and checklist toggles). Paged title editing is
+body and checklist toggles) and the capture/new task composer (see
+[web capture](web-capture.md)). Paged title editing is
 enabled only when `system.capabilities` advertises `editing: true` together
 with `node.edit_title` and `mutations.retry_scope` and `mutations.retry_scope`
 returns a scope; each detail/Peek field is enabled only when the same editing
@@ -42,8 +43,9 @@ Each field opens in the shared `editor` key-engine layer so keyboard Enter or
 Mod+Enter commits, Esc cancels and restores focus to the detail/Peek trigger,
 IME composition/dead keys/AltGraph and text-editing keys never dispatch
 shortcuts, and selection/navigation/Peek close/popstate remain blocked while a
-field edit is active (including palette-over-editor focus return to the active
-field input). A service that advertises `editing: true`, retry scope and field
+field edit is active (palette-over-editor focus returns to the active field
+input, and palette commands such as refused edits or `:reload` keep focus
+there instead of falling back to `#view-title`). A service that advertises `editing: true`, retry scope and field
 methods without `node.edit_title` still fetches the retry scope and enables
 those field controls while title editing reports the missing title command.
 Pending or failed selects reset to the captured draft, and capture ignores
@@ -306,11 +308,13 @@ vault.
 - Paged inline title editing is enabled only when the service advertises
   `editing: true` with `node.edit_title` and `mutations.retry_scope`; detail and
   Peek field editing is enabled per advertised field method with the same
-  editing capability and retry scope. Other paged mutations, completion/reopen
-  (VIM-9), conflict dialogs and bulk actions remain disabled/read-only until
-  later tickets. A paged service without editing capabilities and an
-  unmanaged/no-ID target refuse without writes. Durable 7-day drafts live in
-  `drafts.js` for title and field editors and are documented in
+  editing capability and retry scope, and capture/managed create additionally
+  require `inbox.capture`/`node.create` (see [web capture](web-capture.md)).
+  Other paged mutations, completion/reopen (VIM-9), conflict dialogs and bulk
+  actions remain disabled/read-only until later tickets. A paged service
+  without editing capabilities and an unmanaged/no-ID target refuse without
+  writes. Durable 7-day drafts live in `drafts.js` for title and field editors
+  and the capture composer and are documented in
   [web device-local drafts](web-drafts.md); session undo/redo history lives in
   `history.js` and is documented in [web session undo and redo](web-history.md).
 - Priority clearing, removing `EXP_ENERGY` to inherit, clearing planning dates

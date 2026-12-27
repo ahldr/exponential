@@ -32,7 +32,9 @@ pub(super) fn capabilities(views: &VaultViews, params: Option<Value>) -> Result<
         "asset_version": asset_version,
         "vault_id": vault_id,
         "vault": views.name,
-        "editing": views.editing && has("node.edit_title") && has("mutations.retry_scope"),
+        "editing": views.editing
+            && has("mutations.retry_scope")
+            && (has("node.edit_title") || has("inbox.capture") || has("node.create")),
         "previews": has("batch.preview") || has("command.preview"),
         "undo": has("history.undo") || has("undo.apply"),
         "notifications": has("notifications.list") || has("preferences.get"),

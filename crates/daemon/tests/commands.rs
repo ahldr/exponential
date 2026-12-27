@@ -207,6 +207,9 @@ fn capabilities_protect_surface_and_reject_unsafe_methods() {
         "node.delete",
         "node.complete",
         "node.reopen",
+        "node.promote_subtree",
+        "node.demote_subtree",
+        "node.reorder_subtree",
     ] {
         assert!(
             methods.iter().any(|method| method == expected),
@@ -3034,4 +3037,510 @@ fn field_commands_preserve_crlf_drawers_and_undo_exact_bytes() {
 
 fn after_energy_revision(source: &str) -> String {
     FileRevision::from_bytes(source.as_bytes()).to_string()
+}
+
+#[test]
+fn in_file_structure_commands_preview_apply_preserve_bytes_and_undo() {
+    let vault = Vault::new("structure-in-file");
+    let original = concat!(
+        "#+TITLE: Structure\r\n",
+        "#+TODO: TODO NEXT | DONE\r\n",
+        "* TODO One\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: one\r\n",
+        ":END:\r\n",
+        "One body with unicode \u{00e9}.\r\n",
+        "* NEXT Two\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: two\r\n",
+        ":END:\r\n",
+        "** Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "#+begin_src org\r\n",
+        "* decoy\r\n",
+        "#+end_src\r\n",
+        "# comment\r\n",
+        "| a | b |\r\n",
+        "* TODO Three\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: three\r\n",
+        ":END:\r\n",
+    );
+    vault.write("tasks.org", original);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+
+    let preview = client.result(
+        "command.preview",
+        json!({
+            "command": "node.reorder_subtree",
+            "params": {
+                "id": "one",
+                "after": "two",
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            },
+        }),
+    );
+    assert_eq!(preview["changed"], true, "{preview}");
+    let hunks = preview["files"][0]["hunks"].as_array().unwrap();
+    let mut reconstructed = original.to_owned();
+    for hunk in hunks.iter().rev() {
+        let start = hunk["before_start"].as_u64().unwrap() as usize;
+        let end = hunk["before_end"].as_u64().unwrap() as usize;
+        assert_eq!(&reconstructed[start..end], hunk["before"].as_str().unwrap());
+        reconstructed.replace_range(start..end, hunk["after"].as_str().unwrap());
+    }
+    let expected_reordered = concat!(
+        "#+TITLE: Structure\r\n",
+        "#+TODO: TODO NEXT | DONE\r\n",
+        "* NEXT Two\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: two\r\n",
+        ":END:\r\n",
+        "** Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "#+begin_src org\r\n",
+        "* decoy\r\n",
+        "#+end_src\r\n",
+        "# comment\r\n",
+        "| a | b |\r\n",
+        "* TODO One\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: one\r\n",
+        ":END:\r\n",
+        "One body with unicode \u{00e9}.\r\n",
+        "* TODO Three\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: three\r\n",
+        ":END:\r\n",
+    );
+    assert_eq!(reconstructed, expected_reordered);
+    assert_eq!(vault.read("tasks.org"), original, "preview must not write");
+
+    let stale_revision = "0".repeat(64) + " (1 bytes)";
+    let stale = client.call(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "stale-reorder",
+            "node.reorder_subtree",
+            json!({
+                "id": "one",
+                "after": "two",
+                "expected_revisions": {"tasks.org": stale_revision},
+            }),
+        ),
+    );
+    assert_eq!(stale["error"]["code"], REVISION_CONFLICT, "{stale}");
+    assert_eq!(vault.read("tasks.org"), original);
+
+    let reordered = client.result(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "reorder-one",
+            "node.reorder_subtree",
+            json!({
+                "id": "one",
+                "after": "two",
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            }),
+        ),
+    );
+    assert_eq!(reordered["changed"], true, "{reordered}");
+    assert_eq!(vault.read("tasks.org"), expected_reordered);
+
+    let reordered_rev = vault.revision("tasks.org");
+    let preview_promote = client.result(
+        "command.preview",
+        json!({
+            "command": "node.promote_subtree",
+            "params": {
+                "id": "child",
+                "expected_revisions": {"tasks.org": reordered_rev},
+            },
+        }),
+    );
+    assert_eq!(preview_promote["changed"], true, "{preview_promote}");
+    assert_eq!(vault.read("tasks.org"), expected_reordered);
+    let promoted = client.result(
+        "node.promote_subtree",
+        request(
+            &scope,
+            "promote-child",
+            "node.promote_subtree",
+            json!({
+                "id": "child",
+                "expected_revisions": {"tasks.org": reordered_rev},
+            }),
+        ),
+    );
+    assert_eq!(promoted["changed"], true, "{promoted}");
+    let promoted_text = vault.read("tasks.org");
+    assert!(promoted_text.contains("* Child\r\n"));
+    assert_eq!(
+        promoted_text,
+        expected_reordered.replace("** Child\r\n", "* Child\r\n")
+    );
+
+    let promoted_rev = vault.revision("tasks.org");
+    let demoted = client.result(
+        "node.demote_subtree",
+        request(
+            &scope,
+            "demote-child",
+            "node.demote_subtree",
+            json!({
+                "id": "child",
+                "expected_revisions": {"tasks.org": promoted_rev},
+            }),
+        ),
+    );
+    assert_eq!(demoted["changed"], true, "{demoted}");
+    assert_eq!(vault.read("tasks.org"), expected_reordered);
+
+    let demoted_rev = vault.revision("tasks.org");
+    assert_eq!(
+        client.error_code(
+            "node.reorder_subtree",
+            request(
+                &scope,
+                "move-child-before-one",
+                "node.reorder_subtree",
+                json!({
+                    "id": "child",
+                    "before": "one",
+                    "expected_revisions": {"tasks.org": demoted_rev},
+                }),
+            )
+        ),
+        INVALID_PARAMS
+    );
+    let moved = client.result(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "move-three-before-one",
+            "node.reorder_subtree",
+            json!({
+                "id": "three",
+                "before": "one",
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            }),
+        ),
+    );
+    assert_eq!(moved["changed"], true, "{moved}");
+    let moved_text = vault.read("tasks.org");
+    assert!(
+        moved_text
+            .contains("* TODO Three\r\n:PROPERTIES:\r\n:ID: three\r\n:END:\r\n* TODO One\r\n")
+    );
+
+    let parent_rev = vault.revision("tasks.org");
+    let preview_parent = client.result(
+        "command.preview",
+        json!({
+            "command": "node.set_parent",
+            "params": {
+                "id": "three",
+                "parent": "one",
+                "expected_revisions": {"tasks.org": parent_rev},
+            },
+        }),
+    );
+    assert_eq!(preview_parent["changed"], true, "{preview_parent}");
+    assert_eq!(vault.read("tasks.org"), moved_text);
+    let parented = client.result(
+        "node.set_parent",
+        request(
+            &scope,
+            "parent-three",
+            "node.set_parent",
+            json!({
+                "id": "three",
+                "parent": "one",
+                "expected_revisions": {"tasks.org": parent_rev},
+            }),
+        ),
+    );
+    assert_eq!(parented["changed"], true, "{parented}");
+    let parented_text = vault.read("tasks.org");
+    assert!(parented_text.contains("** TODO Three\r\n"));
+
+    let before_undo = vault.revision("tasks.org");
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "undo-parent", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true, "{undone}");
+    assert_eq!(vault.read("tasks.org"), moved_text);
+    let redone = client.result(
+        "history.redo",
+        request(&scope, "redo-parent", "history.redo", json!({})),
+    );
+    assert_eq!(redone["changed"], true, "{redone}");
+    assert_eq!(vault.read("tasks.org"), parented_text);
+    assert_eq!(before_undo, vault.revision("tasks.org"));
+
+    assert!(
+        client.error_code(
+            "node.reorder_subtree",
+            request(
+                &scope,
+                "bad-reorder",
+                "node.reorder_subtree",
+                json!({
+                    "id": "one",
+                    "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+                }),
+            )
+        ) == INVALID_PARAMS
+    );
+    assert!(
+        client.error_code(
+            "node.reorder_subtree",
+            request(
+                &scope,
+                "self-reorder",
+                "node.reorder_subtree",
+                json!({
+                    "id": "one",
+                    "before": "one",
+                    "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+                }),
+            )
+        ) == INVALID_PARAMS
+    );
+}
+#[test]
+fn structure_refusals_and_adjacent_noops_write_nothing_or_record_history() {
+    let vault = Vault::new("structure-refusals");
+    const BEFORE: &str = "#+TODO: TODO | DONE\n* TODO One\n:PROPERTIES:\n:ID: one\n:END:\n* TODO Two\n:PROPERTIES:\n:ID: two\n:END:\n** TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n* TODO Three\n:PROPERTIES:\n:ID: three\n:END:\n";
+    vault.write("tasks.org", BEFORE);
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let revision = vault.revision("tasks.org");
+    let with_rev = |fields: Value| {
+        let mut params = fields;
+        params["expected_revisions"] = json!({"tasks.org": revision});
+        params
+    };
+    let expect_invalid = |client: &mut Client, key: &str, method: &str, fields: Value| {
+        let params = with_rev(fields);
+        assert_eq!(
+            client.error_code(method, request(&scope, key, method, params)),
+            INVALID_PARAMS,
+            "{method} {key}"
+        );
+        assert_eq!(
+            vault.read("tasks.org"),
+            BEFORE,
+            "{method} {key} wrote bytes"
+        );
+    };
+    expect_invalid(
+        &mut client,
+        "level-one-promote",
+        "node.promote_subtree",
+        json!({"id": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "unknown-promote",
+        "node.promote_subtree",
+        json!({"id": "missing"}),
+    );
+    expect_invalid(
+        &mut client,
+        "unknown-demote",
+        "node.demote_subtree",
+        json!({"id": "missing"}),
+    );
+    expect_invalid(
+        &mut client,
+        "both-anchors",
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "two", "after": "three"}),
+    );
+    expect_invalid(
+        &mut client,
+        "no-anchor",
+        "node.reorder_subtree",
+        json!({"id": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "self-anchor",
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "unknown-anchor",
+        "node.reorder_subtree",
+        json!({"id": "one", "before": "missing"}),
+    );
+    expect_invalid(
+        &mut client,
+        "descendant-anchor",
+        "node.reorder_subtree",
+        json!({"id": "two", "after": "child"}),
+    );
+    expect_invalid(
+        &mut client,
+        "non-sibling-anchor",
+        "node.reorder_subtree",
+        json!({"id": "child", "before": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "self-parent",
+        "node.set_parent",
+        json!({"id": "one", "parent": "one"}),
+    );
+    expect_invalid(
+        &mut client,
+        "descendant-parent",
+        "node.set_parent",
+        json!({"id": "two", "parent": "child"}),
+    );
+
+    // Adjacent no-op reorder returns changed:false, writes nothing and records no history.
+    let noop = client.result(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "adjacent-noop",
+            "node.reorder_subtree",
+            with_rev(json!({"id": "one", "before": "two"})),
+        ),
+    );
+    assert_eq!(noop["changed"], false, "{noop}");
+    assert!(noop["undo_token"].is_null(), "{noop}");
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+    assert_eq!(
+        client.error_code(
+            "history.undo",
+            request(&scope, "undo-after-noop", "history.undo", json!({})),
+        ),
+        INVALID_PARAMS
+    );
+
+    // A real edit then undo, a no-op must neither consume redo nor add undo history.
+    let demoted = client.result(
+        "node.demote_subtree",
+        request(
+            &scope,
+            "demote-child",
+            "node.demote_subtree",
+            with_rev(json!({"id": "child"})),
+        ),
+    );
+    assert_eq!(demoted["changed"], true, "{demoted}");
+    let demoted_text = vault.read("tasks.org");
+    assert!(demoted_text.contains("*** TODO Child\n"));
+    let undo = client.result(
+        "history.undo",
+        request(&scope, "undo-demote", "history.undo", json!({})),
+    );
+    assert_eq!(undo["changed"], true, "{undo}");
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+    let noop_after_undo = client.result(
+        "node.reorder_subtree",
+        request(
+            &scope,
+            "adjacent-noop-after-undo",
+            "node.reorder_subtree",
+            json!({
+                "id": "one",
+                "before": "two",
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            }),
+        ),
+    );
+    assert_eq!(noop_after_undo["changed"], false, "{noop_after_undo}");
+    let redo = client.result(
+        "history.redo",
+        request(&scope, "redo-demote", "history.redo", json!({})),
+    );
+    assert_eq!(redo["changed"], true, "{redo}");
+    assert_eq!(vault.read("tasks.org"), demoted_text);
+    let undo_again = client.result(
+        "history.undo",
+        request(&scope, "undo-demote-again", "history.undo", json!({})),
+    );
+    assert_eq!(undo_again["changed"], true, "{undo_again}");
+    assert_eq!(vault.read("tasks.org"), BEFORE);
+}
+
+#[test]
+fn create_command_accepts_optional_priority_and_records_undo() {
+    let vault = Vault::new("create-priority");
+    vault.write("tasks.org", "#+TODO: TODO NEXT | DONE\n");
+    let server = vault.server();
+    let mut client = Client::connect(&server);
+    let scope = client.scope();
+    let id = uuid::Uuid::now_v7().to_string();
+    let params = json!({
+        "path": "tasks.org",
+        "state": "TODO",
+        "title": "Call bank",
+        "priority": "high",
+        "id": id,
+        "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+    });
+    let preview = client.result(
+        "command.preview",
+        json!({"command": "node.create", "params": params.clone()}),
+    );
+    assert_eq!(preview["changed"], true);
+    assert_eq!(preview["priority"], "high");
+    let created = client.result(
+        "node.create",
+        request(&scope, "create-priority-1", "node.create", params),
+    );
+    assert_eq!(created["changed"], true);
+    assert_eq!(created["id"], id);
+    assert_eq!(created["priority"], "high");
+    assert_eq!(
+        vault.read("tasks.org"),
+        format!(
+            "#+TODO: TODO NEXT | DONE\n* TODO [#A] Call bank\n:PROPERTIES:\n:ID: {id}\n:EXP_TYPE: task\n:END:\n"
+        )
+    );
+    assert!(created["undo_token"].is_string());
+    let duplicate = client.call(
+        "command.preview",
+        json!({
+            "command": "node.create",
+            "params": {
+                "path": "tasks.org",
+                "state": "TODO",
+                "title": "Duplicate call",
+                "priority": "high",
+                "id": id,
+                "expected_revisions": {"tasks.org": vault.revision("tasks.org")},
+            },
+        }),
+    );
+    assert_eq!(duplicate["error"]["code"], -32003, "{duplicate}");
+    assert!(
+        duplicate["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tasks.org:2"),
+        "{duplicate}"
+    );
+    let undone = client.result(
+        "history.undo",
+        request(&scope, "undo-create-priority", "history.undo", json!({})),
+    );
+    assert_eq!(undone["changed"], true);
+    assert_eq!(vault.read("tasks.org"), "#+TODO: TODO NEXT | DONE\n");
 }

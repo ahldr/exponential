@@ -32,7 +32,7 @@ const IDLE_SECONDS: u64 = 3;
 const KB: f64 = 1024.0;
 const MB: f64 = 1024.0 * 1024.0;
 const SHELL_BUDGET_KB: f64 = 500.0;
-const SHELL_ASSET_PATHS: [&str; 42] = [
+const SHELL_ASSET_PATHS: [&str; 43] = [
     "/",
     "/sw.js",
     "/asset-version.json",
@@ -59,6 +59,7 @@ const SHELL_ASSET_PATHS: [&str; 42] = [
     "/dispatcher.js",
     "/drafts.js",
     "/history.js",
+    "/composer.js",
     "/favicon.ico",
     "/app.css",
     "/manifest.webmanifest",

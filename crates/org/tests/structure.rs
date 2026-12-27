@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
 use exponential_org::{
-    EditError, EditTarget, ExtractKind, FoldState, demote_subtree, extract_subtree,
-    fold_visibility, inline_subtree, parse, promote_subtree, refile_subtree, refile_subtree_to,
+    EditError, EditTarget, ExtractKind, FoldState, ReorderPlacement, demote_subtree,
+    extract_subtree, fold_visibility, inline_subtree, parse, promote_subtree, refile_subtree,
+    refile_subtree_to, reorder_subtree,
 };
 
 fn visible_text(source: &str, hidden: &[std::ops::Range<usize>]) -> String {
@@ -116,6 +117,93 @@ fn promote_and_demote_preserve_crlf_comments_drawers_and_opaque_stars() {
         promote_subtree(source, source, EditTarget::HeadlineAt(0)),
         Err(EditError::Invalid("cannot promote a level-1 headline"))
     );
+}
+
+#[test]
+fn reorder_subtree_moves_siblings_and_preserves_exact_bytes() {
+    let source = concat!(
+        "* One\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: one\r\n",
+        ":END:\r\n",
+        "body one\r\n",
+        "* Two\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: two\r\n",
+        ":END:\r\n",
+        "** Child\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child\r\n",
+        ":END:\r\n",
+        "#+begin_src org\r\n",
+        "* decoy\r\n",
+        "#+end_src\r\n",
+        "* Three\r\n",
+    );
+    let one = EditTarget::Id("one");
+    let child = EditTarget::Id("child");
+    let two = EditTarget::Id("two");
+    let moved_after = reorder_subtree(source, source, one, two, ReorderPlacement::After).unwrap();
+    assert_eq!(
+        moved_after,
+        concat!(
+            "* Two\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: two\r\n",
+            ":END:\r\n",
+            "** Child\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: child\r\n",
+            ":END:\r\n",
+            "#+begin_src org\r\n",
+            "* decoy\r\n",
+            "#+end_src\r\n",
+            "* One\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: one\r\n",
+            ":END:\r\n",
+            "body one\r\n",
+            "* Three\r\n",
+        )
+    );
+    assert_eq!(
+        reorder_subtree(
+            &moved_after,
+            &moved_after,
+            one,
+            two,
+            ReorderPlacement::After
+        )
+        .unwrap(),
+        moved_after
+    );
+    assert_eq!(
+        reorder_subtree(source, source, one, two, ReorderPlacement::Before).unwrap(),
+        source
+    );
+    assert_eq!(
+        reorder_subtree(source, "changed", one, two, ReorderPlacement::After),
+        Err(EditError::StaleRevision)
+    );
+    assert!(matches!(
+        reorder_subtree(source, source, one, one, ReorderPlacement::After),
+        Err(EditError::Invalid(_))
+    ));
+    assert!(matches!(
+        reorder_subtree(source, source, one, child, ReorderPlacement::After),
+        Err(EditError::Invalid(_))
+    ));
+    let nested = "* Root\n** Child\n:PROPERTIES:\n:ID: kid\n:END:\n* Other\n";
+    assert!(matches!(
+        reorder_subtree(
+            nested,
+            nested,
+            EditTarget::Id("kid"),
+            EditTarget::HeadlineAt(nested.find("* Other").unwrap()),
+            ReorderPlacement::After
+        ),
+        Err(EditError::Invalid(_))
+    ));
 }
 
 #[test]

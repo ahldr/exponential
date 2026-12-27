@@ -12,7 +12,7 @@ generated. If the browser helper fails, the example prints a warning with the
 base URL and stays usable through the printed token. The bundled
 page is the S1 daily workspace, read-only unless the service advertises
 editing and history capabilities for revision-checked inline title editing,
-detail/Peek field editing and session undo/redo. On connect it performs
+detail/Peek field editing, capture/New task and session undo/redo. On connect it performs
 `system.capabilities` and, when the service advertises `view.query`,
 `node.detail` and `search.query`, loads routes from those paged read RPCs
 instead of `vault.snapshot`; `diagnostics.list` feeds the read-only diagnostics
@@ -87,7 +87,16 @@ are never persisted there; corrupt stored envelopes are reported and left
 untouched on read until a later save replaces them, while unavailable or
 throwing storage and rejected writes surface a status notice and fall back to
 session memory until a later save succeeds. Vault switches reset session draft
-state. `history.js` keeps session-local metadata (labels, affected paths,
+state. `composer.js` holds capture title validation, destination keyword
+summaries, capture/create command parameter builders and UUIDv7 generation; the
+capture/New task composer uses it with `drafts.js` capture drafts (destination,
+state, priority and destination revision; explicit Resume draft with
+destination and age), shows the destination and resulting keyword before
+submit, keeps State/Priority folded, appends unmanaged captures via
+`inbox.capture` without ID/drawer, creates managed tasks via `node.create`
+with a fresh UUIDv7 ID and optional priority, shares the dispatcher, history,
+focus return and read-only gating, and is documented in
+[`docs/web-capture.md`](../../docs/web-capture.md). `history.js` keeps session-local metadata (labels, affected paths,
 before/after revisions and byte sizes, delete flags) for applied web mutations
 and executes `Mod+Z`/`Mod+Shift+Z` (Windows/Linux `Ctrl+Y`, never `Ctrl+R`)
 through the shared dispatcher and RPC-6 `history.undo`/`history.redo`; exact
@@ -97,7 +106,11 @@ never copied to browser storage. The topbar Undo/Redo buttons, palette,
 oldest eviction warns in `#history-feedback` when a delete can no longer be
 undone, new mutations clear redo, and stale/external-edit or multi-file
 revision mismatches refuse with named paths and zero writes. See
-[`docs/web-history.md`](../../docs/web-history.md). Row selection
+[`docs/web-history.md`](../../docs/web-history.md). In-file structure edits
+(promote/demote depth, same-file sibling reorder via `node.reorder_subtree`,
+same-file subtree moves via `node.set_parent`) and device-local folds share
+keyboard, palette and drag/drop named commands through preview/apply and
+history; see [`docs/web-structure.md`](../../docs/web-structure.md). Row selection
 uses native focusable buttons with `peek-current`/`checked`/`visual` row states;
 tab strips use roving tabindex with arrow keys; the responsive sidebar drawer
 manages scrim, focus trap, Escape close, focus restore and per-vault
@@ -204,17 +217,19 @@ unavailable) and never write draft text to the vault. Paged drafts hydrate from
 `view.query` file revisions or `node.detail` model revisions; drafts based on
 older revisions show Compare, Discard and Copy text and are never applied
 automatically; stale conflicts preserve editor content and require explicit
-Reload and reapply. Capture drafts are supported by the same store while
-capture composer resume remains WEB-17.
+Reload and reapply. Capture drafts are supported by the same store and wired
+to the capture/New task composer (see [`docs/web-capture.md`](../../docs/web-capture.md)).
 
 The paged workspace enables revision-checked title editing when the service
 advertises `editing: true` with `node.edit_title` and
 `mutations.retry_scope`, detail/Peek field editing per advertised command
 (`node.set_priority`, `node.set_tags`, `node.set_scheduled`,
 `node.set_deadline`, `node.set_effort`, `node.set_energy`, `node.edit_body`,
-`node.toggle_checklist`), and session undo/redo when it also advertises
-`undo: true` with `history.undo` and `history.redo`; all other create, edit,
-archive, delete, drag, batch and saved-view vault writes remain disabled with a
+`node.toggle_checklist`), capture and managed create when
+`inbox.capture`/`node.create` are advertised, in-file structure commands per
+advertised method, and session undo/redo when it also advertises
+`undo: true` with `history.undo` and `history.redo`. Other edit, archive,
+delete, drag, batch and saved-view vault writes remain disabled with a
 readable read-only or unavailable reason. A paged service without editing
 capability, a read-only snapshot and unmanaged nodes without IDs refuse title
 and field edits with zero preview or mutation RPCs and zero vault bytes. The legacy
@@ -410,15 +425,22 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
 Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/export.js`, `/conflicts.js` and the shell
+`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
 modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
 `/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
 `/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
 bundled in the daemon binary.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
-read methods `system.capabilities`, `view.query`, `node.detail`,
-`search.query` and `diagnostics.list` for embedded services. Every read call
+read methods `system.capabilities`, `vault.files`, `view.query`, `node.detail`,
+`search.query` and `diagnostics.list` for embedded services. `vault.files` is
+the bounded destination-metadata index (per-file path, revision,
+`capture_state`, `active_states`, `workflow_supported`, plus
+`snapshot_revision` and `today`) capped at 4,096 files and 512 KiB; it never
+returns nodes, views or file bodies, and over-limit requests fail with
+`-32008`. Snapshot, view and node-detail file records always include
+`capture_state` (nullable), `active_states` (possibly empty) and
+`workflow_supported` so custom or unsupported empty workflows are explicit. Every read call
 is authoritative: it enumerates the Org files, reads their bytes and computes
 their content revisions before consulting the per-`VaultViews` derived read
 cache. Unchanged vaults reuse the cached parsed outline, in-memory SQLite/FTS
@@ -472,9 +494,15 @@ still returns `-32602` even when `known_revision` matches.
   `search_total_max`, `search_query_bytes`, `query_bytes`, `query_depth`,
   `detail_items_max`, `detail_text_chars`, `batch_items`, `body_bytes`,
   `preview_bytes`, `history_entries`, `history_bytes`). Flags reflect live
-  registered methods; `editing` requires both `mutations.retry_scope` and
-  `node.edit_title`. Mutation limits are exposed through this registered
-  handler as well as the fallback registry handler.
+  registered methods; `editing` requires `mutations.retry_scope` plus a
+  registered mutation method (`node.edit_title`, `inbox.capture` or
+  `node.create`). Mutation limits are exposed through this registered handler
+  as well as the fallback registry handler.
+- **`vault.files`** — optional `today` (`YYYY-MM-DD`); no other parameters.
+  Returns `vault`, `snapshot_revision`, `today` and sorted `files` metadata
+  (`path`, `revision`, `capture_state`, `active_states`,
+  `workflow_supported`) without nodes, views or file bodies. Bounded to 4,096
+  files and 512 KiB, rejecting larger metadata responses with `-32008`.
 - **`view.query`** — parameters: exactly one of `view` (built-in view id) or
   `query` (shared canonical query string, ≤ 8,192 bytes, nesting ≤ 16);
   optional `group` (`kind`, `state`, `priority`, `none`), `sort` (`title`,
@@ -710,9 +738,11 @@ gate, so concurrent CLI and service writes either complete in order or fail
 with `-32003`/exit code 5 without overwriting each other. The default registry
 and browser preview without `--lock-dir` do not install mutations. On macOS,
 `--lock-dir` registers these RPC methods; the bundled workspace calls
-`command.preview`, `node.edit_title` and `history.undo`/`history.redo` when
-capabilities advertise editing and undo, while the remaining command methods
-and `batch.apply` are available to API clients but not yet wired to UI
+`command.preview`, `node.edit_title`, `node.promote_subtree`,
+`node.demote_subtree`, `node.reorder_subtree`, `node.set_parent` and
+`history.undo`/`history.redo` when capabilities advertise editing and the
+corresponding methods (and undo), while the remaining field/delete command
+methods and `batch.apply` are available to API clients but not yet wired to UI
 surfaces (WEB-14). The service also registers previews, batch apply and
 process-local undo described below; the retry ledger is not an undo store or a
 second vault replica.
@@ -805,10 +835,13 @@ object with:
   `{"tasks.org": "<sha256-hex> (128 bytes)"}`). It must name exactly the
   affected file set (one file, or both files for a cross-file move).
 - A target and command fields: `node.create` (`path`, `state`, `title`,
-  optional canonical UUIDv7 `id`), `inbox.capture` (`path`, `title`),
+  optional canonical UUIDv7 `id`, optional `priority` `high` | `medium` |
+  `low`), `inbox.capture` (`path`, `title`),
   `node.set_workflow_state` (`id`, `state`), `node.complete` / `node.reopen`
   (`id`, optional `state`), `node.set_rank` (`id`, `rank`),
-  `node.set_parent` (`id`, `parent`), `node.set_priority` (`id`, `high` |
+  `node.set_parent` (`id`, `parent`), `node.promote_subtree` /
+  `node.demote_subtree` (`id`), `node.reorder_subtree` (`id`, exactly one of
+  `before` or `after` sibling ID), `node.set_priority` (`id`, `high` |
   `medium` | `low`), `node.set_tags` (`id`, `tags`), `node.set_scheduled` /
   `node.set_deadline` (`id`, `timestamp`), `node.set_effort` (`id`, `H:MM`),
   `node.set_energy` (`id`, `low` | `medium` | `high`), `node.set_property`
@@ -820,8 +853,11 @@ object with:
   `node.unarchive` and `node.delete` (`id`).
 
 `node.create` and `inbox.capture` use the shared Org append rules: fresh managed
-IDs are UUIDv7, created tasks carry `EXP_TYPE: task`, and a repeated identical
-top-level capture returns `changed: false`. `node.set_tags` edits local
+IDs are UUIDv7, created tasks carry `EXP_TYPE: task` and insert optional
+`[#A]`/`[#B]`/`[#C]` priority, a duplicate managed ID conflicts with the
+existing `path:line`, and a repeated identical top-level capture returns
+`changed: false`. Snapshot/view file records expose
+`capture_state` and `active_states` for destination previews. `node.set_tags` edits local
 headline tags only and refuses adding `ARCHIVE` to a node with children like
 `node.archive`. Completing, reopening and `node.set_workflow_state` share the
 core workflow transition policy with the CLI: invalid, duplicate or additive
@@ -831,7 +867,16 @@ habit and repeating tasks consistently. `node.set_parent` refiles within one
 file through shared span edits; moving between files uses the metadata-guarded
 journaled move and returns `journal_retained: true`. Both paths validate the
 shared parent graph (including cross-file `EXP_PARENT` ancestry) before writing
-and refuse cycles without changing bytes or creating a journal. `node.archive`,
+and refuse cycles without changing bytes or creating a journal.
+`node.promote_subtree` and `node.demote_subtree` shift every headline in the
+target subtree one level up or down using the shared Org span edits and refuse
+level-1 promotion without writing. `node.reorder_subtree` moves one subtree
+before or after a same-parent sibling in the same file, preserves every byte
+outside the moved subtree span, is a no-op when already adjacent, and refuses
+self, descendant, non-sibling or cross-file anchors before writing; all three
+commands record one history entry, return `id`, `files` and `undo_token` where
+changed, and work through `command.preview`, `batch.apply`, `exp preview` and
+`exp apply` with the same stale-revision refusal. `node.archive`,
 `node.unarchive` and `node.delete` change only the target subtree's spans and
 refuse nodes with children; archive uses the local `ARCHIVE` tag.
 `relationship.add` and `relationship.remove` preserve file line endings and
@@ -957,9 +1002,10 @@ unavailable, `-32007` means an attempt is pending or its outcome is uncertain
 (inspect the vault and never reuse the key automatically), and `-32602` means
 invalid, oversized or unregistered command parameters.
 
-This surface does not add `node.promote`, `node.set_key`, `node.set_type`,
-`node.duplicate`, batch preview, move-journal acknowledgement RPCs, search or
-device-local stores. Cross-file move recovery/acknowledgement and the supported
+This surface does not add unmanaged-node promotion `node.promote`,
+`node.set_key`, `node.set_type`, `node.duplicate`, batch preview, move-journal
+acknowledgement RPCs, search or device-local stores; in-file depth edits use
+`node.promote_subtree`/`node.demote_subtree` and `node.reorder_subtree`. Cross-file move recovery/acknowledgement and the supported
 platform guarantee (macOS metadata-safe replacement) remain those of the CLI
 and `VaultMutations`; non-macOS builds do not register `VaultMutations`.
 

@@ -174,13 +174,20 @@ in-debounce draft before a paged stale poll. `web-fields.test.js` covers
 per-field 300 ms persistence for effort, field recovery, stale draft retention
 on detail/Peek and no token/snapshot persistence in draft storage.
 
-Limits: capture composer resume is deferred to WEB-17. Title drafts are wired
-on paged/fallback inline rows/board cards plus paged detail/Peek; field drafts
-are wired for priority, labels, dates, effort, energy and body on paged detail
-and Peek (checklist toggles are immediate and keep no draft). Other field
-editors, completion/reopen (VIM-9) and modal conflict dialogs remain VIM-4/VIM-9
-work; session undo/redo history is implemented in `history.js` and documented
-in [web session undo and redo](web-history.md). Real-browser clipboard
-permission fallback, native screen-reader announcements and cross-browser
+Capture drafts are wired to the capture/create composer (see
+[web capture](web-capture.md)): title, destination, state and priority persist
+with the destination file revision from the bounded paged `vault.files`
+metadata index (or the fallback snapshot), the composer offers explicit
+**Resume draft** with destination and age without swapping into fresh typing,
+revalidates stale offers after held metadata refreshes, stale capture drafts
+offer Compare/Copy text/Discard, and confirmed creates remove the draft.
+Limits: title drafts are wired on paged/fallback inline rows/board cards plus
+paged detail/Peek; field drafts are wired for priority, labels, dates, effort,
+energy and body on paged detail and Peek (checklist toggles are immediate and
+keep no draft). Other field editors, completion/reopen (VIM-9) and modal
+conflict dialogs remain VIM-4/VIM-9 work; session undo/redo history is
+implemented in `history.js` and documented in
+[web session undo and redo](web-history.md). Real-browser clipboard permission
+fallback, native screen-reader announcements and cross-browser
 storage/BroadcastChannel behavior remain platform verification rather than
 claimed by the Node DOM harness.

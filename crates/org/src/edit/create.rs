@@ -10,6 +10,23 @@ pub struct AppendCapture {
 }
 
 pub fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<String, EditError> {
+    append_task_with_priority(source, state, title, id, None)
+}
+
+pub fn append_task_with_priority(
+    source: &str,
+    state: &str,
+    title: &str,
+    id: &str,
+    priority: Option<&str>,
+) -> Result<String, EditError> {
+    let priority = match priority {
+        None => None,
+        Some("A") => Some('A'),
+        Some("B") => Some('B'),
+        Some("C") => Some('C'),
+        Some(_) => return Err(EditError::Invalid("invalid task priority")),
+    };
     let before = parse(source);
     check_append_source(&before)?;
     if title.trim().is_empty()
@@ -30,6 +47,11 @@ pub fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<S
     output.push_str("* ");
     output.push_str(state);
     output.push(' ');
+    if let Some(letter) = priority {
+        output.push_str("[#");
+        output.push(letter);
+        output.push_str("] ");
+    }
     output.push_str(title);
     output.push_str(eol);
     output.push_str(":PROPERTIES:");
@@ -60,10 +82,23 @@ pub fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<S
                     && second.value.as_str() == "task"
         )
     });
+    let priority_matches = match (created.priority.as_ref(), priority) {
+        (None, None) => true,
+        (Some((value, _)), Some(letter)) => {
+            *value
+                == match letter {
+                    'A' => crate::Priority::High,
+                    'B' => crate::Priority::Normal,
+                    'C' => crate::Priority::Low,
+                    _ => return Err(EditError::Invalid("invalid task priority")),
+                }
+        }
+        _ => false,
+    };
     if created.level != 1
         || created.keyword.map(|value| value.as_str()) != Some(state)
         || created.title.as_str() != title
-        || created.priority.is_some()
+        || !priority_matches
         || !created.tags.is_empty()
         || !has_expected_properties
     {

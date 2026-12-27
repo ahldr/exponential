@@ -368,9 +368,16 @@ pub(super) fn touched_files<'a>(
         .map(|path| {
             vault
                 .file_revision(path)
-                .map(|revision| FileRecord {
-                    path: path.to_owned(),
-                    revision: revision.to_owned(),
+                .map(|revision| {
+                    let (capture_state, active_states, workflow_supported) =
+                        super::capture_metadata(vault.source_text(path).unwrap_or(""));
+                    FileRecord {
+                        path: path.to_owned(),
+                        revision: revision.to_owned(),
+                        capture_state,
+                        active_states,
+                        workflow_supported,
+                    }
                 })
                 .ok_or_else(|| unavailable(format!("missing file revision for {path}")))
         })

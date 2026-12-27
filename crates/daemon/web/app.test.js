@@ -1099,9 +1099,9 @@ test("mutation shell controls stay disabled with accurate reasons", async () => 
   const editable = setup(makeSnapshot({ editing: true }));
   await connect(editable);
   const editableButton = editable.doc.byId("new-task");
-  assert.equal(editableButton.disabled, true);
-  assert.match(editableButton.getAttribute("title"), /composer is not available/i);
-  assert.match(editable.doc.byId("new-task-reason").textContent, /composer is not available/i);
+  assert.equal(editableButton.disabled, false);
+  assert.match(editableButton.getAttribute("title"), /Create a task/i);
+  assert.match(editable.doc.byId("new-task-reason").textContent, /Create a task/i);
 
   editable.server.state.snapshot = changedSnapshot();
   await editable.app.checkConnection();
