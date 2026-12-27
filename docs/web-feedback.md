@@ -16,9 +16,12 @@ and detail surfaces through `views.js` and `surfaces.js`. In both editable
 paged targets and the editable snapshot fallback, `e`/`node.edit_title` opens
 the editor on the active row, board card, peek title or detail title; `Enter`
 or `Mod+Enter` commits and `Esc` restores the authoritative title while
-preserving a local draft. Read-only snapshots, read-only paged capabilities,
-unmanaged nodes without an Org ID and unsupported targets refuse without
-opening an editor, sending preview/mutation RPCs, or writing bytes.
+preserving a local draft. Before any preview or apply, title submits trim outer
+whitespace and reject blank, multi-line, control-character or over-4096-byte
+titles inline, matching the daemon's `node.edit_title` validation rules.
+Read-only snapshots, read-only paged capabilities, unmanaged nodes without an
+Org ID and unsupported targets refuse without opening an editor, sending
+preview/mutation RPCs, or writing bytes.
 
 Paged rows/cards capture the file revision from the loaded `view.query` paged
 view response (`workspace.files`); search results do not open the title editor.
@@ -81,8 +84,13 @@ For a command such as `node.edit_title`:
    authoritative value and its confirmed file revision in the field status,
    announces `Saved.` politely, restores focus to the row/card and lets the new
    view speak for itself. A refresh failure is reported separately as
-   acknowledged but not reflected; the draft is preserved and no `Saved` state
-   or revision feedback is shown.
+   acknowledged but not reflected; no `Saved` state or revision feedback is
+   shown. Once the apply was acknowledged, the written title is never re-stored
+   as a stale draft under the pre-save revision: deferred local draft storage is
+   cleared, the editor keeps its text for an explicit Reload, and only a
+   transport error marks the shell disconnected. Non-transport refresh RPC
+   failures stay connected with `Connected — reload failed` while the stale
+   banner still requires Reload.
 
 A preview that reports `changed: false` skips apply, still refreshes, and
 confirms as `No change` rather than claiming a write. It clears any reconciled
@@ -181,11 +189,14 @@ clicks/checkbox blocking during edits; Peek close/scrim/Open/toolbar/
 `peek.close` blocking during Peek edits; blocked `popstate` route changes with
 previous-URL restoration for detail and Peek edits; pending/awaiting-refresh
 Esc suppression; focus retention after failed preview through emulated browser
-blur-on-disable; paged draft hydration/recovery and stale rejection; visible
-paged revision feedback in `#title-feedback` after refresh; read-only refresh
-closing the live editor and direct commit refusal; read-only and no-ID
-refusals; peek/detail surface primitives; and zero preview/mutation calls on
-read-only paged rows, cards, peek and detail.
+blur-on-disable; title trim/control validation before dispatch; paged draft
+hydration/recovery, off-view verification and stale rejection; acknowledged
+refresh-failed draft clearing plus non-transport vs transport disconnect
+classification; inline editor single draft sync and palette cleanup removing
+the editor layer by kind; visible paged revision feedback in `#title-feedback`
+after refresh; read-only refresh closing the live editor and direct commit
+refusal; read-only and no-ID refusals; peek/detail surface primitives; and
+zero preview/mutation calls on read-only paged rows, cards, peek and detail.
 
 `web-workspace.test.js` additionally asserts that paged S1 edit attempts and
 Reload send zero `command.preview` and `node.edit_title` RPCs. The Rust

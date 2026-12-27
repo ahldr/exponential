@@ -98,16 +98,27 @@ read; a new explicit draft save replaces the unreadable envelope.
 ## Stale drafts and explicit reapply
 
 The sidebar **Drafts** section appears only when non-empty. Each entry shows
-the draft text and `Draft saved locally` or `Based on an older revision`.
+the draft text and a status: `Draft saved locally`, the paged off-view
+verification hint, or `Based on an older revision`.
 
-- A draft is stale when the view is marked stale after an external edit, its
-  edit target node is missing from the loaded workspace/detail/peek state, it
-  has empty/unverifiable base revisions, or any captured base revision differs
-  from the current authoritative view/detail revision. Stale entries offer
-  **Compare**, **Discard** and **Copy text**, never a recover/apply action and
-  never automatic submission. Paged edit drafts use `view.query` file revisions
-  or `node.detail` model revisions as their base and hydrate after the first
-  paged view/detail load.
+- A draft is stale when the view is marked stale after an external edit, it
+  has empty/unverifiable base revisions, its edit target node is missing in
+  the legacy snapshot fallback, or any captured base revision differs from the
+  current authoritative view/detail revision. Stale entries offer **Compare**,
+  **Discard** and **Copy text**, never a recover/apply action and never
+  automatic submission.
+- In the paged workspace, a stored edit draft whose target node is not in the
+  currently loaded workspace/detail/peek data is **off-view** rather than
+  stale. Off-view entries show `Task not in the current view; open it to verify
+  the draft` and offer **Open task**, **Copy text** and **Discard** (no
+  **Recover** or **Compare** yet). **Open task** opens the task detail route so
+  `node.detail` verifies the current file revision; a matching base hydrates
+  the draft into the recoverable session state, while a mismatched base
+  becomes stale for explicit compare/discard. Missing or empty base revisions
+  remain unverifiable and stale even when the node is off-view. Paged edit
+  drafts use `view.query` file revisions or `node.detail` model revisions as
+  their base and hydrate per draft whenever the target node loads (initial
+  page, later page, detail or peek), not only on the first paged route.
 - **Compare** shows a read-only panel with the draft text, the current title
   from the loaded snapshot when available, the draft/current revision per
   affected path and a reminder that the draft is not applied automatically.
@@ -149,7 +160,10 @@ identity switch reset, missing-base/missing-node stale handling, clean-editor
 reload rebasing, cancel copy based on real storage outcome, corrupt storage
 read/write behavior, unavailable/throwing storage session fallback and
 explicit save, multi-tab stale invalidation with dirty-draft reassertion
-before reload and storage-event list refresh.
+before reload and storage-event list refresh. `web-title-editor.test.js`
+covers paged off-view draft classification with **Open task**,
+`node.detail` revision verification, per-draft hydration and recovery, plus
+preserving an in-debounce draft before a paged stale poll.
 
 Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
 are wired to an editor in this change (paged and fallback inline rows/board
