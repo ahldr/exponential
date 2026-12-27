@@ -999,3 +999,44 @@ fn new_command_finishes_receipt_once_and_replays_after_restart() {
     );
     assert_eq!(fs::read_to_string(vault.source()).unwrap(), after);
 }
+
+#[test]
+fn invalid_journal_encoding_rejects_without_pinning_retry_key() {
+    let vault = Vault::new("invalid-journal");
+    let bulk = vault.vault().join("bulk");
+    fs::create_dir(&bulk).unwrap();
+    let empty = FileRevision::from_bytes(b"");
+    let files: Vec<HistoryFile> = (0..=1024)
+        .map(|index| {
+            let relative = format!("bulk/{index}.org");
+            fs::write(vault.vault().join(&relative), b"").unwrap();
+            HistoryFile {
+                path: relative,
+                before_bytes: Vec::new(),
+                after_bytes: Vec::new(),
+                before_revision: empty,
+                after_revision: empty,
+            }
+        })
+        .collect();
+    let service = vault.service();
+    {
+        let mut history = service.history.lock().unwrap();
+        assert!(history.push(files).is_some());
+    }
+    let request = json!({
+        "retry_scope": service.scope.clone(),
+        "retry_key": "bulk-undo",
+    });
+    let first = service
+        .history_step(Some(request.clone()), true)
+        .unwrap_err();
+    assert_eq!(first.code, REVISION_CONFLICT);
+    assert_ne!(first.code, UNCERTAIN_OUTCOME);
+    assert!(!vault.0.join("state/write.journal").exists());
+    assert_eq!(fs::read_dir(&bulk).unwrap().count(), 1025);
+    let retried = service.history_step(Some(request), true).unwrap_err();
+    assert_eq!(retried.code, REVISION_CONFLICT);
+    assert_ne!(retried.code, UNCERTAIN_OUTCOME);
+    assert_eq!(fs::read_dir(&bulk).unwrap().count(), 1025);
+}

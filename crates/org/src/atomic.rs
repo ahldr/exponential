@@ -88,6 +88,10 @@ pub enum WriteError {
     InvalidPath {
         path: PathBuf,
     },
+    InvalidJournal {
+        path: PathBuf,
+        reason: &'static str,
+    },
     UnsafeLockFile {
         path: PathBuf,
     },
@@ -141,6 +145,9 @@ impl fmt::Display for WriteError {
             Self::InvalidPath { path } => {
                 write!(f, "invalid target file path {}", path.display())
             }
+            Self::InvalidJournal { path, reason } => {
+                write!(f, "invalid write journal for {}: {reason}", path.display())
+            }
             Self::UnsafeLockFile { path } => {
                 write!(
                     f,
@@ -168,6 +175,7 @@ impl std::error::Error for WriteError {
             | Self::SymlinkRefused { .. }
             | Self::NotRegularFile { .. }
             | Self::InvalidPath { .. }
+            | Self::InvalidJournal { .. }
             | Self::UnsafeLockFile { .. } => None,
         }
     }
@@ -379,18 +387,24 @@ impl WriteCoordinator {
             }
         }
         let mut entries = Vec::with_capacity(writes.len());
-        let mut prepared = Vec::with_capacity(writes.len());
         for (write, target) in writes.iter().zip(&target_paths) {
             let (before, _, _) = read_locked_target(target, write.path, write.expected)?;
-            let staged = GuardedMoveReplacement::prepare(target, write.expected, write.contents)?;
             entries.push(BatchJournalEntry {
                 path: target.clone(),
                 before,
                 after: write.contents.to_vec(),
             });
-            prepared.push(staged);
         }
-        self.publish_batch_journal(&entries)?;
+        let journal_bytes = encode_batch_journal(&entries)?;
+        let mut prepared = Vec::with_capacity(writes.len());
+        for (write, target) in writes.iter().zip(&target_paths) {
+            prepared.push(GuardedMoveReplacement::prepare(
+                target,
+                write.expected,
+                write.contents,
+            )?);
+        }
+        self.publish_batch_journal_bytes(&journal_bytes)?;
         for (index, staged) in prepared.into_iter().enumerate() {
             staged.commit().map_err(|error| {
                 io_error(
@@ -547,15 +561,20 @@ impl WriteCoordinator {
         Ok((canonical_parent.clone(), canonical_parent.join(name)))
     }
 
+    #[cfg(test)]
     fn publish_batch_journal(&self, entries: &[BatchJournalEntry]) -> Result<(), WriteError> {
-        let path = self.batch_journal_path();
         let bytes = encode_batch_journal(entries)?;
+        self.publish_batch_journal_bytes(&bytes)
+    }
+
+    fn publish_batch_journal_bytes(&self, bytes: &[u8]) -> Result<(), WriteError> {
+        let path = self.batch_journal_path();
         let (mut file, staging) = create_temp_file(&self.lock_dir, &path)?;
         let mut guard = TempFileGuard {
             path: staging,
             armed: true,
         };
-        file.write_all(&bytes)
+        file.write_all(bytes)
             .map_err(|source| io_error(&guard.path, "write write journal", source))?;
         file.sync_all()
             .map_err(|source| io_error(&guard.path, "sync write journal", source))?;
@@ -1357,17 +1376,12 @@ const BATCH_JOURNAL_PATH_LIMIT: usize = 4096;
 const BATCH_IMAGE_LIMIT: usize = 64 * 1024 * 1024;
 
 fn encode_batch_journal(entries: &[BatchJournalEntry]) -> Result<Vec<u8>, WriteError> {
-    let count_error = || {
-        io_error(
-            entries
-                .first()
-                .map_or(Path::new("write.journal"), |entry| entry.path.as_path()),
-            "encode write journal",
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "invalid write journal entry count",
-            ),
-        )
+    let count_error = || WriteError::InvalidJournal {
+        path: entries.first().map_or_else(
+            || PathBuf::from("write.journal"),
+            |entry| entry.path.clone(),
+        ),
+        reason: "entry count must be between 1 and 1024",
     };
     if entries.is_empty() || entries.len() > BATCH_JOURNAL_LIMIT {
         return Err(count_error());
@@ -1385,12 +1399,9 @@ fn encode_batch_journal(entries: &[BatchJournalEntry]) -> Result<Vec<u8>, WriteE
             return Err(invalid_path());
         }
         let path_len = u32::try_from(path.len()).map_err(|_| invalid_path())?;
-        let image_error = || {
-            io_error(
-                &entry.path,
-                "encode write journal",
-                io::Error::new(io::ErrorKind::InvalidData, "invalid write journal image"),
-            )
+        let image_error = || WriteError::InvalidJournal {
+            path: entry.path.clone(),
+            reason: "image exceeds 64 MiB limit",
         };
         if entry.before.len() > BATCH_IMAGE_LIMIT || entry.after.len() > BATCH_IMAGE_LIMIT {
             return Err(image_error());
@@ -1971,6 +1982,35 @@ mod batch_write_tests {
         );
         let _ = fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn publish_refuses_invalid_journal_bounds_without_journal_damage() {
+        let (root, _vault, state) = fixture("journal-bounds");
+        let coordinator = WriteCoordinator::new(&state);
+        let too_many: Vec<_> = (0..=super::BATCH_JOURNAL_LIMIT)
+            .map(|index| super::BatchJournalEntry {
+                path: PathBuf::from(format!("/vault/{index}.org")),
+                before: Vec::new(),
+                after: Vec::new(),
+            })
+            .collect();
+        let count_error = coordinator.publish_batch_journal(&too_many).unwrap_err();
+        assert!(matches!(count_error, WriteError::InvalidJournal { .. }));
+        let oversized = [super::BatchJournalEntry {
+            path: PathBuf::from("/vault/oversized.org"),
+            before: vec![0; super::BATCH_IMAGE_LIMIT + 1],
+            after: Vec::new(),
+        }];
+        let image_error = coordinator.publish_batch_journal(&oversized).unwrap_err();
+        assert!(matches!(image_error, WriteError::InvalidJournal { .. }));
+        assert!(!state.join("write.journal").exists());
+        assert!(
+            entry_names(&state)
+                .iter()
+                .all(|name| !name.to_string_lossy().contains(".exp-tmp-"))
+        );
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 #[cfg(test)]
@@ -2013,14 +2053,14 @@ mod batch_journal_tests {
     fn encode_rejects_entries_decode_cannot_read() {
         assert!(matches!(
             encode_batch_journal(&[]),
-            Err(WriteError::Io { .. })
+            Err(WriteError::InvalidJournal { .. })
         ));
         let too_many: Vec<_> = (0..=BATCH_JOURNAL_LIMIT)
             .map(|index| entry(PathBuf::from(format!("/vault/{index}.org"))))
             .collect();
         assert!(matches!(
             encode_batch_journal(&too_many),
-            Err(WriteError::Io { .. })
+            Err(WriteError::InvalidJournal { .. })
         ));
         assert!(matches!(
             encode_batch_journal(&[entry(PathBuf::new())]),
@@ -2048,7 +2088,7 @@ mod batch_journal_tests {
         };
         assert!(matches!(
             encode_batch_journal(&[oversized_before]),
-            Err(WriteError::Io { .. })
+            Err(WriteError::InvalidJournal { .. })
         ));
         let oversized_after = BatchJournalEntry {
             path: PathBuf::from("/vault/a.org"),
@@ -2057,7 +2097,7 @@ mod batch_journal_tests {
         };
         assert!(matches!(
             encode_batch_journal(&[oversized_after]),
-            Err(WriteError::Io { .. })
+            Err(WriteError::InvalidJournal { .. })
         ));
     }
 }
