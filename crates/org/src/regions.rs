@@ -53,6 +53,48 @@ pub(crate) fn regions(source: Text<'_>) -> impl Iterator<Item = Region<'_>> {
     })
 }
 
+pub(crate) fn non_literal_lines(source: Text<'_>) -> impl Iterator<Item = Text<'_>> {
+    let mut lines = source.lines();
+    let mut open_blocks: Vec<Block<'_>> = Vec::new();
+    std::iter::from_fn(move || {
+        loop {
+            let (_, line) = lines.next()?;
+            if open_blocks.is_empty() && local_variables(line.value) {
+                lines.by_ref().for_each(drop);
+                return None;
+            }
+            if open_blocks.last().is_some_and(|top| top.closes(line)) {
+                open_blocks.pop();
+                continue;
+            }
+            if let Some(block) = Block::opening(line) {
+                if block.literal() || matches!(block, Block::Dynamic) {
+                    if !skip_block(block, &mut lines) {
+                        lines.by_ref().for_each(drop);
+                        return None;
+                    }
+                } else {
+                    open_blocks.push(block);
+                }
+                continue;
+            }
+            if open_blocks.is_empty()
+                && let Some(name) = drawer_name(line)
+            {
+                if name.eq_ignore_ascii_case("END") {
+                    continue;
+                }
+                if !skip_drawer(&mut lines) {
+                    lines.by_ref().for_each(drop);
+                    return None;
+                }
+                continue;
+            }
+            return Some(line);
+        }
+    })
+}
+
 pub(crate) fn local_variables(line: &str) -> bool {
     let line = line.trim_start_matches([' ', '\t']);
     let line = line.strip_prefix('#').map_or(line, str::trim_start);
@@ -103,6 +145,20 @@ impl<'a> Block<'a> {
         matches!(self, Self::Named(name) if ["SRC", "EXAMPLE", "EXPORT", "COMMENT", "VERSE"]
             .iter().any(|kind| name.eq_ignore_ascii_case(kind)))
     }
+}
+
+fn skip_drawer<'a>(lines: &mut impl Iterator<Item = (Text<'a>, Text<'a>)>) -> bool {
+    while let Some((_, inside)) = lines.next() {
+        if drawer_name(inside).is_some_and(|name| name.eq_ignore_ascii_case("END")) {
+            return true;
+        }
+        if let Some(block) = Block::opening(inside)
+            && !skip_block(block, lines)
+        {
+            return false;
+        }
+    }
+    false
 }
 
 fn skip_block<'a>(

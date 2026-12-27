@@ -6,6 +6,7 @@ use std::{
 
 use crate::diagnostics::diagnose;
 use crate::links::id_links;
+use crate::regions::{local_variables, non_literal_lines};
 use crate::{Headline, Property, Section, Text, Workflow, parse};
 
 pub const TEMPLATE_FILE: &str = "templates.org";
@@ -687,27 +688,29 @@ fn add_drawer_properties(
         return;
     }
     let eol = line_ending_after(payload, headline.source.span().end);
-    let mut insert_at = headline.source.span().end;
-    let mut prefix = String::new();
-    if payload[insert_at..].starts_with("\r\n") {
-        insert_at += 2;
-    } else if payload[insert_at..].starts_with('\n') {
-        insert_at += 1;
-    } else {
-        prefix.push_str(eol);
-    }
-    if !headline.section.planning.is_empty() {
-        insert_at = headline.section.source.span().start;
-        let first_end = headline
+    let insert_at = if !headline.section.planning.is_empty() {
+        let start = headline.section.source.span().start;
+        headline
             .section
             .source
             .lines()
             .next()
             .map(|(full, _)| full.span().end)
-            .unwrap_or(insert_at);
-        insert_at = first_end;
+            .unwrap_or(start)
+    } else {
+        let end = headline.source.span().end;
+        if payload[end..].starts_with("\r\n") {
+            end + 2
+        } else if payload[end..].starts_with('\n') {
+            end + 1
+        } else {
+            end
+        }
+    };
+    let mut text = String::new();
+    if !payload[..insert_at].ends_with('\n') {
+        text.push_str(eol);
     }
-    let mut text = prefix;
     text.push_str(":PROPERTIES:");
     text.push_str(eol);
     for (name, value) in properties {
@@ -933,31 +936,18 @@ fn validate_payload(
         ));
     }
     let first_headline_start = root.source.span().start;
-    let mut stack: Vec<Block> = Vec::new();
-    for (offset, line) in line_offsets(payload) {
-        let top_literal = stack.last().is_some_and(Block::literal);
-        if top_literal {
-            if stack.last().is_some_and(|top| top.closes(line)) {
-                stack.pop();
-            }
+    for line in non_literal_lines(Text {
+        start: 0,
+        value: payload,
+    }) {
+        if line.start < first_headline_start {
             continue;
         }
-        if stack.last().is_some_and(|top| top.closes(line)) {
-            stack.pop();
-            continue;
-        }
-        if let Some(block) = Block::opening(line) {
-            stack.push(block);
-            continue;
-        }
-        if offset < first_headline_start {
-            continue;
-        }
-        let trimmed = line.trim_start();
+        let trimmed = line.value.trim_start();
         if trimmed.starts_with("#+") {
             let token = trimmed.split_whitespace().next().unwrap_or("#+");
             return Err(error(
-                offset,
+                line.start,
                 format!(
                     "unsupported file directive {token:?} in template payload body; only Org block delimiters are allowed"
                 ),
@@ -1127,30 +1117,11 @@ fn property_entry<'a>(section: &'a Section<'a>, name: &str) -> Option<&'a Proper
 
 fn collect_id_links(source: &str) -> Vec<LinkOccurrence> {
     let mut links = Vec::new();
-    let mut stack: Vec<Block> = Vec::new();
-    for (_, content) in (Text {
+    for content in non_literal_lines(Text {
         start: 0,
         value: source,
-    })
-    .lines()
-    {
-        let line = content.value;
-        let top_literal = stack.last().is_some_and(Block::literal);
-        if top_literal {
-            if stack.last().is_some_and(|top| top.closes(line)) {
-                stack.pop();
-            }
-            continue;
-        }
-        if stack.last().is_some_and(|top| top.closes(line)) {
-            stack.pop();
-            continue;
-        }
-        if let Some(block) = Block::opening(line) {
-            stack.push(block);
-            continue;
-        }
-        let trimmed = line.trim_start();
+    }) {
+        let trimmed = content.value.trim_start();
         if trimmed == "#"
             || trimmed.starts_with("# ")
             || trimmed.starts_with("#\t")
@@ -1173,49 +1144,6 @@ fn collect_id_links(source: &str) -> Vec<LinkOccurrence> {
     links
 }
 
-#[derive(Clone)]
-enum Block {
-    Named(String),
-    Dynamic,
-}
-
-impl Block {
-    fn opening(line: &str) -> Option<Self> {
-        let word = line
-            .trim_start()
-            .split([' ', '\t'])
-            .next()
-            .unwrap_or("")
-            .strip_prefix("#+")?;
-        if word.eq_ignore_ascii_case("BEGIN:") {
-            return Some(Self::Dynamic);
-        }
-        let prefix = word.get(..6)?;
-        let name = &word[6..];
-        (prefix.eq_ignore_ascii_case("BEGIN_") && !name.is_empty())
-            .then(|| Self::Named(name.to_ascii_lowercase()))
-    }
-
-    fn closes(&self, line: &str) -> bool {
-        let trimmed = line.trim();
-        let Some(end) = trimmed.strip_prefix("#+") else {
-            return false;
-        };
-        match self {
-            Self::Dynamic => end.eq_ignore_ascii_case("END:"),
-            Self::Named(name) => {
-                end.get(..4)
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("END_"))
-                    && end[4..].eq_ignore_ascii_case(name)
-            }
-        }
-    }
-
-    fn literal(&self) -> bool {
-        matches!(self, Self::Named(name) if ["src", "example", "export", "comment", "verse"].contains(&name.as_str()))
-    }
-}
-
 fn payload_error(
     definition: &TemplateDefinition,
     payload_offset: usize,
@@ -1233,6 +1161,10 @@ fn payload_error(
 
 fn line_ending_after(source: &str, offset: usize) -> &'static str {
     if source[offset..].starts_with("\r\n") {
+        "\r\n"
+    } else if source[offset..].starts_with('\n') {
+        "\n"
+    } else if source.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
@@ -1259,33 +1191,12 @@ fn lone_cr_offset(source: &str) -> Option<usize> {
 }
 
 fn local_variables_offset(source: &str) -> Option<usize> {
-    for (offset, (_, content)) in (Text {
+    (Text {
         start: 0,
         value: source,
     })
     .lines()
-    .enumerate()
-    {
-        let _ = offset;
-        let trimmed = content.value.trim_start_matches([' ', '\t']);
-        let trimmed = trimmed.strip_prefix('#').map_or(trimmed, str::trim_start);
-        if trimmed.trim_end().eq_ignore_ascii_case("Local Variables:") {
-            return Some(content.span().start);
-        }
-    }
-    None
-}
-
-fn line_offsets(source: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut offset = 0;
-    source.split_inclusive('\n').map(move |line| {
-        let start = offset;
-        offset += line.len();
-        let content = line
-            .strip_suffix('\n')
-            .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
-        (start, content)
-    })
+    .find_map(|(_, content)| local_variables(content.value).then_some(content.span().start))
 }
 
 #[cfg(test)]
@@ -1551,5 +1462,123 @@ mod tests {
             error.message.contains("unsupported file directive"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn ignores_id_links_and_directives_inside_drawers_and_local_variables() {
+        let payload = concat!(
+            "* TODO Drawer links\n",
+            ":PROPERTIES:\n",
+            ":ID: local-root\n",
+            ":NOTE: [[id:outside]] and [[id:local-root]]\n",
+            ":END:\n",
+            ":LOGBOOK:\n",
+            "- Ref [[id:outside]] and [[id:local-child]]\n",
+            "#+TITLE: Ignored in logbook\n",
+            ":END:\n",
+            ":CUSTOM:\n",
+            "See [[id:outside]] and [[id:local-root]]\n",
+            "#+FILETAGS: :ignored:\n",
+            ":END:\n",
+            "Body [[id:local-child][child]]\n",
+            "** TODO Child\n",
+            ":PROPERTIES:\n",
+            ":ID: local-child\n",
+            ":END:\n",
+        );
+        let source = wrap_template("task", payload);
+        let definitions = parse_template_file(TEMPLATE_FILE, &source).unwrap();
+        assert_eq!(definitions.len(), 1);
+        assert_eq!(definitions[0].link_count, 1);
+
+        let workflow = parse("#+TODO: TODO | DONE\n").workflow;
+        let mut next = 0u64;
+        let mut allocate = || {
+            next += 1;
+            format!("00000000-0000-7000-8000-{next:012}")
+        };
+        let instanced = instance_template(
+            &definitions[0],
+            &workflow,
+            "tasks.org",
+            "Drawer links",
+            None,
+            &mut allocate,
+        )
+        .unwrap();
+        assert_eq!(instanced.links.len(), 1);
+        assert!(
+            instanced
+                .payload
+                .contains(":NOTE: [[id:outside]] and [[id:local-root]]\n")
+        );
+        assert!(
+            instanced
+                .payload
+                .contains("- Ref [[id:outside]] and [[id:local-child]]\n")
+        );
+        assert!(
+            instanced
+                .payload
+                .contains("See [[id:outside]] and [[id:local-root]]\n")
+        );
+        assert!(
+            instanced
+                .payload
+                .contains("Body [[id:00000000-0000-7000-8000-000000000002][child]]\n")
+        );
+
+        assert!(collect_id_links("* Note\nLocal Variables:\n# [[id:outside]]\nEnd:\n").is_empty());
+        assert!(
+            collect_id_links("* Note\n# Local Variables:\n# [[id:outside]]\n# End:\n").is_empty()
+        );
+
+        let unclosed_drawer_in_quote = wrap_template(
+            "note",
+            "* Note\n#+BEGIN_QUOTE\n:CUSTOM:\n#+END_QUOTE\n#+FILETAGS: :injected:\n",
+        );
+        let error = parse_template_file(TEMPLATE_FILE, &unclosed_drawer_in_quote).unwrap_err();
+        assert!(
+            error.message.contains("unsupported file directive"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn add_drawer_properties_inserts_newline_after_planning_line_at_eof() {
+        for eol in ["\n", "\r\n"] {
+            let payload = format!("* TODO Plan{eol}SCHEDULED: <2026-12-28 Mon>");
+            let definition = TemplateDefinition {
+                path: TEMPLATE_FILE.to_owned(),
+                id: "tpl-eof".to_owned(),
+                key: None,
+                kind: TemplateKind::Task,
+                title: "Plan".to_owned(),
+                line: 1,
+                byte_start: 0,
+                payload,
+                payload_line: 1,
+                payload_byte_start: 0,
+                node_count: 1,
+                link_count: 0,
+            };
+            let workflow = parse("#+TODO: TODO | DONE\n").workflow;
+            let mut allocate = || "00000000-0000-7000-8000-000000000001".to_owned();
+            let instanced = instance_template(
+                &definition,
+                &workflow,
+                "tasks.org",
+                "Plan",
+                None,
+                &mut allocate,
+            )
+            .unwrap();
+            assert_eq!(
+                instanced.payload,
+                format!(
+                    "* TODO Plan{eol}SCHEDULED: <2026-12-28 Mon>{eol}:PROPERTIES:{eol}:ID: 00000000-0000-7000-8000-000000000001{eol}:EXP_TYPE: task{eol}:END:{eol}"
+                )
+            );
+        }
     }
 }

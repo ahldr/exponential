@@ -710,3 +710,120 @@ fn moving_an_attachment_free_root_still_checks_directory_properties() {
         );
     }
 }
+
+#[test]
+fn inline_container_preserves_pre_drawer_preamble_and_rejects_title_injection() {
+    let target = "* Host\n";
+    let heading = EditTarget::HeadlineAt(0);
+    let container_with_preamble = concat!(
+        "# -*- mode: org -*-\n",
+        "# File author comment\n",
+        "\n",
+        ":PROPERTIES:\n",
+        ":ID: cont-1\n",
+        ":EXP_SCHEMA: 1\n",
+        ":EXP_TYPE: epic\n",
+        ":END:\n",
+        "#+TITLE: Training plan\n",
+        "#+FILETAGS: :cardio:\n",
+        "\n",
+        "Intro body\n",
+    );
+    let inlined = inline_subtree(
+        target,
+        target,
+        heading,
+        container_with_preamble,
+        container_with_preamble,
+    )
+    .unwrap();
+    assert_eq!(
+        inlined,
+        concat!(
+            "* Host\n",
+            "** Training plan :cardio:\n",
+            ":PROPERTIES:\n",
+            ":ID: cont-1\n",
+            ":EXP_TYPE: epic\n",
+            ":END:\n",
+            "# -*- mode: org -*-\n",
+            "# File author comment\n",
+            "\n",
+            "\n",
+            "Intro body\n",
+        )
+    );
+
+    for bad_title in [
+        "[#A] Priority injection",
+        "[#Z] Priority-like injection",
+        "Title :injected:",
+    ] {
+        for extra in ["", "#+FILETAGS: :real:\n"] {
+            let container =
+                format!(":PROPERTIES:\n:ID: cont-bad\n:END:\n#+TITLE: {bad_title}\n{extra}");
+            assert!(
+                matches!(
+                    inline_subtree(target, target, heading, &container, &container),
+                    Err(EditError::Invalid(_))
+                ),
+                "expected metadata injection rejection for {bad_title:?} ({extra:?})"
+            );
+        }
+    }
+
+    for comment_title in ["COMMENT", "COMMENT Secret", "COMMENT\tSecret"] {
+        let container =
+            format!(":PROPERTIES:\n:ID: cont-comment\n:END:\n#+TITLE: {comment_title}\n");
+        assert_eq!(
+            inline_subtree(target, target, heading, &container, &container),
+            Err(EditError::Unsupported("COMMENT subtree"))
+        );
+    }
+}
+
+#[test]
+fn inline_headlines_uses_source_workflow_for_comment_and_validates_fields() {
+    let custom_target = "#+TODO: OPEN NEXT | DONE\n#+FILETAGS: :health:\n* Host\n";
+    let host = EditTarget::HeadlineAt(custom_target.find("* Host").unwrap());
+
+    for commented in [
+        "#+TODO: OPEN NEXT | DONE\n* OPEN COMMENT Secret\n",
+        "#+TODO: OPEN NEXT | DONE\n* OPEN [#A] COMMENT Secret\n",
+    ] {
+        assert_eq!(
+            inline_subtree(custom_target, custom_target, host, commented, commented),
+            Err(EditError::Unsupported("COMMENT subtree"))
+        );
+    }
+
+    let tag_reinterpretation = "* Task :literal: :health:\n";
+    assert!(matches!(
+        inline_subtree(
+            custom_target,
+            custom_target,
+            host,
+            tag_reinterpretation,
+            tag_reinterpretation,
+        ),
+        Err(EditError::Invalid(_))
+    ));
+
+    let valid_custom = "#+TODO: OPEN NEXT | DONE\n* OPEN Morning run :health:\n";
+    assert_eq!(
+        inline_subtree(
+            custom_target,
+            custom_target,
+            host,
+            valid_custom,
+            valid_custom
+        )
+        .unwrap(),
+        concat!(
+            "#+TODO: OPEN NEXT | DONE\n",
+            "#+FILETAGS: :health:\n",
+            "* Host\n",
+            "** OPEN Morning run\n",
+        )
+    );
+}
