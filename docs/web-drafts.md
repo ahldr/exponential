@@ -2,9 +2,11 @@
 
 `crates/daemon/web/drafts.js` owns the browser draft store for capture and edit
 drafts, keyed per vault on the device. Drafts never enter Org files or sync,
-and saving a draft sends no JSON-RPC write. The legacy snapshot fallback wires
-it to the existing title field, the shared command dispatcher stays the only
-path that submits a write, and the S1 paged workspace remains read-only.
+and saving a draft sends no JSON-RPC write. Both the paged workspace (list
+rows, board cards, peek and detail when title editing is enabled) and the
+legacy snapshot fallback wire it to the inline DOM title editor; the shared
+command dispatcher stays the only path that submits a write. A read-only paged
+service without editing capabilities keeps drafts listed but refuses recovery.
 
 ## Records and storage
 
@@ -99,10 +101,13 @@ The sidebar **Drafts** section appears only when non-empty. Each entry shows
 the draft text and `Draft saved locally` or `Based on an older revision`.
 
 - A draft is stale when the view is marked stale after an external edit, its
-  edit target node is missing or the paged workspace has no snapshot, it has
-  empty/unverifiable base revisions, or any captured base revision differs
-  from the current snapshot. Stale entries offer **Compare**, **Discard** and
-  **Copy text**, never a recover/apply action and never automatic submission.
+  edit target node is missing from the loaded workspace/detail/peek state, it
+  has empty/unverifiable base revisions, or any captured base revision differs
+  from the current authoritative view/detail revision. Stale entries offer
+  **Compare**, **Discard** and **Copy text**, never a recover/apply action and
+  never automatic submission. Paged edit drafts use `view.query` file revisions
+  or `node.detail` model revisions as their base and hydrate after the first
+  paged view/detail load.
 - **Compare** shows a read-only panel with the draft text, the current title
   from the loaded snapshot when available, the draft/current revision per
   affected path and a reminder that the draft is not applied automatically.
@@ -147,8 +152,9 @@ explicit save, multi-tab stale invalidation with dirty-draft reassertion
 before reload and storage-event list refresh.
 
 Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
-are wired to an editor in this change. Inline field editors and modal conflict
-dialogs remain VIM-3/VIM-4 work and undo history remains VIM-8. Real-browser
-clipboard permission fallback, native screen-reader announcements and
-cross-browser storage/BroadcastChannel behavior remain platform verification
-rather than claimed by the Node DOM harness.
+are wired to an editor in this change (paged and fallback inline rows/board
+cards plus paged peek/detail). Other field editors and modal conflict dialogs
+remain VIM-4 work and undo history remains VIM-8. Real-browser clipboard
+permission fallback, native screen-reader announcements and cross-browser
+storage/BroadcastChannel behavior remain platform verification rather than
+claimed by the Node DOM harness.

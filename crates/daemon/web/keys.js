@@ -1074,6 +1074,7 @@
         dragging: false,
         filterOpen: false,
         frozenTargets: false,
+        editorPending: false,
       },
       lastDispatch: null,
       lastResult: null,
@@ -1580,6 +1581,19 @@
       }
 
       if (top && top.kind === "editor") {
+        if (state.env.editorPending) {
+          announce("Save in progress; wait for the result before cancelling.");
+          return {
+            handled: true,
+            prevented: true,
+            action: "editor-pending",
+            commandId: null,
+            payload: null,
+            result: null,
+            layerClosed: false,
+            indicator: indicatorLabel(),
+          };
+        }
         const data = top.data || {};
         const target = buildLayerTarget(top, { commandId: "editor.cancel" });
         const dispatched = dispatchPayload("editor.cancel", target, {
@@ -1959,20 +1973,22 @@
         return { attempted: [], accepted: null };
       }
       const candidates = [];
+      const inlineTitle = target.inlineTitle === true ? true : undefined;
       if (target.itemId !== undefined && target.itemId !== null) {
-        candidates.push({ surface: target.surface || null, viewId: target.viewId || null, itemId: target.itemId });
+        candidates.push({ surface: target.surface || null, viewId: target.viewId || null, itemId: target.itemId, inlineTitle });
       }
       if (target.triggerId !== undefined && target.triggerId !== null) {
-        candidates.push({ surface: target.surface || null, viewId: target.viewId || null, triggerId: target.triggerId });
+        candidates.push({ surface: target.surface || null, viewId: target.viewId || null, triggerId: target.triggerId, inlineTitle });
       }
       if (target.fieldId !== undefined && target.fieldId !== null) {
-        candidates.push({ surface: target.surface || null, viewId: target.viewId || null, fieldId: target.fieldId });
+        candidates.push({ surface: target.surface || null, viewId: target.viewId || null, fieldId: target.fieldId, inlineTitle });
       }
       if (candidates.length === 0) {
         candidates.push({
           surface: target.surface || null,
           viewId: target.viewId || null,
           fieldId: target.fieldId || null,
+          inlineTitle,
         });
       }
       const fallbacks = Array.isArray(target.fallbackOrder) && target.fallbackOrder.length > 0
@@ -1983,6 +1999,7 @@
           surface: target.surface || null,
           viewId: target.viewId || null,
           fallback,
+          inlineTitle,
         });
       }
       const attempted = [];

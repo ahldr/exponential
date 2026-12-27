@@ -1106,7 +1106,7 @@ svg {
 }
 
 .exp-banner-region:empty,
-.exp-banner-region:has(> [hidden]:only-child) {
+.exp-banner-region:not(:has(> :not([hidden]))) {
   display: none;
 }
 
@@ -3476,12 +3476,18 @@ svg {
 
 .exp-banner[data-kind="info"] .exp-banner-icon { color: var(--info-text); }
 
-.exp-banner[data-kind="success"] {
+.exp-banner[data-kind="success"],
+.exp-banner-success,
+.exp-banner[data-kind="title-feedback"] {
   background: var(--success-bg);
   border-color: var(--success-border);
 }
 
-.exp-banner[data-kind="success"] .exp-banner-icon { color: var(--success-text); }
+.exp-banner[data-kind="success"] .exp-banner-icon,
+.exp-banner-success .exp-banner-icon,
+.exp-banner[data-kind="title-feedback"] .exp-banner-icon {
+  color: var(--success-text);
+}
 
 .exp-banner-emphasis {
   font-size: var(--text-xs);
@@ -4786,4 +4792,78 @@ svg {
   .exp-keymap-search-row {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Inline revision-checked title editor */
+.exp-inline-title-editor {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.exp-inline-title-editor .exp-title-input,
+.exp-inline-title-heading .exp-title-input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  font-weight: var(--fw-medium);
+}
+
+.exp-inline-title-editor .exp-title-input[aria-busy="true"] {
+  color: var(--text-secondary);
+}
+
+.exp-inline-title-feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1-5);
+  min-width: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-2xs);
+  line-height: var(--lh-2xs);
+}
+
+.exp-inline-title-status {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.exp-inline-title-status:empty {
+  display: none;
+}
+
+.exp-inline-title-feedback .exp-btn {
+  min-height: 24px;
+}
+
+.exp-row-inline-editor {
+  align-items: start;
+}
+
+.exp-row-inline-editor .exp-row-title[hidden],
+.exp-board-card-inline-editor .exp-card-title[hidden] {
+  display: none !important;
+}
+
+.exp-board-card-inline-editor {
+  cursor: default;
+}
+
+.exp-inline-title-heading {
+  display: block;
+}
+
+.exp-peek-title.exp-inline-title-heading,
+.exp-detail-title.exp-inline-title-heading {
+  margin-bottom: var(--space-3);
+}
+
+.exp-inline-title-heading .exp-title-input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
 }

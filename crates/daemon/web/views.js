@@ -80,13 +80,20 @@
     gutter.append(checkbox);
     row.append(gutter);
 
-    const openButton = h(doc, "button", {
-      type: "button",
-      class: "exp-row-main exp-row-open" + (opts.legacyPressed ? " node" : ""),
-      "aria-label": buildTaskRowLabel(item, title, state, priority),
-      "aria-pressed": String(selected),
-      on: opts.onOpen ? { click: (event) => opts.onOpen(item, event) } : undefined,
-    });
+    const editing = Boolean(opts.titleEditor);
+    const openButton = editing
+      ? h(doc, "div", {
+          class: "exp-row-main exp-row-open exp-row-inline-editor" + (opts.legacyPressed ? " node" : ""),
+          "aria-label": "Editing title: " + title,
+          "aria-busy": "false",
+        })
+      : h(doc, "button", {
+          type: "button",
+          class: "exp-row-main exp-row-open" + (opts.legacyPressed ? " node" : ""),
+          "aria-label": buildTaskRowLabel(item, title, state, priority),
+          "aria-pressed": String(selected),
+          on: opts.onOpen ? { click: (event) => opts.onOpen(item, event) } : undefined,
+        });
     if (priority.level === "none") {
       openButton.append(
         h(doc, "span", {
@@ -107,8 +114,10 @@
         class: "exp-row-title" + (item.title ? "" : " is-blank"),
         text: title,
         title,
+        hidden: editing,
       })
     );
+    if (editing) openButton.append(opts.titleEditor);
 
     const trailing = h(doc, "span", { class: "exp-row-trailing" });
     if (Array.isArray(item.tags) && item.tags.length > 0) {
@@ -235,14 +244,22 @@
       )
     );
     wrapper.append(checkbox);
-    const card = h(doc, "button", {
-      type: "button",
-      class: "exp-card exp-board-card",
-      "data-state": item.rowState || "rest",
-      "data-dragging": item.dragging ? "true" : undefined,
-      "aria-label": buildTaskRowLabel(item, title, state, priority),
-      on: opts.onOpen ? { click: (event) => opts.onOpen(item, event) } : undefined,
-    });
+    const editing = Boolean(opts.titleEditor);
+    const card = editing
+      ? h(doc, "div", {
+          class: "exp-card exp-board-card exp-board-card-inline-editor",
+          "data-state": item.rowState || "rest",
+          "aria-label": "Editing title: " + title,
+          "aria-busy": "false",
+        })
+      : h(doc, "button", {
+          type: "button",
+          class: "exp-card exp-board-card",
+          "data-state": item.rowState || "rest",
+          "data-dragging": item.dragging ? "true" : undefined,
+          "aria-label": buildTaskRowLabel(item, title, state, priority),
+          on: opts.onOpen ? { click: (event) => opts.onOpen(item, event) } : undefined,
+        });
     if (item.dragging) card.setAttribute("data-slot-height", String(item.slotHeight || ""));
     const meta = h(doc, "span", { class: "exp-card-meta" });
     if (priority.level !== "none") meta.append(priorityGlyph(doc, priority.level, { size: 14 }));
@@ -263,8 +280,14 @@
       );
     }
     card.append(meta);
-    const titleNode = h(doc, "span", { class: "exp-card-title", text: title, title });
+    const titleNode = h(doc, "span", {
+      class: "exp-card-title",
+      text: title,
+      title,
+      hidden: editing,
+    });
     card.append(titleNode);
+    if (editing) card.append(opts.titleEditor);
     if (Array.isArray(item.tags) && item.tags.length > 0) {
       const labels = h(doc, "span", { class: "exp-card-labels" });
       for (const tag of item.tags.slice(0, 2)) {

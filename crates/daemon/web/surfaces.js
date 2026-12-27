@@ -150,7 +150,16 @@
     panel.append(header);
 
     const body = h(doc, "div", { class: "exp-peek-body" });
-    body.append(h(doc, "h2", { class: "exp-peek-title", id: modal ? titleId : undefined, text: title }));
+    if (options.titleEditor) {
+      body.append(
+        h(doc, "div", { class: "exp-peek-title exp-inline-title-heading", id: modal ? titleId : undefined }, [
+          h(doc, "span", { class: "exp-peek-title-text exp-visually-hidden", text: title }),
+          options.titleEditor,
+        ])
+      );
+    } else {
+      body.append(h(doc, "h2", { class: "exp-peek-title", id: modal ? titleId : undefined, text: title }));
+    }
     const properties = Array.isArray(options.properties) ? options.properties : [];
     if (properties.length > 0) {
       body.append(propertyList(doc, properties, { className: "exp-peek-properties" }));
@@ -336,7 +345,16 @@
 
     const grid = h(doc, "div", { class: "exp-detail-grid" });
     const left = h(doc, "div", { class: "exp-detail-left" });
-    left.append(h(doc, "h1", { class: "exp-detail-title", text: title }));
+    if (detail.titleEditor) {
+      left.append(
+        h(doc, "div", { class: "exp-detail-title exp-inline-title-heading" }, [
+          h(doc, "span", { class: "exp-detail-title-text exp-visually-hidden", text: title }),
+          detail.titleEditor,
+        ])
+      );
+    } else {
+      left.append(h(doc, "h1", { class: "exp-detail-title", text: title }));
+    }
     const stateRow = h(doc, "div", { class: "exp-detail-actions" });
     stateRow.append(statusGlyph(doc, state, { size: 16 }));
     stateRow.append(h(doc, "span", { class: "exp-state-label", text: state.visible }));
