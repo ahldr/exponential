@@ -2662,3 +2662,54 @@ test("delete history eviction warning triggers after a later applied batch evict
   assert.match(allText(doc.byId("history-feedback")), /deleted item can no longer be undone because history was evicted/);
   assert.equal(modalButton(doc, "bulk-undo") !== null, true);
 });
+
+test("Display dialog grouping, ordering and direction UI changes clear selection and close preview layers", async () => {
+  const run = await setup();
+  await selectRow(run.doc, "task-one");
+  assert.deepEqual(run.app.state.selectedKeys, ["task-one"]);
+  await run.doc.byId("display-toggle").click();
+  await settle();
+  const displayDialog = () => byClass(modal(run.doc), "exp-display-dialog")[0];
+  assert.ok(displayDialog());
+  const displayOption = (label) =>
+    byClass(modal(run.doc), "exp-display-option").find((button) => allText(button) === label);
+  await displayOption("Title").click();
+  await settle();
+  assert.deepEqual(run.app.state.selectedKeys, []);
+  assert.match(allText(run.doc.byId("announcer")), /Selection cleared because grouping or sort changed/);
+  assert.equal(run.app.state.display.sort, "title");
+  // Reselect and change grouping through the actual dialog controls.
+  await selectRow(run.doc, "task-one");
+  assert.deepEqual(run.app.state.selectedKeys, ["task-one"]);
+  const groupButton = byClass(modal(run.doc), "exp-display-option").find((button) => allText(button) === "State");
+  // "State" appears under Grouping and Ordering; use the first in the Grouping row.
+  const groupingButtons = allElements(modal(run.doc), (node) =>
+    node.getAttribute && node.getAttribute("data-focus-key") === "display:group:state"
+  );
+  const groupingButton = groupingButtons[0] || groupButton;
+  assert.ok(groupingButton);
+  await groupingButton.click();
+  await settle();
+  assert.deepEqual(run.app.state.selectedKeys, []);
+  assert.equal(run.app.state.display.group, "state");
+  // Reselect and change direction through the actual dialog controls.
+  await selectRow(run.doc, "task-one");
+  assert.deepEqual(run.app.state.selectedKeys, ["task-one"]);
+  const directionButton = allElements(modal(run.doc), (node) =>
+    node.getAttribute && node.getAttribute("data-focus-key") === "display:direction:desc"
+  )[0];
+  assert.ok(directionButton);
+  await directionButton.click();
+  await settle();
+  assert.deepEqual(run.app.state.selectedKeys, []);
+  assert.equal(run.app.state.display.direction, "desc");
+  assert.match(allText(run.doc.byId("announcer")), /Selection cleared because grouping or sort changed/);
+  // Closing the display dialog leaves no stale layer.
+  const close = byClass(modal(run.doc), "exp-modal-close")[0];
+  assert.ok(close);
+  await close.click();
+  await settle();
+  assert.equal(run.app.engine.topLayer(), null);
+  assert.equal(run.server.state.batches.length, 0);
+  assert.equal(callsOf(run.server, "command.preview").length, 0);
+});

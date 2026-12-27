@@ -22068,25 +22068,25 @@ function createApp(options) {
         { value: "board", label: "Board" },
       ], currentLayout() === "board" ? "board" : "list", null, "Layout changes use Mod-B or the List/Board layout buttons.");
       addOptionRow("Grouping", "display:group", Modules.workspace.DISPLAY_GROUP_OPTIONS, display.group || (state.workspace.spec ? state.workspace.spec.group || "none" : "none"), (value) => {
-        state.display = { ...display, group: value };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange({ ...display, group: value }, { closeModal: false });
         renderModal();
       });
       addOptionRow("Ordering", "display:sort", Modules.workspace.DISPLAY_SORT_OPTIONS, display.sort || (state.workspace.spec ? state.workspace.spec.sort || "priority" : "priority"), (value) => {
-        state.display = { ...display, sort: value };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange({ ...display, sort: value }, { closeModal: false });
         renderModal();
       });
       addOptionRow("Direction", "display:direction", [
         { value: "asc", label: "Ascending" },
         { value: "desc", label: "Descending" },
       ], display.direction || (state.workspace.spec ? state.workspace.spec.direction || "asc" : "asc"), (value) => {
-        state.display = {
-          ...display,
-          sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
-          direction: value,
-        };
-        applyDisplayChange(state.display, { closeModal: false });
+        applyDisplayChange(
+          {
+            ...display,
+            sort: display.sort || (state.workspace.spec && state.workspace.spec.sort) || "priority",
+            direction: value,
+          },
+          { closeModal: false }
+        );
         renderModal();
       });
       const propsSection = element("div", "exp-display-row");
@@ -22102,11 +22102,13 @@ function createApp(options) {
         button.setAttribute("aria-pressed", String(Boolean(display.props[prop.key])));
         button.addEventListener("click", () => {
           state.modalFocusKey = key;
-          state.display = {
-            ...display,
-            props: { ...display.props, [prop.key]: !display.props[prop.key] },
-          };
-          applyDisplayChange(state.display, { closeModal: false });
+          applyDisplayChange(
+            {
+              ...display,
+              props: { ...display.props, [prop.key]: !display.props[prop.key] },
+            },
+            { closeModal: false }
+          );
           renderModal();
         });
         propList.append(button);
