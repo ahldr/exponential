@@ -1,6 +1,6 @@
 # Web performance fixtures and baseline harness
 
-**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run, the WEB-14 S2 editing/command run, the WEB-22 `node.detail` read-cache restoration and the WEB-20 shell payload reduction.
+**Task:** WEB-8 baseline, updated with WEB-9 read-cache results, the WEB-13 S1 read-only workspace run, the WEB-14 S2 editing/command run, the WEB-21 command planning-cache run, the WEB-22 `node.detail` read-cache restoration and the WEB-20 shell payload reduction.
 
 **Reference run:** 2026-12-26, release build, warm filesystem cache. WEB-8
 baseline was based on master `130895f`; WEB-9 follow-up runs were based on
@@ -41,10 +41,10 @@ unchanged, while `app.css` changes only its font-family names and stacks and
 notes. The harness reports
 `shell_transfer_compressed` as **PASS** against the unchanged 500 KB
 `SHELL_BUDGET_KB` budget (19.77 KB headroom) with **0 remote references**. The
-release `--no-browser --json` run on the merged tree still exits non-zero for
-pre-existing unrelated WEB-21 preview/field/priority latency budgets and
-shared-host load spikes in cold-index/title-apply rows (`node.detail` now
-passes via WEB-22); see the WEB-20 section below. The final
+release `--no-browser --json` run on the merged tree (`50ba86e`, with WEB-21
+and WEB-22) passes all read, preview and title-apply rows and exits non-zero
+only for shared-host fsync spikes on priority apply/undo (documented by
+WEB-21); see the WEB-20 section below. The final
 pre-WEB-20 WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and
 691,728 bytes gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes
 raw; complete WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0`
@@ -337,9 +337,9 @@ historical snapshot of that same measurement covered 41 served shell assets
 including `/remap.js`, `/dispatcher.js`, `/drafts.js` and `/history.js`:
 1,430,227 bytes raw and 570,182 bytes gzip (556.82 KB), which exceeded the
 500 KB budget by 56.82 KB. That pre-VIEW-4 snapshot is retained only as history;
-the current 44-asset final WEB-14 tree shell measurement is 675.52 KB and is
-reported in the S2 section below and at the top of this document. The budget
-remains 500 KB and payload reduction is tracked as WEB-20. The original fresh reruns
+the historical 44-asset final WEB-14 tree shell measurement was 675.52 KB and
+is retained in the S2 section below; current WEB-20 shell measurement is
+480.23 KB PASS (see the WEB-20 section). The budget remains 500 KB. The original fresh reruns
 after the WEB-13 reviewer fixes recorded:
 
 - Full browser run exited zero: **15 pass, 0 fail, 15 unavailable, 21 info**.
@@ -481,6 +481,81 @@ was relaxed, skipped, or proxied; unavailable browser rows remain recorded as
   with `--no-browser` here.
 
 
+## S2 command planning-cache results (WEB-21)
+
+**Run:** 2026-12-27, release build on the same Apple M1 reference host, shared
+host load averages 6.08 / 7.45 / 6.43 from parallel worktrees, against temporary
+10,000-task single-file and mixed fixtures plus a private temporary coordination
+directory; all fixtures were removed afterwards. Source base: `master` `bd9b767`
+plus the WEB-21 worktree changes. Command:
+
+```sh
+nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
+```
+
+The recorded pre-WEB-22 run exited non-zero for two measured budget failures at
+that base: `shell_transfer_compressed` (675.52 KB vs 500 KB, WEB-20, still open)
+and `rpc_node_detail_p95_ms` (37.53 ms vs 20 ms, historical pre-WEB-22; resolved
+by WEB-22 below on integrated master `9f0b07f`). Counts at that base:
+**11 pass, 2 fail, 19 unavailable, 14 info**. Every WEB-21 target row and the
+existing title/undo rows passed:
+
+| Check | WEB-14 recorded | WEB-21 run | Budget | Notes |
+| --- | ---: | ---: | ---: | --- |
+| `command.preview` `node.edit_title` p95 | 132.07 ms FAIL | **20.17 ms PASS** | ≤ 100 ms | 20 samples, 19.58–20.67 ms; read-only exact diff, zero vault bytes changed |
+| `command.preview` `node.set_priority` p95 | 131.50 ms FAIL | **20.01 ms PASS** | ≤ 100 ms | 20 samples, 19.45–20.02 ms; read-only field preview, zero vault bytes changed |
+| `node.edit_title` apply including atomic write/fsync p95 | 84.89 ms PASS | **84.92 ms PASS** | ≤ 150 ms | 20 samples, 74.26–87.89 ms |
+| `node.set_priority` apply including atomic write/fsync p95 | 190.58 ms FAIL | **115.85 ms PASS** | ≤ 150 ms | 20 samples, 83.06–117.79 ms; unchanged atomic write/fsync path |
+| `history.undo` after fresh title edit p95 | 68.91 ms PASS | **68.88 ms PASS** | ≤ 150 ms | 20 samples, 62.92–76.97 ms; exact restored bytes verified every sample |
+| `view.query` page 50 p95 | 38.77 ms PASS | 39.22 ms PASS | ≤ 100 ms | 20 samples |
+| `search.query` page 50 p95 | 38.22 ms PASS | 39.13 ms PASS | ≤ 150 ms | 20 samples |
+| Cold index one file p95 | 113.81 ms PASS | 118.48 ms PASS | ≤ 250 ms | in-memory `Index::from_files`, 10,000 nodes |
+| Cold index 1,000 files p95 | 757.49 ms PASS | 771.06 ms PASS | ≤ 1,000 ms | in-memory `Index::from_files`, 10,000 nodes |
+| Shell transfer compressed | 675.52 KB FAIL | 675.52 KB FAIL | ≤ 500 KB | unchanged in this pre-WEB-20 run; now PASS at 480.23 KB after WEB-20 (see WEB-20 section) |
+| `node.detail` p95 | 36.97 ms FAIL | 37.53 ms FAIL | ≤ 20 ms | historical pre-WEB-22 measurement; resolved by WEB-22 below on integrated master `9f0b07f` |
+| Service idle CPU | 0.00% PASS | 0.00% PASS | < 1% | 3.01 s window |
+
+Two further final release runs at loads 7.32 / 7.74 / 6.51 and
+5.07 / 7.12 / 6.33 also passed both previews (20.26 / 20.04 ms and 19.99 /
+20.84 ms), title apply (96.26 ms and 125.49 ms) and undo (70.99 ms and
+97.14 ms). Priority apply passed in the first (91.01 ms, range 81.95–97.98 ms)
+and recorded a shared-host stall failure in the second (165.73 ms p95, range
+90.62–175.56 ms); earlier development runs during load averages of 9–12 also
+showed transient multi-hundred-millisecond fsync stalls across title, priority
+and undo rows. These are the observed values, not quiet-machine guarantees; no
+budget was raised or skipped.
+
+### Implementation and invalidation
+
+`exponential_index::nodes_from_source` derives the same node records as the
+SQLite/FTS ingest from one parsed Org source; a parity test compares it against
+`Index::from_files` on the mixed fixture and file metadata/aliases/templates.
+`exponential_commands::Snapshot` now keeps this lightweight derived planning
+catalog instead of rebuilding the in-memory SQLite/FTS index per request, and
+updates only changed paths by re-scanning the supplied source. A new
+per-vault bounded `SnapshotCache` in `exponential-commands` still enumerates
+the vault and reads and hashes every file's bytes on each request before
+reusing a snapshot; unchanged path/revision sets reuse the cached parsed
+catalog, while content edits (including same-size edits with restored mtimes),
+additions, deletions, renames and different vault roots rebuild or replace it.
+The cache is capped at 4,096 files and 32 MiB of source bytes (oversized vaults
+read uncached) and guards concurrent builders with generation/serial counters
+so a slow build cannot overwrite a newer cache entry. `VaultMutations` uses the
+cache for `command.preview`, command applies and the initial `batch.apply`
+snapshot; successful single-file command writes update the entry from the exact
+written bytes/revisions, cross-file moves and failed writes drop it, the
+specialized title edit invalidates it, and `invalidate_command_cache()` lets
+embedders drop it eagerly on watcher events (correctness does not depend on the
+watcher because every request revalidates the file bytes). Preview remains
+strictly read-only, stale expected revisions are still refused against fresh
+bytes, retry envelopes/receipts are unchanged, and atomic write/fsync behavior
+is unchanged. Tests added for planning parity, cache reuse/bounds/isolation,
+same-size restored-mtime edits, deletes/renames, zero-write preview parity with
+fresh planning, stale refusal after external edits, concurrent previews with
+apply and retry replay. A poisoned planning cache mutex recovers its inner
+state so cached reads, previews and writes continue instead of returning
+`Unavailable`; this has a dedicated unit test.
+
 ## WEB-22 `node.detail` read-cache restoration
 
 **Run:** 2026-12-27, release build on the same Apple M1 reference host,
@@ -547,8 +622,8 @@ was raised, skipped or proxied.
 ## WEB-20 shell payload reduction
 
 **Run:** 2026-12-27, release build on the same Apple M1 reference host.
-Source base: merged `origin/master` `9f0b07f` (WEB-22) plus the WEB-20 worktree
-changes. Command:
+Source base: merged `origin/master` `50ba86e` (WEB-21 and WEB-22) plus the
+WEB-20 worktree changes. Command:
 
 ```sh
 nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --no-browser --json
@@ -628,12 +703,11 @@ Subset font sizes (raw / gzip): `IBMPlexSans-Regular.woff2` 24,324 / 24,347 B,
 `IBMPlexMono-SemiBold.woff2` 19,884 / 19,907 B (135,360 B raw, 135,498 B
 gzip total). The final release run reported `shell_transfer_compressed` PASS
 (480.23 KB, budget ≤ 500 KB), `shell_remote_asset_references` PASS (0), and
-`shell_assets_tested` 44. Its exit status remained non-zero for pre-existing
-unrelated latency budgets under shared-host load: title preview 153.02 ms and
-field preview 530.65 ms vs ≤ 100 ms, title apply 194.91 ms and priority apply
-331.07 ms vs ≤ 150 ms, and cold-index 1,000-file/one-file spike rows at
-1254.15 ms and 515.53 ms (vs ≤ 1,000/250 ms); `node.detail` now passes at
-4.27 ms after the merged WEB-22 change and no shell/asset budget was changed,
-raised or skipped.
+`shell_assets_tested` 44. On the merged `50ba86e`
+tree (WEB-21 and WEB-22), reads, previews and title apply passed
+(`node.detail` 4.66 ms, title/field preview 20.35/20.48 ms, title apply
+83.02 ms, cold index 119.41/811.72 ms) and its exit status remained non-zero
+only for shared-host fsync spikes on priority apply 260.05 ms and fresh undo
+327.85 ms vs ≤ 150 ms; no shell/asset budget was changed, raised or skipped.
 `nix develop -c just web-check` passed 476 tests including headless Chrome
 visual/font/CSP/PWA/asset-parity checks.

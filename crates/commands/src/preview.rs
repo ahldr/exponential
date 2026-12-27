@@ -3,11 +3,15 @@ use serde_json::{Map, Value, json};
 
 use crate::{CommandError, MAX_PREVIEW_BYTES, diff};
 
-use super::plan::plan;
+use super::plan::{Plan, plan};
 use super::spec::Spec;
 
 pub fn preview(vault: &VaultConfig, spec: &Spec) -> Result<Value, CommandError> {
     let plan = plan(vault, spec)?;
+    render_preview(&plan)
+}
+
+pub(crate) fn render_preview(plan: &Plan) -> Result<Value, CommandError> {
     let mut files = Vec::new();
     let mut total = 0usize;
     for file in &plan.files {

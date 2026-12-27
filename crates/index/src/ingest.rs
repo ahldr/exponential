@@ -8,6 +8,7 @@ use rusqlite::{Transaction, params};
 
 use crate::IndexError;
 use crate::hash::sha256_hex;
+use crate::query::IndexedNode;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct FileStamp {
@@ -70,84 +71,81 @@ pub(crate) fn index_file(tx: &Transaction<'_>, path: &str, source: &str) -> Resu
     index_file_with_stamp(tx, path, source, &stamp)
 }
 
-pub(crate) fn index_file_with_stamp(
-    tx: &Transaction<'_>,
-    path: &str,
-    source: &str,
-    stamp: &FileStamp,
-) -> Result<(), IndexError> {
-    remove_file(tx, path)?;
+pub(crate) struct ScannedNode {
+    pub(crate) headline_index: Option<usize>,
+    pub(crate) attach_dir: Option<String>,
+    pub(crate) node: IndexedNode,
+}
+
+pub(crate) struct ScannedFile {
+    pub(crate) file_id: Option<String>,
+    pub(crate) file_title: Option<String>,
+    pub(crate) exp_schema: Option<String>,
+    pub(crate) nodes: Vec<ScannedNode>,
+}
+
+pub(crate) fn source_nodes(path: &str, source: &str) -> Vec<IndexedNode> {
     let document = parse(source);
+    scan_document(path, &document)
+        .nodes
+        .into_iter()
+        .map(|scanned| scanned.node)
+        .collect()
+}
+
+fn scan_document(path: &str, document: &Document<'_>) -> ScannedFile {
     let file_id = property(&document.preamble, "ID").map(str::to_owned);
-    let file_title = document.titles.first().map(|title| title.as_str());
-    let exp_schema = property(&document.preamble, "EXP_SCHEMA");
+    let file_title = document
+        .titles
+        .first()
+        .map(|title| title.as_str().to_owned());
+    let exp_schema = property(&document.preamble, "EXP_SCHEMA").map(str::to_owned);
     let file_energy = property(&document.preamble, "EXP_ENERGY");
     let file_attach_dir = section_attach_dir(&document.preamble);
     let file_tags: Vec<String> = dedupe_tags(document.file_tags.iter().map(|tag| tag.as_str()));
-
-    tx.execute(
-        "INSERT INTO files (
-             path, title, file_id, exp_schema, size, mtime_secs, mtime_nanos, content_hash
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            path,
-            file_title,
-            file_id.as_deref(),
-            exp_schema,
-            stamp.size,
-            stamp.mtime_secs,
-            stamp.mtime_nanos,
-            stamp.content_hash.as_str(),
-        ],
-    )?;
-
-    if path == TEMPLATE_FILE {
-        return Ok(());
-    }
-
-    if let Some(id) = file_id.as_deref() {
+    let mut nodes = Vec::new();
+    if path != TEMPLATE_FILE
+        && let Some(id) = file_id.as_deref()
+    {
         let external_parent = property(&document.preamble, "EXP_PARENT");
-        let title = file_title.unwrap_or("");
-        let kind = property(&document.preamble, "EXP_TYPE").unwrap_or("note");
-        let exp_key = property(&document.preamble, "EXP_KEY");
-        let exp_rank = property(&document.preamble, "EXP_RANK");
         let aliases = section_roam_aliases(&document.preamble);
         let span = document.preamble.source.span();
-        let rowid = insert_node(
-            tx,
-            NodeInsert {
-                path,
+        nodes.push(ScannedNode {
+            headline_index: None,
+            attach_dir: file_attach_dir.map(str::to_owned),
+            node: IndexedNode {
+                path: path.to_owned(),
                 byte_start: span.start,
                 byte_end: span.end,
                 level: 0,
-                node_id: Some(id),
-                parent_id: external_parent,
+                id: Some(id.to_owned()),
+                parent_id: external_parent.map(str::to_owned),
                 parent_is_external: external_parent.is_some(),
-                title,
-                kind,
+                title: file_title.clone().unwrap_or_default(),
+                kind: property(&document.preamble, "EXP_TYPE")
+                    .unwrap_or("note")
+                    .to_owned(),
                 keyword: None,
                 is_terminal: None,
                 priority: None,
-                exp_key,
-                exp_rank,
-                energy: file_energy,
+                exp_key: property(&document.preamble, "EXP_KEY").map(str::to_owned),
+                rank: property(&document.preamble, "EXP_RANK").map(str::to_owned),
+                energy: file_energy.map(str::to_owned),
                 scheduled: None,
                 deadline: None,
                 closed: None,
-                body: document.preamble.source.as_str(),
-                tags: &file_tags,
-                aliases: &aliases,
+                tags: file_tags.clone(),
+                aliases,
             },
-        )?;
-        let source_meta = LinkSource {
-            rowid,
-            path,
-            node_id: Some(id),
-            byte_start: span.start,
-            title,
+        });
+    }
+    if path == TEMPLATE_FILE {
+        return ScannedFile {
+            file_id,
+            file_title,
+            exp_schema,
+            nodes,
         };
-        insert_links(tx, source_meta, &document.preamble)?;
-        insert_attachments(tx, source_meta, file_attach_dir, &document.preamble)?;
     }
 
     let mut headline_ids: Vec<Option<&str>> = Vec::with_capacity(document.headlines.len());
@@ -164,15 +162,15 @@ pub(crate) fn index_file_with_stamp(
         }
 
         let (parent_id, parent_is_external) = resolve_parent(
-            &document,
+            document,
             &headline_ids,
             index,
             file_id.as_deref(),
             property(&headline.section, "EXP_PARENT"),
         );
-        let tags = effective_tags(&document, index, &file_tags);
-        let energy = effective_energy(&document, index, file_energy);
-        let attach_dir = effective_attach_dir(&document, index, file_attach_dir);
+        let tags = effective_tags(document, index, &file_tags);
+        let energy = effective_energy(document, index, file_energy);
+        let attach_dir = effective_attach_dir(document, index, file_attach_dir);
         let aliases = section_roam_aliases(&headline.section);
         let keyword = headline.keyword.map(|kw| kw.as_str());
         let is_terminal = keyword.and_then(|kw| document.workflow.terminal(kw));
@@ -183,51 +181,129 @@ pub(crate) fn index_file_with_stamp(
         });
         let priority = headline
             .priority
-            .map(|(priority, _)| priority_str(priority));
+            .map(|(priority, _)| priority_str(priority))
+            .and_then(|value| value.chars().next());
         let scheduled = planning_value(&headline.section, PlanningKind::Scheduled);
         let deadline = planning_value(&headline.section, PlanningKind::Deadline);
         let closed = planning_value(&headline.section, PlanningKind::Closed);
         let span = headline.source.span();
-        let title = headline.title.as_str();
+        nodes.push(ScannedNode {
+            headline_index: Some(index),
+            attach_dir: attach_dir.map(str::to_owned),
+            node: IndexedNode {
+                path: path.to_owned(),
+                byte_start: span.start,
+                byte_end: span.end,
+                level: headline.level,
+                id: node_id.map(str::to_owned),
+                parent_id: parent_id.map(str::to_owned),
+                parent_is_external,
+                title: headline.title.as_str().to_owned(),
+                kind: kind.to_owned(),
+                keyword: keyword.map(str::to_owned),
+                is_terminal,
+                priority,
+                exp_key: property(&headline.section, "EXP_KEY").map(str::to_owned),
+                rank: property(&headline.section, "EXP_RANK").map(str::to_owned),
+                energy: energy.map(str::to_owned),
+                scheduled: scheduled.map(str::to_owned),
+                deadline: deadline.map(str::to_owned),
+                closed: closed.map(str::to_owned),
+                tags,
+                aliases,
+            },
+        });
+    }
+    ScannedFile {
+        file_id,
+        file_title,
+        exp_schema,
+        nodes,
+    }
+}
 
+pub(crate) fn index_file_with_stamp(
+    tx: &Transaction<'_>,
+    path: &str,
+    source: &str,
+    stamp: &FileStamp,
+) -> Result<(), IndexError> {
+    remove_file(tx, path)?;
+    let document = parse(source);
+    let scanned = scan_document(path, &document);
+
+    tx.execute(
+        "INSERT INTO files (
+             path, title, file_id, exp_schema, size, mtime_secs, mtime_nanos, content_hash
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            path,
+            scanned.file_title.as_deref(),
+            scanned.file_id.as_deref(),
+            scanned.exp_schema.as_deref(),
+            stamp.size,
+            stamp.mtime_secs,
+            stamp.mtime_nanos,
+            stamp.content_hash.as_str(),
+        ],
+    )?;
+
+    if path == TEMPLATE_FILE {
+        return Ok(());
+    }
+
+    for scanned_node in &scanned.nodes {
+        let node = &scanned_node.node;
+        let section = match scanned_node.headline_index {
+            Some(headline_index) => &document.headlines[headline_index].section,
+            None => &document.preamble,
+        };
         let rowid = insert_node(
             tx,
             NodeInsert {
                 path,
-                byte_start: span.start,
-                byte_end: span.end,
-                level: headline.level,
-                node_id,
-                parent_id,
-                parent_is_external,
-                title,
-                kind,
-                keyword,
-                is_terminal,
-                priority,
-                exp_key: property(&headline.section, "EXP_KEY"),
-                exp_rank: property(&headline.section, "EXP_RANK"),
-                energy,
-                scheduled,
-                deadline,
-                closed,
-                body: headline.section.source.as_str(),
-                tags: &tags,
-                aliases: &aliases,
+                byte_start: node.byte_start,
+                byte_end: node.byte_end,
+                level: node.level,
+                node_id: node.id.as_deref(),
+                parent_id: node.parent_id.as_deref(),
+                parent_is_external: node.parent_is_external,
+                title: &node.title,
+                kind: &node.kind,
+                keyword: node.keyword.as_deref(),
+                is_terminal: node.is_terminal,
+                priority: node.priority.map(priority_text),
+                exp_key: node.exp_key.as_deref(),
+                exp_rank: node.rank.as_deref(),
+                energy: node.energy.as_deref(),
+                scheduled: node.scheduled.as_deref(),
+                deadline: node.deadline.as_deref(),
+                closed: node.closed.as_deref(),
+                body: section.source.as_str(),
+                tags: &node.tags,
+                aliases: &node.aliases,
             },
         )?;
         let source_meta = LinkSource {
             rowid,
             path,
-            node_id,
-            byte_start: span.start,
-            title,
+            node_id: node.id.as_deref(),
+            byte_start: node.byte_start,
+            title: &node.title,
         };
-        insert_links(tx, source_meta, &headline.section)?;
-        insert_attachments(tx, source_meta, attach_dir, &headline.section)?;
+        insert_links(tx, source_meta, section)?;
+        insert_attachments(tx, source_meta, scanned_node.attach_dir.as_deref(), section)?;
     }
 
     Ok(())
+}
+
+fn priority_text(priority: char) -> &'static str {
+    match priority {
+        'A' => "A",
+        'B' => "B",
+        _ => "C",
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -531,5 +607,79 @@ pub(crate) fn relationship_from_str(value: &str) -> Option<RelationshipKind> {
         "contributes_to" => Some(RelationshipKind::ContributesTo),
         "part_of" => Some(RelationshipKind::PartOf),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Index;
+    use crate::fixtures::{Fixture, FixtureKind};
+
+    fn assert_parity(files: &[(&str, &str)]) {
+        let indexed = Index::from_files(files.iter().copied())
+            .unwrap()
+            .all_nodes()
+            .unwrap();
+        let mut scanned: Vec<IndexedNode> = files
+            .iter()
+            .flat_map(|(path, source)| source_nodes(path, source))
+            .collect();
+        scanned.sort_by(|left, right| {
+            left.path
+                .cmp(&right.path)
+                .then_with(|| left.byte_start.cmp(&right.byte_start))
+        });
+        assert_eq!(scanned, indexed);
+    }
+
+    #[test]
+    fn source_nodes_match_index_nodes_for_mixed_fixture() {
+        let fixture = Fixture::generate(FixtureKind::Mixed);
+        let files: Vec<(&str, &str)> = fixture
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.source.as_str()))
+            .collect();
+        assert_parity(&files);
+    }
+
+    #[test]
+    fn source_nodes_match_index_nodes_for_file_metadata_aliases_and_templates() {
+        let notes = concat!(
+            "#+TITLE: Notes\r\n",
+            "#+FILETAGS: :file:\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: file-note\r\n",
+            ":EXP_TYPE: note\r\n",
+            ":EXP_SCHEMA: 1\r\n",
+            ":EXP_ENERGY: high\r\n",
+            ":EXP_PARENT: project-root\r\n",
+            ":END:\r\n",
+            "* TODO Parent [#A] :work:alias:\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: ",
+            "parent\r\n",
+            ":ROAM_ALIASES: \"One\" \"Two\"\r\n",
+            ":END:\r\n",
+            "** Template heading\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: template-heading\r\n",
+            ":EXP_TEMPLATE: \"task\"\r\n",
+            ":END:\r\n",
+            "** TODO Child\r\n",
+            ":PROPERTIES:\r\n",
+            ":ID: child\r\n",
+            ":END:\r\n",
+            "SCHEDULED: <2026-12-27 Sun> DEADLINE: <2026-12-30 Wed>\r\n",
+        );
+        let templates = concat!(
+            "#+TITLE: Templates\n",
+            ":PROPERTIES:\n",
+            ":ID: templates-id\n",
+            ":END:\n",
+            "* Template\n",
+        );
+        assert_parity(&[("notes.org", notes), ("templates.org", templates)]);
     }
 }

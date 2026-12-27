@@ -178,12 +178,7 @@ pub fn plan_in_snapshot(
                 Some(id) => id.clone(),
                 None => uuid::Uuid::now_v7().to_string(),
             };
-            if let Some(existing) = snapshot
-                .index
-                .nodes_by_id(&generated_id)
-                .map_err(|error| CommandError::unavailable(error.to_string()))?
-                .first()
-            {
+            if let Some(existing) = snapshot.nodes_by_id(&generated_id).first() {
                 let existing_source = snapshot.file(&existing.path)?;
                 let offset = existing.byte_start.min(existing_source.len());
                 let line = existing_source.as_bytes()[..offset]
@@ -810,10 +805,7 @@ fn validate_subtree_vault_ids(
     let mut ids = Vec::new();
     for headline in &doc.headlines[root..end] {
         for value in subtitle_ids(&headline.section)? {
-            let matches = snapshot
-                .index
-                .nodes_by_id(&value)
-                .map_err(|error| CommandError::unavailable(error.to_string()))?;
+            let matches = snapshot.nodes_by_id(&value);
             let matches_in_subtree = matches
                 .iter()
                 .filter(|node| {
@@ -913,13 +905,7 @@ fn plan_duplicate_subtree(
     for _ in 0..count {
         let candidate = loop {
             let candidate = uuid::Uuid::now_v7().to_string();
-            if snapshot
-                .index
-                .nodes_by_id(&candidate)
-                .map_err(|error| CommandError::unavailable(error.to_string()))?
-                .is_empty()
-                && !generated.contains(&candidate)
-            {
+            if snapshot.nodes_by_id(&candidate).is_empty() && !generated.contains(&candidate) {
                 break candidate;
             }
         };
@@ -1244,11 +1230,8 @@ fn validate_parent_change(
     moving: &super::vault::Located,
     parent: &super::vault::Located,
 ) -> Result<(), CommandError> {
-    let nodes = snapshot
-        .index
-        .all_nodes()
-        .map_err(|error| CommandError::unavailable(error.to_string()))?;
-    crate::validate_parent_graph(&nodes, &moving.node, &parent.node, |path| {
+    let nodes = snapshot.all_nodes();
+    crate::validate_parent_graph(nodes, &moving.node, &parent.node, |path| {
         snapshot.files.get(path).map(String::as_str)
     })
 }
@@ -1299,10 +1282,7 @@ fn plan_archive(
 }
 
 fn reject_children(snapshot: &Snapshot, id: &str) -> Result<(), CommandError> {
-    let nodes = snapshot
-        .index
-        .all_nodes()
-        .map_err(|error| CommandError::unavailable(error.to_string()))?;
+    let nodes = snapshot.all_nodes();
     if nodes
         .iter()
         .any(|node| node.level > 0 && node.parent_id.as_deref() == Some(id))
@@ -1327,10 +1307,13 @@ fn format_tags(tags: &[String]) -> String {
 }
 
 pub fn apply_plan_in_memory(snapshot: &mut Snapshot, plan: &Plan) -> Result<(), CommandError> {
-    for file in plan.files.iter().filter(|file| file.changed()) {
-        snapshot.update_file(&file.path, file.after.clone(), file.after_revision);
-    }
-    snapshot.rebuild_index()
+    snapshot.update_files(
+        plan.files
+            .iter()
+            .filter(|file| file.changed())
+            .map(|file| (file.path.as_str(), file.after.clone(), file.after_revision)),
+    );
+    Ok(())
 }
 
 pub fn precheck_spec(
@@ -1436,10 +1419,7 @@ fn validate_dependency_addition(
     Command::AddRelationship(edge)
         .validate()
         .map_err(LifecycleError::InvalidCommand)?;
-    let nodes = snapshot
-        .index
-        .all_nodes()
-        .map_err(|_| LifecycleError::UnknownTarget)?;
+    let nodes = snapshot.all_nodes();
     let known: HashSet<&str> = nodes.iter().filter_map(|node| node.id.as_deref()).collect();
     let mut outgoing: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
     for document in snapshot.files.values() {

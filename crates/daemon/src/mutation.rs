@@ -10,10 +10,10 @@ use std::sync::{Arc, Mutex};
 
 use exponential_commands::{
     ApplyError as SharedApplyError, COMMAND_METHODS, CommandError, HistoryReplayFile, Plan,
-    Snapshot, apply_plan_in_memory, apply_report, contains_control,
+    SnapshotCache, apply_plan_in_memory, apply_report, contains_control,
     ensure_batch_no_mixed_cross_file_move, execute, history_report, is_command_method,
-    is_full_revision, parse_batch_specs, parse_spec, parse_spec_map, plan, prepare_batch_item,
-    preview, record_offset_transforms, replay_history_files,
+    is_full_revision, parse_batch_specs, parse_spec, parse_spec_map, plan_in_snapshot,
+    prepare_batch_item, record_offset_transforms, replay_history_files,
 };
 use exponential_core::{Command, CommandName, NodeId};
 use exponential_index::{VaultConfig, discover_org_files};
@@ -52,6 +52,7 @@ pub struct VaultMutations {
     feed: ChangeFeed,
     gate: Mutex<()>,
     history: Mutex<History>,
+    cache: SnapshotCache,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -170,7 +171,12 @@ impl VaultMutations {
             feed,
             gate: Mutex::new(()),
             history: Mutex::new(History::default()),
+            cache: SnapshotCache::new(),
         })
+    }
+
+    pub fn invalidate_command_cache(&self) {
+        self.cache.invalidate();
     }
 
     pub fn register(self, registry: &mut MethodRegistry) -> Result<(), RegistryError> {
@@ -316,6 +322,9 @@ impl VaultMutations {
         } else {
             revision
         };
+        if changed {
+            self.cache.invalidate();
+        }
         let mut undo_token = None;
         if changed {
             if let Ok(mut history) = self.history.lock() {
@@ -390,8 +399,15 @@ impl VaultMutations {
                 .map_err(|_| ApplyError::Rejected(unavailable()))?;
             let writer = self.coordinator.lock_writer().map_err(write_error)?;
             self.recover_for_attempt(&writer)?;
-            let mut planned = plan(&self.vault, &spec)?;
-            execute(&mut planned, &self.coordinator, &self.vault, &writer)?;
+            let snapshot = self.cache.snapshot(&self.vault)?;
+            let base_revisions = snapshot.base_revisions();
+            let mut planned = plan_in_snapshot(&snapshot, &spec, &base_revisions)?;
+            drop(snapshot);
+            if let Err(error) = execute(&mut planned, &self.coordinator, &self.vault, &writer) {
+                self.cache.invalidate();
+                return Err(error.into());
+            }
+            self.cache.update_after_plan(&self.vault, &planned);
             #[cfg(test)]
             tests::interrupt_at("command-written");
             let changed = planned.changed();
@@ -457,7 +473,7 @@ impl VaultMutations {
             return Err(RpcError::invalid_params("unregistered command method"));
         }
         let spec = parse_spec(&request.command, Some(request.params))?;
-        Ok(preview(&self.vault, &spec)?)
+        Ok(self.cache.preview(&self.vault, &spec)?)
     }
 
     fn batch_apply(&self, params: Option<Value>) -> Result<Value, RpcError> {
@@ -496,7 +512,9 @@ impl VaultMutations {
                 .map_err(|_| ApplyError::Rejected(unavailable()))?;
             let writer = self.coordinator.lock_writer().map_err(write_error)?;
             self.recover_for_attempt(&writer)?;
-            let mut snapshot = Snapshot::load(&self.vault)?;
+            let cached = self.cache.snapshot(&self.vault)?;
+            let mut snapshot = (*cached).clone();
+            self.cache.invalidate();
             let base_revisions = snapshot.base_revisions();
             ensure_batch_no_mixed_cross_file_move(&snapshot, &specs, BATCH_APPLY)?;
             let mut offset_transforms: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
