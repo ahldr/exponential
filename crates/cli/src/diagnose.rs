@@ -9,10 +9,10 @@ use crate::{
 
 #[derive(Serialize)]
 pub struct DiagnosticReport {
-    vault: String,
-    excludes: Vec<String>,
-    count: usize,
-    diagnostics: Vec<DiagnosticRecord>,
+    pub(crate) vault: String,
+    pub(crate) excludes: Vec<String>,
+    pub(crate) count: usize,
+    pub(crate) diagnostics: Vec<DiagnosticRecord>,
 }
 
 #[derive(Debug, Eq, PartialEq, Serialize)]

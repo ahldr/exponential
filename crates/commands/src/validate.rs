@@ -5,12 +5,11 @@ use exponential_core::{
     valid_effort, valid_energy, valid_managed_property_value, valid_rank,
 };
 
-use crate::RpcError;
-use crate::mutation::{contains_control, is_full_revision};
+use crate::{CommandError, contains_control, is_full_revision};
 
 use super::spec::Spec;
 
-pub(super) fn validate_title(spec: &Spec) -> Result<(), RpcError> {
+pub(super) fn validate_title(spec: &Spec) -> Result<(), CommandError> {
     if let Spec::EditTitle { id, title, .. } = spec {
         validate_id_field(id)?;
         validate_title_value(title)?;
@@ -18,16 +17,18 @@ pub(super) fn validate_title(spec: &Spec) -> Result<(), RpcError> {
     Ok(())
 }
 
-pub(super) fn validate_single_revision(revision: &str) -> Result<(), RpcError> {
+pub(super) fn validate_single_revision(revision: &str) -> Result<(), CommandError> {
     if !is_full_revision(revision) {
-        return Err(RpcError::invalid_params("expected full file revision"));
+        return Err(CommandError::invalid_params("expected full file revision"));
     }
     Ok(())
 }
 
-pub(super) fn validate_expected_revisions(map: &BTreeMap<String, String>) -> Result<(), RpcError> {
+pub(super) fn validate_expected_revisions(
+    map: &BTreeMap<String, String>,
+) -> Result<(), CommandError> {
     if map.is_empty() || map.len() > 8 {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "expected_revisions must contain 1 to 8 files",
         ));
     }
@@ -38,7 +39,7 @@ pub(super) fn validate_expected_revisions(map: &BTreeMap<String, String>) -> Res
     Ok(())
 }
 
-pub(super) fn validate_path_field(path: &str) -> Result<(), RpcError> {
+pub(super) fn validate_path_field(path: &str) -> Result<(), CommandError> {
     if path.is_empty()
         || path.len() > 1024
         || path.starts_with('/')
@@ -50,14 +51,14 @@ pub(super) fn validate_path_field(path: &str) -> Result<(), RpcError> {
                 || part.contains('\0')
         })
     {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "path must be a vault-relative .org path",
         ));
     }
     Ok(())
 }
 
-pub(super) fn validate_state_name(state: &str) -> Result<(), RpcError> {
+pub(super) fn validate_state_name(state: &str) -> Result<(), CommandError> {
     if state.is_empty()
         || state.len() > 64
         || state.trim() != state
@@ -65,14 +66,14 @@ pub(super) fn validate_state_name(state: &str) -> Result<(), RpcError> {
             ch.is_control() || ch.is_whitespace() || matches!(ch, '|' | '(' | ')' | '[' | ']')
         })
     {
-        return Err(RpcError::invalid_params("invalid workflow state name"));
+        return Err(CommandError::invalid_params("invalid workflow state name"));
     }
     Ok(())
 }
 
-pub(super) fn validate_title_value(title: &str) -> Result<(), RpcError> {
+pub(super) fn validate_title_value(title: &str) -> Result<(), CommandError> {
     if title.len() > 4096 || title.trim() != title || title.chars().any(char::is_control) {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "title must be trimmed, within 4096 bytes and contain no control characters",
         ));
     }
@@ -81,33 +82,35 @@ pub(super) fn validate_title_value(title: &str) -> Result<(), RpcError> {
         title: title.to_owned(),
     }
     .validate()
-    .map_err(|error| RpcError::invalid_params(format!("invalid title: {error:?}")))?;
+    .map_err(|error| CommandError::invalid_params(format!("invalid title: {error:?}")))?;
     Ok(())
 }
 
-pub(super) fn validate_id_field(id: &str) -> Result<(), RpcError> {
+pub(super) fn validate_id_field(id: &str) -> Result<(), CommandError> {
     if id.len() > 256 || id.trim() != id || contains_control(id) {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "id must be trimmed, within 256 bytes and contain no control characters",
         ));
     }
-    NodeId::parse(id).map_err(|_| RpcError::invalid_params("expected node ID"))?;
+    NodeId::parse(id).map_err(|_| CommandError::invalid_params("expected node ID"))?;
     Ok(())
 }
 
-pub(super) fn validate_generated_id(id: &str) -> Result<(), RpcError> {
+pub(super) fn validate_generated_id(id: &str) -> Result<(), CommandError> {
     validate_id_field(id)?;
     let parsed = uuid::Uuid::parse_str(id)
-        .map_err(|_| RpcError::invalid_params("id must be a canonical UUIDv7"))?;
+        .map_err(|_| CommandError::invalid_params("id must be a canonical UUIDv7"))?;
     if parsed.get_version_num() != 7 || parsed.hyphenated().to_string() != id {
-        return Err(RpcError::invalid_params("id must be a canonical UUIDv7"));
+        return Err(CommandError::invalid_params(
+            "id must be a canonical UUIDv7",
+        ));
     }
     Ok(())
 }
 
-pub(super) fn validate_tags(tags: &[String]) -> Result<(), RpcError> {
+pub(super) fn validate_tags(tags: &[String]) -> Result<(), CommandError> {
     if tags.len() > 64 {
-        return Err(RpcError::invalid_params("at most 64 tags"));
+        return Err(CommandError::invalid_params("at most 64 tags"));
     }
     let mut total = 0usize;
     let mut seen = HashSet::new();
@@ -120,63 +123,63 @@ pub(super) fn validate_tags(tags: &[String]) -> Result<(), RpcError> {
                 .chars()
                 .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '@' | '#' | '%'))
         {
-            return Err(RpcError::invalid_params(
+            return Err(CommandError::invalid_params(
                 "invalid, duplicate or oversized tag",
             ));
         }
     }
     if total > 4096 {
-        return Err(RpcError::invalid_params("tags exceed byte limit"));
+        return Err(CommandError::invalid_params("tags exceed byte limit"));
     }
     Ok(())
 }
 
-pub(super) fn validate_timestamp_field(timestamp: &str) -> Result<(), RpcError> {
+pub(super) fn validate_timestamp_field(timestamp: &str) -> Result<(), CommandError> {
     if timestamp.is_empty()
         || timestamp.len() > 256
         || timestamp.trim() != timestamp
         || timestamp.contains(['\r', '\n', '\0'])
     {
-        return Err(RpcError::invalid_params("invalid planning timestamp"));
+        return Err(CommandError::invalid_params("invalid planning timestamp"));
     }
     Ok(())
 }
 
-pub(super) fn validate_rank(rank: &str) -> Result<(), RpcError> {
+pub(super) fn validate_rank(rank: &str) -> Result<(), CommandError> {
     if !valid_rank(rank) {
-        return Err(RpcError::invalid_params(format!(
+        return Err(CommandError::invalid_params(format!(
             "rank must be 1-{MAX_RANK_BYTES} ASCII alphanumeric bytes"
         )));
     }
     Ok(())
 }
 
-pub(super) fn validate_effort(effort: &str) -> Result<(), RpcError> {
+pub(super) fn validate_effort(effort: &str) -> Result<(), CommandError> {
     if !valid_effort(effort) {
-        return Err(RpcError::invalid_params(format!(
+        return Err(CommandError::invalid_params(format!(
             "effort must be H:MM within {MAX_EFFORT_BYTES} bytes"
         )));
     }
     Ok(())
 }
 
-pub(super) fn validate_energy(energy: &str) -> Result<(), RpcError> {
+pub(super) fn validate_energy(energy: &str) -> Result<(), CommandError> {
     if !valid_energy(energy) {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "energy must be low, medium or high",
         ));
     }
     Ok(())
 }
 
-pub(super) fn validate_property(name: &str, value: &str) -> Result<(), RpcError> {
+pub(super) fn validate_property(name: &str, value: &str) -> Result<(), CommandError> {
     if reserved_property_name(name) || name.eq_ignore_ascii_case("EXP_TEMPLATE") {
-        return Err(RpcError::invalid_params(format!(
+        return Err(CommandError::invalid_params(format!(
             "property {name} is reserved"
         )));
     }
     if !valid_managed_property_value(name, value) {
-        return Err(RpcError::invalid_params(format!(
+        return Err(CommandError::invalid_params(format!(
             "invalid value for managed property {name}"
         )));
     }

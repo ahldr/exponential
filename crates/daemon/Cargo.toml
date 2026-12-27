@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 axum = "0.8"
+exponential-commands = { path = "../commands" }
 exponential-core = { path = "../core" }
 exponential-index = { path = "../index" }
 exponential-org = { path = "../org" }

@@ -146,6 +146,8 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
     assert_eq!(
         cli_commands,
         vec![
+            "apply",
+            "batch",
             "capture",
             "complete",
             "conflict-resolve",
@@ -157,6 +159,7 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "edit-title",
             "files",
             "git-links",
+            "index-rebuild",
             "list",
             "mcp",
             "move",
@@ -165,7 +168,9 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "move-inspect",
             "move-legacy-inspect",
             "move-recover",
+            "preview",
             "query",
+            "redo",
             "refile",
             "reopen",
             "schema",
@@ -176,6 +181,8 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
             "template-instantiate",
             "template-preview",
             "template-validate",
+            "undo",
+            "validate",
             "version",
             "views"
         ]
@@ -190,6 +197,53 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
     let expected_domain_commands: Vec<&str> =
         CommandName::ALL.iter().map(|name| name.as_str()).collect();
     assert_eq!(domain_commands, expected_domain_commands);
+
+    let command_methods: Vec<&str> = data["command_methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.as_str().unwrap())
+        .collect();
+    for expected in [
+        "inbox.capture",
+        "node.edit_title",
+        "node.edit_body",
+        "node.set_priority",
+        "node.toggle_checklist",
+        "relationship.remove",
+    ] {
+        assert!(
+            command_methods.contains(&expected),
+            "missing command method {expected}"
+        );
+    }
+    let preview = data["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "preview")
+        .unwrap();
+    assert_eq!(preview["read_only"], true);
+    assert!(
+        preview["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag["name"] == "--vault")
+    );
+    let index = data["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "index-rebuild")
+        .unwrap();
+    assert!(
+        index["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|flag| flag["name"] == "--index")
+    );
 
     let exit_codes: Vec<(u64, &str)> = data["exit_codes"]
         .as_array()
@@ -220,6 +274,8 @@ fn schema_discovers_cli_commands_exit_codes_and_core_domain_commands() {
     assert!(text.contains("CLI commands:"));
     assert!(text.contains("Domain commands:"));
     assert!(text.contains("node.create"));
+    assert!(text.contains("Validated command methods:"));
+    assert!(text.contains("node.set_priority"));
     assert!(text.contains("Exit codes:"));
     assert!(text.contains("4 (io_error)"));
 }

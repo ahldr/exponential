@@ -20,10 +20,10 @@ pub const READ_ONLY: i32 = -32011;
 pub const UNSUPPORTED_SYNTAX: i32 = -32012;
 pub const QUERY_TOO_LARGE: i32 = -32013;
 
-pub(crate) const MAX_BODY_BYTES: usize = 32 * 1024;
-pub(crate) const MAX_PREVIEW_BYTES: usize = 256 * 1024;
-pub(crate) const HISTORY_MAX_ENTRIES: usize = 200;
-pub(crate) const HISTORY_MAX_BYTES: usize = 20 * 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = exponential_commands::MAX_BODY_BYTES;
+pub(crate) const MAX_PREVIEW_BYTES: usize = exponential_commands::MAX_PREVIEW_BYTES;
+pub(crate) const HISTORY_MAX_ENTRIES: usize = exponential_commands::HISTORY_MAX_ENTRIES;
+pub(crate) const HISTORY_MAX_BYTES: usize = exponential_commands::HISTORY_MAX_BYTES;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(untagged)]

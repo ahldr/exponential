@@ -1,0 +1,1087 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use exponential_index::Index;
+use exponential_org::FileRevision;
+use serde_json::{Value, json};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct Fixture {
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(label: &str) -> Self {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("exp-{label}-{}-{nonce}-{seq}", std::process::id()));
+        fs::create_dir_all(root.join("vault")).unwrap();
+        fs::create_dir_all(root.join("locks")).unwrap();
+        Self { root }
+    }
+
+    fn vault(&self) -> PathBuf {
+        self.root.join("vault")
+    }
+
+    fn locks(&self) -> PathBuf {
+        self.root.join("locks")
+    }
+
+    fn write(&self, relative: &str, contents: &str) -> PathBuf {
+        let path = self.vault().join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&path, contents).unwrap();
+        path
+    }
+
+    fn read(&self, relative: &str) -> String {
+        fs::read_to_string(self.vault().join(relative)).unwrap()
+    }
+
+    fn exp(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_exp"))
+            .current_dir(&self.root)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> (Option<i32>, Value, Output) {
+        let mut full = args.to_vec();
+        full.push("--json");
+        let output = self.exp(&full);
+        let code = output.status.code();
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+            panic!(
+                "invalid JSON for {full:?}: {error}: stdout={} stderr={}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (code, value, output)
+    }
+
+    fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(root: &Path, dir: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let metadata = fs::symlink_metadata(&path).unwrap();
+                if metadata.is_dir() {
+                    walk(root, &path, files);
+                } else if metadata.is_file() {
+                    files.push((
+                        path.strip_prefix(root).unwrap().to_owned(),
+                        fs::read(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&self.vault(), &self.vault(), &mut files);
+        files.sort_by(|left, right| left.0.cmp(&right.0));
+        files
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn revision(contents: &str) -> String {
+    FileRevision::from_bytes(contents.as_bytes()).to_string()
+}
+
+fn reconstruct(before: &str, hunks: &[Value]) -> String {
+    let mut out = String::new();
+    let mut cursor = 0usize;
+    for hunk in hunks {
+        let before_start = hunk["before_start"].as_u64().unwrap() as usize;
+        let before_end = hunk["before_end"].as_u64().unwrap() as usize;
+        out.push_str(&before[cursor..before_start]);
+        out.push_str(hunk["after"].as_str().unwrap());
+        cursor = before_end;
+    }
+    out.push_str(&before[cursor..]);
+    out
+}
+
+#[test]
+fn validate_is_read_only_and_reports_deterministic_findings() {
+    let fixture = Fixture::new("validate");
+    let clean = "* TODO Clean\n:PROPERTIES:\n:ID: clean\n:END:\n";
+    fixture.write("tasks.org", clean);
+    let before = fixture.snapshot();
+
+    let (code, payload, output) = fixture.json(&["validate", "--vault", "vault"]);
+    assert_eq!(code, Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(payload["command"], "validate");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["valid"], true);
+    assert_eq!(payload["data"]["count"], 0);
+    assert_eq!(payload["data"]["diagnostics"], json!([]));
+    assert_eq!(fixture.snapshot(), before);
+    let human = fixture.exp(&["validate", "--vault", "vault"]);
+    assert_eq!(human.status.code(), Some(0));
+    assert_eq!(String::from_utf8(human.stdout).unwrap(), "valid\n");
+
+    fixture.write(
+        "other.org",
+        "* TODO Duplicate\n:PROPERTIES:\n:ID: clean\n:END:\n<<<<<<< HEAD\n",
+    );
+    fixture.write(
+        "templates.org",
+        "* Broken template\n:PROPERTIES:\n:ID: tpl\n:EXP_TYPE: note\n:EXP_TEMPLATE: task\n:END:\nNo block\n",
+    );
+    let invalid_before = fixture.snapshot();
+    let (code, first, output) = fixture.json(&["validate", "--vault", "vault"]);
+    assert_eq!(code, Some(3));
+    assert!(output.stderr.is_empty());
+    assert_eq!(first["command"], "validate");
+    assert_eq!(first["ok"], false);
+    assert_eq!(first["error"]["code"], "validation_error");
+    assert_eq!(first["error"]["exit_code"], 3);
+    assert_eq!(first["data"]["valid"], false);
+    let diagnostics = first["data"]["diagnostics"].as_array().unwrap();
+    assert!(diagnostics.len() >= 3, "{first}");
+    assert_eq!(first["data"]["count"], diagnostics.len());
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|entry| entry["message"].as_str().unwrap())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|message| message == &"Git conflict marker")
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("duplicate ID"))
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.contains("BEGIN_EXAMPLE")),
+        "{messages:?}"
+    );
+    let (_, second, _) = fixture.json(&["validate", "--vault", "vault"]);
+    assert_eq!(first, second);
+    assert_eq!(fixture.snapshot(), invalid_before);
+
+    let human = fixture.exp(&["validate", "--vault", "vault"]);
+    assert_eq!(human.status.code(), Some(3));
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("other.org:"));
+    assert!(text.contains("Git conflict marker"));
+    assert!(text.contains("templates.org:"));
+}
+
+#[test]
+fn index_rebuild_creates_a_disposable_index_outside_the_vault() {
+    let fixture = Fixture::new("index");
+    let tasks =
+        "* TODO Alpha\n:PROPERTIES:\n:ID: alpha\n:EXP_KEY: A-1\n:END:\nBody quantum widget\n";
+    let notes = "* Note Beta\n:PROPERTIES:\n:ID: beta\n:END:\n";
+    fixture.write("tasks.org", tasks);
+    fixture.write("notes.org", notes);
+    fixture.write(
+        "excluded/skip.org",
+        "* TODO Skip\n:PROPERTIES:\n:ID: skip\n:END:\n",
+    );
+    let before = fixture.snapshot();
+    let index_path = fixture.root.join("state-index.sqlite");
+    let index_arg = index_path.to_string_lossy().into_owned();
+
+    let (code, payload, output) = fixture.json(&[
+        "index",
+        "rebuild",
+        "--vault",
+        "vault",
+        "--exclude",
+        "excluded",
+        "--index",
+        &index_arg,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(payload["command"], "index-rebuild");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["files"], 2);
+    let nodes = payload["data"]["nodes"].as_u64().unwrap();
+    assert_eq!(fixture.snapshot(), before);
+    let index = Index::open(&index_path).unwrap();
+    assert_eq!(index.all_nodes().unwrap().len() as u64, nodes);
+    assert_eq!(index.nodes_by_id("alpha").unwrap()[0].title, "Alpha");
+    assert_eq!(
+        index.search("quantum").unwrap()[0].id.as_deref(),
+        Some("alpha")
+    );
+    assert!(index.nodes_by_id("skip").unwrap().is_empty());
+    drop(index);
+
+    fs::remove_file(&index_path).unwrap();
+    let (code, again, _) = fixture.json(&[
+        "index-rebuild",
+        "--vault",
+        "vault",
+        "--exclude",
+        "excluded",
+        "--index",
+        &index_arg,
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(again["data"], payload["data"]);
+    let reopened = Index::open(&index_path).unwrap();
+    assert_eq!(reopened.all_nodes().unwrap().len() as u64, nodes);
+    assert_eq!(fixture.snapshot(), before);
+
+    let inside = fixture.vault().join("inside.sqlite");
+    let inside_arg = inside.to_string_lossy().into_owned();
+    let (code, refused, output) = fixture.json(&[
+        "index",
+        "rebuild",
+        "--vault",
+        "vault",
+        "--index",
+        &inside_arg,
+    ]);
+    assert_eq!(code, Some(3));
+    assert!(output.stderr.is_empty());
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["error"]["code"], "validation_error");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("outside the vault")
+    );
+    assert!(!inside.exists());
+    assert_eq!(fixture.snapshot(), before);
+}
+
+const PREVIEW_FILE: &str = "* TODO [#B] Task\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\nOld body\r\n";
+
+#[test]
+fn preview_returns_exact_hunks_without_writing_or_creating_locks() {
+    let fixture = Fixture::new("preview");
+    fixture.write("tasks.org", PREVIEW_FILE);
+    let before = fixture.snapshot();
+    let rev = revision(PREVIEW_FILE);
+    let priority_params = json!({
+        "id": "task",
+        "priority": "high",
+        "expected_revisions": {"tasks.org": rev},
+    })
+    .to_string();
+    let (code, payload, output) = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.set_priority",
+        &priority_params,
+    ]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(payload["command"], "preview");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["command"], "node.set_priority");
+    assert_eq!(payload["data"]["changed"], true);
+    let file = &payload["data"]["files"][0];
+    assert_eq!(file["path"], "tasks.org");
+    assert_eq!(file["revision"], rev);
+    let expected = PREVIEW_FILE.replace("[#B]", "[#A]");
+    assert_eq!(file["after_revision"], revision(&expected));
+    assert_eq!(file["changed"], true);
+    assert_eq!(
+        reconstruct(PREVIEW_FILE, file["hunks"].as_array().unwrap()),
+        expected
+    );
+    assert_eq!(fixture.snapshot(), before);
+    assert_eq!(fs::read_dir(fixture.locks()).unwrap().count(), 0);
+
+    let body = "New body\nsecond line\n";
+    let params = json!({
+        "id": "task",
+        "body": body,
+        "expected_revisions": {"tasks.org": rev},
+    })
+    .to_string();
+    let (code, payload, _) =
+        fixture.json(&["preview", "--vault", "vault", "node.edit_body", &params]);
+    assert_eq!(code, Some(0));
+    let expected_body =
+        "* TODO [#B] Task\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\nNew body\r\nsecond line\r\n";
+    let file = &payload["data"]["files"][0];
+    assert_eq!(file["after_revision"], revision(expected_body));
+    assert_eq!(
+        reconstruct(PREVIEW_FILE, file["hunks"].as_array().unwrap()),
+        expected_body
+    );
+    assert_eq!(fixture.snapshot(), before);
+
+    let unchanged = json!({
+        "id": "task",
+        "priority": "medium",
+        "expected_revisions": {"tasks.org": rev},
+    })
+    .to_string();
+    let (code, payload, _) = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.set_priority",
+        &unchanged,
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(payload["data"]["changed"], false);
+    assert_eq!(payload["data"]["files"][0]["hunks"], json!([]));
+
+    let human = fixture.exp(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.set_priority",
+        &priority_params,
+    ]);
+    assert_eq!(human.status.code(), Some(0));
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("node.set_priority: changed"));
+    assert!(human.contains("tasks.org:"));
+    assert!(human.contains("-* TODO [#B] Task"));
+    assert!(human.contains("+* TODO [#A] Task"));
+
+    let bad = fixture.json(&[
+        "preview",
+        "--vault",
+        "vault",
+        "node.set_priority",
+        r#"{"id":"task","priority":"urgent","expected_revisions":{"tasks.org":"stale"}}"#,
+    ]);
+    assert_eq!(bad.0, Some(3));
+    assert_eq!(bad.1["ok"], false);
+    assert_eq!(bad.1["error"]["code"], "validation_error");
+    let unknown = fixture.json(&["preview", "--vault", "vault", "node.nope", "{}"]);
+    assert_eq!(unknown.0, Some(3));
+    assert!(
+        unknown.1["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unregistered command method")
+    );
+    let retry = json!({
+        "id": "task",
+        "priority": "high",
+        "expected_revisions": {"tasks.org": rev},
+        "retry_key": "not-allowed-in-preview",
+    })
+    .to_string();
+    let rejected = fixture.json(&["preview", "--vault", "vault", "node.set_priority", &retry]);
+    assert_eq!(rejected.0, Some(3));
+    assert_eq!(fixture.snapshot(), before);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn apply_and_history_support_exact_bytes_undo_redo_and_conflicts() {
+    let fixture = Fixture::new("apply-undo");
+    const BEFORE: &str = "#+TITLE: Keep\r\n* TODO [#B] Task :old:\r\n:PROPERTIES:\r\n:ID: task\r\n:EXTRA: keep\r\n:END:\r\nBody line\r\n- [ ] One\r\n- [ ] Two\r\n";
+    fixture.write("tasks.org", BEFORE);
+    let base = revision(BEFORE);
+    let high = json!({
+        "id": "task",
+        "priority": "high",
+        "expected_revisions": {"tasks.org": base},
+    })
+    .to_string();
+    let (code, payload, output) =
+        fixture.json(&["apply", "vault", "locks", "node.set_priority", &high]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(payload["command"], "apply");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["changed"], true);
+    assert_eq!(payload["data"]["actor"], "exp-cli");
+    let token = payload["data"]["undo_token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("undo-"));
+    let after = BEFORE.replace("[#B]", "[#A]");
+    assert_eq!(fixture.read("tasks.org"), after);
+    let rev_after = revision(&after);
+    assert_eq!(payload["data"]["revision"], rev_after);
+    assert_eq!(payload["data"]["files"][0]["before_revision"], base);
+    assert_eq!(payload["data"]["files"][0]["after_revision"], rev_after);
+
+    let stale = json!({
+        "id": "task",
+        "priority": "low",
+        "expected_revisions": {"tasks.org": base},
+    })
+    .to_string();
+    let (code, stale_payload, _) =
+        fixture.json(&["apply", "vault", "locks", "node.set_priority", &stale]);
+    assert_eq!(code, Some(5));
+    assert_eq!(stale_payload["ok"], false);
+    assert_eq!(stale_payload["error"]["code"], "conflict");
+    assert_eq!(fixture.read("tasks.org"), after);
+
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["command"], "undo");
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(undone["data"]["files"][0]["before_revision"], rev_after);
+    assert_eq!(undone["data"]["files"][0]["after_revision"], base);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let (code, no_redo_cleared, _) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.set_priority",
+        &json!({
+            "id": "task",
+            "priority": "medium",
+            "expected_revisions": {"tasks.org": base},
+        })
+        .to_string(),
+    ]);
+    assert_eq!(code, Some(0));
+    assert_eq!(no_redo_cleared["data"]["changed"], false);
+    assert!(no_redo_cleared["data"]["undo_token"].is_null());
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(redone["command"], "redo");
+    assert_eq!(fixture.read("tasks.org"), after);
+
+    let (code, new_mutation, _) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.set_rank",
+        &json!({
+            "id": "task",
+            "rank": "a1",
+            "expected_revisions": {"tasks.org": rev_after},
+        })
+        .to_string(),
+    ]);
+    assert_eq!(code, Some(0));
+    assert!(new_mutation["data"]["changed"].as_bool().unwrap());
+    let ranked = fixture.read("tasks.org");
+    assert_eq!(
+        ranked,
+        after.replace(":EXTRA: keep\r\n", ":EXTRA: keep\r\n:EXP_RANK: a1\r\n")
+    );
+    let (code, nothing_to_redo, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert_eq!(nothing_to_redo["error"]["code"], "validation_error");
+    assert!(
+        nothing_to_redo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to redo")
+    );
+    assert_eq!(fixture.read("tasks.org"), ranked);
+
+    let (code, undone_rank, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert!(undone_rank["data"]["changed"].as_bool().unwrap());
+    assert_eq!(fixture.read("tasks.org"), after);
+
+    fixture.write("tasks.org", &format!("{after}# external\r\n"));
+    let external = fixture.read("tasks.org");
+    let (code, refused, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(5));
+    assert_eq!(refused["error"]["code"], "conflict");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tasks.org")
+    );
+    assert_eq!(fixture.read("tasks.org"), external);
+
+    let (code, invalid, _) = fixture.json(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.edit_title",
+        &json!({
+            "id": "task",
+            "expected_revision": revision(&external),
+            "title": "Bad\nTitle",
+        })
+        .to_string(),
+    ]);
+    assert_eq!(code, Some(3));
+    assert_eq!(invalid["error"]["code"], "validation_error");
+    assert_eq!(fixture.read("tasks.org"), external);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn batch_evaluates_evolving_revisions_translates_offsets_and_groups_undo() {
+    let fixture = Fixture::new("batch");
+    const BEFORE: &str = "* TODO [#B] Task :old:\r\n:PROPERTIES:\r\n:ID: task\r\n:END:\r\nBody\r\n- [ ] One\r\n- [ ] Two\r\n\r\n* TODO Other\r\n:PROPERTIES:\r\n:ID: other\r\n:END:\r\n";
+    fixture.write("tasks.org", BEFORE);
+    let base = revision(BEFORE);
+    let offset = BEFORE.find("- [ ] One").unwrap();
+    let items = json!([
+        {
+            "method": "node.set_tags",
+            "params": {
+                "id": "task",
+                "tags": ["old", "new"],
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+        {
+            "method": "node.toggle_checklist",
+            "params": {
+                "id": "task",
+                "offset": offset,
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+        {
+            "method": "node.set_priority",
+            "params": {
+                "id": "other",
+                "priority": "low",
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+        {
+            "method": "node.set_workflow_state",
+            "params": {
+                "id": "task",
+                "state": "BOGUS",
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+        {
+            "method": "node.set_effort",
+            "params": {
+                "id": "task",
+                "effort": "1:30",
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+    ])
+    .to_string();
+    let batch_path = fixture.root.join("batch.json");
+    fs::write(&batch_path, &items).unwrap();
+    let batch_arg = format!("@{}", batch_path.display());
+    let (code, payload, output) = fixture.json(&["batch", "vault", "locks", &batch_arg]);
+    assert_eq!(code, Some(3), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(payload["command"], "batch");
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["changed"], true);
+    assert_eq!(payload["data"]["stopped"], false);
+    let results = payload["data"]["results"].as_array().unwrap();
+    let statuses: Vec<&str> = results
+        .iter()
+        .map(|result| result["status"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        statuses,
+        ["applied", "applied", "applied", "rejected", "applied"]
+    );
+    assert_eq!(results[3]["method"], "node.set_workflow_state");
+    assert_eq!(results[3]["error"]["code"], "validation_error");
+    assert_eq!(results[3]["error"]["exit_code"], 3);
+    assert!(results[0]["result"]["id"] == "task");
+    assert!(payload["data"]["undo_token"].is_string());
+    let after = fixture.read("tasks.org");
+    let expected = BEFORE
+        .replace(":old:", ":old:new:")
+        .replace("- [ ] One", "- [X] One")
+        .replace("* TODO Other", "* TODO [#C] Other")
+        .replace(":ID: task\r\n", ":ID: task\r\n:EFFORT: 1:30\r\n");
+    assert_eq!(after, expected);
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["files"][0]["path"], "tasks.org");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, _redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), after);
+    let (code, redone_again, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        redone_again["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to redo")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn batch_stops_on_revision_conflict_continues_non_conflicts_and_rejects_mixed_moves() {
+    let fixture = Fixture::new("batch-stop");
+    const BEFORE: &str = "* TODO [#B] Task\n:PROPERTIES:\n:ID: task\n:END:\n\n* TODO Other\n:PROPERTIES:\n:ID: other\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let base = revision(BEFORE);
+    let stale = revision("stale");
+    let items = json!([
+        {
+            "method": "node.set_priority",
+            "params": {
+                "id": "task",
+                "priority": "high",
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+        {
+            "method": "node.set_tags",
+            "params": {
+                "id": "task",
+                "tags": ["new"],
+                "expected_revisions": {"tasks.org": stale},
+            },
+        },
+        {
+            "method": "node.set_rank",
+            "params": {
+                "id": "task",
+                "rank": "a1",
+                "expected_revisions": {"tasks.org": base},
+            },
+        },
+    ])
+    .to_string();
+    let (code, payload, _) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(5));
+    assert_eq!(payload["ok"], true);
+    assert_eq!(payload["data"]["changed"], true);
+    assert_eq!(payload["data"]["stopped"], true);
+    let results = payload["data"]["results"].as_array().unwrap();
+    assert_eq!(results[0]["status"], "applied");
+    assert_eq!(results[1]["status"], "rejected");
+    assert_eq!(results[1]["method"], "node.set_tags");
+    assert_eq!(results[1]["error"]["code"], "conflict");
+    assert_eq!(results[1]["error"]["exit_code"], 5);
+    assert!(
+        results[1]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tasks.org changed")
+    );
+    assert_eq!(results[2]["status"], "skipped");
+    assert_eq!(results[2]["reason"], "stopped after revision conflict");
+    let after = BEFORE.replace("[#B]", "[#A]");
+    assert_eq!(fixture.read("tasks.org"), after);
+    let (code, _undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+
+    let human = fixture.exp(&[
+        "batch",
+        "vault",
+        "locks",
+        &json!([{
+            "method": "node.set_priority",
+            "params": {
+                "id": "task",
+                "priority": "low",
+                "expected_revisions": {"tasks.org": stale},
+            },
+        }])
+        .to_string(),
+    ]);
+    assert_eq!(human.status.code(), Some(5));
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("0 rejected node.set_priority: conflict:"));
+    assert!(human.contains("changed: false; stopped: true"));
+
+    const ONE: &str = "* TODO Move\n:PROPERTIES:\n:ID: move\n:END:\n";
+    const TWO: &str = "* Destination\n:PROPERTIES:\n:ID: dest\n:END:\n";
+    fixture.write("one.org", ONE);
+    fixture.write("two.org", TWO);
+    let one = revision(ONE);
+    let two = revision(TWO);
+    let mixed = json!([
+        {
+            "method": "node.set_priority",
+            "params": {
+                "id": "move",
+                "priority": "high",
+                "expected_revisions": {"one.org": one},
+            },
+        },
+        {
+            "method": "node.set_parent",
+            "params": {
+                "id": "move",
+                "parent": "dest",
+                "expected_revisions": {"one.org": one, "two.org": two},
+            },
+        },
+    ])
+    .to_string();
+    let (code, rejected, _) = fixture.json(&["batch", "vault", "locks", &mixed]);
+    assert_eq!(code, Some(3));
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(rejected["error"]["code"], "validation_error");
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cross-file move")
+    );
+    assert_eq!(fixture.read("one.org"), ONE);
+    assert_eq!(fixture.read("two.org"), TWO);
+
+    let too_many = json!(
+        (0..65)
+            .map(|_| json!({
+                "method": "node.set_rank",
+                "params": {
+                    "id": "move",
+                    "rank": "a1",
+                    "expected_revisions": {"one.org": one},
+                },
+            }))
+            .collect::<Vec<_>>()
+    )
+    .to_string();
+    let (code, rejected, _) = fixture.json(&["batch", "vault", "locks", &too_many]);
+    assert_eq!(code, Some(3));
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("1 to 64 items")
+    );
+    assert_eq!(fixture.read("one.org"), ONE);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn named_mutation_commands_record_history_for_undo() {
+    let fixture = Fixture::new("named-history");
+    const BEFORE: &str = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let rev = revision(BEFORE);
+    let output = fixture.exp(&[
+        "edit-title",
+        "vault",
+        "locks",
+        "task",
+        &rev,
+        "New",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        fixture.read("tasks.org"),
+        "* TODO New\n:PROPERTIES:\n:ID: task\n:END:\n"
+    );
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["command"], "undo");
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(redone["command"], "redo");
+    assert_eq!(
+        fixture.read("tasks.org"),
+        "* TODO New\n:PROPERTIES:\n:ID: task\n:END:\n"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn generic_commands_refuse_writes_when_metadata_safety_is_unavailable() {
+    let fixture = Fixture::new("generic-nonmac");
+    const BEFORE: &str = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    fixture.write("tasks.org", BEFORE);
+    let params = json!({
+        "id": "task",
+        "priority": "high",
+        "expected_revisions": {"tasks.org": revision(BEFORE)},
+    })
+    .to_string();
+    let (code, payload, _) =
+        fixture.json(&["apply", "vault", "locks", "node.set_priority", &params]);
+    assert_eq!(code, Some(4));
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("metadata-safe replacement is unavailable")
+    );
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, undo, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(3));
+    assert!(
+        undo["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nothing to undo")
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn web_command_parity_covers_create_capture_fields_relations_archive_and_delete() {
+    let fixture = Fixture::new("web-parity");
+    const BEFORE: &str = "#+TODO: INBOX TODO NEXT | DONE CANCELLED\r\n* INBOX Existing\r\n:PROPERTIES:\r\n:ID: existing\r\n:END:\r\n";
+    fixture.write("tasks.org", BEFORE);
+    let base = revision(BEFORE);
+    let created_id = "0190f0f0-0000-7000-8000-0000000000aa";
+    let revisions = json!({"tasks.org": base});
+    let items = json!([
+        {
+            "method": "node.create",
+            "params": {"path": "tasks.org", "state": "TODO", "title": "Created", "id": created_id, "expected_revisions": revisions}
+        },
+        {
+            "method": "inbox.capture",
+            "params": {"path": "tasks.org", "title": "Captured", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.set_workflow_state",
+            "params": {"id": created_id, "state": "NEXT", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.complete",
+            "params": {"id": created_id, "state": "DONE", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.reopen",
+            "params": {"id": created_id, "state": "TODO", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.set_tags",
+            "params": {"id": "existing", "tags": ["work", "urgent"], "expected_revisions": revisions}
+        },
+        {
+            "method": "node.set_scheduled",
+            "params": {"id": "existing", "timestamp": "<2026-12-30 Wed>", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.set_deadline",
+            "params": {"id": "existing", "timestamp": "<2026-12-31 Thu>", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.set_energy",
+            "params": {"id": "existing", "energy": "high", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.set_property",
+            "params": {"id": "existing", "name": "CUSTOM", "value": "value", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.edit_body",
+            "params": {"id": "existing", "body": "Body\n", "expected_revisions": revisions}
+        },
+        {
+            "method": "relationship.add",
+            "params": {"id": "existing", "kind": "depends_on", "target": created_id, "expected_revisions": revisions}
+        },
+        {
+            "method": "relationship.remove",
+            "params": {"id": "existing", "kind": "depends_on", "target": created_id, "expected_revisions": revisions}
+        },
+        {
+            "method": "node.archive",
+            "params": {"id": "existing", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.unarchive",
+            "params": {"id": "existing", "expected_revisions": revisions}
+        },
+        {
+            "method": "node.delete",
+            "params": {"id": "existing", "expected_revisions": revisions}
+        },
+    ])
+    .to_string();
+    let (code, payload, output) = fixture.json(&["batch", "vault", "locks", &items]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(payload["data"]["changed"], true);
+    assert_eq!(payload["data"]["stopped"], false);
+    assert_eq!(payload["data"]["results"].as_array().unwrap().len(), 16);
+    for result in payload["data"]["results"].as_array().unwrap() {
+        assert_eq!(result["status"], "applied", "{result}");
+    }
+    let after = fixture.read("tasks.org");
+    assert!(!after.contains("INBOX Existing"));
+    assert!(after.contains("INBOX Captured\r\n"));
+    assert!(after.contains(&format!(
+        "* TODO Created\r\n:PROPERTIES:\r\n:ID: {created_id}\r\n:EXP_TYPE: task\r\n:END:\r\n"
+    )));
+    assert!(fixture.read("tasks.org").ends_with("\r\n"));
+
+    let (code, undone, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(undone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), BEFORE);
+    let (code, redone, _) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(redone["data"]["changed"], true);
+    assert_eq!(fixture.read("tasks.org"), after);
+
+    let human = fixture.exp(&[
+        "apply",
+        "vault",
+        "locks",
+        "node.set_priority",
+        &json!({
+            "id": created_id,
+            "priority": "low",
+            "expected_revisions": {"tasks.org": revision(&after)},
+        })
+        .to_string(),
+    ]);
+    assert_eq!(human.status.code(), Some(0));
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert!(human.contains("tasks.org: changed (revision: "));
+    assert!(human.contains("undo: undo-"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cross_file_move_history_requires_journal_acknowledgement_and_replays() {
+    let fixture = Fixture::new("move-history");
+    const SOURCE: &str =
+        "* TODO Move\r\n:PROPERTIES:\r\n:ID: move\r\n:END:\r\nBody\r\n\r\n* Keep\r\n";
+    const DESTINATION: &str = "* Destination\r\n:PROPERTIES:\r\n:ID: dest\r\n:END:\r\n";
+    fixture.write("source.org", SOURCE);
+    fixture.write("destination.org", DESTINATION);
+    let params = json!({
+        "id": "move",
+        "parent": "dest",
+        "expected_revisions": {
+            "source.org": revision(SOURCE),
+            "destination.org": revision(DESTINATION),
+        },
+    })
+    .to_string();
+    let (code, applied, output) =
+        fixture.json(&["apply", "vault", "locks", "node.set_parent", &params]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(applied["data"]["journal_retained"], true);
+    assert_eq!(applied["data"]["files"].as_array().unwrap().len(), 2);
+    let moved_source = fixture.read("source.org");
+    let moved_destination = fixture.read("destination.org");
+    assert!(moved_source.contains("* Keep\r\n"));
+    assert!(moved_destination.contains("** TODO Move\r\n"));
+
+    let (code, blocked, _) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(5));
+    assert_eq!(blocked["error"]["code"], "conflict");
+    assert_eq!(fixture.read("source.org"), moved_source);
+    assert_eq!(fixture.read("destination.org"), moved_destination);
+
+    acknowledge_move_journal(&fixture);
+    let (code, undone, output) = fixture.json(&["undo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(undone["data"]["journal_retained"], true);
+    assert_eq!(fixture.read("source.org"), SOURCE);
+    assert_eq!(fixture.read("destination.org"), DESTINATION);
+
+    acknowledge_move_journal(&fixture);
+    let (code, redone, output) = fixture.json(&["redo", "vault", "locks"]);
+    assert_eq!(code, Some(0), "{output:?}");
+    assert_eq!(redone["data"]["journal_retained"], true);
+    assert_eq!(fixture.read("source.org"), moved_source);
+    assert_eq!(fixture.read("destination.org"), moved_destination);
+}
+
+#[cfg(target_os = "macos")]
+fn acknowledge_move_journal(fixture: &Fixture) {
+    let inspect = fixture.exp(&["move-inspect", "locks"]);
+    assert!(inspect.status.success(), "{inspect:?}");
+    let text = String::from_utf8(inspect.stdout).unwrap();
+    let field = |label: &str| -> String {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .unwrap_or_else(|| panic!("missing {label} in move-inspect: {text:?}"))
+            .trim()
+            .to_owned()
+    };
+    let journal = field("journal revision: ");
+    let source = field("source revision: ");
+    let destination = field("destination revision: ");
+    let ack = fixture.exp(&["move-ack", "locks", &journal, &source, &destination]);
+    assert!(
+        ack.status.success(),
+        "move-ack failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ack.stdout),
+        String::from_utf8_lossy(&ack.stderr)
+    );
+}
+
+#[test]
+fn history_is_bound_to_its_vault_and_never_writes_across_boundaries() {
+    let first = Fixture::new("history-vault-a");
+    let before = "* TODO Task\n:PROPERTIES:\n:ID: task\n:END:\n";
+    first.write("tasks.org", before);
+    let second = Fixture::new("history-vault-b");
+    second.write("tasks.org", before);
+    let forged_lock = second.root.join("forged-locks");
+    fs::create_dir(&forged_lock).unwrap();
+    let entry = json!({
+        "schema_version": 1,
+        "vault": second.vault().canonicalize().unwrap(),
+        "next_token": 1,
+        "undo": [{
+            "token": "undo-1",
+            "files": [{
+                "path": "../outside.org",
+                "before_bytes": before,
+                "after_bytes": "* TODO Changed\n",
+                "before_revision": revision(before),
+                "after_revision": revision("* TODO Changed\n"),
+            }],
+        }],
+        "redo": [],
+    });
+    fs::write(
+        forged_lock.join("cli-history.json"),
+        serde_json::to_vec(&entry).unwrap(),
+    )
+    .unwrap();
+    let lock_arg = forged_lock.to_string_lossy().into_owned();
+    let (code, payload, output) = second.json(&["undo", "vault", &lock_arg]);
+    assert_eq!(code, Some(3), "{output:?}");
+    assert_eq!(payload["error"]["code"], "validation_error");
+    assert_eq!(second.read("tasks.org"), before);
+    assert!(!second.root.join("outside.org").exists());
+
+    let mut wrong_vault = entry;
+    wrong_vault["vault"] = json!(first.vault().canonicalize().unwrap());
+    fs::write(
+        forged_lock.join("cli-history.json"),
+        serde_json::to_vec(&wrong_vault).unwrap(),
+    )
+    .unwrap();
+    let (code, payload, _) = second.json(&["undo", "vault", &lock_arg]);
+    assert_eq!(code, Some(3));
+    assert!(
+        payload["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("belongs to another vault")
+    );
+    assert_eq!(second.read("tasks.org"), before);
+}

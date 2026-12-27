@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     ffi::OsString,
+    fs,
     io::Write,
     path::{Component, Path, PathBuf},
 };
@@ -16,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     exit::CliError,
     files::FilesRequest,
+    history::{self, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -155,7 +157,9 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
         excludes: Vec::new(),
     })?;
     let plan = build_plan(&loaded, selector, file, title, state, Some(expected))?;
-    let revision = coordinator
+    let before_source = fs::read_to_string(canonical_vault.join(&plan.destination_path))
+        .map_err(|error| CliError::io(format!("cannot read template destination: {error}")))?;
+    let new_revision = coordinator
         .write_durable_with_metadata_guard_locked(
             &writer,
             &canonical_vault.join(&plan.destination_path),
@@ -164,7 +168,7 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
         )
         .map_err(crate::coord::write_error)?;
     let mut report = plan.report;
-    let revision = revision.to_string();
+    let revision = new_revision.to_string();
     if revision != report.after_revision {
         return Err(CliError::uncertain(format!(
             "template instantiation committed with unexpected revision {revision}; inspect {} before retrying",
@@ -172,6 +176,25 @@ pub fn instantiate(args: &[OsString]) -> Result<TemplatePlanReport, CliError> {
         )));
     }
     report.after_revision = revision;
+    let after_source = String::from_utf8(plan.updated)
+        .map_err(|_| CliError::io("template instantiation produced non-UTF-8 bytes"))?;
+    if let Err(error) = history::record_single(
+        &canonical_locks,
+        &canonical_vault,
+        RecordedFile::new(
+            report.destination.clone(),
+            before_source,
+            after_source,
+            plan.before_revision,
+            new_revision,
+        ),
+        None,
+    ) {
+        return Err(CliError::uncertain(format!(
+            "template instantiation committed but history could not be saved: {}; inspect before retrying",
+            error.message()
+        )));
+    }
     Ok(report)
 }
 

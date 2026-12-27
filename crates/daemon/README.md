@@ -597,8 +597,12 @@ unresolved journal.
 
 ## Validated commands, preview, batch and history
 
-`VaultMutations::register` installs the command surface on macOS. Every method
-requires authentication on TCP or the per-instance bearer token on HTTP. The
+`VaultMutations::register` installs the command surface on macOS. The shared
+`exponential-commands` crate owns command specification validation, planning,
+exact preview hunks, execution and batch primitives; the same crate backs the
+offline `exp preview`, `exp apply`, `exp batch`, `exp undo` and `exp redo`
+commands. Every method requires authentication on TCP or the per-instance
+bearer token on HTTP. The
 registry also answers `system.capabilities` with no parameters, reporting the
 protocol version, flags (`editing`, `previews`, `undo`, `notifications`,
 `search`, `changeFeed`), registered methods and limits. Flags are derived from

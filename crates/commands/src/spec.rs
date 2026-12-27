@@ -10,11 +10,11 @@ use super::validate::{
     validate_single_revision, validate_state_name, validate_tags, validate_timestamp_field,
     validate_title, validate_title_value,
 };
-use crate::RpcError;
+use crate::CommandError;
 
-use crate::protocol::MAX_BODY_BYTES;
+use crate::MAX_BODY_BYTES;
 
-pub(crate) const COMMAND_METHODS: &[&str] = &[
+pub const COMMAND_METHODS: &[&str] = &[
     "node.create",
     "inbox.capture",
     "node.set_workflow_state",
@@ -38,12 +38,12 @@ pub(crate) const COMMAND_METHODS: &[&str] = &[
     "node.delete",
 ];
 
-pub(crate) fn is_command_method(method: &str) -> bool {
+pub fn is_command_method(method: &str) -> bool {
     COMMAND_METHODS.contains(&method) || method == "node.edit_title"
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PriorityParam {
+pub enum PriorityParam {
     High,
     Medium,
     Low,
@@ -82,7 +82,7 @@ impl<'de> Deserialize<'de> for PriorityParam {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum RelationshipParam {
+pub enum RelationshipParam {
     DependsOn,
     RelatedTo,
     DuplicateOf,
@@ -127,7 +127,7 @@ impl<'de> Deserialize<'de> for RelationshipParam {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CheckboxParam {
+pub enum CheckboxParam {
     Unchecked,
     Partial,
     Checked,
@@ -301,7 +301,7 @@ struct TargetSpec {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum Spec {
+pub enum Spec {
     EditTitle {
         id: String,
         expected_revision: String,
@@ -418,7 +418,7 @@ pub(crate) enum Spec {
 }
 
 impl Spec {
-    pub(crate) fn expected_revisions(&self) -> Option<&BTreeMap<String, String>> {
+    pub fn expected_revisions(&self) -> Option<&BTreeMap<String, String>> {
         match self {
             Self::EditTitle { .. } => None,
             Self::Create {
@@ -487,7 +487,7 @@ impl Spec {
         }
     }
 
-    pub(crate) fn method(&self) -> &'static str {
+    pub fn method(&self) -> &'static str {
         match self {
             Self::EditTitle { .. } => "node.edit_title",
             Self::Create { .. } => "node.create",
@@ -515,16 +515,16 @@ impl Spec {
     }
 }
 
-pub(crate) fn parse_spec(method: &str, params: Option<Value>) -> Result<Spec, RpcError> {
+pub fn parse_spec(method: &str, params: Option<Value>) -> Result<Spec, CommandError> {
     let Some(Value::Object(map)) = params else {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "expected command parameters object",
         ));
     };
     parse_spec_map(method, map)
 }
 
-pub(crate) fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, RpcError> {
+pub fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Spec, CommandError> {
     let value = Value::Object(map);
     let spec = match method {
         "node.edit_title" => {
@@ -615,7 +615,9 @@ pub(crate) fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Sp
             validate_id_field(&parsed.parent)?;
             validate_expected_revisions(&parsed.expected_revisions)?;
             if parsed.id == parsed.parent {
-                return Err(RpcError::invalid_params("node cannot be its own parent"));
+                return Err(CommandError::invalid_params(
+                    "node cannot be its own parent",
+                ));
             }
             Spec::SetParent {
                 id: parsed.id,
@@ -696,14 +698,14 @@ pub(crate) fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Sp
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
             {
-                return Err(RpcError::invalid_params("invalid property name"));
+                return Err(CommandError::invalid_params("invalid property name"));
             }
             if parsed.value.is_empty()
                 || parsed.value.len() > 4096
                 || parsed.value.contains(['\r', '\n', '\0'])
                 || parsed.value.trim() != parsed.value
             {
-                return Err(RpcError::invalid_params("invalid property value"));
+                return Err(CommandError::invalid_params("invalid property value"));
             }
             validate_property(&parsed.name, &parsed.value)?;
             Spec::SetProperty {
@@ -718,7 +720,7 @@ pub(crate) fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Sp
             validate_id_field(&parsed.id)?;
             validate_expected_revisions(&parsed.expected_revisions)?;
             if parsed.body.len() > MAX_BODY_BYTES || parsed.body.contains('\0') {
-                return Err(RpcError::invalid_params(
+                return Err(CommandError::invalid_params(
                     "body exceeds limit or contains NUL",
                 ));
             }
@@ -745,7 +747,7 @@ pub(crate) fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Sp
             validate_expected_revisions(&parsed.expected_revisions)?;
             validate_id_field(&parsed.target)?;
             if parsed.id == parsed.target {
-                return Err(RpcError::invalid_params(
+                return Err(CommandError::invalid_params(
                     "relationship target must differ from source",
                 ));
             }
@@ -784,11 +786,11 @@ pub(crate) fn parse_spec_map(method: &str, map: Map<String, Value>) -> Result<Sp
                 },
             }
         }
-        _ => return Err(RpcError::invalid_params("unregistered command method")),
+        _ => return Err(CommandError::invalid_params("unregistered command method")),
     };
     Ok(spec)
 }
 
-fn params_error(error: serde_json::Error) -> RpcError {
-    RpcError::invalid_params(format!("invalid command parameters: {error}"))
+fn params_error(error: serde_json::Error) -> CommandError {
+    CommandError::invalid_params(format!("invalid command parameters: {error}"))
 }

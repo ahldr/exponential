@@ -9,6 +9,7 @@ name = "exp"
 path = "src/main.rs"
 
 [dependencies]
+exponential-commands = { path = "../commands" }
 exponential-core = { path = "../core" }
 exponential-index = { path = "../index" }
 exponential-org = { path = "../org" }

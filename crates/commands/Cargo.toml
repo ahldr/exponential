@@ -1,0 +1,16 @@
+[package]
+name = "exponential-commands"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+exponential-core = { path = "../core" }
+exponential-index = { path = "../index" }
+exponential-org = { path = "../org" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v7"] }
+
+[lints]
+workspace = true

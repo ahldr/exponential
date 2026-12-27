@@ -4,13 +4,11 @@ use exponential_org::{
 };
 use serde_json::{Value, json};
 
-use super::conflict;
-use crate::RpcError;
-use crate::mutation::{ApplyError, edit_error, write_error};
+use crate::{ApplyError, CommandError, edit_error, write_error};
 
 use super::plan::{Plan, PlanAction};
 
-pub(crate) fn execute(
+pub fn execute(
     plan: &mut Plan,
     coordinator: &WriteCoordinator,
     vault: &VaultConfig,
@@ -58,14 +56,16 @@ pub(crate) fn execute(
                 .iter()
                 .find(|file| file.path == *source)
                 .ok_or_else(|| {
-                    ApplyError::Rejected(RpcError::invalid_params("move source missing from plan"))
+                    ApplyError::Rejected(CommandError::invalid_params(
+                        "move source missing from plan",
+                    ))
                 })?;
             let destination_plan = plan
                 .files
                 .iter()
                 .find(|file| file.path == *destination)
                 .ok_or_else(|| {
-                    ApplyError::Rejected(RpcError::invalid_params(
+                    ApplyError::Rejected(CommandError::invalid_params(
                         "move destination missing from plan",
                     ))
                 })?;
@@ -96,7 +96,7 @@ pub(crate) fn execute(
     }
 }
 
-pub(crate) fn move_error(error: MoveError) -> ApplyError {
+pub fn move_error(error: MoveError) -> ApplyError {
     if error.outcome_uncertain() {
         return ApplyError::Uncertain;
     }
@@ -104,13 +104,13 @@ pub(crate) fn move_error(error: MoveError) -> ApplyError {
         MoveError::Write(error) => write_error(error),
         MoveError::Edit(error) => edit_error(error).into(),
         MoveError::Conflict { .. } | MoveError::InvalidInput(_) | MoveError::InvalidJournal => {
-            conflict(error.to_string()).into()
+            CommandError::conflict(error.to_string()).into()
         }
         MoveError::Io { .. } | MoveError::Uncertain(_) => ApplyError::Uncertain,
     }
 }
 
-pub(crate) fn response_files(plan: &Plan) -> Value {
+pub fn response_files(plan: &Plan) -> Value {
     Value::Array(
         plan.files
             .iter()

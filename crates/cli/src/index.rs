@@ -1,0 +1,183 @@
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use exponential_index::Index;
+use serde::Serialize;
+
+use crate::{
+    exit::CliError,
+    files::{self, FilesRequest},
+    output::OutputFormat,
+};
+
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexRebuildRequest {
+    pub files: FilesRequest,
+    pub index: PathBuf,
+}
+
+#[derive(Serialize)]
+pub struct IndexRebuildReport {
+    vault: String,
+    excludes: Vec<String>,
+    index: String,
+    files: usize,
+    nodes: usize,
+}
+
+pub fn rebuild(request: &IndexRebuildRequest) -> Result<IndexRebuildReport, CliError> {
+    let vault = fs::canonicalize(&request.files.vault).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve vault {}: {error}",
+            request.files.vault.display()
+        ))
+    })?;
+    if !vault.is_dir() {
+        return Err(CliError::io(format!(
+            "vault {} is not a directory",
+            request.files.vault.display()
+        )));
+    }
+    let requested_name = request
+        .index
+        .file_name()
+        .ok_or_else(|| CliError::validation("index path must name a file"))?;
+    let parent = request
+        .index
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = fs::canonicalize(parent).map_err(|error| {
+        CliError::io(format!(
+            "cannot resolve index directory {}: {error}",
+            parent.display()
+        ))
+    })?;
+    if !canonical_parent.is_dir() {
+        return Err(CliError::validation(format!(
+            "index directory is not a directory: {}",
+            parent.display()
+        )));
+    }
+    if canonical_parent.starts_with(&vault) {
+        return Err(CliError::validation("index path must be outside the vault"));
+    }
+    let target = canonical_parent.join(requested_name);
+    if let Ok(metadata) = fs::symlink_metadata(&target)
+        && !metadata.file_type().is_file()
+    {
+        return Err(CliError::validation(format!(
+            "index path must be a regular file: {}",
+            target.display()
+        )));
+    }
+
+    let paths = files::discover_vault(&request.files)?;
+    let mut loaded = Vec::with_capacity(paths.len());
+    for relative in paths {
+        let relative_text = relative.to_str().ok_or_else(|| {
+            CliError::io(format!(
+                "non-UTF-8 path inside vault: {}",
+                relative.display()
+            ))
+        })?;
+        let full = vault.join(&relative);
+        let source = fs::read_to_string(&full)
+            .map_err(|error| CliError::io(format!("cannot read {}: {error}", full.display())))?;
+        loaded.push((relative_text.replace('\\', "/"), source));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let temp = canonical_parent.join(format!(
+        ".exp-index-{}-{nonce}-{sequence}.tmp",
+        std::process::id()
+    ));
+    let result = rebuild_temp(&temp, &target, &loaded);
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut sidecar = temp.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+    let report = result?;
+    Ok(IndexRebuildReport {
+        vault: request.files.vault_display(),
+        excludes: request.files.excludes_display(),
+        index: target.display().to_string(),
+        files: loaded.len(),
+        nodes: report,
+    })
+}
+
+fn rebuild_temp(
+    temp: &Path,
+    target: &Path,
+    loaded: &[(String, String)],
+) -> Result<usize, CliError> {
+    let mut index =
+        Index::open(temp).map_err(|error| CliError::io(format!("cannot create index: {error}")))?;
+    index
+        .rebuild(
+            loaded
+                .iter()
+                .map(|(path, source)| (path.as_str(), source.as_str())),
+        )
+        .map_err(|error| CliError::io(format!("cannot rebuild index: {error}")))?;
+    let nodes = index
+        .all_nodes()
+        .map_err(|error| CliError::io(format!("cannot read rebuilt index: {error}")))?
+        .len();
+    drop(index);
+    let file = fs::File::open(temp)
+        .map_err(|error| CliError::io(format!("cannot open rebuilt index: {error}")))?;
+    file.sync_all()
+        .map_err(|error| CliError::io(format!("cannot sync rebuilt index: {error}")))?;
+    drop(file);
+    fs::rename(temp, target).map_err(|error| {
+        CliError::io(format!(
+            "cannot publish index {}: {error}",
+            target.display()
+        ))
+    })?;
+    if let Some(parent) = target.parent() {
+        let _ = fs::File::open(parent).and_then(|directory| directory.sync_all());
+    }
+    let reopened = Index::open(target)
+        .map_err(|error| CliError::io(format!("cannot verify index: {error}")))?;
+    let verified = reopened
+        .all_nodes()
+        .map_err(|error| CliError::io(format!("cannot verify index: {error}")))?
+        .len();
+    if verified != nodes {
+        return Err(CliError::io("rebuilt index verification count mismatch"));
+    }
+    Ok(nodes)
+}
+
+pub fn write_result(
+    writer: &mut impl Write,
+    format: OutputFormat,
+    report: &IndexRebuildReport,
+) -> Result<(), CliError> {
+    match format {
+        OutputFormat::Json => crate::output::write_success(writer, "index-rebuild", report),
+        OutputFormat::Human => writeln!(
+            writer,
+            "{}: rebuilt {} file(s), {} node(s) at {}",
+            report.vault, report.files, report.nodes, report.index
+        )
+        .map_err(|error| CliError::io(format!("cannot report index rebuild: {error}"))),
+    }
+}

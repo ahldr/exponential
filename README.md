@@ -9,7 +9,10 @@ Emacs, or give an agent the same files and commands.
 macOS preview is a retired prototype kept for reference. The `exp` CLI
 inspects Org vaults (`files`, `diagnose`, `list`, `show`, `search`, `query`,
 `summary`, `context`, `views`), captures inbox tasks, creates managed tasks,
-edits titles and ranks, validates, previews and instantiates inert Org
+edits titles and ranks, validates the vault (`validate`), rebuilds a disposable
+SQLite index outside it (`index rebuild`), previews, applies and batches every
+validated web edit command (`preview`, `apply`, `batch`), undoes and redoes
+local edits (`undo`, `redo`), validates, previews and instantiates inert Org
 templates, moves subtrees within or between files, and completes or reopens
 tasks with explicit revision checks, prepares separate conflict resolutions,
 manages retained move journals, derives read-only local Git links and
@@ -154,8 +157,11 @@ The index library provides filesystem reconciliation and a watcher for external
 saves, renames, deletions and checkout changes. Watcher events trigger content
 verification; reported watcher errors and overflow also trigger a full scan.
 Callers must poll or wait on the watcher and request a full rescan after a
-disconnection or suspected silently missed events. The CLI currently rebuilds
-its read-only index rather than running a persistent watcher.
+disconnection or suspected silently missed events. `exp index rebuild --index
+PATH` rebuilds a disposable SQLite index outside the vault, and `exp validate`,
+`exp preview`, `exp apply`, `exp batch`, `exp undo` and `exp redo` provide the
+offline validation, byte-diff, edit-parity and history loop without a daemon;
+see [the CLI reference](crates/cli/README.md#validation-index-rebuild-preview-batch-and-undo).
 
 ## Retired macOS GUI prototype
 
@@ -289,3 +295,4 @@ Use a temporary copy when testing the CLI.
 | [0013](docs/adr/0013-neovim-motion-daemon.md) | Superseded | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback; superseded by [0015](docs/adr/0015-web-first-local-frontend.md) |
 | [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |
 | [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments |
+| [0016](docs/adr/0016-shared-validated-command-execution.md) | Accepted | Shared validated command planning, previews, batches and history for CLI and RPC |

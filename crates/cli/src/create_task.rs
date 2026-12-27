@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     exit::CliError,
     files::FilesRequest,
+    history::{self, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -112,7 +113,7 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
 
     let updated = exponential_org::append_task(source, state_name, title, &id)
         .map_err(|error| CliError::validation(error.to_string()))?;
-    let revision = coordinator
+    let new_revision = coordinator
         .write_durable_with_metadata_guard_locked(
             &writer,
             &canonical_vault.join(relative_path),
@@ -120,11 +121,28 @@ pub fn run(args: &[OsString]) -> Result<CreateTaskReport, CliError> {
             updated.as_bytes(),
         )
         .map_err(crate::coord::write_error)?;
+    if let Err(error) = history::record_single(
+        &canonical_locks,
+        &canonical_vault,
+        RecordedFile::new(
+            path.clone(),
+            source.to_owned(),
+            updated,
+            revision,
+            new_revision,
+        ),
+        None,
+    ) {
+        return Err(CliError::uncertain(format!(
+            "task creation committed but history could not be saved: {}; inspect before retrying",
+            error.message()
+        )));
+    }
     Ok(CreateTaskReport {
         path,
         id,
         state: state_name.to_owned(),
-        revision: revision.to_string(),
+        revision: new_revision.to_string(),
     })
 }
 

@@ -1,4 +1,4 @@
-use std::{ffi::OsString, io::Write, path::Path};
+use std::{ffi::OsString, fs, io::Write, path::Path};
 
 use exponential_org::{EditTarget, FileRevision, MoveEndpoint, WriteCoordinator};
 use serde::Serialize;
@@ -11,6 +11,7 @@ use super::{
 use crate::{
     exit::CliError,
     files::FilesRequest,
+    history::{History, RecordedFile, RecordedMove},
     move_journal::move_error,
     output::{self, OutputFormat},
     vault::LoadedVault,
@@ -78,6 +79,49 @@ pub fn run_move(args: &[OsString]) -> Result<MoveReport, CliError> {
             },
         )
         .map_err(move_error)?;
+    let source_after = fs::read_to_string(root.join(&moving.path)).map_err(|error| {
+        CliError::uncertain(format!(
+            "move committed but source could not be read for history: {error}; inspect before retrying"
+        ))
+    })?;
+    let destination_after = fs::read_to_string(root.join(&parent.path)).map_err(|error| {
+        CliError::uncertain(format!(
+            "move committed but destination could not be read for history: {error}; inspect before retrying"
+        ))
+    })?;
+    let mut history = History::open(&canonical_locks, &root).map_err(|error| {
+        CliError::uncertain(format!(
+            "move committed but history could not be opened: {}; inspect before retrying",
+            error.message()
+        ))
+    })?;
+    if let Err(error) = history.record(
+        vec![
+            RecordedFile::new(
+                moving.path.clone(),
+                source.to_owned(),
+                source_after,
+                source_revision,
+                revisions.source,
+            ),
+            RecordedFile::new(
+                parent.path.clone(),
+                destination.to_owned(),
+                destination_after,
+                destination_revision,
+                revisions.destination,
+            ),
+        ],
+        Some(RecordedMove {
+            source: moving.path.clone(),
+            destination: parent.path.clone(),
+        }),
+    ) {
+        return Err(CliError::uncertain(format!(
+            "move committed but history could not be saved: {}; inspect before retrying",
+            error.message()
+        )));
+    }
     Ok(MoveReport {
         id,
         source_path: moving.path,

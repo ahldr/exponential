@@ -3,12 +3,14 @@ use std::{ffi::OsString, path::PathBuf};
 use exponential_core::LocalDate;
 
 use crate::{
+    command::PreviewRequest,
     copy_branch::CopyBranchRequest,
     date,
     exit::CliError,
     files::{self, FilesRequest},
     git::DEFAULT_MAX_COMMITS,
     git_links::GitLinksRequest,
+    index::IndexRebuildRequest,
     output::OutputFormat,
     read::{ContextRequest, ListRequest, QueryRequest, SearchRequest, ShowRequest},
     summary::SummaryRequest,
@@ -19,8 +21,16 @@ pub const USAGE: &str = "\
 Usage:
   exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
   exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp validate [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+  exp index rebuild [--vault PATH] [--exclude PATH]... --index PATH [--json | --format human|json]
+  exp index-rebuild [--vault PATH] [--exclude PATH]... --index PATH [--json | --format human|json]
   exp conflict-sources LEFT RIGHT
   exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+  exp preview [--vault PATH] [--json | --format human|json] METHOD [PARAMS_JSON]
+  exp apply [--json | --format human|json] VAULT LOCK_DIR METHOD PARAMS_JSON [--json | --format human|json]
+  exp batch [--json | --format human|json] VAULT LOCK_DIR ITEMS_JSON [--json | --format human|json]
+  exp undo [--json | --format human|json] VAULT LOCK_DIR [--json | --format human|json]
+  exp redo [--json | --format human|json] VAULT LOCK_DIR [--json | --format human|json]
   exp capture [--json | --format human|json] VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
   exp edit-title [--json | --format human|json] VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
   exp create-task [--json | --format human|json] VAULT LOCK_DIR FILE REVISION STATE TITLE [--json | --format human|json]
@@ -58,6 +68,13 @@ pub enum Invocation {
     Schema,
     Files(FilesRequest),
     Diagnose(FilesRequest),
+    Validate(FilesRequest),
+    IndexRebuild(IndexRebuildRequest),
+    Preview(PreviewRequest),
+    Apply(Vec<OsString>),
+    Batch(Vec<OsString>),
+    Undo(Vec<OsString>),
+    Redo(Vec<OsString>),
     ConflictSources(Vec<OsString>),
     ConflictResolve(Vec<OsString>),
     Capture(Vec<OsString>),
@@ -96,6 +113,13 @@ impl Invocation {
             Self::Schema => Some("schema"),
             Self::Files(_) => Some("files"),
             Self::Diagnose(_) => Some("diagnose"),
+            Self::Validate(_) => Some("validate"),
+            Self::IndexRebuild(_) => Some("index-rebuild"),
+            Self::Preview(_) => Some("preview"),
+            Self::Apply(_) => Some("apply"),
+            Self::Batch(_) => Some("batch"),
+            Self::Undo(_) => Some("undo"),
+            Self::Redo(_) => Some("redo"),
             Self::ConflictSources(_) => Some("conflict-sources"),
             Self::ConflictResolve(_) => Some("conflict-resolve"),
             Self::Capture(_) => Some("capture"),
@@ -202,6 +226,57 @@ pub fn parse_args(
             parse_flagless_command("version", Invocation::Version, &mut iter, format)
         }
         Some("schema") => parse_flagless_command("schema", Invocation::Schema, &mut iter, format),
+        Some("validate") => parse_vault_invocation(
+            VaultCommandSpec {
+                name: "validate",
+                allow_today: false,
+                positional: PositionalArg::None,
+            },
+            &mut iter,
+            format,
+            |parsed| Invocation::Validate(parsed.files),
+        ),
+        Some("index" | "index-rebuild") => {
+            if command_arg.to_str() == Some("index") {
+                let Some(subcommand) = iter.next() else {
+                    return Err(ParseFailure {
+                        format: resolve_error_format(format, iter.as_slice()),
+                        command: Some("index-rebuild"),
+                        error: CliError::usage(format!("index requires rebuild\n{USAGE}")),
+                    });
+                };
+                if matches!(subcommand.to_str(), Some("--help" | "-h")) {
+                    return Ok(ParsedInvocation {
+                        format: OutputFormat::Human,
+                        invocation: Invocation::Help,
+                    });
+                }
+                if subcommand.to_str() != Some("rebuild") {
+                    return Err(ParseFailure {
+                        format: resolve_error_format(format, iter.as_slice()),
+                        command: Some("index-rebuild"),
+                        error: CliError::usage(format!(
+                            "unknown index subcommand {:?}\n{USAGE}",
+                            subcommand.to_string_lossy()
+                        )),
+                    });
+                }
+            }
+            parse_index_rebuild_args(&mut iter, format)
+        }
+        Some("preview") => parse_preview_args(&mut iter, format),
+        Some("apply") => {
+            parse_mutation_command("apply", 4, 4, true, &mut iter, format, Invocation::Apply)
+        }
+        Some("batch") => {
+            parse_mutation_command("batch", 3, 3, true, &mut iter, format, Invocation::Batch)
+        }
+        Some("undo") => {
+            parse_mutation_command("undo", 2, 2, true, &mut iter, format, Invocation::Undo)
+        }
+        Some("redo") => {
+            parse_mutation_command("redo", 2, 2, true, &mut iter, format, Invocation::Redo)
+        }
         Some("capture") => parse_mutation_command(
             "capture",
             5,
@@ -473,6 +548,191 @@ pub fn parse_args(
             })
         }
     }
+}
+
+fn parse_preview_args(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    mut format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let name = "preview";
+    let fail =
+        |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
+            format: resolve_error_format(format, remaining),
+            command: Some(name),
+            error,
+        };
+    let mut vault = None;
+    let mut positionals = Vec::new();
+    let mut options_ended = false;
+    while let Some(arg) = iter.next() {
+        let option = arg.to_string_lossy();
+        if !options_ended {
+            if matches!(option.as_ref(), "--help" | "-h") {
+                return Ok(ParsedInvocation {
+                    format: OutputFormat::Human,
+                    invocation: Invocation::Help,
+                });
+            }
+            if option.as_ref() == "--" {
+                options_ended = true;
+                continue;
+            }
+            match try_parse_format_flag(option.as_ref(), iter, &mut format) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => return Err(fail(error, iter.as_slice(), format)),
+            }
+            match option.as_ref() {
+                "--vault" if vault.is_none() => {
+                    let path = next_path(iter, "--vault")
+                        .map_err(|error| fail(error, iter.as_slice(), format))?;
+                    vault = Some(path);
+                    continue;
+                }
+                "--vault" => {
+                    return Err(fail(
+                        CliError::usage("specify --vault only once"),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                raw if raw.starts_with('-') => {
+                    return Err(fail(
+                        CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                        iter.as_slice(),
+                        format,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        let text = arg.to_str().ok_or_else(|| {
+            fail(
+                CliError::usage(format!("non-UTF-8 argument {option:?}")),
+                iter.as_slice(),
+                format,
+            )
+        })?;
+        positionals.push(text.to_owned());
+        if positionals.len() > 2 {
+            return Err(fail(
+                CliError::usage(format!("unexpected argument {text:?}\n{USAGE}")),
+                iter.as_slice(),
+                format,
+            ));
+        }
+    }
+    if positionals.is_empty() {
+        return Err(fail(
+            CliError::usage(format!("preview requires METHOD [PARAMS_JSON]\n{USAGE}")),
+            &[],
+            format,
+        ));
+    }
+    let method = positionals.remove(0);
+    let params = positionals.pop();
+    Ok(ParsedInvocation {
+        format: format.unwrap_or_default(),
+        invocation: Invocation::Preview(PreviewRequest {
+            vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+            method,
+            params,
+        }),
+    })
+}
+
+fn parse_index_rebuild_args(
+    iter: &mut std::slice::Iter<'_, OsString>,
+    mut format: Option<OutputFormat>,
+) -> Result<ParsedInvocation, ParseFailure> {
+    let name = "index-rebuild";
+    let fail =
+        |error: CliError, remaining: &[OsString], format: Option<OutputFormat>| ParseFailure {
+            format: resolve_error_format(format, remaining),
+            command: Some(name),
+            error,
+        };
+    let mut vault = None;
+    let mut excludes = Vec::new();
+    let mut index = None;
+    while let Some(arg) = iter.next() {
+        let option = arg.to_string_lossy();
+        if matches!(option.as_ref(), "--help" | "-h") {
+            return Ok(ParsedInvocation {
+                format: OutputFormat::Human,
+                invocation: Invocation::Help,
+            });
+        }
+        match try_parse_format_flag(option.as_ref(), iter, &mut format) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(error) => return Err(fail(error, iter.as_slice(), format)),
+        }
+        match option.as_ref() {
+            "--vault" if vault.is_none() => {
+                let path = next_path(iter, "--vault")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                vault = Some(path);
+            }
+            "--vault" => {
+                return Err(fail(
+                    CliError::usage("specify --vault only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            "--exclude" => {
+                let path = next_path(iter, "--exclude")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                let normalized = files::normalize_exclude(path)
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                excludes.push(normalized);
+            }
+            "--index" if index.is_none() => {
+                let path = next_path(iter, "--index")
+                    .map_err(|error| fail(error, iter.as_slice(), format))?;
+                index = Some(path);
+            }
+            "--index" => {
+                return Err(fail(
+                    CliError::usage("specify --index only once"),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            raw if raw.starts_with('-') => {
+                return Err(fail(
+                    CliError::usage(format!("unknown option {raw:?}\n{USAGE}")),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+            _ => {
+                return Err(fail(
+                    CliError::usage(format!("unexpected argument {option:?}\n{USAGE}")),
+                    iter.as_slice(),
+                    format,
+                ));
+            }
+        }
+    }
+    let Some(index) = index else {
+        return Err(fail(
+            CliError::usage(format!("index rebuild requires --index PATH\n{USAGE}")),
+            &[],
+            format,
+        ));
+    };
+    Ok(ParsedInvocation {
+        format: format.unwrap_or_default(),
+        invocation: Invocation::IndexRebuild(IndexRebuildRequest {
+            files: FilesRequest {
+                vault: vault.unwrap_or_else(|| PathBuf::from(".")),
+                excludes,
+            },
+            index,
+        }),
+    })
 }
 
 fn parse_git_links_args(

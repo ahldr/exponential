@@ -1,5 +1,4 @@
 mod command;
-mod diff;
 mod history;
 
 use std::collections::BTreeMap;

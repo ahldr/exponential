@@ -14,26 +14,23 @@ use exponential_org::{
 };
 use serde_json::{Map, Value, json};
 
-use super::conflict;
 use super::spec::Spec;
-use super::unavailable_message;
 use super::vault::{
     Snapshot, check_expected, ensure_single_expected_map, headline_at, locate, locate_headline,
     precheck_expected, reject_diagnostics, transition_subject, workflow_states,
 };
-use crate::RpcError;
-use crate::mutation::edit_error;
+use crate::{CommandError, edit_error};
 
-pub(crate) struct FilePlan {
-    pub(crate) path: String,
-    pub(crate) before: String,
-    pub(crate) after: String,
-    pub(crate) before_revision: FileRevision,
-    pub(crate) after_revision: FileRevision,
+pub struct FilePlan {
+    pub path: String,
+    pub before: String,
+    pub after: String,
+    pub before_revision: FileRevision,
+    pub after_revision: FileRevision,
 }
 
 impl FilePlan {
-    pub(crate) fn changed(&self) -> bool {
+    pub fn changed(&self) -> bool {
         self.before != self.after
     }
 }
@@ -49,20 +46,20 @@ pub(crate) enum PlanAction {
     },
 }
 
-pub(crate) struct Plan {
-    pub(crate) method: &'static str,
-    pub(crate) files: Vec<FilePlan>,
-    pub(crate) extras: Map<String, Value>,
+pub struct Plan {
+    pub method: &'static str,
+    pub files: Vec<FilePlan>,
+    pub extras: Map<String, Value>,
     pub(crate) action: PlanAction,
-    pub(crate) journal_retained: bool,
+    pub journal_retained: bool,
 }
 
 impl Plan {
-    pub(crate) fn changed(&self) -> bool {
+    pub fn changed(&self) -> bool {
         self.files.iter().any(FilePlan::changed)
     }
 
-    pub(crate) fn move_pair(&self) -> Option<(String, String)> {
+    pub fn move_pair(&self) -> Option<(String, String)> {
         match &self.action {
             PlanAction::Move {
                 source,
@@ -108,17 +105,17 @@ fn make_plan(
     }
 }
 
-pub(crate) fn plan(vault: &VaultConfig, spec: &Spec) -> Result<Plan, RpcError> {
+pub fn plan(vault: &VaultConfig, spec: &Spec) -> Result<Plan, CommandError> {
     let snapshot = Snapshot::load(vault)?;
     let base = snapshot.base_revisions();
     plan_in_snapshot(&snapshot, spec, &base)
 }
 
-pub(crate) fn plan_in_snapshot(
+pub fn plan_in_snapshot(
     snapshot: &Snapshot,
     spec: &Spec,
     base: &BTreeMap<String, FileRevision>,
-) -> Result<Plan, RpcError> {
+) -> Result<Plan, CommandError> {
     precheck_spec(snapshot, base, spec)?;
     let method = spec.method();
     match spec {
@@ -159,7 +156,7 @@ pub(crate) fn plan_in_snapshot(
                     !state.is_terminal() && active.iter().any(|name| name == state.keyword())
                 })
                 .ok_or_else(|| {
-                    RpcError::invalid_params(format!(
+                    CommandError::invalid_params(format!(
                         "state {state:?} is not a declared active workflow state"
                     ))
                 })?;
@@ -170,29 +167,29 @@ pub(crate) fn plan_in_snapshot(
             if !snapshot
                 .index
                 .nodes_by_id(&generated_id)
-                .map_err(|error| unavailable_message(error.to_string()))?
+                .map_err(|error| CommandError::unavailable(error.to_string()))?
                 .is_empty()
             {
-                return Err(conflict("generated task ID already exists"));
+                return Err(CommandError::conflict("generated task ID already exists"));
             }
             let entity_type =
                 EntityType::new(EntityKind::Task, Some(state_obj.clone())).map_err(|error| {
-                    RpcError::invalid_params(format!("invalid task type: {error:?}"))
+                    CommandError::invalid_params(format!("invalid task type: {error:?}"))
                 })?;
             let command = Command::CreateNode {
                 id: NodeId::parse(&generated_id)
-                    .map_err(|_| RpcError::invalid_params("invalid generated ID"))?
+                    .map_err(|_| CommandError::invalid_params("invalid generated ID"))?
                     .into(),
                 title: title.clone(),
                 entity_type,
                 parent: None,
             };
             command.validate().map_err(|error| {
-                RpcError::invalid_params(format!("invalid create command: {error:?}"))
+                CommandError::invalid_params(format!("invalid create command: {error:?}"))
             })?;
             let mut domain = DomainState::default();
             apply(&mut domain, &workflow, command).map_err(|error| {
-                RpcError::invalid_params(format!("cannot create task: {error:?}"))
+                CommandError::invalid_params(format!("cannot create task: {error:?}"))
             })?;
             let after = append_task(source, state, title, &generated_id).map_err(edit_error)?;
             let mut extras = Map::new();
@@ -494,7 +491,9 @@ pub(crate) fn plan_in_snapshot(
                 .checkboxes
                 .iter()
                 .find(|item| item.source.span().start == *offset)
-                .ok_or_else(|| RpcError::invalid_params("checklist item not found at offset"))?;
+                .ok_or_else(|| {
+                    CommandError::invalid_params("checklist item not found at offset")
+                })?;
             let next = match state {
                 Some(state) => state.to_org(),
                 None => match checkbox.state {
@@ -539,7 +538,7 @@ pub(crate) fn plan_in_snapshot(
             check_expected(snapshot, base, expected_revisions, &[&source_located.path])?;
             if *kind == super::spec::RelationshipParam::DependsOn {
                 validate_dependency_addition(snapshot, id, target).map_err(|error| {
-                    RpcError::invalid_params(format!("invalid relationship: {error:?}"))
+                    CommandError::invalid_params(format!("invalid relationship: {error:?}"))
                 })?;
             }
             let source = snapshot.file(&source_located.path)?;
@@ -634,8 +633,8 @@ fn plan_simple_edit(
     id: &str,
     expected_revisions: &BTreeMap<String, String>,
     change: Edit<'_>,
-    extras: impl FnOnce() -> Result<Map<String, Value>, RpcError>,
-) -> Result<Plan, RpcError> {
+    extras: impl FnOnce() -> Result<Map<String, Value>, CommandError>,
+) -> Result<Plan, CommandError> {
     let target = locate_headline(snapshot, id)?;
     check_expected(snapshot, base, expected_revisions, &[&target.path])?;
     let source = snapshot.file(&target.path)?;
@@ -649,8 +648,8 @@ fn plan_simple_edit(
     ))
 }
 
-fn transition_error(error: TransitionError) -> RpcError {
-    RpcError::invalid_params(error.to_string())
+fn transition_error(error: TransitionError) -> CommandError {
+    CommandError::invalid_params(error.to_string())
 }
 
 fn plan_transition(
@@ -661,7 +660,7 @@ fn plan_transition(
     requested: Option<&str>,
     expected_revisions: &BTreeMap<String, String>,
     complete: bool,
-) -> Result<Plan, RpcError> {
+) -> Result<Plan, CommandError> {
     let target = locate_headline(snapshot, id)?;
     check_expected(snapshot, base, expected_revisions, &[&target.path])?;
     let source = snapshot.file(&target.path)?;
@@ -703,7 +702,7 @@ fn plan_set_parent(
     id: &str,
     parent: &str,
     expected_revisions: &BTreeMap<String, String>,
-) -> Result<Plan, RpcError> {
+) -> Result<Plan, CommandError> {
     let moving = locate_headline(snapshot, id)?;
     let destination = locate_headline(snapshot, parent)?;
     if moving.path == destination.path {
@@ -766,7 +765,7 @@ fn plan_archive(
     id: &str,
     expected_revisions: &BTreeMap<String, String>,
     archive: bool,
-) -> Result<Plan, RpcError> {
+) -> Result<Plan, CommandError> {
     let target = locate_headline(snapshot, id)?;
     check_expected(snapshot, base, expected_revisions, &[&target.path])?;
     if archive {
@@ -781,10 +780,10 @@ fn plan_archive(
         .map(|tag| tag.as_str().to_owned())
         .collect();
     if archive && tags.iter().any(|tag| tag == "ARCHIVE") {
-        return Err(RpcError::invalid_params("node is already archived"));
+        return Err(CommandError::invalid_params("node is already archived"));
     }
     if !archive && !tags.iter().any(|tag| tag == "ARCHIVE") {
-        return Err(RpcError::invalid_params("node is not archived"));
+        return Err(CommandError::invalid_params("node is not archived"));
     }
     if archive {
         tags.push("ARCHIVE".to_owned());
@@ -804,16 +803,16 @@ fn plan_archive(
     ))
 }
 
-fn reject_children(snapshot: &Snapshot, id: &str) -> Result<(), RpcError> {
+fn reject_children(snapshot: &Snapshot, id: &str) -> Result<(), CommandError> {
     let nodes = snapshot
         .index
         .all_nodes()
-        .map_err(|error| unavailable_message(error.to_string()))?;
+        .map_err(|error| CommandError::unavailable(error.to_string()))?;
     if nodes
         .iter()
         .any(|node| node.level > 0 && node.parent_id.as_deref() == Some(id))
     {
-        return Err(RpcError::invalid_params(
+        return Err(CommandError::invalid_params(
             "target has child nodes; archive or delete children first",
         ));
     }
@@ -832,18 +831,18 @@ fn format_tags(tags: &[String]) -> String {
     out
 }
 
-pub(crate) fn apply_plan_in_memory(snapshot: &mut Snapshot, plan: &Plan) -> Result<(), RpcError> {
+pub fn apply_plan_in_memory(snapshot: &mut Snapshot, plan: &Plan) -> Result<(), CommandError> {
     for file in plan.files.iter().filter(|file| file.changed()) {
         snapshot.update_file(&file.path, file.after.clone(), file.after_revision);
     }
     snapshot.rebuild_index()
 }
 
-pub(crate) fn precheck_spec(
+pub fn precheck_spec(
     snapshot: &Snapshot,
     base: &BTreeMap<String, FileRevision>,
     spec: &Spec,
-) -> Result<(), RpcError> {
+) -> Result<(), CommandError> {
     if let Some(expected) = spec.expected_revisions() {
         precheck_expected(snapshot, base, expected)?;
     }
@@ -856,7 +855,7 @@ pub(crate) fn precheck_spec(
             .chain(snapshot.revisions.values())
             .any(|revision| revision.to_string() == *expected_revision);
         if !present {
-            return Err(conflict(
+            return Err(CommandError::conflict(
                 "source revision changed; inspect the source again",
             ));
         }
@@ -864,12 +863,12 @@ pub(crate) fn precheck_spec(
     Ok(())
 }
 
-pub(crate) fn translate_offsets(
+pub fn translate_offsets(
     snapshot: &Snapshot,
     base: &BTreeMap<String, FileRevision>,
     spec: &mut Spec,
     transforms: &BTreeMap<String, Vec<(String, String)>>,
-) -> Result<(), RpcError> {
+) -> Result<(), CommandError> {
     let Spec::ToggleChecklist {
         id,
         offset,
@@ -882,31 +881,30 @@ pub(crate) fn translate_offsets(
     let target = locate_headline(snapshot, id)?;
     let expected = expected_revisions
         .get(&target.path)
-        .ok_or_else(|| RpcError::invalid_params("missing expected revision"))?;
+        .ok_or_else(|| CommandError::invalid_params("missing expected revision"))?;
     let evolving = snapshot.revision(&target.path)?;
     let base_revision = base
         .get(&target.path)
-        .ok_or_else(|| conflict(format!("{} changed or was removed", target.path)))?;
+        .ok_or_else(|| CommandError::conflict(format!("{} changed or was removed", target.path)))?;
     if expected == &evolving.to_string() && expected != &base_revision.to_string() {
         return Ok(());
     }
     if let Some(patches) = transforms.get(&target.path) {
         let mut translated = *offset;
         for (before, after) in patches {
-            translated =
-                crate::mutation::diff::map_offset(before, after, translated).ok_or_else(|| {
-                    conflict(format!(
-                        "{} changed before checklist edit; offset is stale or ambiguous",
-                        target.path
-                    ))
-                })?;
+            translated = crate::map_offset(before, after, translated).ok_or_else(|| {
+                CommandError::conflict(format!(
+                    "{} changed before checklist edit; offset is stale or ambiguous",
+                    target.path
+                ))
+            })?;
         }
         *offset = translated;
     }
     Ok(())
 }
 
-pub(crate) fn is_cross_file_move(snapshot: &Snapshot, spec: &Spec) -> bool {
+pub fn is_cross_file_move(snapshot: &Snapshot, spec: &Spec) -> bool {
     let Spec::SetParent {
         id,
         parent,

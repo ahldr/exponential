@@ -1144,6 +1144,7 @@ dependencies = [
 name = "exponential-cli"
 version = "0.1.0"
 dependencies = [
+ "exponential-commands",
  "exponential-core",
  "exponential-daemon",
  "exponential-index",
@@ -1156,6 +1157,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "exponential-commands"
+version = "0.1.0"
+dependencies = [
+ "exponential-core",
+ "exponential-index",
+ "exponential-org",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "exponential-core"
 version = "0.1.0"
 
@@ -1164,6 +1177,7 @@ name = "exponential-daemon"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "exponential-commands",
  "exponential-core",
  "exponential-index",
  "exponential-org",

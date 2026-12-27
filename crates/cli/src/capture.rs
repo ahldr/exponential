@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::{
     exit::CliError,
     files::FilesRequest,
+    history::{self, RecordedFile},
     output::{self, OutputFormat},
     vault::LoadedVault,
 };
@@ -93,6 +94,25 @@ pub fn run(args: &[OsString]) -> Result<CaptureReport, CliError> {
             appended.source.as_bytes(),
         )
         .map_err(crate::coord::write_error)?;
+    if appended.created
+        && let Err(error) = history::record_single(
+            &canonical_locks,
+            &canonical_vault,
+            RecordedFile::new(
+                path.clone(),
+                source.to_owned(),
+                appended.source.clone(),
+                revision,
+                new_revision,
+            ),
+            None,
+        )
+    {
+        return Err(CliError::uncertain(format!(
+            "capture committed but history could not be saved: {}; inspect before retrying",
+            error.message()
+        )));
+    }
     Ok(CaptureReport {
         path,
         state: appended.state.into(),

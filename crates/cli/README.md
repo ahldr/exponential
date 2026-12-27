@@ -1,9 +1,12 @@
 # `exp` CLI
 
-Standalone, offline CLI for inspecting Exponential Org vaults, capturing inbox
-tasks, creating tasks, editing titles and ranks, completing or reopening tasks,
-instantiating inert Org templates, moving subtrees within or between files,
-preparing separate conflict resolutions, and serving local MCP over stdio. For plain-file and standalone use in a cloud, remote or read-only
+Standalone, offline CLI for inspecting and validating Exponential Org vaults,
+rebuilding a disposable SQLite index, capturing inbox tasks, creating tasks,
+previewing and applying every validated web edit command in batches, editing
+titles and ranks, completing or reopening tasks, instantiating inert Org
+templates, moving subtrees within or between files, undoing and redoing local
+edits, preparing separate conflict resolutions, and serving local MCP over
+stdio. For plain-file and standalone use in a cloud, remote or read-only
 checkout, see [cloud and remote checkouts](../../docs/cloud-checkouts.md).
 
 ## Commands
@@ -11,8 +14,16 @@ checkout, see [cloud and remote checkouts](../../docs/cloud-checkouts.md).
 ```sh
 exp files [--vault PATH] [--exclude PATH]... [--json | --format human|json]
 exp diagnose [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp validate [--vault PATH] [--exclude PATH]... [--json | --format human|json]
+exp index rebuild [--vault PATH] [--exclude PATH]... --index PATH [--json | --format human|json]
+exp index-rebuild [--vault PATH] [--exclude PATH]... --index PATH [--json | --format human|json]
 exp conflict-sources LEFT RIGHT
 exp conflict-resolve LEFT LEFT_REV RIGHT RIGHT_REV RESOLUTION DEST
+exp preview [--vault PATH] [--json | --format human|json] METHOD [PARAMS_JSON]
+exp apply [--json | --format human|json] VAULT LOCK_DIR METHOD PARAMS_JSON [--json | --format human|json]
+exp batch [--json | --format human|json] VAULT LOCK_DIR ITEMS_JSON [--json | --format human|json]
+exp undo [--json | --format human|json] VAULT LOCK_DIR [--json | --format human|json]
+exp redo [--json | --format human|json] VAULT LOCK_DIR [--json | --format human|json]
 exp capture VAULT LOCK_DIR FILE REVISION TITLE [--json | --format human|json]
 exp edit-title VAULT LOCK_DIR ID_OR_KEY REVISION TITLE [--json | --format human|json]
 exp create-task VAULT LOCK_DIR FILE REVISION STATE TITLE [--json | --format human|json]
@@ -213,6 +224,106 @@ The vault scan is not an atomic snapshot. Stop external writers and sync tools
 during mutations, including metadata changes: neither the content revision nor
 advisory locks prevent metadata-only changes, and checks cannot eliminate the
 final check-to-rename race. Keep backups.
+
+### Validation, index rebuild, preview, batch and undo
+
+`validate` scans discovered Org files the same way as `diagnose`, adds
+structural validation of vault-root `templates.org` when present, deduplicates
+and deterministically sorts findings, and changes no bytes. Human output is
+`valid` or one `path:line: message` line per finding. Valid JSON is the normal
+success envelope with `valid`, `count` and `diagnostics`; invalid JSON uses
+`ok: false` with `error.code: "validation_error"`, exit code `3`, and the same
+`data` report so callers can inspect every finding. Exit code `0` means valid;
+existing `diagnose` continues to exit `0` even with findings.
+
+`exp index rebuild` (alias `exp index-rebuild`) builds a fresh disposable
+SQLite/FTS index at `--index PATH` from discovered `.org` files, honoring
+`--exclude`. The index path and its parent must be outside the vault and must
+not be a symlink or directory; an existing regular index file is replaced
+atomically after the new database is rebuilt, synced and verified. Rebuilding
+recovers a missing or corrupt index without changing any vault byte. JSON
+reports `vault`, `excludes`, resolved `index`, `files` and `nodes`. Read
+commands still build their in-memory index per invocation; the rebuilt file is
+the same derived library index without a persistent watcher or default cache.
+
+`preview`, `apply` and `batch` use the shared validated command planner and
+executor in `exponential-commands` that also backs the daemon's RPC command
+surface, so offline edits produce the same accepted parameters, revision
+checks, Org byte patches, conflict rules and exact hunks. Supported `METHOD`
+values (also listed by `exp schema`) are `node.edit_title`, `node.create`,
+`inbox.capture`, `node.set_workflow_state`, `node.complete`, `node.reopen`,
+`node.set_rank`, `node.set_parent`, `node.set_priority`, `node.set_tags`,
+`node.set_scheduled`, `node.set_deadline`, `node.set_effort`,
+`node.set_energy`, `node.set_property`, `node.edit_body`,
+`node.toggle_checklist`, `relationship.add`, `relationship.remove`,
+`node.archive`, `node.unarchive` and `node.delete`. `PARAMS_JSON` is the same
+JSON object documented for the RPC methods in the
+[daemon reference](../daemon/README.md#validated-commands-preview-batch-and-history),
+including `expected_revisions` (or `expected_revision` for `node.edit_title`)
+and without retry-envelope fields. `node.create` without an explicit canonical
+UUIDv7 `id` allocates a fresh one per planning call; pass that `id` to apply
+for identical bytes.
+
+`exp preview` is read-only: it validates and plans one command against a fresh
+vault snapshot, creates no coordination files and writes no bytes. JSON returns
+`command`, `changed`, command-specific fields and `files` with `path`,
+`revision`, `after_revision`, `changed` and exact `hunks` (`before_start`,
+`before_end`, `after_start`, `after_end`, `before`, `after`); replacing each
+`before` byte range in order with `after` reconstructs the new file exactly.
+Preview output is bounded to 262,144 hunk bytes. Human output prints the
+command, each file revision transition and prefixed before/after blocks.
+
+`exp apply VAULT LOCK_DIR METHOD PARAMS_JSON` applies one command with the
+complete expected revisions, using the same metadata-guarded durable writer,
+cross-file move journal and stale-revision checks as the other CLI mutations
+and daemon commands. It never accepts or replays retry keys. JSON mirrors RPC
+apply results: `changed`, `files` with before/after revisions, single-file
+`revision`, `actor: "exp-cli"`, `actor_label: null`, command fields, optional
+`undo_token` and `journal_retained`. Stale revisions or pending journals exit
+`5`; validation and unknown or malformed parameters exit `3`; metadata or I/O
+failures exit `4` without replacing files; post-write I/O or output failure is
+reported as uncertain with committed paths/revisions and must be inspected.
+No-op commands return `changed: false`, write nothing and do not clear redo.
+
+`exp batch VAULT LOCK_DIR ITEMS_JSON` accepts a JSON array of
+`{"method": ..., "params": ...}` items, or an object with only an `items`
+array. `ITEMS_JSON` may also be `@PATH` to read a regular file or `-` for
+stdin; input is capped at 1 MiB and 1–64 items. All item shapes, methods and
+static parameter validation run before any write or history change. Batches
+capture one snapshot and evaluate items in order against evolving in-memory
+file plans; item `expected_revisions` may match the captured base revision or
+the evolving revision. Base-relative checklist offsets translate through prior
+edits and reject overlaps. Batches mixing a (possibly unresolved) cross-file
+move with other items are refused before writing. Each item result reports
+`index`, `method`, `status` and either `applied` (`changed`, `result`),
+`rejected` (`error` with `code`, `exit_code`, `message`) or `skipped`
+(`reason` after a revision conflict). Conflicts stop remaining items; other
+per-item errors are reported and later independent items still run. All
+applied changes share one `undo_token`. The command exits `5` if a conflict
+stopped the batch, otherwise `4` if an I/O-class rejection occurred, otherwise
+`3` if any non-conflict rejection occurred, otherwise `0`; the structured batch
+report is still printed on these domain failures. An uncertain write exits `4`
+with an error envelope and records the applied prefix in history when possible.
+Single-item batches preserve the cross-file move journal behavior.
+
+`exp undo` and `exp redo` use a private, vault-bound history file
+`cli-history.json` (with `cli-history.lock`) in `LOCK_DIR`, outside the vault.
+Applying `apply`, `batch`, named mutations (`capture`, `create-task`,
+`edit-title`, `set-rank`, `complete`, `reopen`, `refile`, `move` and
+`template-instantiate`) records one entry with exact before/after UTF-8 bytes
+and revisions per affected file plus an optional cross-file move pair. History
+keeps at most 200 entries and 20 MiB (oldest evicted), clears redo only when
+bytes change, rejects corrupt, duplicate-token, duplicate-path or path-traversal
+entries and refuses a history file belonging to another vault. Undo requires
+every current file revision and exact bytes to equal the recorded after image;
+redo requires the before image. Any external edit is refused with exit `5`
+naming every changed path and writes zero bytes. Regular undo/redo preflights
+all files and uses the coordinator's multi-file write journal and metadata
+guard; cross-file moves replay through the move journal and return
+`journal_retained: true`, so the move journal must be acknowledged with
+`move-*` before the next write or history step. The history file is
+device-local convenience only, not authoritative state or a vault backup;
+deleting it or `LOCK_DIR` loses undo/redo without affecting Org files.
 
 ### Read commands
 
@@ -577,6 +688,14 @@ Error:
 ```
 
 `command` is `null` when an error occurs before a valid subcommand is parsed.
+Invalid `validate` results additionally include the same `data` report with
+`ok: false` and `error.code: "validation_error"`. On non-zero domain exits for
+`batch` (per-item conflicts or rejections), the batch report remains a normal
+success envelope so every per-item result is available; inspect the exit code
+and item statuses. `undo`/`redo`/`apply` failure envelopes use the CLI error
+codes above; a committed change with failed history persistence or output is
+reported as uncertain (`io_error`, exit `4`) and must be inspected before
+retrying.
 
 ## Exit codes
 

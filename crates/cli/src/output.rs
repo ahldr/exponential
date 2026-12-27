@@ -49,6 +49,15 @@ struct ErrorEnvelope<'a> {
 }
 
 #[derive(Serialize)]
+struct FailureEnvelope<'a, T: Serialize> {
+    schema_version: u32,
+    command: Option<&'static str>,
+    ok: bool,
+    data: &'a T,
+    error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
 struct ErrorBody<'a> {
     code: &'static str,
     exit_code: u8,
@@ -78,13 +87,33 @@ pub fn write_error(
         schema_version: JSON_SCHEMA_VERSION,
         command,
         ok: false,
-        error: ErrorBody {
-            code: error.status().name(),
-            exit_code: error.status().code(),
-            message: error.message(),
-        },
+        error: error_body(error),
     };
     write_json_line(writer, &envelope)
+}
+
+pub fn write_error_with_data<T: Serialize>(
+    writer: &mut impl Write,
+    command: Option<&'static str>,
+    error: &CliError,
+    data: &T,
+) -> Result<(), CliError> {
+    let envelope = FailureEnvelope {
+        schema_version: JSON_SCHEMA_VERSION,
+        command,
+        ok: false,
+        data,
+        error: error_body(error),
+    };
+    write_json_line(writer, &envelope)
+}
+
+fn error_body(error: &CliError) -> ErrorBody<'_> {
+    ErrorBody {
+        code: error.status().name(),
+        exit_code: error.status().code(),
+        message: error.message(),
+    }
 }
 
 fn write_json_line<T: Serialize>(writer: &mut impl Write, value: &T) -> Result<(), CliError> {

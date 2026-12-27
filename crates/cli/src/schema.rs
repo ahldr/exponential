@@ -1,5 +1,6 @@
 use std::io::Write;
 
+use exponential_commands::COMMAND_METHODS;
 use exponential_core::CommandName;
 use serde::Serialize;
 
@@ -16,6 +17,7 @@ pub struct SchemaDocument {
     pub global_flags: Vec<FlagSpec>,
     pub commands: Vec<CommandSpec>,
     pub domain_commands: Vec<DomainCommandSpec>,
+    pub command_methods: Vec<&'static str>,
     pub exit_codes: Vec<ExitCodeSpec>,
 }
 
@@ -49,6 +51,9 @@ pub struct ExitCodeSpec {
 }
 
 pub fn build() -> SchemaDocument {
+    let mut command_methods: Vec<&'static str> = COMMAND_METHODS.to_vec();
+    command_methods.push("node.edit_title");
+    command_methods.sort_unstable();
     SchemaDocument {
         cli_version: env!("CARGO_PKG_VERSION"),
         json_schema_version: JSON_SCHEMA_VERSION,
@@ -77,6 +82,18 @@ pub fn build() -> SchemaDocument {
             },
         ],
         commands: vec![
+            CommandSpec {
+                name: "apply",
+                summary: "Apply one validated web command with expected revisions and record undo history",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "batch",
+                summary: "Apply an ordered JSON batch of validated commands with per-item results",
+                read_only: false,
+                flags: Vec::new(),
+            },
             CommandSpec {
                 name: "capture",
                 summary: "Append an inbox task to an Org file with an expected revision",
@@ -192,6 +209,21 @@ pub fn build() -> SchemaDocument {
                 },
             },
             CommandSpec {
+                name: "index-rebuild",
+                summary: "Rebuild a disposable SQLite index file outside the vault from Org files",
+                read_only: false,
+                flags: {
+                    let mut flags = vault_flags();
+                    flags.push(FlagSpec {
+                        name: "--index",
+                        value: Some("PATH"),
+                        repeatable: false,
+                        description: "SQLite index file to rebuild outside the vault",
+                    });
+                    flags
+                },
+            },
+            CommandSpec {
                 name: "list",
                 summary: "List indexed nodes in a vault",
                 read_only: true,
@@ -254,10 +286,22 @@ pub fn build() -> SchemaDocument {
                 flags: Vec::new(),
             },
             CommandSpec {
+                name: "preview",
+                summary: "Preview one validated web command as exact byte hunks without writing",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
                 name: "query",
                 summary: "Evaluate a declarative query against indexed vault nodes",
                 read_only: true,
                 flags: vault_and_today_flags(),
+            },
+            CommandSpec {
+                name: "redo",
+                summary: "Redo the last undone CLI history entry when current revisions match",
+                read_only: false,
+                flags: Vec::new(),
             },
             CommandSpec {
                 name: "refile",
@@ -320,6 +364,18 @@ pub fn build() -> SchemaDocument {
                 flags: vault_flags(),
             },
             CommandSpec {
+                name: "undo",
+                summary: "Undo the last CLI history entry when current revisions match",
+                read_only: false,
+                flags: Vec::new(),
+            },
+            CommandSpec {
+                name: "validate",
+                summary: "Validate Org files, templates, saved views and identities; exit 3 on findings",
+                read_only: true,
+                flags: vault_flags(),
+            },
+            CommandSpec {
                 name: "version",
                 summary: "Print CLI and JSON schema versions (alias: --version)",
                 read_only: true,
@@ -337,6 +393,7 @@ pub fn build() -> SchemaDocument {
             .copied()
             .map(domain_command_spec)
             .collect(),
+        command_methods,
         exit_codes: ExitStatus::ALL
             .iter()
             .copied()
@@ -387,6 +444,9 @@ pub fn write_human(writer: &mut impl Write, schema: &SchemaDocument) -> Result<(
     for command in &schema.domain_commands {
         writeln!(writer, "  {}: {}", command.name, command.summary).map_err(write_err)?;
     }
+
+    writeln!(writer, "\nValidated command methods:").map_err(write_err)?;
+    writeln!(writer, "  {}", schema.command_methods.join(", ")).map_err(write_err)?;
 
     writeln!(writer, "\nExit codes:").map_err(write_err)?;
     for exit_code in &schema.exit_codes {
