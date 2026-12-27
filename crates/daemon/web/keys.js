@@ -1070,6 +1070,8 @@
         hasView: true,
         undoAvailable: false,
         redoAvailable: false,
+        undoDeleteWarning: "",
+        historyPending: false,
         viewDirty: false,
         dragging: false,
         filterOpen: false,
@@ -1207,6 +1209,10 @@
         hasView: Boolean(env.hasView),
         undoAvailable: Boolean(env.undoAvailable),
         redoAvailable: Boolean(env.redoAvailable),
+        undoDeleteWarning:
+          typeof env.undoDeleteWarning === "string" ? env.undoDeleteWarning : "",
+        historyPending: Boolean(env.historyPending),
+        editorPending: Boolean(env.editorPending),
         viewDirty: Boolean(env.viewDirty),
         editorActive: hasLayer("editor"),
         dragging: Boolean(env.dragging),
@@ -1858,6 +1864,22 @@
           if (searchResult.matched) {
             state.lastResult = searchResult;
             return searchResult;
+          }
+        }
+        if (
+          (chord === "Mod+Z" || chord === "Mod+Shift+Z" || chord === "Mod+Y") &&
+          (!overlay || !["palette", "help", "modal", "editor"].includes(overlay.kind))
+        ) {
+          const match = matchTokens([chord], { allowPrefix: false });
+          const binding = match.exact[0] || null;
+          if (
+            binding &&
+            (binding.commandId === "edit.undo" || binding.commandId === "edit.redo")
+          ) {
+            if (state.pending.tokens.length > 0 || state.pending.count > 0) clearPending();
+            const undoResult = dispatchBinding(binding, chord, null);
+            state.lastResult = undoResult;
+            return undoResult;
           }
         }
         if (chord === "Mod+K") {

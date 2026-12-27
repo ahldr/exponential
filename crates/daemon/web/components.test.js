@@ -391,6 +391,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "workspace.js",
     "dispatcher.js",
     "drafts.js",
+    "history.js",
     "remap.js",
   ];
   for (const file of files) {
@@ -428,7 +429,8 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
   const app = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
   assert.ok(app.includes("exponential.web.sidebar."));
   assert.equal(app.includes("window.history"), false);
-  for (const match of app.matchAll(/history\.([A-Za-z]+)/g)) {
+  const appHistorySource = app.replace(/\.\/history\.js/g, "");
+  for (const match of appHistorySource.matchAll(/history\.([A-Za-z]+)/g)) {
     assert.ok(["pushState", "replaceState"].includes(match[1]), `unexpected history.${match[1]}`);
   }
   const boot = fs.readFileSync(path.join(__dirname, "boot.js"), "utf8");

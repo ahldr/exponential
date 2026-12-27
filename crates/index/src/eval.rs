@@ -39,7 +39,7 @@ pub(crate) fn run(
     let mut candidates = if query_spec.text.is_empty() {
         query::all_nodes(conn)?
     } else {
-        match fts_query_from_terms(&query_spec.text) {
+        match query::format_fts_terms(query_spec.text.iter().map(String::as_str)) {
             Some(match_expr) => query::search_fts(conn, &match_expr)?,
             None => return Ok(empty_results(query_spec)),
         }
@@ -121,19 +121,6 @@ fn empty_results(query_spec: &Query) -> IndexedQueryResults {
         IndexedQueryResults::Grouped(BTreeMap::new())
     } else {
         IndexedQueryResults::Flat(Vec::new())
-    }
-}
-
-fn fts_query_from_terms(terms: &[String]) -> Option<String> {
-    let clauses: Vec<String> = terms
-        .iter()
-        .filter(|term| !term.trim().is_empty())
-        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-        .collect();
-    if clauses.is_empty() {
-        None
-    } else {
-        Some(clauses.join(" "))
     }
 }
 

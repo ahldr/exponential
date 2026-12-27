@@ -26,6 +26,7 @@
     "/workspace.js",
     "/dispatcher.js",
     "/drafts.js",
+    "/history.js",
     "/dom.js",
     "/export.js",
     "/commands.js",

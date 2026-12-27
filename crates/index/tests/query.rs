@@ -302,3 +302,58 @@ fn terminal_filter_uses_declared_workflow_terminal_metadata() {
         ["Active wait"]
     );
 }
+
+#[test]
+fn malformed_multibyte_timestamps_and_nul_search_terms_do_not_panic_or_fail() {
+    let source = "\
+* TODO Bad timestamps
+SCHEDULED: <2026-12-☃> DEADLINE: <☃026-12-20>
+CLOSED: [2026-12-☃]
+:PROPERTIES:
+:ID: bad-ts
+:END:
+* TODO Valid task
+DEADLINE: <2026-12-19 Sat>
+:PROPERTIES:
+:ID: good-ts
+:END:
+";
+    let index = Index::from_files([("dates.org", source)]).unwrap();
+    let today = local_date_from_ymd(2026, 12, 19).unwrap();
+
+    let all = index
+        .query_str("archived:false", today)
+        .unwrap()
+        .flat()
+        .unwrap();
+    assert_eq!(all.len(), 2);
+
+    let due_today = index
+        .query_str("deadline:today", today)
+        .unwrap()
+        .flat()
+        .unwrap();
+    assert_eq!(
+        due_today
+            .iter()
+            .map(|node| node.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Valid task"]
+    );
+
+    assert!(index.search("Valid\0task").unwrap().is_empty());
+    assert!(
+        index
+            .search_terms(&["Valid\0task".to_owned()])
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        index
+            .query_str("Valid\0task", today)
+            .unwrap()
+            .flat()
+            .unwrap()
+            .is_empty()
+    );
+}
