@@ -32,6 +32,69 @@ pub fn demote_subtree(
     shift_subtree(current, expected, target, 1)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReorderPlacement {
+    Before,
+    After,
+}
+
+pub fn reorder_subtree(
+    current: &str,
+    expected: &str,
+    target: EditTarget<'_>,
+    anchor: EditTarget<'_>,
+    placement: ReorderPlacement,
+) -> Result<String, EditError> {
+    if current != expected {
+        return Err(EditError::StaleRevision);
+    }
+    let doc = parse(current);
+    check_structure(&doc)?;
+    let target_idx = resolve_headline(&doc, target)?;
+    let anchor_idx = resolve_headline(&doc, anchor)?;
+    if target_idx == anchor_idx {
+        return Err(EditError::Invalid(
+            "cannot reorder a headline relative to itself",
+        ));
+    }
+    let target_end = subtree_end(&doc, target_idx);
+    if (target_idx..target_end).contains(&anchor_idx) {
+        return Err(EditError::Invalid(
+            "cannot reorder a headline relative to its own subtree",
+        ));
+    }
+    let target_headline = &doc.headlines[target_idx];
+    let anchor_headline = &doc.headlines[anchor_idx];
+    if target_headline.parent != anchor_headline.parent {
+        return Err(EditError::Invalid(
+            "reorder target and anchor must be siblings",
+        ));
+    }
+    let target_span = target_headline.subtree.span();
+    let anchor_span = anchor_headline.subtree.span();
+    if match placement {
+        ReorderPlacement::Before => anchor_span.start == target_span.end,
+        ReorderPlacement::After => anchor_span.end == target_span.start,
+    } {
+        return Ok(current.to_owned());
+    }
+    let snippet = &current[target_span.clone()];
+    let mut out = current.to_owned();
+    out.replace_range(target_span.clone(), "");
+    let absolute = match placement {
+        ReorderPlacement::Before => anchor_span.start,
+        ReorderPlacement::After => anchor_span.end,
+    };
+    let insert_at = if absolute > target_span.start {
+        absolute - (target_span.end - target_span.start)
+    } else {
+        absolute
+    };
+    let eol = line_ending_at(&out, insert_at, line_ending_at(snippet, 0, "\n"));
+    insert_snippet(&mut out, insert_at, snippet, eol);
+    Ok(out)
+}
+
 pub fn refile_subtree(
     current: &str,
     expected: &str,

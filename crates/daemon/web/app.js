@@ -241,6 +241,13 @@ function createApp(options) {
     savedViews: [],
     pagedDiagnostics: null,
     pagedDiagnosticsError: null,
+    structurePicker: null,
+    structurePending: false,
+    structureFeedback: null,
+    drag: null,
+    dragPending: null,
+    suppressClickAfterDrag: false,
+    suppressClickTimer: null,
     search: {
       q: "",
       scope: "vault",
@@ -483,8 +490,59 @@ function createApp(options) {
   }
 
   function vaultEditingAllowed() {
-    if (isPaged()) return pagedTitleEditingEnabled();
+    if (isPaged()) return pagedTitleEditingEnabled() || pagedStructureEditingEnabled();
     return Boolean(state.snapshot && state.snapshot.editing);
+  }
+
+  function capabilityMethods() {
+    const caps = state.capabilities || {};
+    return Array.isArray(caps.methods) ? caps.methods : [];
+  }
+
+  function pagedStructureMethodsAvailable() {
+    const methods = capabilityMethods();
+    return [
+      "node.promote_subtree",
+      "node.demote_subtree",
+      "node.reorder_subtree",
+      "node.set_parent",
+    ].some((method) => methods.includes(method));
+  }
+
+  function pagedStructureEditingEnabled() {
+    if (!isPaged() || isConflictsRoute()) return false;
+    const caps = state.capabilities || {};
+    return (
+      caps.editing === true &&
+      capabilityMethods().includes("mutations.retry_scope") &&
+      pagedStructureMethodsAvailable()
+    );
+  }
+
+  function fallbackStructureEditingEnabled() {
+    if (isConflictsRoute()) return false;
+    return Boolean(state.snapshot && state.snapshot.editing && state.retryScope);
+  }
+
+  function structureMethodEnabled(method) {
+    if (isConflictsRoute() || !state.retryScope) return false;
+    if (isPaged()) {
+      if (!pagedStructureEditingEnabled()) return false;
+      return capabilityMethods().includes(method);
+    }
+    if (!fallbackStructureEditingEnabled()) return false;
+    const methods = capabilityMethods();
+    if (methods.length === 0) return false;
+    return methods.includes(method);
+  }
+
+  function pagedEditingModeLabel() {
+    const title = pagedTitleEditingEnabled();
+    const structure = pagedStructureEditingEnabled();
+    if (title && structure) return "title editing and structure edits";
+    if (title) return "title editing";
+    if (structure) return "structure edits";
+    return "read-only S1";
   }
 
   function historyCapability(direction) {
@@ -523,6 +581,7 @@ function createApp(options) {
     if (state.stale) return `Cannot ${direction} while the vault is stale; reload first.`;
     if (state.historyPending) return `${title} is already in progress.`;
     if (titleSavePending()) return "Wait for the current save before changing history.";
+    if (state.structurePending) return "Wait for the current structure edit before changing history.";
     const pending = commandDispatcher.getState("history");
     if (pending && pending.phase === "uncertain" && !pending.reconciled) {
       return `Reload before retrying the uncertain ${direction}.`;
@@ -2991,7 +3050,33 @@ function createApp(options) {
     );
   }
 
-  function renderNode(node, layout) {
+  function foldOptionFor(node, foldInfo) {
+    if (!foldInfo || !foldInfo.hasChildren) return null;
+    const key = nodeKey(node);
+    return {
+      collapsed: Boolean(foldInfo.collapsed),
+      onToggle: () =>
+        dispatchPointerCommand(
+          "fold.toggle",
+          { kind: "nodes", ids: [itemId(node)], activeId: itemId(node), nodeKey: key, selectedIds: state.selectedKeys.slice(), count: 1 },
+          { nodeKey: key }
+        ),
+    };
+  }
+
+  function groupFoldHandler(label, hasNodes) {
+    if (label === null || label === undefined || !hasNodes) return undefined;
+    return (event) => {
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      dispatchPointerCommand(
+        "fold.toggle",
+        { kind: "group", group: label, ids: [], count: 1 },
+        { group: label }
+      );
+    };
+  }
+
+  function renderNode(node, layout, foldInfo) {
     const key = nodeKey(node);
     const selected =
       key === state.selectedKey || state.selectedKeys.includes(itemId(node));
@@ -3003,6 +3088,7 @@ function createApp(options) {
         legacyPressed: true,
         rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
         titleEditor,
+        fold: foldOptionFor(node, foldInfo),
         onOpen: () => selectNode(node),
         onToggleSelect: () => selectNode(node),
       }
@@ -3019,6 +3105,7 @@ function createApp(options) {
         openButton.setAttribute("aria-selected", "true");
       }
     }
+    attachNodeDrag(row, node, { handle: findByClass(row, "exp-row-grip"), visual: row });
     return row;
   }
 
@@ -3045,7 +3132,10 @@ function createApp(options) {
             });
             if (node) {
               const cardButton = findByClass(card, "exp-board-card");
-              if (cardButton) state.nodeButtons.set(nodeKey(node), cardButton);
+              if (cardButton) {
+                state.nodeButtons.set(nodeKey(node), cardButton);
+                attachNodeDrag(cardButton, node, { handle: cardButton, visual: card });
+              }
             }
             return card;
           },
@@ -3059,19 +3149,32 @@ function createApp(options) {
       );
     }
     const wrapper = element("section", "exp-group");
-    if (section.label !== null && section.label !== undefined) {
+    const label = section.label === null || section.label === undefined ? null : String(section.label);
+    const groupCollapsed =
+      label !== null && Modules.workspace.isCollapsed(state.display, Modules.workspace.groupCollapseKey(label));
+    if (label !== null) {
       wrapper.append(
-        ExpDom.groupHeader(doc, { label: section.label, count: nodes.length })
+        ExpDom.groupHeader(doc, {
+          label,
+          group: label,
+          count: nodes.length,
+          collapsed: groupCollapsed,
+          onToggle: groupFoldHandler(label, nodes.length > 0),
+        })
       );
     }
     const list = element("div", "nodes exp-group-list");
     list.setAttribute("role", "list");
-    if (section.label !== null && section.label !== undefined) {
-      list.setAttribute("aria-label", String(section.label));
+    if (label !== null) {
+      list.setAttribute("aria-label", label);
     } else if (activeLabel) {
       list.setAttribute("aria-label", String(activeLabel));
     }
-    for (const node of nodes) list.append(renderNode(node, layout));
+    const visible =
+      label !== null && groupCollapsed
+        ? []
+        : Modules.workspace.visibleSectionNodes(nodes, state.display);
+    for (const entry of visible) list.append(renderNode(entry.node, layout, entry));
     wrapper.append(list);
     return wrapper;
   }
@@ -3108,6 +3211,16 @@ function createApp(options) {
       return;
     }
     state.activeView = active.id;
+    state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[`view:${active.id}`]);
+    const fallbackSections = active.sections.map((section) => ({
+      label: section.label,
+      nodes: (section.items || []).map((index) => state.snapshot.nodes[index]).filter(Boolean),
+    }));
+    const prunedFallback = Modules.workspace.pruneCollapsed(state.display, fallbackSections);
+    if (prunedFallback.changed) {
+      state.display = prunedFallback.display;
+      persistDisplayOverride();
+    }
     updateExportControls();
     viewTitle.textContent = active.label;
     viewQuery.textContent = `Query: ${active.query}`;
@@ -3177,6 +3290,9 @@ function createApp(options) {
   function titleEditorUnavailableReason(node) {
     if (state.historyPending) {
       return "Wait for the active undo/redo step to finish before editing.";
+    }
+    if (state.structurePending) {
+      return "Wait for the current structure edit to finish before editing.";
     }
     if (isPaged() && !pagedTitleEditingEnabled()) {
       return "Vault is read-only; title editing is unavailable and no changes were written.";
@@ -3793,8 +3909,10 @@ function createApp(options) {
           route = currentLocationRoute();
         }
         await connectPaged(route);
-        if (pagedTitleEditingEnabled()) {
+        if (vaultEditingAllowed()) {
           await fetchRetryScope();
+          updatePagedControls();
+          syncEngineState();
         }
         if (!state.connected) {
           setStatus("Disconnected: initial read failed");
@@ -3806,6 +3924,13 @@ function createApp(options) {
       state.fallbackNotice = capabilities
         ? "Paged read methods are unavailable from this service; using the read-only snapshot fallback."
         : "Paged read methods are unavailable from this service; using the read-only snapshot fallback.";
+      const storedDisplayOverrides = loadDeviceData("display", {});
+      state.displayOverrides =
+        storedDisplayOverrides &&
+        typeof storedDisplayOverrides === "object" &&
+        !Array.isArray(storedDisplayOverrides)
+          ? storedDisplayOverrides
+          : {};
       syncHistoryForVault();
       configureHistoryFromCapabilities();
       await refreshSnapshot();
@@ -4301,13 +4426,16 @@ function createApp(options) {
       effort: false,
       links: false,
       relate: false,
-      move: false,
+      move: structureMethodEnabled("node.set_parent"),
       rank: false,
+      promote: structureMethodEnabled("node.promote_subtree"),
+      demote: structureMethodEnabled("node.demote_subtree"),
+      reorder: structureMethodEnabled("node.reorder_subtree"),
       delete: false,
       archive: false,
       triage: false,
       inbox: false,
-      fold: false,
+      fold: !conflictsRoute,
       bodyEdit: false,
       peek: false,
       detail: false,
@@ -4337,26 +4465,33 @@ function createApp(options) {
   }
 
   function visibleEntries() {
-    if (isPaged()) {
-      const result = [];
-      for (const section of currentSections()) {
-        const group = section.label === undefined ? null : section.label;
-        for (const node of section.nodes) {
-          result.push({ key: nodeKey(node), id: itemId(node), node, group });
-        }
+    const result = [];
+    const addSection = (label, nodes, layout) => {
+      const group = label === undefined ? null : label;
+      if (layout !== "board" && group !== null && Modules.workspace.isCollapsed(state.display, Modules.workspace.groupCollapseKey(group))) {
+        return;
       }
+      const visible = layout === "board" ? nodes.map((node) => ({ node, key: nodeKey(node) })) : Modules.workspace.visibleSectionNodes(nodes, state.display);
+      for (const entry of visible) {
+        const node = entry.node;
+        if (!node) continue;
+        result.push({ key: entry.key, id: itemId(node), node, group });
+      }
+    };
+    if (isPaged()) {
+      const layout = currentLayout();
+      for (const section of currentSections()) addSection(section.label, section.nodes, layout);
       return result;
     }
     const active = activeViewEntry();
     if (!active || !state.snapshot) return [];
-    const result = [];
     for (const section of active.sections || []) {
-      const group = section.label === undefined ? null : section.label;
+      const nodes = [];
       for (const index of section.items || []) {
         const node = state.snapshot.nodes[index];
-        if (!node) continue;
-        result.push({ key: nodeKey(node), id: itemId(node), node, group });
+        if (node) nodes.push(node);
       }
+      addSection(section.label, nodes, active.layout);
     }
     return result;
   }
@@ -4389,6 +4524,7 @@ function createApp(options) {
         filterOpen: false,
         frozenTargets: false,
         editorPending: false,
+        dragging: false,
       });
       engine.setView({
         viewId: "conflicts",
@@ -4463,7 +4599,7 @@ function createApp(options) {
     engine.setEnv({
       connected: state.connected,
       stale: state.stale,
-      readOnly: paged ? !pagedTitleEditingEnabled() : state.snapshot ? !state.snapshot.editing : true,
+      readOnly: paged ? !vaultEditingAllowed() : state.snapshot ? !state.snapshot.editing : true,
       conflict: state.stale,
       capabilities: paged ? pagedCapabilities() : commandCapabilities(),
       hasView,
@@ -4473,8 +4609,9 @@ function createApp(options) {
       historyPending: state.historyPending,
       viewDirty: dirty,
       filterOpen: Boolean(paged && state.filterText.trim()),
-      frozenTargets: false,
-      editorPending: titleSavePending(),
+      frozenTargets: Boolean(state.structurePending),
+      editorPending: titleSavePending() || Boolean(state.structurePending),
+      dragging: Boolean(state.drag),
     });
     engine.setView({
       viewId: active && (paged ? Boolean(state.workspace) : state.snapshot) ? active.id : null,
@@ -4579,6 +4716,7 @@ function createApp(options) {
       insideModalRoot(element) &&
       !state.displayModal &&
       !state.saveViewModal &&
+      !state.structurePicker &&
       state.keymapDialogs.length === 0
     ) {
       return false;
@@ -4792,7 +4930,7 @@ function createApp(options) {
     const paletteOpen = Boolean(paletteModel && paletteModel.getState().open);
     const helpOpen = Boolean(helpLayer && !helpLayer.hidden);
     const keymapOpen = state.keymapDialogs.length > 0;
-    const modalOpen = Boolean(state.displayModal || state.saveViewModal || keymapOpen);
+    const modalOpen = Boolean(state.displayModal || state.saveViewModal || state.structurePicker || keymapOpen);
     const narrowPeekOpen = Boolean(state.peekOpen && detectCompactLayout());
     const coveringOverlay = paletteOpen || helpOpen || modalOpen;
     if (coveringOverlay) setBackgroundInert(paletteOpen ? "palette" : helpOpen ? "help" : "modal");
@@ -4913,7 +5051,7 @@ function createApp(options) {
   }
 
   function ensureFocusAfterOverlayCommand(opener) {
-    if (state.displayModal || state.saveViewModal || state.keymapDialogs.length > 0) return false;
+    if (state.displayModal || state.saveViewModal || state.structurePicker || state.keymapDialogs.length > 0) return false;
     const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
     if (top && top.kind === "modal") return false;
     const active = doc.activeElement;
@@ -5855,6 +5993,921 @@ function createApp(options) {
     return null;
   }
 
+  function fileHierarchy(node) {
+    const nodes = currentFileNodes(node)
+      .slice()
+      .filter(Boolean)
+      .sort((left, right) => (Number(left.byte_start) || 0) - (Number(right.byte_start) || 0));
+    return { nodes, hierarchy: Modules.workspace.nodeHierarchy(nodes) };
+  }
+
+  function currentFileNodes(node) {
+    if (!node) return [];
+    if (isPaged()) {
+      return currentNodes().filter((entry) => entry && entry.path === node.path);
+    }
+    return state.snapshot && Array.isArray(state.snapshot.nodes)
+      ? state.snapshot.nodes.filter((entry) => entry && entry.path === node.path)
+      : [];
+  }
+
+  function structureTargetNode(target) {
+    if (target && target.nodeKey) {
+      const found = currentNodes().find((node) => nodeKey(node) === target.nodeKey);
+      if (found) return found;
+    }
+    const activeId = target && target.activeId ? String(target.activeId) : "";
+    if (activeId) {
+      const found = currentNodes().find((node) => itemId(node) === activeId);
+      if (found) return found;
+    }
+    return selectedNode();
+  }
+
+  function structureCommandLabel(commandId) {
+    if (commandId === "node.promote_subtree") return "Promote task";
+    if (commandId === "node.demote_subtree") return "Demote task";
+    if (commandId === "node.reorder_subtree") return "Reorder task";
+    if (commandId === "node.set_parent") return "Move task";
+    return "Change structure";
+  }
+
+  function restoreSelectionToNodeId(nodeId) {
+    const id = String(nodeId || "");
+    if (!id) return false;
+    const node = currentNodes().find((candidate) => candidate && candidate.id && String(candidate.id) === id);
+    if (!node) return false;
+    const key = nodeKey(node);
+    const changed = state.selectedKey !== key;
+    state.selectedKey = key;
+    if (editTitle && !titleEditorActive()) editTitle.value = node.title;
+    if (changed) {
+      if (isPaged()) {
+        renderPagedView();
+        updatePagedControls();
+      } else {
+        renderView();
+        updateEditPanel();
+      }
+    }
+    syncEngineState();
+    return focusNodeByKey(key);
+  }
+
+  function structurePickerOptionsFor(commandId, node) {
+    const { nodes, hierarchy } = fileHierarchy(node);
+    const sourceKey = nodeKey(node);
+    const sourceEntry = hierarchy.get(sourceKey);
+    if (commandId === "node.set_parent") {
+      const descendants = Modules.workspace.descendantKeys(hierarchy, sourceKey);
+      const parentEntry = sourceEntry && sourceEntry.parentKey ? hierarchy.get(sourceEntry.parentKey) : null;
+      const currentParentId = parentEntry && parentEntry.node && parentEntry.node.id ? String(parentEntry.node.id) : null;
+      const options = [];
+      for (const candidate of nodes) {
+        if (!candidate.id || String(candidate.id) === String(node.id)) continue;
+        if (String(candidate.id) === currentParentId) continue;
+        if (descendants.has(nodeKey(candidate))) continue;
+        const title = candidate.title || "(untitled)";
+        options.push({
+          id: String(candidate.id),
+          label: `Move under ${title}`,
+          args: { parent: String(candidate.id) },
+        });
+      }
+      return options;
+    }
+    if (commandId === "node.reorder_subtree") {
+      const parentKey = sourceEntry ? sourceEntry.parentKey : null;
+      const options = [];
+      for (const sibling of nodes) {
+        if (nodeKey(sibling) === sourceKey || !sibling.id) continue;
+        const entry = hierarchy.get(nodeKey(sibling));
+        if (!entry || entry.parentKey !== parentKey) continue;
+        const title = sibling.title || "(untitled)";
+        options.push({
+          id: String(sibling.id),
+          label: `Move before ${title}`,
+          args: { before: String(sibling.id) },
+        });
+        options.push({
+          id: String(sibling.id),
+          label: `Move after ${title}`,
+          args: { after: String(sibling.id) },
+        });
+      }
+      return options;
+    }
+    return [];
+  }
+
+  function openStructurePicker(commandId, node) {
+    if (!modalRoot || !node) return null;
+    if (!node.id) {
+      announce("This node has no Org ID; structure edits are unsupported and no changes were written.");
+      return null;
+    }
+    const options = structurePickerOptionsFor(commandId, node);
+    if (options.length === 0) {
+      announce(
+        commandId === "node.set_parent"
+          ? "No other headline in this file can be the parent."
+          : "No sibling in this file to reorder against."
+      );
+      return null;
+    }
+    const title = node.title || "(untitled)";
+    state.structurePicker = {
+      commandId,
+      nodeId: String(node.id),
+      nodeKey: nodeKey(node),
+      title,
+      heading:
+        commandId === "node.set_parent"
+          ? `Move “${title}” under`
+          : `Reorder “${title}” in ${node.path}`,
+      options,
+    };
+    if (engine && (!engine.topLayer() || engine.topLayer().kind !== "modal")) {
+      engine.openLayer({
+        kind: "modal",
+        scope: "modal",
+        returnTarget: currentReturnTarget(),
+        data: { modalKind: "structure" },
+      });
+    }
+    renderModal();
+    syncBackgroundInert();
+    const first = findElementByFocusKey(modalRoot, "structure:option-0");
+    if (first && typeof first.focus === "function") first.focus();
+    return state.structurePicker;
+  }
+
+  function chooseStructureOption(index) {
+    const picker = state.structurePicker;
+    if (!picker) return undefined;
+    const option = picker.options[index];
+    if (!option) return undefined;
+    const target = {
+      kind: "nodes",
+      ids: [picker.nodeId],
+      activeId: picker.nodeId,
+      nodeKey: picker.nodeKey,
+      selectedIds: state.selectedKeys.slice(),
+      count: 1,
+    };
+    closeModal({ restoreFocus: true, closeLayer: true });
+    focusNodeByKey(picker.nodeKey);
+    return dispatchPointerCommand(picker.commandId, target, option.args);
+  }
+
+  function renderStructurePicker() {
+    if (!modalRoot) return;
+    const picker = state.structurePicker;
+    if (!picker) return;
+    modalRoot.replaceChildren();
+    const layer = element("div", "exp-picker-layer exp-structure-layer");
+    const scrim = element("div", "exp-scrim");
+    scrim.setAttribute("aria-hidden", "true");
+    scrim.addEventListener("click", () => {
+      if (!engine) return;
+      engine.invoke("modal.cancel", {
+        source: "pointer",
+        target: engine.targetFor("modal.cancel", 1),
+        args: {},
+      });
+    });
+    layer.append(scrim);
+    const dialog = element("div", "exp-picker exp-structure-picker");
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", picker.heading);
+    const header = element("div", "exp-display-header");
+    header.append(element("h2", "exp-detail-heading", picker.heading));
+    const close = element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-modal-close", "Close");
+    close.type = "button";
+    close.setAttribute("data-focus-key", "structure:close");
+    close.addEventListener("click", () => {
+      if (!engine) return;
+      engine.invoke("modal.cancel", {
+        source: "pointer",
+        target: engine.targetFor("modal.cancel", 1),
+        args: {},
+      });
+    });
+    header.append(close);
+    dialog.append(header);
+    const list = element("div", "exp-structure-options");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", picker.heading);
+    const optionButtons = [];
+    picker.options.forEach((option, index) => {
+      const button = element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-structure-option", option.label);
+      button.type = "button";
+      button.setAttribute("role", "option");
+      button.setAttribute("data-focus-key", `structure:option-${index}`);
+      button.setAttribute("data-structure-command", picker.commandId);
+      button.addEventListener("click", () => chooseStructureOption(index));
+      button.addEventListener("keydown", (event) => {
+        if (!event) return;
+        let next = null;
+        if (event.key === "ArrowDown") next = (index + 1) % picker.options.length;
+        else if (event.key === "ArrowUp") next = (index - 1 + picker.options.length) % picker.options.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = picker.options.length - 1;
+        if (next === null) return;
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        const target = optionButtons[next];
+        if (target && typeof target.focus === "function") target.focus();
+      });
+      optionButtons.push(button);
+      list.append(button);
+    });
+    dialog.append(list);
+    dialog.append(
+      element(
+        "p",
+        "exp-field-hint",
+        "Preview runs before applying. Esc closes without writing vault bytes."
+      )
+    );
+    layer.append(dialog);
+    modalRoot.append(layer);
+  }
+
+  async function executeStructureCommand(commandId, target, config) {
+    if (!registry || !Modules.commands) return undefined;
+    if (titleEditorActive()) {
+      announce("Finish or cancel title editing before changing structure.");
+      return { kind: "disabled", reason: "Finish or cancel title editing before changing structure." };
+    }
+    if (state.structurePending) {
+      announce("A structure edit is already in progress.");
+      return { kind: "suppressed" };
+    }
+    if (state.historyPending) {
+      const reason = "Wait for the active undo/redo step to finish before changing structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (state.connected === false) {
+      announce("Not connected to the local service.");
+      return { kind: "disabled", reason: "Not connected to the local service." };
+    }
+    if (state.stale) {
+      const reason = "The view is stale; reload before changing the vault.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const node = structureTargetNode(target);
+    if (!node) {
+      const reason = "Select a task before changing its structure.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    const command = registry.get(commandId);
+    const status = command
+      ? Modules.commands.commandStatus(command, engine ? engine.getContext() : {})
+      : { enabled: false, reason: "This command is not registered." };
+    if (!status.enabled) {
+      const reason = status.reason || "That structure edit is not available.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (!state.retryScope) {
+      const reason = "Structure editing is unavailable: the service did not provide a retry scope.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (!node.id) {
+      const reason =
+        "This node has no Org ID; structure edits are unsupported and no changes were written.";
+      announce(reason);
+      setTitleFeedback("");
+      return { kind: "disabled", reason };
+    }
+    const args = (config && config.args) || {};
+    let params = null;
+    if (commandId === "node.promote_subtree" || commandId === "node.demote_subtree") {
+      params = { id: String(node.id) };
+    } else if (commandId === "node.reorder_subtree") {
+      let before = typeof args.before === "string" && args.before ? args.before : null;
+      let after = typeof args.after === "string" && args.after ? args.after : null;
+      if (before && after) {
+        const reason = "Choose either before or after for reordering.";
+        announce(reason);
+        return { kind: "disabled", reason };
+      }
+      if (!before && !after) {
+        const direction = args.direction === "up" ? "up" : args.direction === "down" ? "down" : null;
+        if (!direction) {
+          openStructurePicker(commandId, node);
+          return { kind: "picker" };
+        }
+        const { nodes, hierarchy } = fileHierarchy(node);
+        const sourceKey = nodeKey(node);
+        const sourceEntry = hierarchy.get(sourceKey);
+        const parentKey = sourceEntry ? sourceEntry.parentKey : null;
+        const siblings = nodes.filter((candidate) => {
+          const entry = hierarchy.get(nodeKey(candidate));
+          return entry && entry.parentKey === parentKey;
+        });
+        const index = siblings.findIndex((candidate) => nodeKey(candidate) === sourceKey);
+        const neighbor = index >= 0 ? siblings[index + (direction === "down" ? 1 : -1)] : null;
+        if (!neighbor) {
+          const reason =
+            direction === "up"
+              ? "Already first sibling in this file."
+              : "Already last sibling in this file.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
+        if (!neighbor.id) {
+          const reason =
+            "The neighboring sibling has no Org ID; reordering is unsupported and no changes were written.";
+          announce(reason);
+          return { kind: "disabled", reason };
+        }
+        if (direction === "up") before = String(neighbor.id);
+        else after = String(neighbor.id);
+      }
+      params = {
+        id: String(node.id),
+        ...(before ? { before } : { after }),
+      };
+    } else if (commandId === "node.set_parent") {
+      const parent = typeof args.parent === "string" && args.parent ? args.parent : null;
+      if (!parent) {
+        openStructurePicker(commandId, node);
+        return { kind: "picker" };
+      }
+      params = { id: String(node.id), parent };
+    } else {
+      return undefined;
+    }
+    const revision = revisionForNode(node, "auto");
+    if (!revision) {
+      const reason = "Cannot find the file revision for this node.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    params.expected_revisions = { [node.path]: revision };
+    const label = structureCommandLabel(commandId);
+    const nodeId = String(node.id);
+    setTitleFeedback("");
+    const finish = () => {
+      updatePagedControls();
+      updateEditPanel();
+      syncEngineState();
+    };
+    const onState = (feedback) => {
+      state.structureFeedback = feedback;
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
+        state.structurePending = true;
+        if (phase === "acknowledged") setStatus("Connected — saving structure change");
+        finish();
+        return;
+      }
+      state.structurePending = false;
+      if (phase === "confirmed") {
+        const unchanged = Boolean(feedback.result && feedback.result.changed === false);
+        const message = unchanged
+          ? `No change; ${label.toLowerCase()} was already applied.`
+          : `${label} saved.`;
+        state.editNotice = message;
+        if (state.connected) setStatus("Connected");
+        announce(message);
+      } else if (phase === "stale") {
+        const message = `${label} refused; this file changed. Reload before editing. Nothing was changed.`;
+        state.editNotice = message;
+        setStale(message);
+        setStatus(`Connected — stale ${commandId}`);
+        announceAssertive(message);
+      } else if (phase === "retry-conflict") {
+        const message = `${label} refused by a retry conflict; reload before trying again. Nothing was changed.`;
+        state.editNotice = message;
+        setStale(message);
+        setStatus("Connected — retry conflict");
+        announceAssertive(message);
+      } else if (phase === "uncertain") {
+        const message = "We couldn’t confirm the change. Check the file before trying again.";
+        state.editNotice = message;
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus("Disconnected: network error");
+          setStale(
+            `Disconnected during structure edit; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
+          );
+        } else {
+          setStatus("Connected — uncertain change");
+          setStale(
+            `Structure edit outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+          );
+        }
+        announceAssertive(message);
+      } else if (phase === "refresh-failed") {
+        const message = `${label} completed, but reloading the vault failed. Reload before editing again.`;
+        state.editNotice = message;
+        setStatus("Connected — reload failed");
+        setStale(message);
+        announceAssertive(message);
+      } else if (phase === "failed") {
+        const detail =
+          feedback.error && feedback.error.message ? feedback.error.message : "unknown error";
+        const message = `${label} refused: ${detail}`;
+        state.editNotice = message;
+        if (feedback.error && feedback.error.transport) {
+          state.connected = false;
+          setStatus(`Disconnected: ${detail}`);
+          setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+        } else {
+          setStatus(`Connected — ${commandId} failed`);
+        }
+        announceAssertive(message);
+      }
+      finish();
+    };
+    const outcome = await commandDispatcher.dispatch({
+      command: commandId,
+      targetId: nodeId,
+      retryScope: state.retryScope,
+      params,
+      actorLabel: "browser-preview",
+      onApplied: ({ result }) => {
+        recordAppliedMutation(commandId, result, { targetId: nodeId, label });
+      },
+      refresh: async () => {
+        if (isPaged()) {
+          await refreshPagedAfterTitleEdit("row", nodeId);
+          restoreSelectionToNodeId(nodeId);
+          return state.workspace || true;
+        }
+        await refreshSnapshot();
+        restoreSelectionToNodeId(nodeId);
+        return state.snapshot;
+      },
+      onState,
+    });
+    if (outcome.kind === "blocked") {
+      state.structurePending = false;
+      const message = "We couldn’t confirm the previous change. Check the file before trying again.";
+      state.editNotice = message;
+      setStale(
+        `Structure edit outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
+      );
+      announceAssertive(message);
+      finish();
+      return outcome;
+    }
+    if (outcome.kind === "suppressed") {
+      state.structurePending = true;
+      announce("A structure edit is already in progress.");
+      finish();
+      return outcome;
+    }
+    state.structurePending = false;
+    finish();
+    return outcome;
+  }
+
+  function focusGroupHeader(label) {
+    if (!view) return false;
+    const header = findDescendant(
+      view,
+      (node) =>
+        node &&
+        typeof node.getAttribute === "function" &&
+        node.getAttribute("data-group") === String(label) &&
+        node.classList &&
+        node.classList.contains("exp-group-header-title")
+    );
+    if (header && typeof header.focus === "function") {
+      header.focus();
+      return true;
+    }
+    return false;
+  }
+
+  function rerenderAfterFold() {
+    if (isPaged()) {
+      renderPagedView();
+      renderPagedFilterBar();
+      updatePagedControls();
+    } else {
+      renderView();
+      updateEditPanel();
+    }
+    syncEngineState();
+  }
+
+  function foldTargetNode(target, args) {
+    const keyArg = (args && typeof args.nodeKey === "string" && args.nodeKey) || (target && target.nodeKey) || "";
+    if (keyArg) {
+      const found = currentNodes().find((node) => nodeKey(node) === keyArg);
+      if (found) return found;
+    }
+    const activeId =
+      (target && target.activeId) ||
+      (target && Array.isArray(target.ids) && target.ids.length > 0 ? target.ids[0] : null) ||
+      "";
+    if (activeId) {
+      const found = currentNodes().find((node) => itemId(node) === String(activeId));
+      if (found) return found;
+    }
+    return selectedNode();
+  }
+
+  function executeFoldToggle(config, target) {
+    const args = (config && config.args) || {};
+    if (currentLayout() === "board") {
+      const reason = "Folding is not available on the board layout.";
+      announce(reason);
+      return { kind: "disabled", reason };
+    }
+    if (args.group !== undefined && args.group !== null) {
+      const label = String(args.group);
+      const key = Modules.workspace.groupCollapseKey(label);
+      const was = Modules.workspace.isCollapsed(state.display, key);
+      state.display = Modules.workspace.toggleCollapsed(state.display, key);
+      persistDisplayOverride();
+      rerenderAfterFold();
+      if (!focusGroupHeader(label)) focusActiveOrView();
+      announce(`${was ? "Expanded" : "Collapsed"} group ${label}.`);
+      return { folded: was ? "expanded" : "group" };
+    }
+    const node = foldTargetNode(target, args);
+    if (!node) {
+      announce("Select a task branch to fold.");
+      return { kind: "disabled", reason: "Select a task branch to fold." };
+    }
+    const { hierarchy } = fileHierarchy(node);
+    const entry = hierarchy.get(nodeKey(node));
+    if (entry && entry.children.length > 0) {
+      const key = Modules.workspace.nodeCollapseKey(node);
+      const was = Modules.workspace.isCollapsed(state.display, key);
+      state.display = Modules.workspace.toggleCollapsed(state.display, key);
+      persistDisplayOverride();
+      rerenderAfterFold();
+      if (!focusNodeByKey(nodeKey(node))) focusActiveOrView();
+      announce(`${was ? "Expanded" : "Collapsed"} ${node.title || "task"} branch.`);
+      return { folded: was ? "expanded" : "node" };
+    }
+    if (currentLayout() !== "board") {
+      const section = currentSections().find((candidate) =>
+        (candidate.nodes || []).some((item) => nodeKey(item) === nodeKey(node))
+      );
+      if (
+        section &&
+        section.label !== null &&
+        section.label !== undefined &&
+        Array.isArray(section.nodes) &&
+        section.nodes.length > 0
+      ) {
+        const label = String(section.label);
+        const key = Modules.workspace.groupCollapseKey(label);
+        const was = Modules.workspace.isCollapsed(state.display, key);
+        state.display = Modules.workspace.toggleCollapsed(state.display, key);
+        persistDisplayOverride();
+        rerenderAfterFold();
+        if (!focusGroupHeader(label)) focusActiveOrView();
+        announce(`${was ? "Expanded" : "Collapsed"} group ${label}.`);
+        return { folded: was ? "expanded" : "group" };
+      }
+    }
+    announce("No sub-task branch to fold.");
+    return { kind: "disabled", reason: "No sub-task branch to fold." };
+  }
+
+  function structureDragReady(node) {
+    if (!node || !node.id) return false;
+    if (titleEditorActive() || state.structurePending || state.historyPending) return false;
+    if (!state.connected || state.stale) return false;
+    return (
+      structureMethodEnabled("node.reorder_subtree") ||
+      structureMethodEnabled("node.set_parent")
+    );
+  }
+
+  function attachNodeDrag(visual, node, options) {
+    if (!visual || typeof visual.addEventListener !== "function") return;
+    const config = options || {};
+    const handle = config.handle || visual;
+    if (!handle || typeof handle.addEventListener !== "function") return;
+    if (typeof visual.setAttribute === "function") {
+      visual.setAttribute("data-drag-node-key", nodeKey(node));
+    }
+    handle.addEventListener("pointerdown", (event) => {
+      if (!event || (typeof event.button === "number" && event.button !== 0)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!structureDragReady(node) || state.structurePending) return;
+      if (state.dragPending || state.drag) return;
+      const session = {
+        node,
+        visual,
+        handle,
+        startX: Number(event.clientX) || 0,
+        startY: Number(event.clientY) || 0,
+        active: false,
+        pointerId: event.pointerId,
+        targetNode: null,
+        targetVisual: null,
+        targetKey: null,
+        plan: null,
+        lastAnnouncement: "",
+        cleanup: null,
+      };
+      const onMove = (moveEvent) => handleDragMove(session, moveEvent);
+      const onUp = (upEvent) => {
+        teardownDragListeners(session);
+        if (session.active) finishDrag(session, upEvent);
+      };
+      const onCancel = () => {
+        teardownDragListeners(session);
+        if (session.active) {
+          cancelDrag({ announce: true });
+        } else if (state.dragPending === session) {
+          state.dragPending = null;
+        }
+      };
+      session.cleanup = () => {
+        if (typeof doc.removeEventListener === "function") {
+          doc.removeEventListener("pointermove", onMove);
+          doc.removeEventListener("pointerup", onUp);
+          doc.removeEventListener("pointercancel", onCancel);
+        }
+        if (state.dragPending === session) state.dragPending = null;
+        if (typeof handle.releasePointerCapture === "function" && event.pointerId !== undefined) {
+          try {
+            handle.releasePointerCapture(event.pointerId);
+          } catch (error) {
+            // Pointer capture is best effort in minimal DOM hosts.
+          }
+        }
+      };
+      state.dragPending = session;
+      if (typeof doc.addEventListener === "function") {
+        doc.addEventListener("pointermove", onMove);
+        doc.addEventListener("pointerup", onUp);
+        doc.addEventListener("pointercancel", onCancel);
+      }
+      if (typeof handle.setPointerCapture === "function" && event.pointerId !== undefined) {
+        try {
+          handle.setPointerCapture(event.pointerId);
+        } catch (error) {
+          // Pointer capture is best effort in minimal DOM hosts.
+        }
+      }
+      if (typeof event.preventDefault === "function" && config.kind === "card") {
+        // Do not prevent the card click before a drag threshold is crossed.
+      }
+    });
+  }
+
+  function teardownDragListeners(session) {
+    if (!session) return;
+    if (typeof session.cleanup === "function") session.cleanup();
+    session.cleanup = null;
+  }
+
+  function teardownDrag(session) {
+    if (!session) return;
+    teardownDragListeners(session);
+    if (session.visual && typeof session.visual.removeAttribute === "function") {
+      session.visual.removeAttribute("data-dragging");
+      session.visual.removeAttribute("data-slot-height");
+    }
+    if (session.targetVisual && typeof session.targetVisual.removeAttribute === "function") {
+      session.targetVisual.removeAttribute("data-drop-target");
+    }
+    if (state.drag === session) state.drag = null;
+    if (state.dragPending === session) state.dragPending = null;
+    if (engine) syncEngineState();
+  }
+
+  function beginDrag(session, event) {
+    session.active = true;
+    state.drag = session;
+    if (session.node) {
+      state.selectedKey = nodeKey(session.node);
+      if (editTitle && !titleEditorActive()) editTitle.value = session.node.title || "";
+      if (isPaged()) refreshPagedSelectionDom();
+    }
+    if (session.visual && typeof session.visual.setAttribute === "function") {
+      session.visual.setAttribute("data-dragging", "true");
+      const rect =
+        typeof session.visual.getBoundingClientRect === "function"
+          ? session.visual.getBoundingClientRect()
+          : null;
+      const height = rect
+        ? Math.round(rect.height)
+        : Number(session.visual.clientHeight) || Number(session.visual.offsetHeight) || 0;
+      session.visual.setAttribute("data-slot-height", String(height));
+      if (session.visual.classList && typeof session.visual.classList.add === "function") {
+        session.visual.classList.add("is-dragging");
+      }
+    }
+    if (engine) syncEngineState();
+    announce(
+      `Dragging ${session.node.title || "(untitled)"}. Drop on another item in the same file to reorder or move. Esc cancels.`
+    );
+  }
+
+  function dragTargetForEvent(event) {
+    let current = null;
+    if (typeof doc.elementFromPoint === "function") {
+      try {
+        current = doc.elementFromPoint(Number(event.clientX) || 0, Number(event.clientY) || 0);
+      } catch (error) {
+        current = null;
+      }
+    }
+    if (!current && event && event.target && typeof event.target === "object") {
+      current = event.target;
+    }
+    let guard = 0;
+    while (current && guard < 30) {
+      if (typeof current.getAttribute === "function") {
+        const key = current.getAttribute("data-drag-node-key");
+        if (key) {
+          const node = currentNodes().find((candidate) => nodeKey(candidate) === key);
+          if (node) return { node, key, element: current };
+        }
+      }
+      current = current.parentNode || null;
+      guard += 1;
+    }
+    return null;
+  }
+
+  function clearDragTarget(session) {
+    if (!session) return;
+    if (session.targetVisual && typeof session.targetVisual.removeAttribute === "function") {
+      session.targetVisual.removeAttribute("data-drop-target");
+    }
+    session.targetVisual = null;
+    session.targetNode = null;
+    session.targetKey = null;
+    session.plan = null;
+  }
+
+  function applyDragTarget(session, target) {
+    const source = session.node;
+    const targetNode = target.node;
+    const targetVisual = target.element;
+    if (!source || !targetNode) return;
+    let invalid = null;
+    let plan = null;
+    if (!source.id || !targetNode.id) {
+      invalid = "Both items need Org IDs to change structure; no changes were written.";
+    } else if (source.path !== targetNode.path) {
+      invalid = "Cross-file moves are not available yet; no changes were written.";
+    } else {
+      const { nodes, hierarchy } = fileHierarchy(source);
+      const sourceKey = nodeKey(source);
+      const targetKey = nodeKey(targetNode);
+      const sourceEntry = hierarchy.get(sourceKey);
+      const targetEntry = hierarchy.get(targetKey);
+      if (!sourceEntry || !targetEntry) {
+        invalid = "These items cannot be reordered in this view.";
+      } else if (Modules.workspace.descendantKeys(hierarchy, sourceKey).has(targetKey)) {
+        invalid = "Cannot move a task into its own subtree.";
+      } else {
+        const sameParent = (sourceEntry.parentKey || null) === (targetEntry.parentKey || null);
+        if (sameParent) {
+          const sourceIndex = nodes.findIndex((candidate) => nodeKey(candidate) === sourceKey);
+          const targetIndex = nodes.findIndex((candidate) => nodeKey(candidate) === targetKey);
+          const placement = sourceIndex < targetIndex ? "after" : "before";
+          plan = {
+            commandId: "node.reorder_subtree",
+            args: placement === "after" ? { after: String(targetNode.id) } : { before: String(targetNode.id) },
+            placement,
+            targetKey,
+            targetNode,
+            targetVisual,
+          };
+        } else {
+          plan = {
+            commandId: "node.set_parent",
+            args: { parent: String(targetNode.id) },
+            placement: "inside",
+            targetKey,
+            targetNode,
+            targetVisual,
+          };
+        }
+        if (!structureMethodEnabled(plan.commandId)) {
+          invalid = `${structureCommandLabel(plan.commandId)} is not available from this service yet.`;
+          plan = null;
+        }
+      }
+    }
+    if (invalid) {
+      clearDragTarget(session);
+      if (session.lastAnnouncement !== invalid) {
+        session.lastAnnouncement = invalid;
+        announce(invalid);
+      }
+      return;
+    }
+    if (session.targetVisual && session.targetVisual !== targetVisual && typeof session.targetVisual.removeAttribute === "function") {
+      session.targetVisual.removeAttribute("data-drop-target");
+    }
+    session.targetVisual = targetVisual;
+    session.targetNode = targetNode;
+    session.targetKey = plan.targetKey;
+    session.plan = plan;
+    if (typeof targetVisual.setAttribute === "function") {
+      targetVisual.setAttribute("data-drop-target", plan.placement);
+    }
+    const message =
+      plan.commandId === "node.reorder_subtree"
+        ? `Drop to move ${source.title || "(untitled)"} ${plan.placement} ${targetNode.title || "(untitled)"} in ${source.path}.`
+        : `Drop to move ${source.title || "(untitled)"} under ${targetNode.title || "(untitled)"} in ${source.path}.`;
+    if (session.lastAnnouncement !== message) {
+      session.lastAnnouncement = message;
+      announce(message);
+    }
+  }
+
+  function handleDragMove(session, event) {
+    if (!event || !session) return;
+    if (!session.active) {
+      const dx = (Number(event.clientX) || 0) - session.startX;
+      const dy = (Number(event.clientY) || 0) - session.startY;
+      if (Math.sqrt(dx * dx + dy * dy) < 4) return;
+      beginDrag(session, event);
+    }
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    const target = dragTargetForEvent(event);
+    if (!target || target.node === session.node) {
+      clearDragTarget(session);
+      return;
+    }
+    if (session.plan && session.plan.targetKey === target.key) return;
+    applyDragTarget(session, target);
+  }
+
+  function clearPostDragClickSuppression() {
+    state.suppressClickAfterDrag = false;
+    if (state.suppressClickTimer !== null) {
+      clearScheduledTimeout(state.suppressClickTimer);
+      state.suppressClickTimer = null;
+    }
+  }
+
+  function armPostDragClickSuppression() {
+    clearPostDragClickSuppression();
+    state.suppressClickAfterDrag = true;
+    state.suppressClickTimer = scheduleTimeout(() => {
+      state.suppressClickAfterDrag = false;
+      state.suppressClickTimer = null;
+    }, 0);
+  }
+
+  function finishDrag(session, event) {
+    const plan = session.plan;
+    const source = session.node;
+    const sourceKey = nodeKey(source);
+    const targetVisual = session.targetVisual;
+    teardownDrag(session);
+    armPostDragClickSuppression();
+    if (targetVisual && typeof targetVisual.removeAttribute === "function") {
+      targetVisual.removeAttribute("data-drop-target");
+    }
+    if (plan) {
+      const target = {
+        kind: "nodes",
+        ids: [String(source.id)],
+        activeId: String(source.id),
+        nodeKey: sourceKey,
+        selectedIds: state.selectedKeys.slice(),
+        count: 1,
+      };
+      dispatchPointerCommand(plan.commandId, target, plan.args);
+      return;
+    }
+    announce("Drag cancelled.");
+    if (session.handle && typeof session.handle.focus === "function") session.handle.focus();
+    else focusNodeByKey(sourceKey);
+  }
+
+  function cancelDrag(options) {
+    const config = options || {};
+    const session = state.drag || state.dragPending;
+    const source = session ? session.node : selectedNode();
+    teardownDrag(session);
+    if (session && session.active) armPostDragClickSuppression();
+    else clearPostDragClickSuppression();
+    if (source) {
+      if (isPaged()) refreshPagedSelectionDom();
+      focusNodeByKey(nodeKey(source));
+    }
+    if (config.announce) announce("Drag cancelled.");
+    return { kind: "cancelled", active: Boolean(session && session.active) };
+  }
+
   async function executeHistoryStep(direction) {
     const reason = historyDisabledReason(direction);
     if (reason) {
@@ -6303,6 +7356,13 @@ function createApp(options) {
         return;
       }
       case "modal.cancel": {
+        if (state.structurePicker) {
+          closeModal({
+            restoreFocus: config.source !== "key",
+            closeLayer: config.source !== "key",
+          });
+          return;
+        }
         if (state.keymapDialogs.length > 0) {
           const layerId =
             target && target.kind === "layer" && target.layerId !== undefined
@@ -6681,6 +7741,15 @@ function createApp(options) {
       }
       case "node.edit_title":
         return executeEditTitle(target, config);
+      case "fold.toggle":
+        return executeFoldToggle(config, target);
+      case "node.promote_subtree":
+      case "node.demote_subtree":
+      case "node.reorder_subtree":
+      case "node.set_parent":
+        return executeStructureCommand(commandId, target, config);
+      case "drag.cancel":
+        return cancelDrag({ announce: false });
       case "edit.undo":
         return executeHistoryStep("undo");
       case "edit.redo":
@@ -6752,7 +7821,7 @@ function createApp(options) {
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
     const conflictsRoute = isConflictsRoute();
-    const limitedWriting = pagedTitleEditingEnabled();
+    const limitedWriting = pagedTitleEditingEnabled() || pagedStructureEditingEnabled();
     return {
       exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
       exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
@@ -6785,13 +7854,16 @@ function createApp(options) {
       effort: !limitedWriting,
       links: !limitedWriting,
       relate: !limitedWriting,
-      move: !limitedWriting,
+      move: structureMethodEnabled("node.set_parent"),
       rank: !limitedWriting,
+      promote: structureMethodEnabled("node.promote_subtree"),
+      demote: structureMethodEnabled("node.demote_subtree"),
+      reorder: structureMethodEnabled("node.reorder_subtree"),
       delete: !limitedWriting,
       archive: !limitedWriting,
       triage: !limitedWriting,
       inbox: !limitedWriting,
-      fold: false,
+      fold: !conflictsRoute,
       bodyEdit: !limitedWriting,
       peek: true,
       detail: true,
@@ -6976,7 +8048,11 @@ function createApp(options) {
   }
 
   function persistDisplayOverride() {
-    const key = displayKeyForRoute(state.route);
+    const key = isPaged()
+      ? displayKeyForRoute(state.route)
+      : state.activeView
+        ? `view:${state.activeView}`
+        : displayKeyForRoute(state.route);
     state.displayOverrides[key] = state.display;
     saveDeviceData("display", state.displayOverrides);
   }
@@ -7187,8 +8263,9 @@ function createApp(options) {
     );
     if (newTaskButton) {
       newTaskButton.disabled = true;
-      const reason = pagedTitleEditingEnabled()
-        ? "Creating tasks is not available in this workspace yet; only title editing is enabled."
+      const modeLabel = pagedEditingModeLabel();
+      const reason = vaultEditingAllowed()
+        ? `Creating tasks is not available in this workspace yet; only ${modeLabel} ${modeLabel === "title editing" ? "is" : "are"} enabled.`
         : "Read-only: creating tasks is not available in the S1 workspace.";
       newTaskButton.setAttribute("title", reason);
       if (newTaskReason) newTaskReason.textContent = reason;
@@ -7269,7 +8346,7 @@ function createApp(options) {
           ? state.diagnostics.report.count
           : 0;
       vaultLabel.textContent = `Vault: ${caps.vault || "Vault"} · today ${today} · ${
-        pagedTitleEditingEnabled() ? "title editing" : "read-only S1"
+        pagedEditingModeLabel()
       }${
         diagnosticCount > 0 ? ` · ${diagnosticCount} diagnostic${diagnosticCount === 1 ? "" : "s"}` : ""
       }`;
@@ -7821,6 +8898,11 @@ function createApp(options) {
         }
       }
     }
+    const prunedCollapsed = Modules.workspace.pruneCollapsed(state.display, workspace.sections);
+    if (prunedCollapsed.changed) {
+      state.display = prunedCollapsed.display;
+      persistDisplayOverride();
+    }
     state.workspace = workspace;
     state.viewError = null;
     state.filterError = null;
@@ -8147,7 +9229,10 @@ function createApp(options) {
           if (node) {
             card.setAttribute("data-selected", String(state.selectedKeys.includes(Modules.workspace.nodeId(node))));
             const cardButton = findByClass(card, "exp-board-card");
-            if (cardButton) state.nodeButtons.set(nodeKey(node), cardButton);
+            if (cardButton) {
+              state.nodeButtons.set(nodeKey(node), cardButton);
+              attachNodeDrag(cardButton, node, { handle: cardButton, visual: card });
+            }
           }
           return card;
         },
@@ -8155,14 +9240,28 @@ function createApp(options) {
     }
     const wrapper = element("section", "exp-group");
     const label = section.label === null || section.label === undefined ? null : String(section.label);
+    const groupCollapsed =
+      label !== null && Modules.workspace.isCollapsed(state.display, Modules.workspace.groupCollapseKey(label));
     if (label !== null) {
-      wrapper.append(ExpDom.groupHeader(doc, { label, count: section.total !== undefined ? section.total : nodes.length }));
+      wrapper.append(
+        ExpDom.groupHeader(doc, {
+          label,
+          group: label,
+          count: section.total !== undefined ? section.total : nodes.length,
+          collapsed: groupCollapsed,
+          onToggle: groupFoldHandler(label, nodes.length > 0),
+        })
+      );
     }
     const list = element("div", "exp-group-list nodes");
     list.setAttribute("role", "list");
     if (label !== null) list.setAttribute("aria-label", label);
     else if (activeLabel) list.setAttribute("aria-label", String(activeLabel));
-    for (const node of nodes) list.append(renderPagedNode(node, layout));
+    const visible =
+      label !== null && groupCollapsed
+        ? []
+        : Modules.workspace.visibleSectionNodes(nodes, state.display);
+    for (const entry of visible) list.append(renderPagedNode(entry.node, layout, entry));
     wrapper.append(list);
     return wrapper;
   }
@@ -8179,7 +9278,7 @@ function createApp(options) {
     return next;
   }
 
-  function renderPagedNode(node, layout) {
+  function renderPagedNode(node, layout, foldInfo) {
     const key = nodeKey(node);
     const active = key === state.selectedKey;
     const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
@@ -8190,6 +9289,7 @@ function createApp(options) {
       legacyPressed: true,
       rowId: `exp-node-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`,
       titleEditor,
+      fold: foldOptionFor(node, foldInfo),
       onOpen: () => selectNode(node),
       onToggleSelect: () => togglePagedNodeSelection(node),
       onPeek: () => togglePeekForNode(node),
@@ -8222,6 +9322,7 @@ function createApp(options) {
         });
       }
     }
+    attachNodeDrag(row, node, { handle: findByClass(row, "exp-row-grip"), visual: row });
     return row;
   }
 
@@ -8603,8 +9704,8 @@ function createApp(options) {
     addProp("Protocol", String(caps.protocol_version || "Unavailable"));
     addProp(
       "Mode",
-      pagedTitleEditingEnabled()
-        ? "Paged workspace with revision-checked title editing only"
+      vaultEditingAllowed()
+        ? `Paged workspace with revision-checked ${pagedEditingModeLabel()} only`
         : "Read-only S1 workspace (no vault mutations are sent)"
     );
     addProp("Asset version", String(caps.asset_version || "Unavailable").slice(0, 16));
@@ -8809,7 +9910,7 @@ function createApp(options) {
     setViewMeta(
       title,
       null,
-      `${pagedTitleEditingEnabled() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
+      `${vaultEditingAllowed() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
     );
     view.setAttribute("role", "region");
     if (model.archived) {
@@ -10023,7 +11124,7 @@ function createApp(options) {
     if (!peekIsNarrow()) return;
     if (paletteModel && paletteModel.getState().open) return;
     if (helpLayer && !helpLayer.hidden) return;
-    if (state.displayModal || state.saveViewModal || state.keymapDialogs.length > 0) return;
+    if (state.displayModal || state.saveViewModal || state.structurePicker || state.keymapDialogs.length > 0) return;
     const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
     if (top && top.kind !== "peek") return;
     const panel = peekRegion && typeof peekRegion.querySelector === "function"
@@ -10484,6 +11585,7 @@ function createApp(options) {
     }
     state.displayModal = null;
     state.saveViewModal = null;
+    state.structurePicker = null;
     if (modalRoot) modalRoot.replaceChildren();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
@@ -12042,6 +13144,10 @@ function createApp(options) {
 
   function renderModal() {
     if (!modalRoot) return;
+    if (state.structurePicker) {
+      renderStructurePicker();
+      return;
+    }
     if (state.keymapDialogs.length > 0 && !state.displayModal && !state.saveViewModal) {
       renderKeymapModal();
       return;
@@ -12484,7 +13590,7 @@ function createApp(options) {
     try {
       await rpc("system.ping");
       state.connected = true;
-      if (pagedTitleEditingEnabled()) {
+      if (vaultEditingAllowed()) {
         await fetchRetryScope();
       }
       if (route.kind !== "conflicts") {
@@ -12829,7 +13935,7 @@ function createApp(options) {
   }
 
   function trapModalFocus(event) {
-    if (!state.displayModal && !state.saveViewModal && state.keymapDialogs.length === 0) return;
+    if (!state.displayModal && !state.saveViewModal && !state.structurePicker && state.keymapDialogs.length === 0) return;
     if (!modalRoot) return;
     if (event.key !== "Tab") return;
     if (event.defaultPrevented) return;
@@ -12856,6 +13962,23 @@ function createApp(options) {
   if (typeof doc.addEventListener === "function") {
     doc.addEventListener("keydown", trapModalFocus);
     doc.addEventListener("keydown", trapPeekFocus, true);
+    doc.addEventListener(
+      "pointerdown",
+      () => {
+        clearPostDragClickSuppression();
+      },
+      true
+    );
+    doc.addEventListener(
+      "click",
+      (event) => {
+        if (!state.suppressClickAfterDrag) return;
+        clearPostDragClickSuppression();
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+      },
+      true
+    );
     doc.addEventListener("click", (event) => {
       if (!isPaged() || !event || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;

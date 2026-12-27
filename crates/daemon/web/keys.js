@@ -395,7 +395,7 @@
   function macOptionLetterChord(event, platform) {
     if (platform !== "mac") return null;
     if (!event || event.editable) return null;
-    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+    if (!event.altKey || event.ctrlKey || event.metaKey) return null;
     if (
       typeof event.getModifierState === "function" &&
       event.getModifierState("AltGraph")
@@ -404,7 +404,8 @@
     }
     const code = typeof event.code === "string" ? event.code : "";
     if (!/^Key[A-Z]$/.test(code)) return null;
-    return `Alt+${code.slice(3)}`;
+    const letter = code.slice(3);
+    return event.shiftKey ? `Alt+Shift+${letter}` : `Alt+${letter}`;
   }
 
   function formatSingleToken(token, platform) {
@@ -1442,6 +1443,10 @@
       };
       if (command.id === "node.set_rank") {
         args.direction = binding.chord.includes("Shift+J") ? "down" : "up";
+      }
+      if (command.id === "node.reorder_subtree") {
+        if (binding.chord.includes("Alt+Shift+J")) args.direction = "down";
+        else if (binding.chord.includes("Alt+Shift+K")) args.direction = "up";
       }
       const dispatched = dispatchPayload(command.id, target, {
         args,

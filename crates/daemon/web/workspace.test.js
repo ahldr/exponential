@@ -478,3 +478,18 @@ test("peek return selectors match managed IDs and require exact unmanaged source
   assert.equal(workspace.neighborAfterRemoval(["a", "b", "c"], ["a"], "b"), "a");
   assert.equal(workspace.neighborAfterRemoval(["a", "b", "c"], [], "b"), null);
 });
+
+test("collapsed-key toggling retains the newest key at the 200-entry cap", () => {
+  const initial = Array.from({ length: 200 }, (_, index) => `group:${index}`);
+  let display = { ...workspace.defaultDisplay(), collapsed: initial };
+  display = workspace.toggleCollapsed(display, "node:newest");
+  assert.equal(display.collapsed.length, 200);
+  assert.equal(display.collapsed[199], "node:newest");
+  assert.equal(display.collapsed.includes("group:0"), false);
+  assert.equal(display.collapsed.includes("group:199"), true);
+  const removed = workspace.toggleCollapsed(display, "node:newest");
+  assert.equal(removed.collapsed.length, 199);
+  assert.equal(removed.collapsed.includes("node:newest"), false);
+  const normalized = workspace.normalizeDisplay({ collapsed: initial.slice(0, 200) });
+  assert.equal(normalized.collapsed.length, 200);
+});
