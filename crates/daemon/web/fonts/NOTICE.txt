@@ -24,8 +24,9 @@ intersection with each source cmap: 587 mapped code points for Sans, 588 for
 Mono; not every code point in those ranges exists upstream). Source Greek and
 Cyrillic glyphs, fractions (U+2150-218F), superscripts and subscripts
 (U+2070-209F), and Mono box-drawing/block-element glyphs (U+2500-259F) are
-dropped; other dropped scripts and symbols, including CJK, Hangul, Arabic and
-emoji, render through the local system-font fallback stack.
+intentionally dropped. Other unsupported scripts and symbols, including CJK,
+Hangul, Arabic and emoji, were never present in the upstream IBM Plex 6.4.1
+fonts and continue to use the local system-font fallback stack.
 
 Subsetting used fontTools pyftsubset with --layout-features='*',
 --name-IDs='*' and --no-hinting, followed by the name-table rename above. All GSUB/GPOS features whose lookups retain covered glyphs are

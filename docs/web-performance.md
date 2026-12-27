@@ -35,8 +35,10 @@ exit non-zero.
 served shell is 44 assets, **1,878,118 bytes raw and 491,726 bytes gzip
 (480.20 KB)** after replacing the six complete WOFF2 fonts with renamed local
 Latin subsets. The 135,498 bytes of subset fonts (gzip) are included; `app.js`,
-all other JS modules, HTML, PWA assets, icons and notices are unchanged, and
-`app.css` changes only its font-family names and stacks. The harness reports
+all other JS modules, HTML, PWA assets, icons and `/icons/NOTICE.txt` are
+unchanged, while `app.css` changes only its font-family names and stacks and
+`/fonts/NOTICE.txt` was updated for the rename, coverage and layout-feature
+notes. The harness reports
 `shell_transfer_compressed` as **PASS** against the unchanged 500 KB
 `SHELL_BUDGET_KB` budget (19.80 KB headroom) with **0 remote references**. The
 release `--no-browser --json` run still exits non-zero for pre-existing
@@ -516,8 +518,9 @@ U+2190-23FF, U+25A0-26FF, U+2713, U+FB00-FB06, U+FEFF and U+FFFD
 for Mono; not every code point in those ranges exists upstream). Source Greek
 and Cyrillic glyphs, fractions (U+2150-218F), superscripts/subscripts
 (U+2070-209F), and Mono box-drawing/block-element glyphs (U+2500-259F) are
-intentionally dropped; those and other dropped scripts/symbols (CJK, Hangul,
-Arabic, emoji) use the local system-font fallback stack. All GSUB/GPOS features
+intentionally dropped. Other unsupported scripts and symbols, including CJK,
+Hangul, Arabic and emoji, were never present in the upstream IBM Plex 6.4.1
+fonts and continue to use the local system-font fallback stack. All GSUB/GPOS features
 whose lookups retain covered glyphs are preserved: Sans GSUB `aalt`, `ccmp`,
 `dnom`, `frac`, `liga`, `lnum`, `locl`, `numr`, `onum`, `ordn`, `salt`,
 `sinf`, `ss01`-`ss05`, `subs`, `sups`, `zero` and GPOS `kern`, `mark`; Mono
