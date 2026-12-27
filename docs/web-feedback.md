@@ -16,9 +16,11 @@ and detail surfaces through `views.js` and `surfaces.js`. In both editable
 paged targets and the editable snapshot fallback, `e`/`node.edit_title` opens
 the editor on the active row, board card, peek title or detail title; `Enter`
 or `Mod+Enter` commits and `Esc` restores the authoritative title while
-preserving a local draft. Before any preview or apply, title submits trim outer
-whitespace and reject blank, multi-line, control-character or over-4096-byte
-titles inline, matching the daemon's `node.edit_title` validation rules.
+preserving a local draft. Before any preview or apply, title submits trim
+leading/trailing whitespace using the daemon's Unicode White_Space set (edge
+U+0085 is trimmed; BOM/U+FEFF is not) and reject blank, multi-line, C0/C1/DEL
+control characters (`U+0000`–`U+001F`, `U+007F`–`U+009F`) or over-4096 UTF-8
+byte titles inline, matching the daemon's `node.edit_title` validation rules.
 Read-only snapshots, read-only paged capabilities, unmanaged nodes without an
 Org ID and unsupported targets refuse without opening an editor, sending
 preview/mutation RPCs, or writing bytes.
@@ -90,7 +92,9 @@ For a command such as `node.edit_title`:
    cleared, the editor keeps its text for an explicit Reload, and only a
    transport error marks the shell disconnected. Non-transport refresh RPC
    failures stay connected with `Connected — reload failed` while the stale
-   banner still requires Reload.
+   banner still requires Reload. An HTTP 401 during the refresh remains
+   `Disconnected: authentication required` with the re-authentication gate
+   visible instead of reporting a connected reload failure.
 
 A preview that reports `changed: false` skips apply, still refreshes, and
 confirms as `No change` rather than claiming a write. It clears any reconciled

@@ -112,8 +112,9 @@ and keeps the temporary filter in the URL; layout segments are explicit and
 clicking the active segment does not toggle. Save View and Filter Enter ignore
 IME composition, compositionend triggers deferred filter/search queries, and
 title submission trims outer whitespace and rejects blank/control/multi-line/
-oversized titles before dispatch; acknowledged saves whose refresh failed clear
-the written draft and only mark disconnected on transport errors.
+oversized C0/C1/DEL titles before dispatch; acknowledged saves whose refresh
+failed clear the written draft, only mark disconnected on transport errors, and
+keep HTTP 401 refresh failures in authentication-required state.
 Display opens a focus-trapped dialog with grouping, ordering, direction and
 property toggles plus disabled unsupported options with named reasons; saved
 views, display overrides, recents and theme/density preferences stay

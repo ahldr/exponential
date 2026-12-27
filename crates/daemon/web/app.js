@@ -211,6 +211,7 @@ function createApp(options) {
     detailError: null,
     detailLoading: false,
     detailSeq: 0,
+    detailMissingIds: new Set(),
     viewSeq: 0,
     loadingMore: false,
     loadMoreSeq: 0,
@@ -345,6 +346,13 @@ function createApp(options) {
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
     return node;
+  }
+
+  const TITLE_TRIM_PATTERN =
+    /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
+
+  function trimTitleWhitespace(value) {
+    return String(value || "").replace(TITLE_TRIM_PATTERN, "");
   }
 
   function utf8ByteLength(text) {
@@ -1385,6 +1393,7 @@ function createApp(options) {
     state.draftLoadError = null;
     state.draftWriteError = null;
     state.draftReasserted.clear();
+    state.detailMissingIds.clear();
     state.draftStore = null;
     state.draftVaultKey = null;
     removeEditorLayers();
@@ -1467,7 +1476,15 @@ function createApp(options) {
     if (state.stale) return "stale";
     const entries = draftBaseEntries(draft);
     if (draft.kind === "edit" && !snapshotNodeForDraft(draft)) {
-      if (isPaged() && entries.length > 0) return "off-view";
+      if (isPaged()) {
+        if (
+          state.detailMissingIds &&
+          state.detailMissingIds.has(String(draft.target))
+        ) {
+          return "stale";
+        }
+        if (entries.length > 0) return "off-view";
+      }
       return "stale";
     }
     if (entries.length === 0) return "stale";
@@ -3940,6 +3957,10 @@ function createApp(options) {
         if (transport) {
           state.connected = false;
           setStatus(`Disconnected: ${reason}`);
+        } else if (state.authRequired) {
+          setStatus("Disconnected: authentication required");
+        } else if (!state.connected) {
+          setStatus(`Disconnected: ${reason}`);
         } else {
           setStatus("Connected — reload failed");
         }
@@ -4025,7 +4046,7 @@ function createApp(options) {
     if (!editor && !state.snapshot) return;
     captureInlineEditorSelection();
     const rawTitle = editTitle ? editTitle.value : "";
-    const title = rawTitle.trim();
+    const title = trimTitleWhitespace(rawTitle);
     if (!title) {
       state.editNotice = "Title must not be blank.";
       updateEditPanel();
@@ -4036,7 +4057,7 @@ function createApp(options) {
       updateEditPanel();
       return;
     }
-    if (/[\u0000-\u001f\u007f]/.test(title)) {
+    if (/[\u0000-\u001f\u007f-\u009f]/.test(title)) {
       state.editNotice = "Title must not contain control characters.";
       updateEditPanel();
       return;
@@ -7802,6 +7823,7 @@ function createApp(options) {
     }
     state.workspace = workspace;
     state.viewError = null;
+    state.filterError = null;
     state.viewLoading = false;
     refreshPagedDrafts();
     cleanupMatchingStoredDrafts();
@@ -7925,7 +7947,9 @@ function createApp(options) {
       if (seq !== state.viewSeq) return false;
       if (!response || response.unchanged) {
         state.viewLoading = false;
+        state.filterError = null;
         updatePagedControls();
+        if (filterBar && !filterBar.hidden) renderPagedFilterBar();
         return true;
       }
       if (
@@ -8880,6 +8904,13 @@ function createApp(options) {
       const model = Modules.workspace.detailToModel(response, localIsoDate());
       state.detail = { model, response, requestedId: target.id || null, requestedKey: target.key || null };
       state.detailError = null;
+      if (target.id !== undefined && target.id !== null) {
+        state.detailMissingIds.delete(String(target.id));
+      }
+      if (target.key !== undefined && target.key !== null) {
+        state.detailMissingIds.delete(String(target.key));
+      }
+      if (model.node && model.node.id) state.detailMissingIds.delete(String(model.node.id));
       refreshPagedDrafts();
       cleanupMatchingStoredDrafts();
       syncInlineEditorAuthoritativeState();
@@ -8927,6 +8958,12 @@ function createApp(options) {
           return false;
         }
         if (error.code === -32009) {
+          if (target.id !== undefined && target.id !== null) {
+            state.detailMissingIds.add(String(target.id));
+          }
+          if (target.key !== undefined && target.key !== null) {
+            state.detailMissingIds.add(String(target.key));
+          }
           state.detailError = {
             title: "Not found",
             reason: error.message,
@@ -8936,6 +8973,7 @@ function createApp(options) {
             source: target.key !== undefined ? `Key: ${target.key}` : `ID: ${target.id}`,
           };
           renderDetailView();
+          renderDrafts();
           return false;
         }
         if (error.code === -32601) {
@@ -12311,6 +12349,9 @@ function createApp(options) {
       blockSelectionWhileEditing("Finish or cancel title editing before changing routes.");
       return false;
     }
+    cancelFilterDebounce();
+    state.filterError = null;
+    state.filterComposing = false;
     const reload = Boolean(config.reload);
     let route = currentLocationRoute();
     if (route.kind === "root") {
@@ -12330,8 +12371,6 @@ function createApp(options) {
       setTitleFeedback("");
       closeViewMenu({ restoreFocus: false });
       state.viewError = null;
-      state.filterError = null;
-      state.filterComposing = false;
       state.detailError = null;
       state.detail = null;
       state.detailLoading = false;
@@ -12340,7 +12379,6 @@ function createApp(options) {
       state.anchorKey = null;
       closePeekForRoute();
       closeModal({ restoreFocus: false });
-      cancelFilterDebounce();
       cancelSearchDebounce();
     }
     state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[displayKeyForRoute(route)]);

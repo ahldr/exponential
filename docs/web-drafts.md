@@ -113,9 +113,11 @@ verification hint, or `Based on an older revision`.
   the draft` and offer **Open task**, **Copy text** and **Discard** (no
   **Recover** or **Compare** yet). **Open task** opens the task detail route so
   `node.detail` verifies the current file revision; a matching base hydrates
-  the draft into the recoverable session state, while a mismatched base
-  becomes stale for explicit compare/discard. Missing or empty base revisions
-  remain unverifiable and stale even when the node is off-view. Paged edit
+  the draft into the recoverable session state, while a mismatched base or a
+  `-32009` not-found detail response marks the target as missing and the draft
+  stale for explicit compare/discard instead of repeatedly offering Open task.
+  Missing or empty base revisions remain unverifiable and stale even when the
+  node is off-view. Paged edit
   drafts use `view.query` file revisions or `node.detail` model revisions as
   their base and hydrate per draft whenever the target node loads (initial
   page, later page, detail or peek), not only on the first paged route.
@@ -162,8 +164,9 @@ read/write behavior, unavailable/throwing storage session fallback and
 explicit save, multi-tab stale invalidation with dirty-draft reassertion
 before reload and storage-event list refresh. `web-title-editor.test.js`
 covers paged off-view draft classification with **Open task**,
-`node.detail` revision verification, per-draft hydration and recovery, plus
-preserving an in-debounce draft before a paged stale poll.
+`node.detail` revision verification, per-draft hydration and recovery,
+not-found task verification marking drafts stale, plus preserving an
+in-debounce draft before a paged stale poll.
 
 Limits: capture composer resume is deferred to WEB-17; only edit-title drafts
 are wired to an editor in this change (paged and fallback inline rows/board

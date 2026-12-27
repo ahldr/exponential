@@ -200,12 +200,15 @@ file dialogs remain browser/OS UI rather than custom DOM widgets:
 Remapping never weakens the VIM-12 dispatch gate. Shortcuts never fire while an
 input, textarea, select or contenteditable element owns focus, during IME
 composition (`compositionstart`/`compositionend`, `isComposing`,
-`keyCode 229`), for dead keys or AltGraph/composed characters. One macOS
-exception preserves reachable Option-letter shortcuts: on a non-editable
-target, an Option+letter event whose code is `KeyA`–`KeyZ` resolves a bound
+`keyCode 229`), for dead keys or AltGraph/composed characters. One macOS-only
+exception preserves reachable Option-letter shortcuts: only when the resolved
+platform is `mac` and `getModifierState("AltGraph")` is false, a non-editable
+Option+letter event whose code is `KeyA`–`KeyZ` resolves a bound
 `Alt+<letter>` shortcut (for example Option+V/`√` for Save view, Option+C,
 Option+U/Dead in the notification Inbox scope) before composed/dead-key
-suppression; editable fields still keep native Option text/dead-key behavior.
+suppression. Non-macOS Option glyphs stay composed input, AltGraph events are
+never resolved as Option shortcuts, and editable fields still keep native
+Option text/dead-key behavior.
 Pending dead-key state also clears on focus or modifier changes and pending
 reset. Editor fields (search, chord, scope select, JSON textarea) therefore
 accept normal typing, IME composition and native editing keys without

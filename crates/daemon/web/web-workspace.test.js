@@ -4762,3 +4762,87 @@ test("compact drawer Escape ignores defaultPrevented events consumed by overlays
   await flush();
   assert.equal(app.state.drawerOpen, false);
 });
+
+test("same-path filter route changes clear inline errors and cancel pending debounce on popstate", async () => {
+  const timers = manualTimers();
+  const { doc, server, win, app } = await setup({
+    path: "/tasks?filter=priority:B",
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (
+        request.method === "view.query" &&
+        request.params &&
+        typeof request.params.query === "string" &&
+        request.params.query.includes("tag:")
+      ) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              jsonrpc: "2.0",
+              id: 1,
+              error: {
+                code: -32602,
+                message: "invalid query; incomplete clause",
+                data: { start: 0, end: 4 },
+              },
+            };
+          },
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(app.state.route.filter, "priority:B");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.focus();
+  input.value = "tag:";
+  input.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.ok(app.state.filterError);
+  assert.equal(input.getAttribute("aria-invalid"), "true");
+  const error = allElements(
+    doc.byId("filter-bar"),
+    (node) => node.getAttribute && node.getAttribute("data-filter-error") === "true"
+  )[0];
+  assert.equal(error.hidden, false);
+
+  win.location.pathname = "/tasks";
+  win.location.search = "?filter=priority:B";
+  win.emit("popstate", {});
+  await flush();
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(app.state.route.filter, "priority:B");
+  assert.equal(app.state.filterError, null);
+  assert.equal(input.getAttribute("aria-invalid"), null);
+  assert.equal(error.hidden, true);
+  assert.equal(input.value, "priority:B");
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(doc.byId("filter-toggle").disabled, false);
+
+  input.focus();
+  input.value = "Launch";
+  input.emit("input", { target: input });
+  win.location.pathname = "/tasks";
+  win.location.search = "?filter=state%3AINBOX";
+  win.emit("popstate", {});
+  await flush();
+  const queriesBeforeAdvance = callsOf(server, "view.query").length;
+  timers.advance(200);
+  await flush();
+  assert.equal(callsOf(server, "view.query").length, queriesBeforeAdvance);
+  assert.equal(
+    callsOf(server, "view.query").some(
+      (call) => typeof call.params.query === "string" && call.params.query.includes("Launch")
+    ),
+    false
+  );
+  assert.equal(input.value, "state:INBOX");
+  assert.equal(app.state.route.filter, "state:INBOX");
+  assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+});

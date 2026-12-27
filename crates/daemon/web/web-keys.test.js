@@ -358,14 +358,14 @@ function allElements(node, predicate, found = []) {
   return found;
 }
 
-async function setup() {
+async function setup(options = {}) {
   const doc = new FakeDocument();
   const server = createServer();
   let retry = 0;
   const app = createApp({
     document: doc,
     window: {
-      navigator: { platform: "MacIntel" },
+      navigator: { platform: options.platform || "MacIntel" },
       crypto: {
         randomUUID: () => {
           retry += 1;
@@ -1039,4 +1039,30 @@ test("pointer clicks, focus changes, input events and editable keys cancel pendi
   assert.equal(app.engine.getPending().tokens.length, 0);
   assert.equal(app.engine.getIndicator(), "NORMAL");
   assert.equal(app.state.commandLog.length, before);
+});
+
+test("macOS Option resolution ignores non-macOS platforms and AltGraph events", async () => {
+  const nonMac = await setup({ platform: "Linux x86_64" });
+  const nonMacOption = keydown(
+    nonMac.doc,
+    nonMac.doc.byId("view"),
+    "KeyV",
+    { altKey: true, key: "√" }
+  );
+  assert.equal(nonMacOption.defaultPrevented, false);
+  assert.equal(nonMac.app.engine.getLastResult().reason, "composed-key");
+
+  const mac = await setup();
+  const altGraphOption = keydown(
+    mac.doc,
+    mac.doc.byId("view"),
+    "KeyV",
+    {
+      altKey: true,
+      key: "√",
+      getModifierState: (name) => name === "AltGraph",
+    }
+  );
+  assert.equal(altGraphOption.defaultPrevented, false);
+  assert.equal(mac.app.engine.getLastResult().reason, "altgr");
 });

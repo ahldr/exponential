@@ -1539,6 +1539,26 @@ test("macOS Option letter shortcuts resolve bound Alt chords before composed or 
   const afterDead = v.engine.handleKey(keyEvent("KeyE", { key: "e" }));
   assert.equal(afterDead.reason, "dead-key");
   assert.equal(v.sent.length, 1);
+
+  const nonMac = createHarness({ platform: "non-mac", env: { viewDirty: true } });
+  const nonMacOption = nonMac.engine.handleKey(
+    keyEvent("KeyV", { key: "√", altKey: true })
+  );
+  assert.equal(nonMacOption.suppressed, true);
+  assert.equal(nonMacOption.reason, "composed-key");
+  assert.equal(nonMac.sent.length, 0);
+
+  const altGraphHarness = createHarness({ env: { viewDirty: true } });
+  const altGraphOption = altGraphHarness.engine.handleKey(
+    keyEvent("KeyV", {
+      key: "√",
+      altKey: true,
+      getModifierState: (name) => name === "AltGraph",
+    })
+  );
+  assert.equal(altGraphOption.suppressed, true);
+  assert.equal(altGraphOption.reason, "altgr");
+  assert.equal(altGraphHarness.sent.length, 0);
 });
 
 test("deadKeyPending clears on focus, input, modifier keys and clearPending", () => {

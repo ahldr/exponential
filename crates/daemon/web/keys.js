@@ -392,9 +392,16 @@
     );
   }
 
-  function macOptionLetterChord(event) {
+  function macOptionLetterChord(event, platform) {
+    if (platform !== "mac") return null;
     if (!event || event.editable) return null;
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return null;
+    if (
+      typeof event.getModifierState === "function" &&
+      event.getModifierState("AltGraph")
+    ) {
+      return null;
+    }
     const code = typeof event.code === "string" ? event.code : "";
     if (!/^Key[A-Z]$/.test(code)) return null;
     return `Alt+${code.slice(3)}`;
@@ -1817,7 +1824,7 @@
       if (state.deadKeyPending && isModifierKeyEvent(input) && input.key !== "Dead") {
         state.deadKeyPending = false;
       }
-      const optionChord = macOptionLetterChord(input);
+      const optionChord = macOptionLetterChord(input, platform);
       if (optionChord) {
         const match = matchTokens([optionChord], { allowPrefix: false });
         const binding = match.exact[0] || null;
