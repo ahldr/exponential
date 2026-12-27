@@ -176,7 +176,10 @@ a notification-Inbox view uses the separate Inbox scope (`u`, `Alt+U`, `h`
 snooze and `Backspace` dismissal) with no Triage commands leaking across.
 On board cards, task focus adds `h` reminder and `Shift+M` milestone actions
 while `x` stays row selection; task detail and Peek use the full task scope
-where `x` completes/reopens and disabled reasons are announced. Palette and
+where `x` completes/reopens through previewed `node.complete`/`node.reopen`
+with custom `#+TODO` resolution, parent confirmation, repeater/habit refusal,
+refreshed views and undoable history; explicit Complete/Reopen palette/Help
+commands and disabled reasons are announced. Palette and
 Help trap focus, make background content inert while open, and restore focus to
 the active item or opener; the palette footer hint group is focusable but not
 an activation target, so Enter on it never runs a command. Commands whose
@@ -350,7 +353,10 @@ they cover session entry metadata/caps/eviction warnings, multi-step undo/redo,
 two-tab history, external-edit and multi-file refusal, read-only/capability
 gating, paged and fallback refresh, Windows/Linux `Ctrl+Y`, editable/IME guards
 and the topbar Undo/Redo status; see
-[`docs/web-history.md`](../../docs/web-history.md).
+[`docs/web-history.md`](../../docs/web-history.md). Complete/reopen checks run
+with `node --test crates/daemon/web/web-complete.test.js` and the Rust HTTP
+test `browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_detail_metadata`;
+see [`docs/web-completion.md`](../../docs/web-completion.md).
 
 `WebServer` is also embeddable. `WebToken::generate()` creates a fresh
 operating-system-random credential for each server instance, independent of
@@ -480,7 +486,9 @@ still returns `-32602` even when `known_revision` matches.
   line/value spans, `planning`, `checklists`, `relations` (`outgoing` and
   `incoming` with resolution `resolved`/`missing`/`ambiguous` and target
   summaries), sorted `activity` evidence (`state_log`, `clock`, `closed`) with
-  `activity_recorded`, file `diagnostics`, and `truncated`. Duplicate IDs or
+  `activity_recorded`, file `workflow` (`supported`, `declaration`, `active`,
+  `terminal`), `lifecycle` (`habit`, `repeating`), direct `children` summaries
+  and `open_subtasks` count, file `diagnostics`, and `truncated`. Duplicate IDs or
   keys return `-32010` with every `path:line` location in `error.data.matches`;
   missing nodes return `-32009`. Every detail list (properties, planning,
   checklists, relations, targets, diagnostics, tags, activity) caps at 200

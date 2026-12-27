@@ -1829,7 +1829,7 @@ test("Triage, notification Inbox, backlog layouts and board/detail task scopes s
   assert.equal(disabledDetailX.disabled, true);
   assert.equal(disabledDetailX.prevented, true);
   assert.equal(disabledDetailX.dispatched, false);
-  assert.equal(announcements[announcements.length - 1].includes("Complete or reopen task"), true);
+  assert.equal(announcements[announcements.length - 1].includes("Complete task"), true);
   assert.equal(sent.length, detailSentBefore);
 });
 
@@ -1869,7 +1869,7 @@ test("detail and peek layers consume x with enabled or disabled completion and p
   assert.equal(disabledPeek.disabled, true);
   assert.equal(disabledPeek.dispatched, false);
   assert.equal(disabledPeek.prevented, true);
-  assert.match(announcements[announcements.length - 1], /Complete or reopen task/);
+  assert.match(announcements[announcements.length - 1], /Complete task/);
   assert.equal(sent.length, sentBefore);
   engine.closeLayer({ restoreFocus: false });
 

@@ -180,7 +180,12 @@ only in-memory labels/revisions/byte sizes while exact before/after bytes stay
 in the daemon history, new mutations clear redo, external edits or multi-file
 revision mismatches refuse with named paths and zero writes, delete eviction
 warns in `#history-feedback`, and `Ctrl+R` remains browser reload. See
-[web session undo and redo](docs/web-history.md). Other field UI remains
+[web session undo and redo](docs/web-history.md). Task detail and Peek also
+complete or reopen managed tasks with `x` or the explicit Complete/Reopen
+commands through the shared preview/apply dispatcher, custom `#+TODO` workflow
+resolution, parent confirmation without completing children, repeater/habit
+refusal and undoable history/toast, as documented in
+[web complete and reopen](docs/web-completion.md). Other field UI remains
 separate tickets. Keyboard shortcuts have a device-local editor with
 per-context binding conflict diagnostics and resolution, command search over
 generated shortcut help, validated JSON import/export, and keyboard-only

@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 
-use exponential_org::{CheckboxState, PlanningKind, RelationshipKind, Section, parse};
+use exponential_org::{
+    CheckboxState, Document, PlanningKind, RelationshipKind, Section, Workflow, parse,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -104,17 +106,18 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
         .source_text(&indexed.path)
         .ok_or_else(|| super::unavailable(format!("missing source for {}", indexed.path)))?;
     let document = parse(source_text);
-    let headline = if indexed.level == 0 {
+    let headline_index = if indexed.level == 0 {
         None
     } else {
         Some(
             document
                 .headlines
                 .iter()
-                .find(|headline| headline.source.span().start == indexed.byte_start)
+                .position(|headline| headline.source.span().start == indexed.byte_start)
                 .ok_or_else(|| super::unavailable("parsed headline is missing from outline"))?,
         )
     };
+    let headline = headline_index.map(|index| &document.headlines[index]);
     let section: &Section<'_> = match headline {
         Some(headline) => &headline.section,
         None => &document.preamble,
@@ -198,6 +201,13 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
 
     let relations = relations(&vault, indexed, &mut truncated)?;
     let activity = build_activity(&vault, &indexed.path, section, &mut truncated);
+    let (children, open_subtasks) = subtree_children(
+        &document,
+        headline_index,
+        &vault,
+        &indexed.path,
+        &mut truncated,
+    );
 
     let mut diagnostics_raw = vault.diagnostics_for_path(&indexed.path);
     if diagnostics_raw.len() > DETAIL_LIST_LIMIT {
@@ -256,9 +266,106 @@ pub(super) fn node_detail(views: &VaultViews, params: Option<Value>) -> Result<V
         "relations": relations,
         "activity": activity,
         "activity_recorded": !activity.is_empty(),
+        "workflow": workflow_value(&document.workflow),
+        "lifecycle": {
+            "habit": headline.is_some_and(|headline| headline.has_habit_style()),
+            "repeating": headline.is_some_and(|headline| headline.has_repeating_planning()),
+        },
+        "children": children,
+        "open_subtasks": open_subtasks,
         "diagnostics": diagnostics,
         "truncated": truncated,
     }))
+}
+
+fn workflow_value(workflow: &Workflow<'_>) -> Value {
+    match workflow.active_and_terminal() {
+        Ok((active, terminal)) => json!({
+            "supported": true,
+            "declaration": workflow
+                .declaration()
+                .map(|value| value.trim_end_matches(['\r', '\n']).to_owned()),
+            "active": active,
+            "terminal": terminal,
+        }),
+        Err(_) => json!({
+            "supported": false,
+            "declaration": Value::Null,
+            "active": Vec::<String>::new(),
+            "terminal": Vec::<String>::new(),
+        }),
+    }
+}
+
+fn subtree_children(
+    document: &Document<'_>,
+    target_index: Option<usize>,
+    vault: &ReadVault,
+    path: &str,
+    truncated: &mut bool,
+) -> (Vec<Value>, usize) {
+    let Some(target_index) = target_index else {
+        return (Vec::new(), 0);
+    };
+    let mut children = Vec::new();
+    for child in document
+        .headlines
+        .iter()
+        .filter(|child| child.parent == Some(target_index))
+        .take(DETAIL_LIST_LIMIT)
+    {
+        let indexed = vault
+            .indexed_nodes()
+            .iter()
+            .find(|node| node.path == path && node.byte_start == child.source.span().start);
+        let keyword = child.keyword.map(|keyword| keyword.as_str().to_owned());
+        let is_terminal = child
+            .keyword
+            .and_then(|keyword| document.workflow.terminal(keyword.as_str()));
+        let line = vault.line_of(path, child.source.span().start);
+        let title = cap_text(child.title.as_str(), truncated);
+        children.push(json!({
+            "id": indexed.and_then(|node| node.id.clone()),
+            "key": indexed.and_then(|node| node.exp_key.clone()),
+            "title": title,
+            "keyword": keyword,
+            "is_terminal": is_terminal,
+            "level": child.level,
+            "line": line,
+            "byte_start": child.source.span().start,
+            "byte_end": indexed.map_or(child.source.span().end, |node| node.byte_end),
+        }));
+    }
+    if document
+        .headlines
+        .iter()
+        .filter(|child| child.parent == Some(target_index))
+        .count()
+        > DETAIL_LIST_LIMIT
+    {
+        *truncated = true;
+    }
+    let has_ancestor = |mut parent: Option<usize>| {
+        while let Some(index) = parent {
+            if index == target_index {
+                return true;
+            }
+            parent = document.headlines[index].parent;
+        }
+        false
+    };
+    let open_subtasks = document
+        .headlines
+        .iter()
+        .filter(|headline| has_ancestor(headline.parent))
+        .filter(|headline| {
+            headline
+                .keyword
+                .and_then(|keyword| document.workflow.terminal(keyword.as_str()))
+                == Some(false)
+        })
+        .count();
+    (children, open_subtasks)
 }
 
 fn cap_text(value: &str, truncated: &mut bool) -> String {

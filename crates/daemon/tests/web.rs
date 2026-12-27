@@ -2519,3 +2519,246 @@ fn shutdown_deadline_bounds_blocked_handler_without_hanging() {
     );
     client.join().unwrap();
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn browser_complete_reopen_custom_workflow_preserves_exact_bytes_and_reports_detail_metadata() {
+    const ORIGINAL: &str = concat!(
+        "#+TITLE: Tasks\r\n",
+        "#+TODO: OPEN REVIEW | SHIPPED REJECTED\r\n",
+        "* OPEN Parent\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: parent\r\n",
+        ":END:\r\n",
+        "#+BEGIN_SRC txt\r\n",
+        "keep <bytes> & spaces\r\n",
+        "#+END_SRC\r\n",
+        "** OPEN Child open\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child-open\r\n",
+        ":END:\r\n",
+        "** REJECTED Child done\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: child-done\r\n",
+        ":END:\r\n",
+        "* OPEN Repeat\r\n",
+        "SCHEDULED: <2026-12-21 Mon +1w>\r\n",
+        ":PROPERTIES:\r\n",
+        ":ID: repeat\r\n",
+        ":END:\r\n",
+    );
+    let vault = TempVault::new("complete-reopen");
+    vault.write("org/tasks.org", ORIGINAL);
+    let (server, token) = mutation_web_server(&vault, "web-complete-reopen");
+    let addr = server.local_addr();
+    let call =
+        |method: &str, params: Value| json_body(&api_request(addr, &token, method, Some(params)));
+    let detail = call("node.detail", json!({"id": "parent"}));
+    let result = &detail["result"];
+    assert_eq!(result["workflow"]["supported"], true);
+    assert_eq!(result["workflow"]["active"], json!(["OPEN", "REVIEW"]));
+    assert_eq!(
+        result["workflow"]["terminal"],
+        json!(["SHIPPED", "REJECTED"])
+    );
+    assert_eq!(
+        result["workflow"]["declaration"],
+        "#+TODO: OPEN REVIEW | SHIPPED REJECTED"
+    );
+    assert_eq!(result["lifecycle"]["habit"], false);
+    assert_eq!(result["lifecycle"]["repeating"], false);
+    let children = result["children"].as_array().unwrap();
+    assert_eq!(children.len(), 2);
+    assert_eq!(children[0]["id"], "child-open");
+    assert_eq!(children[0]["is_terminal"], false);
+    assert_eq!(children[1]["id"], "child-done");
+    assert_eq!(children[1]["is_terminal"], true);
+    assert_eq!(result["open_subtasks"], 1);
+    let repeat = call("node.detail", json!({"id": "repeat"}));
+    assert_eq!(repeat["result"]["lifecycle"]["repeating"], true);
+    assert_eq!(repeat["result"]["lifecycle"]["habit"], false);
+
+    let scope = call("mutations.retry_scope", json!({}))["result"]["retry_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let before_revision = call("vault.snapshot", json!({"today": "2026-12-27"}))["result"]["files"]
+        [0]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let preview = call(
+        "command.preview",
+        json!({
+            "command": "node.complete",
+            "params": {
+                "id": "parent",
+                "state": "SHIPPED",
+                "expected_revisions": {"tasks.org": before_revision},
+            }
+        }),
+    );
+    assert_eq!(preview["result"]["changed"], true, "{preview}");
+    assert_eq!(
+        preview["result"]["files"][0]["hunks"][0]["before"],
+        "* OPEN Parent\r\n"
+    );
+    assert_eq!(
+        preview["result"]["files"][0]["hunks"][0]["after"],
+        "* SHIPPED Parent\r\n"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        ORIGINAL
+    );
+
+    let completed = call(
+        "node.complete",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "complete-parent-1",
+            "id": "parent",
+            "state": "SHIPPED",
+            "expected_revisions": {"tasks.org": before_revision},
+        }),
+    );
+    assert_eq!(completed["result"]["changed"], true, "{completed}");
+    assert_eq!(completed["result"]["previous_state"], "OPEN");
+    assert_eq!(completed["result"]["state"], "SHIPPED");
+    let after_complete = ORIGINAL.replacen("* OPEN Parent", "* SHIPPED Parent", 1);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        after_complete
+    );
+    assert!(after_complete.contains("** OPEN Child open\r\n"));
+    assert!(after_complete.contains("** REJECTED Child done\r\n"));
+    let after_revision = completed["result"]["files"][0]["after_revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let stale = call(
+        "node.reopen",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "reopen-stale",
+            "id": "parent",
+            "state": "REVIEW",
+            "expected_revisions": {"tasks.org": before_revision},
+        }),
+    );
+    assert_eq!(stale["error"]["code"], -32003, "{stale}");
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        after_complete
+    );
+    let active_reopen = call(
+        "node.reopen",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "reopen-active-child",
+            "id": "child-open",
+            "state": "OPEN",
+            "expected_revisions": {"tasks.org": after_revision},
+        }),
+    );
+    assert_eq!(active_reopen["error"]["code"], -32602, "{active_reopen}");
+    let terminal_complete = call(
+        "node.complete",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "complete-terminal-child",
+            "id": "child-done",
+            "state": "REJECTED",
+            "expected_revisions": {"tasks.org": after_revision},
+        }),
+    );
+    assert_eq!(
+        terminal_complete["error"]["code"], -32602,
+        "{terminal_complete}"
+    );
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        after_complete
+    );
+    let repeater_preview = call(
+        "command.preview",
+        json!({
+            "command": "node.complete",
+            "params": {
+                "id": "repeat",
+                "state": "SHIPPED",
+                "expected_revisions": {"tasks.org": after_revision},
+            }
+        }),
+    );
+    assert_eq!(
+        repeater_preview["error"]["code"], -32602,
+        "{repeater_preview}"
+    );
+    assert!(
+        repeater_preview["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("repeating tasks are not supported by complete")
+    );
+    let repeater = call(
+        "node.complete",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "complete-repeater",
+            "id": "repeat",
+            "state": "SHIPPED",
+            "expected_revisions": {"tasks.org": after_revision},
+        }),
+    );
+    assert_eq!(repeater["error"]["code"], -32602, "{repeater}");
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        after_complete
+    );
+
+    let reopened = call(
+        "node.reopen",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "reopen-parent-1",
+            "id": "parent",
+            "state": "REVIEW",
+            "expected_revisions": {"tasks.org": after_revision},
+        }),
+    );
+    assert_eq!(reopened["result"]["changed"], true, "{reopened}");
+    assert_eq!(reopened["result"]["state"], "REVIEW");
+    let after_reopen = ORIGINAL
+        .replacen("* OPEN Parent", "* SHIPPED Parent", 1)
+        .replacen("* SHIPPED Parent", "* REVIEW Parent", 1);
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        after_reopen
+    );
+    let undo = call(
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "undo-reopen-1",
+        }),
+    );
+    assert_eq!(undo["result"]["changed"], true, "{undo}");
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        after_complete
+    );
+    let undo_complete = call(
+        "history.undo",
+        json!({
+            "retry_scope": scope,
+            "retry_key": "undo-complete-1",
+        }),
+    );
+    assert_eq!(undo_complete["result"]["changed"], true, "{undo_complete}");
+    assert_eq!(
+        fs::read_to_string(vault.root.join("org/tasks.org")).unwrap(),
+        ORIGINAL
+    );
+}
