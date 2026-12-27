@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::links::attachment_links;
-use crate::outline::directive;
+use crate::outline::{directive, heading_fields};
 use crate::regions::{Region, regions};
 use crate::{Document, Headline, Text, Workflow, parse};
 
@@ -131,7 +131,7 @@ pub fn inline_subtree(
     let snippet = if is_container_file(&extracted_doc)? {
         inline_container(&extracted_doc, dest_level, &ctx, &target_doc.workflow)?
     } else {
-        inline_headlines(&extracted_doc, dest_level, &ctx)?
+        inline_headlines(&extracted_doc, dest_level, &ctx, &target_doc.workflow)?
     };
 
     let mut out = target_current.to_owned();
@@ -316,9 +316,15 @@ fn inline_headlines(
     doc: &Document<'_>,
     dest_level: usize,
     ctx: &InlineContext<'_>,
+    destination_workflow: &Workflow<'_>,
 ) -> Result<String, EditError> {
     if doc.headlines.is_empty() {
         return Err(EditError::Invalid("extracted file has no node to inline"));
+    }
+    for headline in &doc.headlines {
+        if headline.parent.is_none() && headline.title.word().as_str() == "COMMENT" {
+            return Err(EditError::Unsupported("COMMENT subtree"));
+        }
     }
     let file_tags = dedupe_tags(doc.file_tags.iter().map(|tag| tag.as_str()));
     let file_energy = local_property(&doc.preamble, "EXP_ENERGY")?;
@@ -343,6 +349,24 @@ fn inline_headlines(
 
     let top_indices: Vec<_> = {
         let parsed = parse(&body);
+        if parsed.headlines.len() != doc.headlines.len() {
+            return Err(EditError::Invalid(
+                "inlined headline layout changed unexpectedly",
+            ));
+        }
+        for (original, formatted) in doc.headlines.iter().zip(&parsed.headlines) {
+            let fields = heading_fields(formatted.source, formatted.level, destination_workflow);
+            if fields.keyword.map(Text::as_str) != original.keyword.map(Text::as_str)
+                || fields.priority.map(|(priority, _)| priority)
+                    != original.priority.map(|(priority, _)| priority)
+                || fields.title.as_str() != original.title.as_str()
+                || (original.parent.is_none() && fields.title.word().as_str() == "COMMENT")
+            {
+                return Err(EditError::Invalid(
+                    "inlined headline would be interpreted as another Org headline field",
+                ));
+            }
+        }
         parsed
             .headlines
             .iter()
@@ -364,9 +388,6 @@ fn reconcile_inlined_headline(
     ctx: &InlineContext<'_>,
 ) -> Result<String, EditError> {
     let mut parsed = parse(&body);
-    if parsed.headlines[idx].title.word().as_str() == "COMMENT" {
-        return Err(EditError::Unsupported("COMMENT subtree"));
-    }
     if let Some(pid) = ctx.parent_id
         && let Some(patch) = remove_matching_property(&parsed.headlines[idx], "EXP_PARENT", pid)?
     {
@@ -453,6 +474,26 @@ fn inline_container(
         dest_level,
         destination_workflow,
     )?;
+    let base_fields = heading_fields(
+        Text {
+            value: &out,
+            start: 0,
+        },
+        dest_level,
+        destination_workflow,
+    );
+    if base_fields.title.word().as_str() == "COMMENT" {
+        return Err(EditError::Unsupported("COMMENT subtree"));
+    }
+    if base_fields.priority.is_some()
+        || base_fields.title.as_str().starts_with("[#")
+        || !base_fields.tags.is_empty()
+        || base_fields.title.as_str() != title.as_str()
+    {
+        return Err(EditError::Invalid(
+            "container title would be interpreted as Org headline metadata",
+        ));
+    }
     let kept_tags = dedupe_tags(
         doc.file_tags
             .iter()
@@ -462,6 +503,27 @@ fn inline_container(
     if !kept_tags.is_empty() {
         out.push(' ');
         out.push_str(&format_tag_group(&kept_tags));
+    }
+    let final_fields = heading_fields(
+        Text {
+            value: &out,
+            start: 0,
+        },
+        dest_level,
+        destination_workflow,
+    );
+    if final_fields.keyword.is_some()
+        || final_fields.priority.is_some()
+        || final_fields.title.as_str() != title.as_str()
+        || !final_fields
+            .tags
+            .iter()
+            .map(|tag| tag.as_str())
+            .eq(kept_tags.iter().copied())
+    {
+        return Err(EditError::Invalid(
+            "container title would be interpreted as Org headline metadata",
+        ));
     }
     out.push_str(ctx.eol);
 
@@ -515,6 +577,9 @@ fn inline_container(
         }
     }
 
+    if let Some(drawer) = &doc.preamble.properties {
+        out.push_str(&doc.source.value[doc.preamble.source.start..drawer.source.span().start]);
+    }
     let body_start = doc
         .preamble
         .properties

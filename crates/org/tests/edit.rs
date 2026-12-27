@@ -581,3 +581,96 @@ fn managed_property_bounds_apply_to_generic_edits() {
         );
     }
 }
+
+#[test]
+fn append_capture_and_append_task_enforce_structure_and_single_line_invariants() {
+    use exponential_org::{append_capture, append_task};
+
+    let clean = "* TODO Existing\n";
+    for bad_title in ["Buy\rmilk", "Buy\nmilk", "Buy\r\nmilk", "Buy\0milk"] {
+        assert!(
+            matches!(append_capture(clean, bad_title), Err(EditError::Invalid(_))),
+            "append_capture accepted {bad_title:?}"
+        );
+        assert!(
+            matches!(
+                append_task(clean, "TODO", bad_title, "task-1"),
+                Err(EditError::Invalid(_))
+            ),
+            "append_task accepted {bad_title:?}"
+        );
+    }
+
+    for malformed in [
+        "\u{feff}* TODO Existing\n",
+        "* TODO Existing\r* TODO Second\n",
+        "* TODO Existing\r",
+        "* TODO Existing\nLocal Variables:\nmode: org\nEnd:\n",
+        "* TODO Existing\n  local variables:  \nmode: org\nEnd:\n",
+        "* TODO Existing\n# Local Variables:\n# eval: nil\n# End:\n",
+        "* TODO Existing\n<<<<<<< HEAD\n=======\n>>>>>>> other\n",
+        "* TODO Existing\n#+BEGIN_SRC sh\necho unclosed\n",
+        "* TODO Existing\n:CUSTOM:\nunclosed drawer\n",
+        "* TODO Existing\n\n:PROPERTIES:\n:ID: misplaced\n:END:\n",
+        ":PROPERTIES:\n:EXP_SCHEMA: 2\n:END:\n* TODO Existing\n",
+    ] {
+        assert!(
+            matches!(
+                append_capture(malformed, "Buy milk"),
+                Err(EditError::Unsupported(_))
+            ),
+            "append_capture accepted malformed source {malformed:?}"
+        );
+        assert!(
+            matches!(
+                append_task(malformed, "TODO", "Buy milk", "task-1"),
+                Err(EditError::Unsupported(_))
+            ),
+            "append_task accepted malformed source {malformed:?}"
+        );
+    }
+
+    let from_empty = append_capture("", "Buy milk").unwrap();
+    assert!(from_empty.created);
+    assert_eq!(from_empty.state, "TODO");
+    assert_eq!(from_empty.source, "* TODO Buy milk\n");
+    assert_eq!(
+        edit(
+            &from_empty.source,
+            &from_empty.source,
+            FIRST,
+            Edit::Title("Buy oat milk")
+        )
+        .unwrap(),
+        "* TODO Buy oat milk\n"
+    );
+
+    let no_eof_nl = append_capture("* TODO Existing", "Buy milk").unwrap();
+    assert!(no_eof_nl.created);
+    assert_eq!(no_eof_nl.source, "* TODO Existing\n* TODO Buy milk\n");
+
+    let crlf = "#+TODO: INBOX TODO | DONE\r\n* Notes\r\n";
+    let captured = append_capture(crlf, "Buy milk").unwrap();
+    assert!(captured.created);
+    assert_eq!(captured.state, "INBOX");
+    assert_eq!(
+        captured.source,
+        "#+TODO: INBOX TODO | DONE\r\n* Notes\r\n* INBOX Buy milk\r\n"
+    );
+    let duplicate = append_capture(&captured.source, "Buy milk").unwrap();
+    assert!(!duplicate.created);
+    assert_eq!(duplicate.source, captured.source);
+
+    let created_task = append_task(clean, "TODO", "Write tests", "id-1").unwrap();
+    assert_eq!(
+        created_task,
+        concat!(
+            "* TODO Existing\n",
+            "* TODO Write tests\n",
+            ":PROPERTIES:\n",
+            ":ID: id-1\n",
+            ":EXP_TYPE: task\n",
+            ":END:\n",
+        )
+    );
+}

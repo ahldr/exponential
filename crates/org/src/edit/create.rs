@@ -1,6 +1,7 @@
-use crate::{Workflow, parse};
+use crate::regions::local_variables;
+use crate::{Document, Workflow, parse};
 
-use super::EditError;
+use super::{EditError, check_structure, line_ending_at};
 
 pub struct AppendCapture {
     pub source: String,
@@ -9,21 +10,8 @@ pub struct AppendCapture {
 }
 
 pub fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<String, EditError> {
-    if source.starts_with('\u{feff}') {
-        return Err(EditError::Unsupported(
-            "cannot create a task in a file with a UTF-8 BOM",
-        ));
-    }
-    if has_lone_cr(source) {
-        return Err(EditError::Unsupported(
-            "cannot create a task in a file with lone CR line endings",
-        ));
-    }
-    if source.lines().any(is_local_variables_line) {
-        return Err(EditError::Unsupported(
-            "cannot create a task in a file with a # Local Variables: footer",
-        ));
-    }
+    let before = parse(source);
+    check_append_source(&before)?;
     if title.trim().is_empty()
         || title.trim() != title
         || title.contains(['\r', '\n', '\0'])
@@ -33,8 +21,8 @@ pub fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<S
     {
         return Err(EditError::Invalid("invalid task title"));
     }
-    let before_headlines = parse(source).headlines.len();
-    let eol = eol_at_eof(source);
+    let before_headlines = before.headlines.len();
+    let eol = line_ending_at(source, source.len(), "\n");
     let mut output = source.to_owned();
     if !output.is_empty() && !output.ends_with(eol) {
         output.push_str(eol);
@@ -87,13 +75,13 @@ pub fn append_task(source: &str, state: &str, title: &str, id: &str) -> Result<S
 }
 
 pub fn append_capture(source: &str, title: &str) -> Result<AppendCapture, EditError> {
-    if title.is_empty() || title.trim() != title || title.contains('\0') {
+    if title.is_empty() || title.trim() != title || title.contains(['\r', '\n', '\0']) {
         return Err(EditError::Invalid(
-            "capture title must be nonempty, trimmed and contain no NUL",
+            "capture title must be nonempty, trimmed, single-line and contain no NUL",
         ));
     }
-    check_capture_source(source)?;
     let document = parse(source);
+    check_append_source(&document)?;
     let state = match &document.workflow {
         Workflow::Default => "TODO",
         Workflow::Declared(_) if document.workflow.terminal("INBOX") == Some(false) => "INBOX",
@@ -109,7 +97,7 @@ pub fn append_capture(source: &str, title: &str) -> Result<AppendCapture, EditEr
             ));
         }
     };
-    let eol = line_ending_at_eof(source);
+    let eol = line_ending_at(source, source.len(), "\n");
     let separator = if source.is_empty() || source.ends_with('\n') {
         ""
     } else {
@@ -153,57 +141,16 @@ pub fn append_capture(source: &str, title: &str) -> Result<AppendCapture, EditEr
     })
 }
 
-fn check_capture_source(source: &str) -> Result<(), EditError> {
-    if source.starts_with('\u{feff}') {
-        return Err(EditError::Unsupported("capture file contains a UTF-8 BOM"));
-    }
-    if source.lines().any(|line| line.contains('\r')) {
+fn check_append_source(doc: &Document<'_>) -> Result<(), EditError> {
+    check_structure(doc)?;
+    if doc
+        .source
+        .lines()
+        .any(|(_, line)| local_variables(line.value))
+    {
         return Err(EditError::Unsupported(
-            "capture file contains unsupported lone CR line endings",
-        ));
-    }
-    if source.lines().any(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with('#')
-            && trimmed[1..]
-                .trim_start()
-                .to_ascii_lowercase()
-                .starts_with("local variables:")
-    }) {
-        return Err(EditError::Unsupported(
-            "capture file contains a Local Variables footer",
+            "cannot append to a file with a Local Variables footer",
         ));
     }
     Ok(())
-}
-
-fn has_lone_cr(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    bytes
-        .iter()
-        .enumerate()
-        .any(|(index, &byte)| byte == b'\r' && bytes.get(index + 1) != Some(&b'\n'))
-}
-
-fn is_local_variables_line(line: &str) -> bool {
-    let line = line.trim_start_matches([' ', '\t']);
-    let line = line.strip_prefix('#').map_or(line, str::trim_start);
-    line.trim_end().eq_ignore_ascii_case("Local Variables:")
-}
-
-fn eol_at_eof(source: &str) -> &'static str {
-    match source.rfind('\n') {
-        Some(pos) if pos > 0 && source.as_bytes()[pos - 1] == b'\r' => "\r\n",
-        _ => "\n",
-    }
-}
-
-fn line_ending_at_eof(source: &str) -> &'static str {
-    if let Some(pos) = source.rfind('\n')
-        && pos > 0
-        && source.as_bytes()[pos - 1] == b'\r'
-    {
-        return "\r\n";
-    }
-    "\n"
 }
