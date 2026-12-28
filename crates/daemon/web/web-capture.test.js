@@ -4,382 +4,90 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 const { createApp, RECONNECT_INTERVAL_MS } = require("./app.js");
+const {
+  allElements,
+  allText,
+  createClock,
+  createDocument,
+  domEvent,
+  memoryStorage,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGate,
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode,
+  makeNodeDetail,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
-class FakeElement {
-  constructor(tagName, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.ownerDocument = null;
-    this.parentNode = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
+const INITIAL_TASKS = "* TODO Existing task\n:PROPERTIES:\n:ID: task-1\n:END:\n";
+const INITIAL_INBOX = "#+TODO: INBOX TODO | DONE\r\n* INBOX Existing\r\n";
 
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
+const DEFAULT_CAPTURE_METHODS = [
+  "vault.snapshot",
+  "vault.files",
+  "mutations.retry_scope",
+  "node.edit_title",
+  "inbox.capture",
+  "node.create",
+  "command.preview",
+  "history.undo",
+  "history.redo",
+];
 
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    }
-    if (name === "class") this.className = text;
-    if (name === "disabled") this.disabled = true;
-    if (name === "hidden") this.hidden = true;
-    if (name === "value") this.value = text;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-    if (name === "hidden") this.hidden = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    this.listeners.set(type, listeners.filter((entry) => entry !== listener));
-  }
-
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of (this.listeners.get("click") || []).slice()) await listener(event);
-    return event;
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body");
-    this.body.ownerDocument = this;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["view", "div", {}],
-      ["main-content", "main", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["composer-feedback", "div", { hidden: true }],
-      ["history-feedback", "p", { hidden: true }],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["peek-toggle", "button", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["announcer", "p", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-      ["history-undo", "button", { disabled: false }],
-      ["history-redo", "button", { disabled: false }],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-    ]) {
-      const element = new FakeElement(tag, id);
-      Object.assign(element, initial);
-      element.ownerDocument = this;
-      this.elements.set(id, element);
-    }
-    this.body.ownerDocument = this;
-  }
-
-  querySelector(selector) {
-    if (selector.startsWith("#") && !selector.includes(" ")) {
-      return this.elements.get(selector.slice(1)) || null;
-    }
-    const text = selector.startsWith("#") ? selector.slice(1) : selector;
-    for (const element of this.elements.values()) {
-      const found = allElements(element, (node) => node.id === text || (node.getAttribute && node.getAttribute("id") === text))[0];
-      if (found) return found;
-    }
-    return null;
-  }
-
-  createElement(tagName) {
-    const element = new FakeElement(tagName);
-    element.ownerDocument = this;
-    return element;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event) {
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id) || null;
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
-}
-
-function rpcResponse(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result: clone(result), id: 1 };
-    },
-  };
-}
-
-function rpcError(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", error: { code, message, ...(data ? { data } : {}) }, id: 1 };
-    },
-  };
-}
-
-function makeSnapshot(options = {}) {
+function captureSnapshot(options = {}) {
   const inboxRevision = options.inboxRevision || "rev-inbox-1";
   const tasksRevision = options.tasksRevision || "rev-tasks-1";
-  const files = [
-    {
-      path: "inbox.org",
-      revision: inboxRevision,
-      capture_state: "INBOX",
-      active_states: ["INBOX", "TODO"],
-    },
-    {
-      path: "tasks.org",
-      revision: tasksRevision,
-      capture_state: "TODO",
-      active_states: ["TODO", "NEXT", "DONE"],
-    },
-  ];
-  return {
+  return makeSnapshot({
     vault: "TestVault",
-    snapshot_revision: options.snapshotRevision || "snap-1",
+    snapshotRevision: options.snapshotRevision || "snap-1",
     today: "2026-12-27",
     editing: options.editing !== false,
-    files,
+    files: [
+      makeFileRecord("inbox.org", inboxRevision, {
+        capture_state: "INBOX",
+        active_states: ["INBOX", "TODO"],
+      }),
+      makeFileRecord("tasks.org", tasksRevision, {
+        capture_state: "TODO",
+        active_states: ["TODO", "NEXT", "DONE"],
+      }),
+    ],
     nodes: options.nodes || [
-      {
+      makeNode({
         path: "inbox.org",
         line: 2,
         byte_start: 37,
         byte_end: 48,
         level: 1,
         id: "task-inbox",
-        parent_id: null,
-        parent_is_external: false,
         title: "Existing",
-        kind: "task",
         keyword: "INBOX",
-        is_terminal: false,
         priority: null,
         exp_key: null,
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
         tags: [],
-        archived: false,
         epic: "",
-      },
-      {
+      }),
+      makeNode({
         path: "tasks.org",
         line: 1,
         byte_start: 0,
         byte_end: 24,
         level: 1,
         id: "task-1",
-        parent_id: null,
-        parent_is_external: false,
         title: "Existing task",
-        kind: "task",
         keyword: "TODO",
-        is_terminal: false,
         priority: null,
         exp_key: null,
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
         tags: [],
-        archived: false,
         epic: "",
-      },
+      }),
     ],
     views: [
       {
@@ -404,348 +112,282 @@ function makeSnapshot(options = {}) {
         sections: [{ label: null, items: [0, 1] }],
       },
     ],
-  };
+  });
 }
 
-const INITIAL_TASKS = "* TODO Existing task\n:PROPERTIES:\n:ID: task-1\n:END:\n";
-const INITIAL_INBOX = "#+TODO: INBOX TODO | DONE\r\n* INBOX Existing\r\n";
+function currentRevision(state, path) {
+  const file = state.snapshot.files.find((entry) => entry.path === path);
+  return file ? file.revision : null;
+}
 
-function createServer(options = {}) {
-  const state = {
-    snapshot: makeSnapshot(options),
-    contents: {
-      "inbox.org": options.inboxContent !== undefined ? options.inboxContent : INITIAL_INBOX,
-      "tasks.org": options.tasksContent !== undefined ? options.tasksContent : INITIAL_TASKS,
-    },
-    calls: [],
-    ledger: new Map(),
-    writes: 0,
-    undo: [],
-    redo: [],
-    gates: options.gates || [],
-    mirror: options.mirror || null,
-  };
-
-  function currentRevision(path) {
+function planCapture(state, method, params, id) {
+  const path = params.path;
+  const source = state.contents[path];
+  if (source === undefined) {
+    return { error: { code: -32602, message: `Org file not found in vault: ${path}` } };
+  }
+  const expected = params.expected_revisions && params.expected_revisions[path];
+  if (!expected || expected !== currentRevision(state, path)) {
+    return {
+      error: { code: -32003, message: `${path} changed; inspect the source again` },
+    };
+  }
+  if (method === "inbox.capture") {
     const file = state.snapshot.files.find((entry) => entry.path === path);
-    return file ? file.revision : null;
-  }
-
-  function nextRevision() {
-    state.writes += 1;
-    return `rev-${state.writes + 1}`;
-  }
-
-  function appendCaptureContent(source, title, stateWord) {
+    const keyword =
+      file && file.capture_state === "TODO"
+        ? "TODO"
+        : file && file.capture_state === "INBOX"
+          ? "INBOX"
+          : "TODO";
+    const duplicate = state.snapshot.nodes.some(
+      (node) =>
+        node.path === path &&
+        node.title === params.title &&
+        node.keyword === keyword &&
+        node.level === 1 &&
+        !node.parent_id &&
+        !node.id
+    );
     const eol = source.includes("\r\n") ? "\r\n" : "\n";
     const separator = source === "" || source.endsWith("\n") ? "" : eol;
-    return `${source}${separator}* ${stateWord} ${title}${eol}`;
+    const after = duplicate ? source : `${source}${separator}* ${keyword} ${params.title}${eol}`;
+    return {
+      changed: !duplicate,
+      path,
+      keyword,
+      title: params.title,
+      after,
+      revision: "rev-pending",
+    };
   }
-
-  function managedContent(stateWord, title, id, priority) {
-    const priorityFlag = priority ? ` [#${priority === "high" ? "A" : priority === "medium" ? "B" : "C"}]` : "";
-    return `* ${stateWord}${priorityFlag} ${title}\n:PROPERTIES:\n:ID: ${id}\n:EXP_TYPE: task\n:END:\n`;
-  }
-
-  function planFor(method, params) {
-    const path = params.path;
-    const source = state.contents[path];
-    if (source === undefined) return { error: rpcError(-32602, `Org file not found in vault: ${path}`) };
-    const expected = params.expected_revisions && params.expected_revisions[path];
-    if (!expected || expected !== currentRevision(path)) {
+  if (method === "node.create") {
+    if (
+      params.id &&
+      (state.snapshot.nodes.some((node) => node.id === params.id) ||
+        source.includes(`:ID: ${params.id}\n`))
+    ) {
+      const existing = state.snapshot.nodes.find((node) => node.id === params.id);
+      const existingPath = (existing && existing.path) || path;
+      const existingLine = (existing && existing.line) || 1;
       return {
-        error: rpcError(-32003, `${path} changed; inspect the source again`),
-        ledgerError: rpcError(-32003, `${path} changed; inspect the source again`),
+        error: {
+          code: -32003,
+          message: `generated task ID already exists at ${existingPath}:${existingLine}`,
+        },
       };
     }
-    if (method === "inbox.capture") {
-      const file = state.snapshot.files.find((entry) => entry.path === path);
-      const keyword = file && file.capture_state === "TODO" ? "TODO" : file && file.capture_state === "INBOX" ? "INBOX" : "TODO";
-      const duplicate = state.snapshot.nodes.some(
-        (node) => node.path === path && node.title === params.title && node.keyword === keyword && node.level === 1 && !node.parent_id && !node.id
+    const file = state.snapshot.files.find((entry) => entry.path === path);
+    const active = file && Array.isArray(file.active_states) ? file.active_states : ["TODO"];
+    if (!active.includes(params.state)) {
+      return {
+        error: {
+          code: -32602,
+          message: `state ${JSON.stringify(params.state)} is not a declared active workflow state`,
+        },
+      };
+    }
+    const idValue =
+      params.id ||
+      `01940000-0000-7000-8000-${String(state.snapshot.nodes.length).padStart(12, "0")}`;
+    const eol = source.includes("\r\n") ? "\r\n" : "\n";
+    const priorityFlag = params.priority
+      ? ` [#${params.priority === "high" ? "A" : params.priority === "medium" ? "B" : "C"}]`
+      : "";
+    const managedBlock = (level) =>
+      `${"*".repeat(level)} ${params.state}${priorityFlag} ${params.title}${eol}` +
+      `:PROPERTIES:${eol}:ID: ${idValue}${eol}:EXP_TYPE: task${eol}:END:${eol}`;
+    const placement = params.placement || "end_of_file";
+    let after;
+    let insertedLevel = 1;
+    if (placement === "end_of_file") {
+      const separator = source === "" || source.endsWith("\n") ? "" : eol;
+      after = `${source}${separator}${managedBlock(1)}`;
+    } else {
+      if (!params.anchor_id || !source.includes(`:ID: ${params.anchor_id}`)) {
+        return { error: { code: -32602, message: "create anchor was not found in the file" } };
+      }
+      const spans = [];
+      let start = 0;
+      while (start < source.length) {
+        const nl = source.indexOf("\n", start);
+        const end = nl === -1 ? source.length : nl + 1;
+        const contentEnd =
+          nl === -1 ? source.length : nl > start && source[nl - 1] === "\r" ? nl - 1 : nl;
+        spans.push({ start, end, content: source.slice(start, contentEnd) });
+        if (nl === -1) break;
+        start = nl + 1;
+      }
+      const idLine = spans.findIndex((span) =>
+        span.content.trim().startsWith(`:ID: ${params.anchor_id}`)
       );
-      const after = duplicate ? source : appendCaptureContent(source, params.title, keyword);
-      return {
-        changed: !duplicate,
-        path,
-        keyword,
-        title: params.title,
-        after,
-        revision: duplicate ? currentRevision(path) : `rev-pending`,
-      };
+      let anchorIndex = -1;
+      for (let index = idLine; index >= 0; index -= 1) {
+        if (/^\*+ /.test(spans[index].content)) {
+          anchorIndex = index;
+          break;
+        }
+      }
+      if (anchorIndex < 0) {
+        return { error: { code: -32602, message: "create anchor was not found in the file" } };
+      }
+      const anchorLevel = /^\*+/.exec(spans[anchorIndex].content)[0].length;
+      let subtreeEnd = source.length;
+      for (let index = anchorIndex + 1; index < spans.length; index += 1) {
+        const match = /^(\*+) /.exec(spans[index].content);
+        if (match && match[1].length <= anchorLevel) {
+          subtreeEnd = spans[index].start;
+          break;
+        }
+      }
+      insertedLevel = placement === "last_child" ? anchorLevel + 1 : anchorLevel;
+      const insertAt = placement === "before" ? spans[anchorIndex].start : subtreeEnd;
+      const prefix = insertAt > 0 && !source.slice(0, insertAt).endsWith("\n") ? eol : "";
+      after =
+        source.slice(0, insertAt) + prefix + managedBlock(insertedLevel) + source.slice(insertAt);
     }
-    if (method === "node.create") {
-      if (
-        params.id &&
-        (state.snapshot.nodes.some((node) => node.id === params.id) || source.includes(`:ID: ${params.id}\n`))
-      ) {
-        const existing = state.snapshot.nodes.find((node) => node.id === params.id);
-        const existingPath = (existing && existing.path) || path;
-        const existingLine = (existing && existing.line) || 1;
-        return {
-          error: rpcError(
-            -32003,
-            `generated task ID already exists at ${existingPath}:${existingLine}`
-          ),
-        };
-      }
-      const file = state.snapshot.files.find((entry) => entry.path === path);
-      const active = file && Array.isArray(file.active_states) ? file.active_states : ["TODO"];
-      if (!active.includes(params.state)) {
-        return { error: rpcError(-32602, `state ${JSON.stringify(params.state)} is not a declared active workflow state`) };
-      }
-      const id = params.id || `01940000-0000-7000-8000-${String(state.snapshot.nodes.length).padStart(12, "0")}`;
-      const eol = source.includes("\r\n") ? "\r\n" : "\n";
-      const managedBlock = (level) =>
-        managedContent(params.state, params.title, id, params.priority || null)
-          .replace(/^\* /, `${"*".repeat(level)} `)
-          .replace(/\n/g, eol);
-      const placement = params.placement || "end_of_file";
-      let after;
-      let insertedLevel = 1;
-      if (placement === "end_of_file") {
-        const separator = source === "" || source.endsWith("\n") ? "" : eol;
-        after = `${source}${separator}${managedBlock(1)}`;
-      } else {
-        if (!params.anchor_id || !source.includes(`:ID: ${params.anchor_id}`)) {
-          return { error: rpcError(-32602, "create anchor was not found in the file") };
-        }
-        const spans = [];
-        let start = 0;
-        while (start < source.length) {
-          const nl = source.indexOf("\n", start);
-          const end = nl === -1 ? source.length : nl + 1;
-          const contentEnd =
-            nl === -1 ? source.length : nl > start && source[nl - 1] === "\r" ? nl - 1 : nl;
-          spans.push({ start, end, content: source.slice(start, contentEnd) });
-          if (nl === -1) break;
-          start = nl + 1;
-        }
-        const idLine = spans.findIndex((span) =>
-          span.content.trim().startsWith(`:ID: ${params.anchor_id}`)
-        );
-        let anchorIndex = -1;
-        for (let index = idLine; index >= 0; index -= 1) {
-          if (/^\*+ /.test(spans[index].content)) {
-            anchorIndex = index;
-            break;
-          }
-        }
-        if (anchorIndex < 0) {
-          return { error: rpcError(-32602, "create anchor was not found in the file") };
-        }
-        const anchorLevel = /^\*+/.exec(spans[anchorIndex].content)[0].length;
-        let subtreeEnd = source.length;
-        for (let index = anchorIndex + 1; index < spans.length; index += 1) {
-          const match = /^(\*+) /.exec(spans[index].content);
-          if (match && match[1].length <= anchorLevel) {
-            subtreeEnd = spans[index].start;
-            break;
-          }
-        }
-        insertedLevel = placement === "last_child" ? anchorLevel + 1 : anchorLevel;
-        const insertAt = placement === "before" ? spans[anchorIndex].start : subtreeEnd;
-        const prefix =
-          insertAt > 0 && !source.slice(0, insertAt).endsWith("\n") ? eol : "";
-        after =
-          source.slice(0, insertAt) +
-          prefix +
-          managedBlock(insertedLevel) +
-          source.slice(insertAt);
-      }
-      return {
-        changed: true,
-        path,
-        keyword: params.state,
-        title: params.title,
-        id,
-        priority: params.priority || null,
-        after,
-        revision: `rev-pending`,
-        level: insertedLevel,
-      };
-    }
-    return { error: rpcError(-32601, "method not found") };
+    return {
+      changed: true,
+      path,
+      keyword: params.state,
+      title: params.title,
+      id: idValue,
+      priority: params.priority || null,
+      after,
+      revision: "rev-pending",
+      level: insertedLevel,
+    };
   }
+  return { error: { code: -32601, message: "method not found" } };
+}
 
-  function applyPlan(method, params, plan) {
-    const beforeSnapshot = clone(state.snapshot);
-    const beforeContents = clone(state.contents);
-    const beforeRevision = currentRevision(params.path);
-    const next = nextRevision();
-    state.contents[params.path] = plan.after;
-    const snapshot = clone(state.snapshot);
-    snapshot.snapshot_revision = `snap-${state.writes + 1}`;
-    const file = snapshot.files.find((entry) => entry.path === params.path);
-    file.revision = next;
-    if (method === "inbox.capture") {
-      const linesBefore = plan.after.split(/\r?\n/).length;
-      snapshot.nodes.push({
+function applyCapturePlan(state, method, params, plan) {
+  const beforeSnapshot = clone(state.snapshot);
+  const beforeContents = clone(state.contents);
+  const beforeRevision = currentRevision(state, params.path);
+  state.writes += 1;
+  const next = `rev-${state.writes + 1}`;
+  state.contents[params.path] = plan.after;
+  const snapshot = clone(state.snapshot);
+  snapshot.snapshot_revision = `snap-${state.writes + 1}`;
+  const file = snapshot.files.find((entry) => entry.path === params.path);
+  file.revision = next;
+  if (method === "inbox.capture") {
+    const linesBefore = plan.after.split(/\r?\n/).length;
+    snapshot.nodes.push(
+      makeNode({
         path: params.path,
         line: Math.max(1, linesBefore - 2),
         byte_start: plan.after.length - plan.title.length,
         byte_end: plan.after.length,
         level: 1,
         id: null,
-        parent_id: null,
-        parent_is_external: false,
         title: params.title,
-        kind: "task",
         keyword: plan.keyword,
-        is_terminal: false,
         priority: null,
         exp_key: null,
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
         tags: [],
-        archived: false,
         epic: "",
-      });
-    } else if (method === "node.create") {
-      snapshot.nodes.push({
+      })
+    );
+  } else if (method === "node.create") {
+    snapshot.nodes.push(
+      makeNode({
         path: params.path,
         line: 1,
         byte_start: plan.after.length,
         byte_end: plan.after.length,
         level: plan.level || 1,
         id: plan.id,
-        parent_id: null,
-        parent_is_external: false,
         title: params.title,
-        kind: "task",
         keyword: params.state,
-        is_terminal: false,
-        priority: params.priority === "high" ? "A" : params.priority === "medium" ? "B" : params.priority === "low" ? "C" : null,
+        priority:
+          params.priority === "high"
+            ? "A"
+            : params.priority === "medium"
+              ? "B"
+              : params.priority === "low"
+                ? "C"
+                : null,
         exp_key: null,
-        rank: null,
-        energy: null,
-        scheduled: null,
-        deadline: null,
-        closed: null,
         tags: [],
-        archived: false,
         epic: "",
-      });
-    }
-    state.snapshot = snapshot;
-    const files = [
-      {
-        path: params.path,
-        before_revision: beforeRevision,
-        after_revision: next,
-        changed: true,
-      },
-    ];
-    state.undo.push({
-      snapshot: beforeSnapshot,
-      contents: beforeContents,
-      files,
+      })
+    );
+  }
+  state.snapshot = snapshot;
+  const files = [
+    {
       path: params.path,
-      beforeRevision,
-      afterRevision: next,
-    });
-    state.redo = [];
-    const result = {
+      before_revision: beforeRevision,
+      after_revision: next,
       changed: true,
-      path: params.path,
-      revision: next,
-      files,
-      undo_token: `undo-${state.writes}`,
-      title: params.title,
-      state: plan.keyword,
+    },
+  ];
+  state.undo.push({
+    snapshot: beforeSnapshot,
+    contents: beforeContents,
+    files,
+    path: params.path,
+    beforeRevision,
+    afterRevision: next,
+  });
+  state.redo = [];
+  const result = {
+    changed: true,
+    path: params.path,
+    revision: next,
+    files,
+    undo_token: `undo-${state.writes}`,
+    title: params.title,
+    state: plan.keyword,
+  };
+  if (method === "node.create") {
+    result.id = plan.id;
+    if (params.priority) result.priority = params.priority;
+  }
+  return result;
+}
+
+function createServer(options = {}) {
+  const capabilities =
+    options.capabilities ||
+    {
+      vault: "TestVault",
+      vault_id: "vault-1",
+      editing: options.editing !== false,
+      previews: true,
+      undo: true,
+      methods: DEFAULT_CAPTURE_METHODS,
+      limits: { history_entries: 200, history_bytes: 20 * 1024 * 1024 },
     };
-    if (method === "node.create") {
-      result.id = plan.id;
-      if (params.priority) result.priority = params.priority;
-    }
-    return result;
-  }
-
-  async function handle(request) {
-    state.calls.push({
-      method: request.method,
-      params: request.params ? clone(request.params) : null,
-    });
-    if (state.mirror && state.mirror.state) {
-      state.mirror.state.calls.push({
-        method: request.method,
-        params: request.params ? clone(request.params) : null,
-      });
-    }
-    return dispatch(request);
-  }
-
-  async function dispatch(request) {
-    switch (request.method) {
-      case "system.ping":
-        return rpcResponse({ status: "ok" });
-      case "system.commands":
-        return rpcResponse({
-          commands: [
-            "node.create",
-            "inbox.capture",
-            "node.edit_title",
-            "node.set_workflow_state",
-          ],
-        });
-      case "system.capabilities":
-        if (options.capabilities === null) return rpcError(-32601, "method not found");
+  const handlers = {
+    "view.query": (request, state) => {
+      if (
+        request.params &&
+        request.params.known_revision === state.snapshot.snapshot_revision
+      ) {
         return rpcResponse(
-          options.capabilities || {
-            protocol: 1,
-            vault: "TestVault",
-            vault_id: "vault-1",
-            editing: true,
-            previews: true,
-            undo: true,
-            methods: [
-              "vault.snapshot",
-              "vault.files",
-              "mutations.retry_scope",
-              "node.edit_title",
-              "inbox.capture",
-              "node.create",
-              "command.preview",
-              "history.undo",
-              "history.redo",
-            ],
-            limits: { history_entries: 200, history_bytes: 20 * 1024 * 1024 },
-          }
-        );
-      case "mutations.retry_scope":
-        return rpcResponse({ retry_scope: "scope-1" });
-      case "diagnostics.list":
-        return rpcResponse({
-          vault: "TestVault",
-          coordination_checked: true,
-          count: 0,
-          diagnostics: [],
-        });
-      case "view.query": {
-        if (
-          request.params &&
-          request.params.known_revision === state.snapshot.snapshot_revision
-        ) {
-          return rpcResponse({
+          {
             unchanged: true,
             snapshot_revision: state.snapshot.snapshot_revision,
             today: "2026-12-27",
-          });
-        }
-        const hidden = Boolean(options.hideInboxFromView);
-        const files = hidden
-          ? state.snapshot.files.filter((file) => file.path !== "inbox.org")
-          : state.snapshot.files;
-        let nodes = hidden
-          ? state.snapshot.nodes.filter((node) => node.path !== "inbox.org")
-          : state.snapshot.nodes;
-        if (options.omitNodeTitle) {
-          nodes = nodes.filter((node) => node.title !== options.omitNodeTitle);
-        }
-        return rpcResponse({
+          },
+          request.id
+        );
+      }
+      const hidden = Boolean(options.hideInboxFromView);
+      const files = hidden
+        ? state.snapshot.files.filter((file) => file.path !== "inbox.org")
+        : state.snapshot.files;
+      let nodes = hidden
+        ? state.snapshot.nodes.filter((node) => node.path !== "inbox.org")
+        : state.snapshot.nodes;
+      if (options.omitNodeTitle) {
+        nodes = nodes.filter((node) => node.title !== options.omitNodeTitle);
+      }
+      return rpcResponse(
+        {
           snapshot_revision: state.snapshot.snapshot_revision,
           known_revision: state.snapshot.snapshot_revision,
           today: "2026-12-27",
@@ -756,104 +398,61 @@ function createServer(options = {}) {
           has_more: false,
           grouped: false,
           nodes,
-        });
+        },
+        request.id
+      );
+    },
+    "vault.files": (request, state) => {
+      if (options.filesError) {
+        return rpcError(-32008, options.filesError, undefined, request.id);
       }
-      case "vault.files":
-        if (options.filesError) {
-          return rpcError(-32008, options.filesError);
-        }
-        return rpcResponse({
+      return rpcResponse(
+        {
           vault: "TestVault",
           snapshot_revision: state.snapshot.snapshot_revision,
           today: "2026-12-27",
           files: state.snapshot.files,
-        });
-      case "node.detail": {
-        const id = request.params && (request.params.id || request.params.key);
-        const node = state.snapshot.nodes.find((entry) => entry.id === id);
-        if (!node) return rpcError(-32009, `node id not found: ${id}`);
-        const file = state.snapshot.files.find((entry) => entry.path === node.path) || {
-          path: node.path,
-          revision: currentRevision(node.path),
-          capture_state: null,
-          active_states: ["OPEN", "REVIEW"],
-          workflow_supported: true,
-        };
-        return rpcResponse({
+        },
+        request.id
+      );
+    },
+    "node.detail": (request, state) => {
+      const id = request.params && (request.params.id || request.params.key);
+      const node = state.snapshot.nodes.find((entry) => entry.id === id);
+      if (!node) return rpcError(-32009, `node id not found: ${id}`, undefined, request.id);
+      const file =
+        state.snapshot.files.find((entry) => entry.path === node.path) ||
+        makeFileRecord(node.path, currentRevision(state, node.path));
+      return rpcResponse(
+        makeNodeDetail(node, file, {
           vault: "TestVault",
-          node,
-          file,
-          location: {
-            path: node.path,
-            line: node.line,
-            byte_start: node.byte_start,
-            byte_end: node.byte_end,
-            level: node.level,
-          },
-          span: {
-            byte_start: node.byte_start,
-            byte_end: node.byte_end,
-            subtree_byte_start: node.byte_start,
-            subtree_byte_end: node.byte_end,
-          },
-          body: {
-            byte_start: node.byte_start,
-            byte_end: node.byte_end,
-            line_start: node.line,
-            line_end: node.line,
-            length_bytes: 0,
-          },
-          tags: [],
-          local_tags: [],
-          properties: [],
-          planning: [],
-          checklists: [],
-          relations: [],
-          activity: [],
-          activity_recorded: false,
           workflow: {
             supported: true,
             declaration: "#+TODO: OPEN REVIEW | DONE",
             active: ["OPEN", "REVIEW"],
             terminal: ["DONE"],
           },
-          lifecycle: { habit: false, repeating: false },
-          children: [],
-          open_subtasks: 0,
-          diagnostics: [],
-          truncated: false,
-        });
+        }),
+        request.id
+      );
+    },
+    "command.preview": (request, state) => {
+      const params = request.params || {};
+      if (
+        params.params &&
+        (Object.prototype.hasOwnProperty.call(params.params, "retry_key") ||
+          Object.prototype.hasOwnProperty.call(params.params, "retry_scope"))
+      ) {
+        return rpcError(-32602, "preview must not contain a retry envelope", undefined, request.id);
       }
-      case "vault.snapshot":
-        if (options.snapshotTooLarge) {
-          return rpcError(-32008, "response too large; request may have executed");
-        }
-        if (
-          request.params &&
-          request.params.known_revision === state.snapshot.snapshot_revision
-        ) {
-          return rpcResponse({
-            unchanged: true,
-            snapshot_revision: state.snapshot.snapshot_revision,
-            today: state.snapshot.today,
-          });
-        }
-        return rpcResponse(state.snapshot);
-      case "command.preview": {
-        const params = request.params || {};
-        if (
-          params.params &&
-          (Object.prototype.hasOwnProperty.call(params.params, "retry_key") ||
-            Object.prototype.hasOwnProperty.call(params.params, "retry_scope"))
-        ) {
-          return rpcError(-32602, "preview must not contain a retry envelope");
-        }
-        if (!["inbox.capture", "node.create"].includes(params.command)) {
-          return rpcError(-32602, "unregistered command method");
-        }
-        const plan = planFor(params.command, params.params || {});
-        if (plan.error) return plan.error;
-        return rpcResponse({
+      if (!["inbox.capture", "node.create"].includes(params.command)) {
+        return rpcError(-32602, "unregistered command method", undefined, request.id);
+      }
+      const plan = planCapture(state, params.command, params.params || {}, request.id);
+      if (plan.error) return rpcError(plan.error.code, plan.error.message, undefined, request.id);
+      const beforeLength = state.contents[plan.path].length;
+      return rpcResponse(
+        {
           command: params.command,
           changed: plan.changed,
           path: plan.path,
@@ -863,205 +462,176 @@ function createServer(options = {}) {
           files: [
             {
               path: plan.path,
-              revision: currentRevision(plan.path),
-              after_revision: plan.changed ? "preview-rev" : currentRevision(plan.path),
+              revision: currentRevision(state, plan.path),
+              after_revision: plan.changed ? "preview-rev" : currentRevision(state, plan.path),
               changed: plan.changed,
               hunks: plan.changed
                 ? [
                     {
-                      before_start: state.contents[plan.path].length,
-                      before_end: state.contents[plan.path].length,
-                      after_start: state.contents[plan.path].length,
+                      before_start: beforeLength,
+                      before_end: beforeLength,
+                      after_start: beforeLength,
                       after_end: plan.after.length,
                       before: "",
-                      after: plan.after.slice(state.contents[plan.path].length),
+                      after: plan.after.slice(beforeLength),
                     },
                   ]
                 : [],
             },
           ],
-        });
-      }
-      case "inbox.capture":
-      case "node.create": {
-        const params = request.params || {};
-        if (params.retry_scope !== "scope-1") {
-          return rpcError(-32004, "retry scope does not match");
-        }
-        if (typeof params.retry_key !== "string" || !params.retry_key) {
-          return rpcError(-32602, "retry_key is required");
-        }
-        const fingerprint = JSON.stringify({ method: request.method, params });
-        const prior = state.ledger.get(params.retry_key);
-        if (prior) {
-          if (prior.fingerprint !== fingerprint) {
-            return rpcError(-32004, "retry key already used for a different request");
-          }
-          if (prior.error) return prior.error;
-          return rpcResponse(prior.result);
-        }
-        const plan = planFor(request.method, params);
-        if (plan.error) {
-          state.ledger.set(params.retry_key, { fingerprint, error: plan.error });
-          return plan.error;
-        }
-        if (!plan.changed) {
-          const result = {
-            changed: false,
-            path: params.path,
-            state: plan.keyword,
-            title: params.title,
-            revision: currentRevision(params.path),
-            files: [
-              {
-                path: params.path,
-                before_revision: currentRevision(params.path),
-                after_revision: currentRevision(params.path),
-                changed: false,
-              },
-            ],
-          };
-          state.ledger.set(params.retry_key, { fingerprint, result });
-          return rpcResponse(result);
-        }
-        const result = applyPlan(request.method, params, plan);
-        state.ledger.set(params.retry_key, { fingerprint, result });
-        return rpcResponse(result);
-      }
-      case "history.undo":
-      case "history.redo": {
-        const params = request.params || {};
-        if (params.retry_scope !== "scope-1") return rpcError(-32004, "retry scope does not match");
-        if (typeof params.retry_key !== "string") return rpcError(-32602, "retry_key is required");
-        const fingerprint = JSON.stringify({ method: request.method, params });
-        const prior = state.ledger.get(params.retry_key);
-        if (prior) {
-          if (prior.fingerprint !== fingerprint) return rpcError(-32004, "retry key reused");
-          if (prior.error) return prior.error;
-          return rpcResponse(prior.result);
-        }
-        const from = request.method === "history.undo" ? state.undo : state.redo;
-        const to = request.method === "history.undo" ? state.redo : state.undo;
-        const entry = from.pop();
-        if (!entry) {
-          const error = rpcError(-32602, request.method === "history.undo" ? "nothing to undo" : "nothing to redo");
-          state.ledger.set(params.retry_key, { fingerprint, error });
-          return error;
-        }
-        state.snapshot = clone(entry.snapshot);
-        state.contents = clone(entry.contents);
-        to.push(entry);
-        const result = {
-          changed: true,
-          files: entry.files.map((file) => ({
-            path: file.path,
-            before_revision: request.method === "history.undo" ? file.after_revision : file.before_revision,
-            after_revision: request.method === "history.undo" ? file.before_revision : file.after_revision,
-            changed: true,
-          })),
-        };
-        state.ledger.set(params.retry_key, { fingerprint, result });
-        return rpcResponse(result);
-      }
-      default:
-        return rpcError(-32601, "method not found");
-    }
-  }
-
-  return { state, handle };
-}
-
-function createGate(method, mode, message) {
-  let enter;
-  let release;
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise((resolve) => {
-    release = resolve;
-  });
-  return { method, mode, message, used: false, entered, released, enter, release };
-}
-
-function createClient(server, options = {}) {
-  const sent = [];
-  return {
-    sent,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      sent.push({
-        method: request.method,
-        params: request.params ? clone(request.params) : null,
-      });
-      const gate = server.state.gates.find(
-        (entry) => entry.method === request.method && !entry.used
+        },
+        request.id
       );
-      if (gate) gate.used = true;
-      if (gate && gate.mode === "before") {
-        gate.enter();
-        await gate.released;
-      }
-      if (gate && gate.mode === "fail-before") {
-        gate.enter();
-        throw new TypeError(gate.message || "connection reset");
-      }
-      if (gate && gate.mode === "lose-after") {
-        await server.handle(request);
-        gate.enter();
-        throw new TypeError(gate.message || "connection reset");
-      }
-      const response = await server.handle(request);
-      if (gate && gate.mode === "after") {
-        gate.enter();
-        await gate.released;
-      }
-      return response;
     },
+    "inbox.capture": (request, state) => applyCaptureRequest(request, state),
+    "node.create": (request, state) => applyCaptureRequest(request, state),
+    "history.undo": (request, state) => applyHistoryRequest(request, state, true),
+    "history.redo": (request, state) => applyHistoryRequest(request, state, false),
   };
+  if (options.snapshotTooLarge) {
+    handlers["vault.snapshot"] = (request) =>
+      rpcError(-32008, "response too large; request may have executed", undefined, request.id);
+  }
+  const server = createMockServer(captureSnapshot(options), {
+    vaultId: "vault-1",
+    retryScope: "scope-1",
+    commands: ["node.create", "inbox.capture", "node.edit_title", "node.set_workflow_state"],
+    capabilities,
+    handlers,
+  });
+  server.state.contents = {
+    "inbox.org":
+      options.inboxContent !== undefined ? options.inboxContent : INITIAL_INBOX,
+    "tasks.org":
+      options.tasksContent !== undefined ? options.tasksContent : INITIAL_TASKS,
+  };
+  server.state.undo = [];
+  server.state.redo = [];
+  return server;
 }
 
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-    pending() {
-      return tasks.size;
-    },
-  };
+function applyCaptureRequest(request, state) {
+  const params = request.params || {};
+  if (params.retry_scope !== "scope-1") {
+    return rpcError(-32004, "retry scope does not match", undefined, request.id);
+  }
+  if (typeof params.retry_key !== "string" || !params.retry_key) {
+    return rpcError(-32602, "retry_key is required", undefined, request.id);
+  }
+  const fingerprint = JSON.stringify({ method: request.method, params });
+  const prior = state.ledger.get(params.retry_key);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint) {
+      return rpcError(
+        -32004,
+        "retry key already used for a different request",
+        undefined,
+        request.id
+      );
+    }
+    if (prior.error) {
+      return rpcError(prior.error.code, prior.error.message, prior.error.data, request.id);
+    }
+    return rpcResponse(prior.result, request.id);
+  }
+  const plan = planCapture(state, request.method, params, request.id);
+  if (plan.error) {
+    state.ledger.set(params.retry_key, { fingerprint, error: plan.error });
+    return rpcError(plan.error.code, plan.error.message, plan.error.data, request.id);
+  }
+  if (!plan.changed) {
+    const result = {
+      changed: false,
+      path: params.path,
+      state: plan.keyword,
+      title: params.title,
+      revision: currentRevision(state, params.path),
+      files: [
+        {
+          path: params.path,
+          before_revision: currentRevision(state, params.path),
+          after_revision: currentRevision(state, params.path),
+          changed: false,
+        },
+      ],
+    };
+    state.ledger.set(params.retry_key, { fingerprint, result });
+    return rpcResponse(result, request.id);
+  }
+  const result = applyCapturePlan(state, request.method, params, plan);
+  state.ledger.set(params.retry_key, { fingerprint, result });
+  return rpcResponse(result, request.id);
 }
 
-async function settle() {
-  for (let index = 0; index < 60; index += 1) await Promise.resolve();
+function applyHistoryRequest(request, state, undo) {
+  const params = request.params || {};
+  if (params.retry_scope !== "scope-1") {
+    return rpcError(-32004, "retry scope does not match", undefined, request.id);
+  }
+  if (typeof params.retry_key !== "string") {
+    return rpcError(-32602, "retry_key is required", undefined, request.id);
+  }
+  const fingerprint = JSON.stringify({ method: request.method, params });
+  const prior = state.ledger.get(params.retry_key);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint) {
+      return rpcError(-32004, "retry key reused", undefined, request.id);
+    }
+    if (prior.error) {
+      return rpcError(prior.error.code, prior.error.message, prior.error.data, request.id);
+    }
+    return rpcResponse(prior.result, request.id);
+  }
+  const from = undo ? state.undo : state.redo;
+  const to = undo ? state.redo : state.undo;
+  const entry = from.pop();
+  if (!entry) {
+    const error = {
+      code: -32602,
+      message: undo ? "nothing to undo" : "nothing to redo",
+    };
+    state.ledger.set(params.retry_key, { fingerprint, error });
+    return rpcError(error.code, error.message, error.data, request.id);
+  }
+  state.snapshot = clone(entry.snapshot);
+  state.contents = clone(entry.contents);
+  to.push(entry);
+  const result = {
+    changed: true,
+    files: entry.files.map((file) => ({
+      path: file.path,
+      before_revision: undo ? file.after_revision : file.before_revision,
+      after_revision: undo ? file.before_revision : file.after_revision,
+      changed: true,
+    })),
+  };
+  state.ledger.set(params.retry_key, { fingerprint, result });
+  return rpcResponse(result, request.id);
 }
 
 function setup(server, options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const clock = createClock();
   const storage = options.storage || memoryStorage();
-  const client = createClient(server, options);
+  const client = createGatedClient(server, options);
   let retryCounter = 0;
   let randomCounter = 0;
+  const listeners = new Map();
+  const historyCalls = [];
+  const pathname = options.pathname || "/";
+  const location = {
+    origin: "http://127.0.0.1:4321",
+    pathname,
+    search: "",
+    href: `http://127.0.0.1:4321${pathname}`,
+  };
+  const updateLocation = (url) => {
+    const text = String(url);
+    const index = text.indexOf("?");
+    location.pathname = index < 0 ? text : text.slice(0, index);
+    location.search = index < 0 ? "" : text.slice(index);
+    location.href = `${location.origin}${text}`;
+  };
   const win = {
     navigator: { platform: "MacIntel" },
     localStorage: storage,
@@ -1078,7 +648,28 @@ function setup(server, options = {}) {
         return bytes;
       },
     },
+    location,
+    historyCalls,
+    history: {
+      pushState(state, title, url) {
+        historyCalls.push({ type: "pushState", url });
+        updateLocation(url);
+      },
+      replaceState(state, title, url) {
+        historyCalls.push({ type: "replaceState", url });
+        updateLocation(url);
+      },
+    },
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    emit(type, event) {
+      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
+    },
   };
+  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
   const app = createApp({
     document: doc,
     window: win,
@@ -1091,7 +682,7 @@ function setup(server, options = {}) {
     clearTimeout: (id) => clock.clearTimeout(id),
     now: () => new Date(2026, 11, 27, 12, 0, 0),
   });
-  return { doc, app, client, clock, storage };
+  return { doc, app, client, clock, storage, win };
 }
 
 async function connect(harness) {
@@ -1105,28 +696,7 @@ function countSent(client, method) {
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    which: extras.which || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    stopPropagation() {
-      this.stopped = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
+  const event = domEvent(target, code, extras);
   doc.emit("keydown", event);
   return event;
 }
@@ -1160,14 +730,6 @@ function composerText(harness) {
 function pressModEnter(harness) {
   const input = harness.doc.byId("composer-title");
   return keydown(harness.doc, input, "Enter", { key: "Enter", metaKey: true });
-}
-
-async function fillAndSubmit(harness, title) {
-  openViaKey(harness);
-  await settle();
-  typeTitle(harness, title);
-  pressModEnter(harness);
-  await settle();
 }
 
 test("c and New task open the accessible composer focused on Title with destination and keyword shown before submit", async () => {
@@ -1235,8 +797,9 @@ test("c and New task open the accessible composer focused on Title with destinat
 });
 
 test("quick capture previews then applies one CRLF unmanaged append without ID or drawer, saves history and restores focus", async () => {
+  const gates = [];
   const server = createServer();
-  const harness = setup(server);
+  const harness = setup(server, { gates });
   await connect(harness);
   // Select a row first so focus returns to the interrupted view.
   const view = harness.doc.byId("view");
@@ -1249,9 +812,8 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   await settle();
   typeTitle(harness, "  Buy milk  ");
   const gate = createGate("inbox.capture", "after");
-  server.state.gates.push(gate);
   const previewGate = createGate("command.preview", "before");
-  server.state.gates.push(previewGate);
+  gates.push(gate, previewGate);
 
   pressModEnter(harness);
   await previewGate.entered;
@@ -1288,7 +850,13 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   assert.equal(applyCall.params.retry_key, "retry-1");
   assert.equal(applyCall.params.path, "inbox.org");
   assert.equal(applyCall.params.title, "Buy milk");
+  assert.deepEqual(applyCall.params.expected_revisions, { "inbox.org": "rev-inbox-1" });
   assert.equal(harness.doc.byId("composer-status").textContent, "Saving…");
+  assert.equal(server.state.writes, 1);
+  pressModEnter(harness);
+  await harness.doc.byId("composer-submit").click();
+  await settle();
+  assert.equal(countSent(harness.client, "inbox.capture"), 1);
   assert.equal(server.state.writes, 1);
 
   gate.release();
@@ -1683,14 +1251,15 @@ test("stale target keeps fields and draft, sends zero apply, offers Reload/Copy 
 
 test("lost capture response keeps draft, blocks automatic replay, shows possible match after Reload and never duplicates", async () => {
   const storage = memoryStorage();
+  const gates = [];
   const server = createServer();
-  const harness = setup(server, { storage });
+  const harness = setup(server, { storage, gates });
   await connect(harness);
   openViaKey(harness);
   await settle();
   typeTitle(harness, "Lost capture");
   const loseGate = createGate("inbox.capture", "lose-after");
-  server.state.gates.push(loseGate);
+  gates.push(loseGate);
   pressModEnter(harness);
   await settle();
   await settle();
@@ -1735,14 +1304,15 @@ test("lost capture response keeps draft, blocks automatic replay, shows possible
 });
 
 test("transport failure before capture write blocks replay, preserves draft and resubmits with the same retry key after reload", async () => {
+  const gates = [];
   const server = createServer();
-  const harness = setup(server);
+  const harness = setup(server, { gates });
   await connect(harness);
   openViaKey(harness);
   await settle();
   typeTitle(harness, "Retry capture");
   const failGate = createGate("inbox.capture", "fail-before");
-  server.state.gates.push(failGate);
+  gates.push(failGate);
   pressModEnter(harness);
   await settle();
   await settle();
@@ -1831,17 +1401,8 @@ test("read-only and S1 services without editing capabilities refuse composer wit
 });
 
 test("missing default destination prompts for an existing file; TODO destination bypasses intake without Review in Triage", async () => {
-  const server = createServer({
-    files: [
-      {
-        path: "tasks.org",
-        revision: "rev-tasks-1",
-        capture_state: "TODO",
-        active_states: ["TODO", "NEXT", "DONE"],
-      },
-    ],
-  });
-  server.state.snapshot = makeSnapshot();
+  const server = createServer();
+  server.state.snapshot = captureSnapshot();
   server.state.snapshot.files = [
     {
       path: "tasks.org",
@@ -2046,14 +1607,15 @@ test("held metadata refresh preserves focus and selection and revalidates a stal
       ],
     })
   );
+  const gates = [];
   const server = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
-  const harness = setup(server, { storage });
+  const harness = setup(server, { storage, gates });
   await connect(harness);
   assert.match(allText(harness.doc.byId("drafts-list")), /Resume draft/);
   // Change the authoritative file revision while the metadata fetch is held.
   server.state.snapshot.files.find((file) => file.path === "inbox.org").revision = "rev-inbox-2";
   const gate = createGate("vault.files", "before");
-  server.state.gates.push(gate);
+  gates.push(gate);
   openViaKey(harness);
   await gate.entered;
   assert.ok(harness.doc.byId("composer-resume-offer"));
@@ -2072,11 +1634,12 @@ test("held metadata refresh preserves focus and selection and revalidates a stal
   assert.match(allText(harness.doc.byId("drafts-list")), /Based on an older revision/);
 
   // A fresh composer preserves title focus and selection across a held metadata refresh.
+  const freshGates = [];
   const freshServer = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
-  const fresh = setup(freshServer);
+  const fresh = setup(freshServer, { gates: freshGates });
   await connect(fresh);
   const freshGate = createGate("vault.files", "before");
-  freshServer.state.gates.push(freshGate);
+  freshGates.push(freshGate);
   openViaKey(fresh);
   await freshGate.entered;
   const title = fresh.doc.byId("composer-title");
@@ -2094,8 +1657,9 @@ test("held metadata refresh preserves focus and selection and revalidates a stal
 
 test("managed lost reply reconciles by confirmed ID, disables duplicate submit and offers Open task", async () => {
   const storage = memoryStorage();
+  const gates = [];
   const server = createServer();
-  const harness = setup(server, { storage });
+  const harness = setup(server, { storage, gates });
   await connect(harness);
   openViaKey(harness);
   await settle();
@@ -2104,7 +1668,7 @@ test("managed lost reply reconciles by confirmed ID, disables duplicate submit a
   selectValue(harness.doc.byId("composer-priority"), "high");
   typeTitle(harness, "Lost managed");
   const loseGate = createGate("node.create", "lose-after");
-  server.state.gates.push(loseGate);
+  gates.push(loseGate);
   pressModEnter(harness);
   await settle();
   await settle();
@@ -2281,7 +1845,7 @@ function relativeNode(overrides) {
 function customRelativeServer(options = {}) {
   const server = createServer(options);
   server.state.contents["tasks.org"] = options.tasksContent ?? CUSTOM_RELATIVE_SOURCE;
-  const base = makeSnapshot();
+  const base = captureSnapshot();
   const nodes = options.nodes || [
     relativeNode({
       line: 2,
@@ -2707,8 +2271,9 @@ test("relative draft saves destination, state, placement and anchor, resumes exp
 });
 
 test("relative lost reply never auto-replays, reconciles by confirmed ID after Reload and offers Open task", async () => {
+  const gates = [];
   const server = customRelativeServer();
-  const harness = setup(server);
+  const harness = setup(server, { gates });
   await connect(harness);
   await selectRelativeRow(harness, "Parent");
   const view = harness.doc.byId("view");
@@ -2717,7 +2282,7 @@ test("relative lost reply never auto-replays, reconciles by confirmed ID after R
   await settle();
   typeTitle(harness, "Lost sibling");
   const loseGate = createGate("node.create", "lose-after");
-  server.state.gates.push(loseGate);
+  gates.push(loseGate);
   pressModEnter(harness);
   await settle();
   await settle();

@@ -4,433 +4,61 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
-const Surfaces = require("./surfaces.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  createClock,
+  createDocument,
+  domEvent,
+  memoryStorage,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGate,
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode,
+  makeNodeDetail,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
-class FakeElement {
-  constructor(tagName, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this._disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.ownerDocument = null;
-    this.parentNode = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
+const FIELD_COMMAND_METHODS = [
+  "system.capabilities",
+  "view.query",
+  "node.detail",
+  "search.query",
+  "diagnostics.list",
+  "mutations.retry_scope",
+  "node.edit_title",
+  "node.set_priority",
+  "node.set_tags",
+  "node.set_scheduled",
+  "node.set_deadline",
+  "node.set_effort",
+  "node.set_energy",
+  "node.edit_body",
+  "node.toggle_checklist",
+  "command.preview",
+];
 
-  get disabled() {
-    return Boolean(this._disabled);
-  }
-
-  set disabled(value) {
-    const next = Boolean(value);
-    const becameDisabled = next && !this._disabled;
-    this._disabled = next;
-    if (
-      becameDisabled &&
-      this.ownerDocument &&
-      this.ownerDocument.activeElement === this
-    ) {
-      this.ownerDocument.activeElement = this.ownerDocument.body;
-    }
-  }
-
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    }
-    if (name === "class") this.className = text;
-    if (name === "disabled") this.disabled = true;
-    if (name === "hidden") this.hidden = true;
-    if (name === "value") this.value = text;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-    if (name === "hidden") this.hidden = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      listeners.filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of (this.listeners.get("click") || []).slice()) await listener(event);
-    return event;
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body");
-    this.body.ownerDocument = this;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["view", "div", {}],
-      ["main-content", "main", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["peek-toggle", "button", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "div", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["announcer", "p", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-    ]) {
-      const element = new FakeElement(tag, id);
-      Object.assign(element, initial);
-      element.ownerDocument = this;
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    const element = new FakeElement(tagName);
-    element.ownerDocument = this;
-    return element;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event) {
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function rpcResponse(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result: clone(result), id: 1 };
-    },
-  };
-}
-
-function rpcError(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", error: { code, message, ...(data ? { data } : {}) }, id: 1 };
-    },
-  };
-}
-
-function createGate(method, mode) {
-  let enter;
-  let release;
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise((resolve) => {
-    release = resolve;
-  });
-  return { method, mode, used: false, entered, released, enter, release };
-}
-
-function createClient(server, options = {}) {
-  const gates = options.gates || [];
-  const failures = options.failures || [];
-  const sent = [];
-  return {
-    sent,
-    failures,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      sent.push({ method: request.method, params: request.params ? clone(request.params) : null });
-      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
-      if (failure) {
-        failure.used = true;
-        if (failure.status) {
-          return {
-            ok: false,
-            status: failure.status,
-            async json() {
-              return {};
-            },
-          };
-        }
-        if (failure.transport) throw new Error(failure.message || "network error");
-        return rpcError(failure.code, failure.message, failure.data);
-      }
-      const gate = gates.find((entry) => entry.method === request.method && !entry.used);
-      if (gate) gate.used = true;
-      if (gate && gate.mode === "before") {
-        gate.enter();
-        await gate.released;
-      }
-      if (gate && gate.mode === "after") {
-        const response = await server.handle(request);
-        gate.enter();
-        await gate.released;
-        return response;
-      }
-      return server.handle(request);
-    },
-  };
-}
-
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
-}
-
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
-}
-
-async function settle() {
-  for (let index = 0; index < 16; index += 1) await Promise.resolve();
-}
+const READ_ONLY_FIELD_METHODS = [
+  "system.capabilities",
+  "view.query",
+  "node.detail",
+  "search.query",
+  "diagnostics.list",
+];
 
 function setup(server, options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const clock = createClock();
-  const client = createClient(server, options);
+  const storage = options.storage || memoryStorage();
+  const client = createGatedClient(server, options);
   let retryCounter = 0;
   const listeners = new Map();
   const historyCalls = [];
@@ -454,10 +82,11 @@ function setup(server, options = {}) {
       clipboard: {
         writes: [],
         async writeText(value) {
-          win.navigator.clipboard.writes.push(value);
+          win.navigator.clipboard.writes.push(String(value));
         },
       },
     },
+    localStorage: storage,
     crypto: {
       randomUUID: () => {
         retryCounter += 1;
@@ -486,7 +115,6 @@ function setup(server, options = {}) {
     },
   };
   if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
-  if (options.storage) win.localStorage = options.storage;
   const app = createApp({
     document: doc,
     window: win,
@@ -496,7 +124,7 @@ function setup(server, options = {}) {
     clearTimeout: (id) => clock.clearTimeout(id),
     now: () => new Date(2026, 11, 27, 12, 0, 0),
   });
-  return { doc, app, client, clock, win };
+  return { doc, app, client, clock, win, storage };
 }
 
 async function connect(harness) {
@@ -505,47 +133,8 @@ async function connect(harness) {
   await settle();
 }
 
-async function selectOutlineTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Outline");
-  assert.ok(tab, "missing Outline tab");
-  await tab.click();
-  const node = byClass(harness.doc.byId("view"), "node")[0];
-  assert.ok(node, "missing task row");
-  await node.click();
-}
-
-async function selectBoardTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
-  assert.ok(tab, "missing Board tab");
-  await tab.click();
-  const card = byClass(harness.doc.byId("view"), "exp-board-card")[0];
-  assert.ok(card, "missing board card");
-  await card.click();
-}
-
 function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
+  const event = domEvent(target, code, extras);
   doc.emit("keydown", event);
   return event;
 }
@@ -554,39 +143,12 @@ function countSent(client, method) {
   return client.sent.filter((entry) => entry.method === method).length;
 }
 
-function inlineEditorFor(doc, surface) {
-  const roots = [doc.byId("view"), doc.byId("peek-region")];
-  for (const root of roots) {
-    const found = byClass(root, "exp-inline-title-editor").find(
-      (element) => element.getAttribute("data-surface") === surface
-    );
-    if (found) return found;
-  }
-  return null;
-}
-
-function inClass(node, className) {
-  return byClass(node, className)[0] || null;
-}
-
-function draftButton(doc, action) {
-  return allElements(
-    doc.byId("drafts-list"),
-    (element) =>
-      typeof element.getAttribute === "function" &&
-      element.getAttribute("data-draft-action") === action
-  )[0];
-}
-
 function typeInto(doc, input, value) {
   input.value = value;
   input.selectionStart = value.length;
   input.selectionEnd = value.length;
   input.emit("input", { target: input });
 }
-
-
-// Field tests start here.
 
 function fieldFixture(overrides = {}) {
   const base = {
@@ -618,249 +180,311 @@ function fieldFixture(overrides = {}) {
   return result;
 }
 
-function createFieldServer(options = {}) {
-  const state = {
-    field: fieldFixture(options.field || {}),
-    version: 1,
-    writes: 0,
-    calls: [],
-    ledger: new Map(),
-    editing: options.editing !== false,
-    loseApplyOnce: Boolean(options.loseApplyOnce),
-    loseApplyUsed: false,
-    methods: options.methods || [
-      "system.capabilities",
-      "view.query",
-      "node.detail",
-      "search.query",
-      "diagnostics.list",
-      "mutations.retry_scope",
-      "node.edit_title",
-      "node.set_priority",
-      "node.set_tags",
-      "node.set_scheduled",
-      "node.set_deadline",
-      "node.set_effort",
-      "node.set_energy",
-      "node.edit_body",
-      "node.toggle_checklist",
-      "command.preview",
-    ],
-    fileLevel: Boolean(options.fileLevel),
-  };
-  function revision() {
-    return `file-rev-paged-${state.version}`;
+function revision(state) {
+  return `file-rev-paged-${state.version}`;
+}
+
+function effectiveTags(state) {
+  return state.field.inheritedTags.map((entry) => entry.tag).concat(state.field.localTags);
+}
+
+function nodeSummary(state) {
+  const field = state.field;
+  return makeNode({
+    path: "paged.org",
+    line: 2,
+    byte_start: 10,
+    byte_end: 30,
+    level: state.fileLevel ? 0 : 1,
+    id: field.id,
+    parent_id: null,
+    parent_is_external: false,
+    title: field.title,
+    kind: state.fileLevel ? "project" : "task",
+    keyword: state.fileLevel ? null : "TODO",
+    is_terminal: false,
+    priority: field.priority,
+    exp_key: "PAGE-1",
+    rank: null,
+    energy: field.effectiveEnergy,
+    scheduled: field.scheduled,
+    deadline: field.deadline,
+    closed: null,
+    tags: effectiveTags(state),
+    archived: false,
+    epic: "Work",
+  });
+}
+
+function detailResponse(state) {
+  const field = state.field;
+  const properties = [];
+  if (field.effort) {
+    properties.push({
+      name: "EFFORT",
+      value: field.effort,
+      line: 5,
+      byte_start: 40,
+      byte_end: 55,
+      value_byte_start: 48,
+      value_byte_end: 52,
+    });
   }
-  function effectiveTags() {
-    return state.field.inheritedTags.map((entry) => entry.tag).concat(state.field.localTags);
+  if (field.localEnergy) {
+    properties.push({
+      name: "EXP_ENERGY",
+      value: field.localEnergy,
+      line: 6,
+      byte_start: 56,
+      byte_end: 72,
+      value_byte_start: 68,
+      value_byte_end: 72,
+    });
   }
-  function nodeSummary() {
-    const field = state.field;
-    return {
+  return makeNodeDetail(nodeSummary(state), makeFileRecord("paged.org", revision(state)), {
+    vault: "TestVault",
+    location: {
       path: "paged.org",
       line: 2,
       byte_start: 10,
       byte_end: 30,
       level: state.fileLevel ? 0 : 1,
-      id: field.id,
-      parent_id: null,
-      parent_is_external: false,
-      title: field.title,
-      kind: state.fileLevel ? "project" : "task",
-      keyword: state.fileLevel ? null : "TODO",
-      is_terminal: false,
-      priority: field.priority,
-      exp_key: "PAGE-1",
-      rank: null,
-      energy: field.effectiveEnergy,
-      scheduled: field.scheduled,
-      deadline: field.deadline,
-      closed: null,
-      tags: effectiveTags(),
-      archived: false,
-      epic: "Work",
-    };
+    },
+    span: { byte_start: 10, byte_end: 30, subtree_byte_start: 10, subtree_byte_end: 200 },
+    body: {
+      byte_start: 30,
+      byte_end: 90,
+      line_start: 3,
+      line_end: 6,
+      length_bytes: 60,
+      text: field.bodyEditable ? field.bodyText : null,
+      editable: field.bodyEditable,
+      reason: field.bodyReason,
+    },
+    tags: effectiveTags(state),
+    local_tags: field.localTags.slice(),
+    inherited_tags: field.inheritedTags.map((entry) => ({ ...entry })),
+    properties,
+    planning: [],
+    checklists: field.checklists.map((item) => ({
+      state: item.state,
+      text: item.text,
+      line: 4,
+      offset: item.offset,
+      byte_start: item.offset,
+      byte_end: item.offset + 20,
+      marker_byte_start: item.offset + 2,
+      marker_byte_end: item.offset + 5,
+    })),
+    relations: { outgoing: [], incoming: [] },
+    activity: [],
+    activity_recorded: false,
+    diagnostics: [],
+    truncated: false,
+  });
+}
+
+function sameArray(left, right) {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function commandChange(state, command, params) {
+  const field = state.field;
+  switch (command) {
+    case "node.set_priority": {
+      const raw = { high: "A", medium: "B", low: "C" }[params.priority] || null;
+      return {
+        changed: raw !== field.priority,
+        apply: () => {
+          field.priority = raw;
+        },
+      };
+    }
+    case "node.set_tags":
+      return {
+        changed: !sameArray(params.tags || [], field.localTags),
+        apply: () => {
+          field.localTags = (params.tags || []).slice();
+        },
+      };
+    case "node.set_scheduled":
+      return {
+        changed: params.timestamp !== field.scheduled,
+        apply: () => {
+          field.scheduled = params.timestamp;
+        },
+      };
+    case "node.set_deadline":
+      return {
+        changed: params.timestamp !== field.deadline,
+        apply: () => {
+          field.deadline = params.timestamp;
+        },
+      };
+    case "node.set_effort":
+      return {
+        changed: params.effort !== field.effort,
+        apply: () => {
+          field.effort = params.effort;
+        },
+      };
+    case "node.set_energy":
+      return {
+        changed: params.energy !== field.localEnergy,
+        apply: () => {
+          field.localEnergy = params.energy;
+          field.effectiveEnergy = params.energy;
+        },
+      };
+    case "node.edit_body":
+      return {
+        changed: params.body !== field.bodyText,
+        apply: () => {
+          field.bodyText = params.body;
+        },
+      };
+    case "node.toggle_checklist": {
+      const item = field.checklists.find((entry) => entry.offset === params.offset);
+      if (!item) return null;
+      const next = params.state || (item.state === "checked" ? "unchecked" : "checked");
+      return {
+        changed: item.state !== next,
+        apply: () => {
+          item.state = next;
+          item.text = item.text.replace(/\[[ X-]\]/, next === "checked" ? "[X]" : "[ ]");
+        },
+      };
+    }
+    default:
+      return null;
   }
-  function detailResponse() {
-    const field = state.field;
-    const properties = [];
-    if (field.effort) {
-      properties.push({
-        name: "EFFORT",
-        value: field.effort,
-        line: 5,
-        byte_start: 40,
-        byte_end: 55,
-        value_byte_start: 48,
-        value_byte_end: 52,
-      });
+}
+
+function applyCommand(state, command, params) {
+  const result = commandChange(state, command, params);
+  if (!result) return false;
+  if (result.changed) {
+    result.apply();
+    state.writes += 1;
+    state.version += 1;
+  }
+  return result.changed;
+}
+
+function previewFieldCommand(request, state) {
+  const params = request.params || {};
+  const body = params.params || {};
+  if (
+    Object.prototype.hasOwnProperty.call(body, "retry_key") ||
+    Object.prototype.hasOwnProperty.call(body, "retry_scope")
+  ) {
+    return rpcError(-32602, "preview must not contain a retry envelope", undefined, request.id);
+  }
+  if (!state.editing) return rpcError(-32601, "method not found", undefined, request.id);
+  const change = commandChange(state, params.command, body);
+  if (!change) {
+    return rpcError(
+      -32602,
+      `unregistered command method ${params.command}`,
+      undefined,
+      request.id
+    );
+  }
+  const expected = body.expected_revisions && body.expected_revisions["paged.org"];
+  if (expected !== revision(state)) {
+    return rpcError(
+      -32003,
+      "source revision changed; inspect the source again",
+      undefined,
+      request.id
+    );
+  }
+  const changed = change.changed;
+  return rpcResponse(
+    {
+      command: params.command,
+      changed,
+      files: [
+        {
+          path: "paged.org",
+          revision: revision(state),
+          after_revision: changed
+            ? `file-rev-paged-${state.version + 1}`
+            : revision(state),
+          changed,
+          hunks: [],
+        },
+      ],
+    },
+    request.id
+  );
+}
+
+function applyFieldCommand(request, state) {
+  const params = request.params || {};
+  if (params.retry_scope !== "scope-1") {
+    return rpcError(-32004, "retry scope does not match", undefined, request.id);
+  }
+  if (typeof params.retry_key !== "string" || !params.retry_key) {
+    return rpcError(-32602, "retry_key is required", undefined, request.id);
+  }
+  if (!state.editing) return rpcError(-32601, "method not found", undefined, request.id);
+  const fingerprint = JSON.stringify(params);
+  const prior = state.ledger.get(params.retry_key);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint) {
+      return rpcError(
+        -32004,
+        "retry key already used for a different request",
+        undefined,
+        request.id
+      );
     }
-    if (field.localEnergy) {
-      properties.push({
-        name: "EXP_ENERGY",
-        value: field.localEnergy,
-        line: 6,
-        byte_start: 56,
-        byte_end: 72,
-        value_byte_start: 68,
-        value_byte_end: 72,
-      });
+    if (prior.error) {
+      return rpcError(prior.error.code, prior.error.message, prior.error.data, request.id);
     }
-    return {
-      vault: "TestVault",
-      node: nodeSummary(),
-      file: { path: "paged.org", revision: revision() },
-      location: { path: "paged.org", line: 2, byte_start: 10, byte_end: 30, level: state.fileLevel ? 0 : 1 },
-      span: { byte_start: 10, byte_end: 30, subtree_byte_start: 10, subtree_byte_end: 200 },
-      body: {
-        byte_start: 30,
-        byte_end: 90,
-        line_start: 3,
-        line_end: 6,
-        length_bytes: 60,
-        text: field.bodyEditable ? field.bodyText : null,
-        editable: field.bodyEditable,
-        reason: field.bodyReason,
+    return rpcResponse(prior.result, request.id);
+  }
+  const expected = params.expected_revisions && params.expected_revisions["paged.org"];
+  if (expected !== revision(state)) {
+    const error = {
+      code: -32003,
+      message: "source revision changed; inspect the source again",
+    };
+    state.ledger.set(params.retry_key, { fingerprint, error });
+    return rpcError(error.code, error.message, error.data, request.id);
+  }
+  const before = revision(state);
+  const changed = applyCommand(state, request.method, params);
+  const result = {
+    changed,
+    id: params.id,
+    path: "paged.org",
+    revision: revision(state),
+    files: [
+      {
+        path: "paged.org",
+        before_revision: before,
+        after_revision: revision(state),
+        changed,
       },
-      tags: effectiveTags(),
-      local_tags: field.localTags.slice(),
-      inherited_tags: field.inheritedTags.map((entry) => ({ ...entry })),
-      properties,
-      planning: [],
-      checklists: field.checklists.map((item) => ({
-        state: item.state,
-        text: item.text,
-        line: 4,
-        offset: item.offset,
-        byte_start: item.offset,
-        byte_end: item.offset + 20,
-        marker_byte_start: item.offset + 2,
-        marker_byte_end: item.offset + 5,
-      })),
-      relations: { outgoing: [], incoming: [] },
-      activity: [],
-      activity_recorded: false,
-      diagnostics: [],
-      truncated: false,
-    };
+    ],
+  };
+  if (changed) result.undo_token = `undo-${state.writes}`;
+  state.ledger.set(params.retry_key, { fingerprint, result });
+  if (state.loseApplyOnce && !state.loseApplyUsed) {
+    state.loseApplyUsed = true;
+    throw new Error("connection lost after write");
   }
-  function sameArray(left, right) {
-    return left.length === right.length && left.every((value, index) => value === right[index]);
-  }
-  function commandChange(command, params) {
-    const field = state.field;
-    switch (command) {
-      case "node.set_priority": {
-        const raw = { high: "A", medium: "B", low: "C" }[params.priority] || null;
-        return { changed: raw !== field.priority, apply: () => { field.priority = raw; } };
-      }
-      case "node.set_tags":
-        return {
-          changed: !sameArray(params.tags || [], field.localTags),
-          apply: () => { field.localTags = (params.tags || []).slice(); },
-        };
-      case "node.set_scheduled":
-        return {
-          changed: params.timestamp !== field.scheduled,
-          apply: () => { field.scheduled = params.timestamp; },
-        };
-      case "node.set_deadline":
-        return {
-          changed: params.timestamp !== field.deadline,
-          apply: () => { field.deadline = params.timestamp; },
-        };
-      case "node.set_effort":
-        return {
-          changed: params.effort !== field.effort,
-          apply: () => { field.effort = params.effort; },
-        };
-      case "node.set_energy":
-        return {
-          changed: params.energy !== field.localEnergy,
-          apply: () => {
-            field.localEnergy = params.energy;
-            field.effectiveEnergy = params.energy;
-          },
-        };
-      case "node.edit_body":
-        return {
-          changed: params.body !== field.bodyText,
-          apply: () => {
-            field.bodyText = params.body;
-          },
-        };
-      case "node.toggle_checklist": {
-        const item = field.checklists.find((entry) => entry.offset === params.offset);
-        if (!item) return null;
-        const next = params.state || (item.state === "checked" ? "unchecked" : "checked");
-        return {
-          changed: item.state !== next,
-          apply: () => {
-            item.state = next;
-            item.text = item.text.replace(/\[[ X-]\]/, next === "checked" ? "[X]" : "[ ]");
-          },
-        };
-      }
-      default:
-        return null;
-    }
-  }
-  function commandChanged(command, params) {
-    const result = commandChange(command, params);
-    return result ? result.changed : false;
-  }
-  function applyCommand(command, params) {
-    const result = commandChange(command, params);
-    if (!result) return false;
-    if (result.changed) {
-      result.apply();
-      state.writes += 1;
-      state.version += 1;
-    }
-    return result.changed;
-  }
-  async function handle(request) {
-    state.calls.push({
-      method: request.method,
-      params: request.params ? clone(request.params) : null,
-    });
-    switch (request.method) {
-      case "system.ping":
-        return rpcResponse({ status: "ok" });
-      case "system.commands":
-        return rpcResponse({ commands: ["node.edit_title"] });
-      case "system.capabilities":
-        return rpcResponse({
-          protocol_version: 1,
-          vault: "TestVault",
-          vault_id: "vault-paged",
-          editing: state.editing,
-          previews: state.editing,
-          methods: state.editing
-            ? state.methods
-            : [
-                "system.capabilities",
-                "view.query",
-                "node.detail",
-                "search.query",
-                "diagnostics.list",
-              ],
-          limits: { view_page_default: 50 },
-        });
-      case "mutations.retry_scope":
-        if (!state.editing) return rpcError(-32601, "method not found");
-        return rpcResponse({ retry_scope: "scope-1" });
-      case "diagnostics.list":
-        return rpcResponse({
-          vault: "TestVault",
-          coordination_checked: true,
-          count: 0,
-          diagnostics: [],
-        });
-      case "view.query": {
-        const node = nodeSummary();
-        const isBoard = request.params && request.params.view === "board";
-        return rpcResponse({
+  return rpcResponse(result, request.id);
+}
+
+function createFieldServer(options = {}) {
+  const handlers = {
+    "view.query": (request, state) => {
+      const isBoard = request.params && request.params.view === "board";
+      return rpcResponse(
+        {
           view: request.params && request.params.view,
           label: isBoard ? "Board" : "List",
           layout: isBoard ? "board" : "list",
@@ -868,7 +492,7 @@ function createFieldServer(options = {}) {
           today: "2026-12-27",
           known_revision: `rev-paged-${state.version}`,
           snapshot_revision: `rev-paged-${state.version}`,
-          files: [{ path: "paged.org", revision: revision() }],
+          files: [{ path: "paged.org", revision: revision(state) }],
           total: 1,
           offset: 0,
           limit: 50,
@@ -876,112 +500,71 @@ function createFieldServer(options = {}) {
           has_more: false,
           next_cursor: null,
           grouped: true,
-          groups: [{ label: isBoard ? "TO DO" : "Paged", total: 1, nodes: [clone(node)] }],
-        });
-      }
-      case "node.detail":
-        if (request.params && request.params.id && request.params.id !== state.field.id) {
-          return rpcError(-32009, "node id not found");
-        }
-        return rpcResponse(detailResponse());
-      case "command.preview": {
-        const params = request.params || {};
-        const body = params.params || {};
-        if (
-          Object.prototype.hasOwnProperty.call(body, "retry_key") ||
-          Object.prototype.hasOwnProperty.call(body, "retry_scope")
-        ) {
-          return rpcError(-32602, "preview must not contain a retry envelope");
-        }
-        if (!state.editing) return rpcError(-32601, "method not found");
-        const change = commandChange(params.command, body);
-        if (!change) return rpcError(-32602, `unregistered command method ${params.command}`);
-        const expected = body.expected_revisions && body.expected_revisions["paged.org"];
-        if (expected !== revision()) {
-          return rpcError(-32003, "source revision changed; inspect the source again");
-        }
-        const changed = change.changed;
-        return rpcResponse({
-          command: params.command,
-          changed,
-          files: [
+          groups: [
             {
-              path: "paged.org",
-              revision: revision(),
-              after_revision: changed ? `file-rev-paged-${state.version + 1}` : revision(),
-              changed,
-              hunks: [],
+              label: isBoard ? "TO DO" : "Paged",
+              total: 1,
+              nodes: [clone(nodeSummary(state))],
             },
           ],
-        });
-      }
-      case "node.set_priority":
-      case "node.set_tags":
-      case "node.set_scheduled":
-      case "node.set_deadline":
-      case "node.set_effort":
-      case "node.set_energy":
-      case "node.edit_body":
-      case "node.toggle_checklist": {
-        const params = request.params || {};
-        if (params.retry_scope !== "scope-1") {
-          return rpcError(-32004, "retry scope does not match");
-        }
-        if (typeof params.retry_key !== "string" || !params.retry_key) {
-          return rpcError(-32602, "retry_key is required");
-        }
-        if (!state.editing) return rpcError(-32601, "method not found");
-        const fingerprint = JSON.stringify(params);
-        const prior = state.ledger.get(params.retry_key);
-        if (prior) {
-          if (prior.fingerprint !== fingerprint) {
-            return rpcError(-32004, "retry key already used for a different request");
-          }
-          if (prior.error) return prior.error;
-          return rpcResponse(prior.result);
-        }
-        const expected = params.expected_revisions && params.expected_revisions["paged.org"];
-        if (expected !== revision()) {
-          const error = rpcError(-32003, "source revision changed; inspect the source again");
-          state.ledger.set(params.retry_key, { fingerprint, error });
-          return error;
-        }
-        const before = revision();
-        const changed = applyCommand(request.method, params);
-        const result = {
-          changed,
-          id: params.id,
-          path: "paged.org",
-          revision: revision(),
-          files: [
-            {
-              path: "paged.org",
-              before_revision: before,
-              after_revision: revision(),
-              changed,
-            },
-          ],
-        };
-        if (changed) result.undo_token = `undo-${state.writes}`;
-        state.ledger.set(params.retry_key, { fingerprint, result });
-        if (state.loseApplyOnce && !state.loseApplyUsed) {
-          state.loseApplyUsed = true;
-          throw new Error("connection lost after write");
-        }
-        return rpcResponse(result);
-      }
-      default:
-        return rpcError(-32601, "method not found");
-    }
-  }
-  return {
-    state,
-    handle,
-    bumpExternal(mutator) {
-      if (typeof mutator === "function") mutator(state.field);
-      state.version += 1;
+        },
+        request.id
+      );
     },
+    "node.detail": (request, state) => {
+      if (
+        request.params &&
+        request.params.id &&
+        request.params.id !== state.field.id
+      ) {
+        return rpcError(-32009, "node id not found", undefined, request.id);
+      }
+      return rpcResponse(detailResponse(state), request.id);
+    },
+    "command.preview": previewFieldCommand,
   };
+  for (const method of [
+    "node.set_priority",
+    "node.set_tags",
+    "node.set_scheduled",
+    "node.set_deadline",
+    "node.set_effort",
+    "node.set_energy",
+    "node.edit_body",
+    "node.toggle_checklist",
+  ]) {
+    handlers[method] = applyFieldCommand;
+  }
+  const server = createMockServer(
+    makeSnapshot({ vault: "TestVault", today: "2026-12-27" }),
+    {
+      vaultId: "vault-paged",
+      retryScope: "scope-1",
+      commands: ["node.edit_title"],
+      capabilities: (state) => ({
+        protocol_version: 1,
+        vault: "TestVault",
+        vault_id: "vault-paged",
+        editing: state.editing,
+        previews: state.editing,
+        methods: state.editing ? state.methods : READ_ONLY_FIELD_METHODS,
+        limits: { view_page_default: 50 },
+      }),
+      handlers,
+    }
+  );
+  server.state.field = fieldFixture(options.field || {});
+  server.state.version = 1;
+  server.state.editing = options.editing !== false;
+  server.state.methods = options.methods || FIELD_COMMAND_METHODS;
+  server.state.fileLevel = Boolean(options.fileLevel);
+  server.state.loseApplyOnce = Boolean(options.loseApplyOnce);
+  server.state.loseApplyUsed = false;
+  server.bumpExternal = (mutator) => {
+    if (typeof mutator === "function") mutator(server.state.field);
+    server.state.version += 1;
+  };
+  return server;
 }
 
 async function setupFields(serverOptions = {}, harnessOptions = {}) {
@@ -1118,6 +701,12 @@ test("detail fields render editable controls and commit priority through preview
     priority: "high",
     actor_label: "browser-preview",
   });
+  assert.equal(harness.server.state.field.priority, "A");
+  assert.equal(harness.server.state.writes, 1);
+  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await settle();
+  assert.equal(countSent(harness.client, "node.set_priority"), 1);
+  assert.equal(harness.server.state.writes, 1);
   assert.equal(app.state.detail.model.node.priority, "B");
   applyGate.release();
   await refreshGate.entered;
@@ -1286,6 +875,8 @@ test("body notes editor commits Mod+Enter, cancels with draft retention, and bod
   await settle();
   assert.equal(app.state.fieldEditor, null);
   assert.equal(harness.server.state.field.bodyText, "Updated body\n- [ ] first\n");
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_body"), 1);
   assert.match(doc.byId("announcer").textContent, /draft saved locally/i);
   assert.equal(doc.activeElement, byClass(view, "exp-field-edit")[0]);
   const editThird = byClass(view, "exp-field-edit")[0];
@@ -1591,6 +1182,9 @@ test("field validation and pointer cancel keep drafts and prevent stale writes",
   assert.equal(app.state.fieldEditor, null);
   assert.equal(app.engine.getLayers().length, 0);
   assert.equal(doc.activeElement, fieldControl(doc, "detail", "effort"));
+  assert.equal(countSent(harness.client, "command.preview"), 0);
+  assert.equal(countSent(harness.client, "node.set_effort"), 0);
+  assert.equal(server.state.writes, 0);
   // Reopen recovers the cancelled draft in session.
   await fieldControl(doc, "detail", "effort").click();
   await settle();
@@ -1719,7 +1313,7 @@ test("read-only Peek and file-level nodes disable fields with reasons and zero R
 
 test("Peek renders an empty description section with Edit description and no Show more", async () => {
   const Surfaces = require("./surfaces.js");
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const peek = Surfaces.peekPanel(doc, {
     id: "empty-peek",
     title: "Empty task",
