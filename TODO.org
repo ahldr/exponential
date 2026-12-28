@@ -2033,6 +2033,28 @@ fewer combined maintained lines than modular vanilla, no extra runtime
 network requests, keyboard/focus parity and all applicable §3.6 budgets.
 Publish raw counts, dependency versions, browser versions and the rollback
 SHA in the ADR. Do not mark DONE for a negative or inconclusive result.
+Verified 2026-12-28 in isolated worktree branch task/debt-0009: pilot baseline
+master c8e8420 (frozen final-size baseline 88aa2b0), Chrome 159.0.8154.113
+macOS arm64, tokei 15.0.0; exact pinned dependencies solid-js 1.9.21, vite
+7.3.8 and vite-plugin-solid 2.11.17. Decision: FAIL — do not adopt SolidJS; no
+ADR or README change, experimental prototype code discarded, DEBT-0009 left
+open, and DEBT-0010 through DEBT-0020 stopped per epic requirements.
+Maintained tokei code lines (production / tests-tooling / combined): frozen
+88aa2b0 46,389 / 44,369 / 90,758; master c8e8420 46,533 / 41,849 / 88,382;
+modular vanilla 46,589 / 41,850 / 88,439; SolidJS 46,661 / 42,232 / 88,893.
+SolidJS fails the strictly-fewer-lines gate versus modular vanilla by +454
+combined (+72 production, +382 tests-tooling). Served shell compressed: master
+482.405 KB, vanilla 483.280 KB, Solid 487.564 KB (all <= 500 KB; 0 remote
+references). Palette p95 open/filter/close in ms (50 samples after 5 warm-ups,
+sorted sample 48): master 10.70 / 0.90 / 15.30, vanilla 11.00 / 1.00 / 15.70,
+Solid 11.70 / 1.50 / 21.20 (all within 50/30 ms). Keyboard/focus/inert parity
+and `just web-check` 496/496 passed on both candidates. Unresolved §3.6
+failures: scroll frame p95 in headless Chrome ~22-24 ms FAIL on all three
+builds; master and vanilla view-switch p95 ~51.5-51.7 ms FAIL (Solid 49.8 ms
+PASS on that run); only Chrome exercised, with WebKit, Firefox, Linux, real
+IME and screen-reader checks unverified. Raw temporary artifacts:
+/tmp/debt-0009-pilot/results (plus temporary scripts and candidate source
+trees under /tmp/debt-0009-pilot; not committed).
 ** TODO Build and serve reproducible SolidJS assets
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7e87-b843-947fc4dd578a
