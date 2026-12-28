@@ -1867,12 +1867,16 @@ the affected IDs and visible per-item outcomes. Keep test-helpers/rpc.js
 transport-only for these additions; do not implement a second Org editor.
 
 Verified 2026-12-28 in isolated worktree branch task/debt-0003 from master 740e858 (candidate commits 8c4f25c, review fix b2fdf0d and re-review fix 99e5c2a): migrated crates/daemon/web/web-bulk.test.js, web-structure.test.js and web-history.test.js to the shared dom and rpc helpers, removing all three private DOMs and duplicated RPC gates; the three suites net -727 source lines (1662 insertions, 2389 deletions) with test-helpers/rpc.js unchanged. Review fixes: bulk tests now script literal per-item batch.apply results with explicit state edits instead of a suite-local batch simulator, and preview archive/delete child and already-archived refusals are restored with direct delete-parent and already-archived refusal coverage; structure fixtures refuse mutations while read-only and validate history retry scope and retry key, with direct refusal coverage. Updated checks: `nix develop -c node --test crates/daemon/web/web-bulk.test.js` passed 26/26, `web-structure.test.js` 12/12, `web-history.test.js` 23/23, and all three together 61/61 (0 failed, 0 skipped); `nix develop -c just web-check` passed 485/485 tests; `git diff --check` passed. Limitations: these are headless DOM tests, and no served-shell native browser interaction was re-run for this test-only migration.
-** TODO Share temporary vault and process setup across CLI integration tests
+** DONE Share temporary vault and process setup across CLI integration tests
+CLOSED: [2026-12-28 Mon 11:33]
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-71de-99bc-f30e1cf5b8bb
 :EXP_KEY: DEBT-0004
 :EXP_MODEL: openai/gpt-6-luna#medium
 :EXP_REQUIRES: mac
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 11:33]
 :END:
 Start with capture, create_task and mutations in crates/cli/tests. Share only
 temporary vault creation, private external lock directories, process launch
@@ -1887,6 +1891,7 @@ std::process::Command, return Output without parsing or asserting success.
 Remove only the owned root on Drop. Keep scenario files and revision choices
 at the call sites. On macOS run
 `nix develop -c cargo test --locked -p exponential-cli --test capture --test create_task --test mutations`.
+Verified 2026-12-28 in isolated worktree branch task/debt-0004 from master f166665 (candidate commit 0e41851): added crates/cli/tests/support/mod.rs owning unique 0700 temporary roots with sibling 0700 vault/ and locks/ directories, shared exp Command launch returning Output and Drop cleanup; migrated crates/cli/tests/capture.rs, create_task.rs and mutations.rs to mod support while keeping Org bytes, expected JSON, revisions, scenario files and exit assertions at the call sites. Added fixtures_own_distinct_private_directories covering unique roots, 0700 directories, isolated vault/lock files and owned-root Drop cleanup. Checks passed on macOS: `nix develop -c cargo test --locked -p exponential-cli --test capture --test create_task --test mutations` (capture 7 passed, create_task 5 passed, mutations 18 passed; 30 total, 0 failed); `nix develop -c cargo fmt --all -- --check`; `nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`; `git diff --check`. Limits: only these three CLI integration binaries use the shared support; other CLI suites retain local fixtures, and no non-macOS target was exercised.
 ** TODO Share daemon test server startup and teardown
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7874-afd2-dc1fcd5c4ec1

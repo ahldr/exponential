@@ -1,85 +1,56 @@
-use std::{
-    fs,
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, process::Command, process::Output};
 
 use exponential_org::FileRevision;
 use serde_json::Value;
-use std::sync::atomic::{AtomicU64, Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod support;
 
-struct Fixture {
-    root: PathBuf,
+use support::Fixture;
+
+fn run_mutation(
+    fixture: &Fixture,
+    command: &str,
+    selector: &str,
+    revision: &str,
+    value: &str,
+) -> Output {
+    fixture.run(|process| {
+        process
+            .arg(command)
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args([selector, revision, value, "--json"]);
+    })
 }
 
-impl Fixture {
-    fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "exp-mutation-{}-{nonce}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir_all(root.join("vault")).unwrap();
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(root.join("locks"))
-            .unwrap();
-        Self { root }
-    }
-
-    fn run(&self, command: &str, revision: &str, value: &str) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_exp"))
+fn run_state(
+    fixture: &Fixture,
+    command: &str,
+    selector: &str,
+    revision: &str,
+    state: Option<&str>,
+) -> Output {
+    fixture.run(|process| {
+        process
             .arg(command)
-            .arg(self.root.join("vault"))
-            .arg(self.root.join("locks"))
-            .args(["task", revision, value, "--json"])
-            .output()
-            .unwrap()
-    }
-
-    fn run_state(
-        &self,
-        command: &str,
-        selector: &str,
-        revision: &str,
-        state: Option<&str>,
-    ) -> std::process::Output {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_exp"));
-        cmd.arg(command)
-            .arg(self.root.join("vault"))
-            .arg(self.root.join("locks"))
+            .arg(fixture.vault())
+            .arg(fixture.locks())
             .args([selector, revision]);
         if let Some(state) = state {
-            cmd.arg(state);
+            process.arg(state);
         }
-        cmd.args(["--at", "2026-12-27 12:00", "--json"])
-            .output()
-            .unwrap()
-    }
-
-    fn run_create(&self, revision: &str, state: &str, title: &str) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_exp"))
-            .arg("create-task")
-            .arg(self.root.join("vault"))
-            .arg(self.root.join("locks"))
-            .args(["tasks.org", revision, state, title, "--json"])
-            .output()
-            .unwrap()
-    }
+        process.args(["--at", "2026-12-27 12:00", "--json"]);
+    })
 }
 
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+fn run_create(fixture: &Fixture, file: &str, revision: &str, state: &str, title: &str) -> Output {
+    fixture.run(|process| {
+        process
+            .arg("create-task")
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args([file, revision, state, title, "--json"]);
+    })
 }
 
 const CLOSED_STAMP: &str = "[2026-12-27 Sun 12:00]";
@@ -98,11 +69,11 @@ fn log_entry(to: &str, from: &str) -> String {
 #[cfg(target_os = "macos")]
 fn create_task_preserves_bytes_and_uses_declared_workflow() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "#+TODO: OPEN NEXT | SHIPPED\r\n#+FILETAGS: :good_tag:work2:\r\n\r\n* OPEN Existing\r\n:PROPERTIES:\r\n:ID: old\r\n:END:\r\nbody  \r\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
-    let result = fixture.run_create(&revision, "NEXT", "New task");
+    let result = run_create(&fixture, "tasks.org", &revision, "NEXT", "New task");
     assert!(
         result.status.success(),
         "{}",
@@ -125,11 +96,11 @@ fn create_task_preserves_bytes_and_uses_declared_workflow() {
 #[test]
 fn create_task_rejects_malformed_filetags_without_writing() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "#+TODO: OPEN | SHIPPED\n#+FILETAGS: :bad-tag:\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
-    let result = fixture.run_create(&revision, "OPEN", "New task");
+    let result = run_create(&fixture, "tasks.org", &revision, "OPEN", "New task");
     assert_eq!(result.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&result.stdout).contains("malformed #+FILETAGS directive"));
     assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
@@ -138,31 +109,31 @@ fn create_task_rejects_malformed_filetags_without_writing() {
 #[test]
 fn create_task_rejects_stale_revision_and_pending_journal_without_writing() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "#+TODO: OPEN | SHIPPED\n* OPEN Existing\n";
     fs::write(&path, before).unwrap();
     let stale = FileRevision::from_bytes(b"old contents").to_string();
     assert_eq!(
-        fixture.run_create(&stale, "OPEN", "New task").status.code(),
+        run_create(&fixture, "tasks.org", &stale, "OPEN", "New task")
+            .status
+            .code(),
         Some(5)
     );
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
-    fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
+    fs::write(fixture.root().join("locks/move.journal"), b"pending").unwrap();
     assert_eq!(
-        fixture
-            .run_create(&revision, "OPEN", "New task")
+        run_create(&fixture, "tasks.org", &revision, "OPEN", "New task")
             .status
             .code(),
         Some(5)
     );
     assert_eq!(fs::read(&path).unwrap(), before.as_bytes());
-    fs::remove_file(fixture.root.join("locks/move.journal")).unwrap();
+    fs::remove_file(fixture.root().join("locks/move.journal")).unwrap();
     let ambiguous = "#+TODO: OPEN | DONE\n#+TODO: TODO | CLOSED\n";
     fs::write(&path, ambiguous).unwrap();
     let revision = FileRevision::from_bytes(ambiguous.as_bytes()).to_string();
     assert_eq!(
-        fixture
-            .run_create(&revision, "OPEN", "New task")
+        run_create(&fixture, "tasks.org", &revision, "OPEN", "New task")
             .status
             .code(),
         Some(3)
@@ -171,8 +142,7 @@ fn create_task_rejects_stale_revision_and_pending_journal_without_writing() {
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     assert_eq!(
-        fixture
-            .run_create(&revision, "OPEN", "[#A] New task")
+        run_create(&fixture, "tasks.org", &revision, "OPEN", "[#A] New task")
             .status
             .code(),
         Some(3)
@@ -184,12 +154,12 @@ fn create_task_rejects_stale_revision_and_pending_journal_without_writing() {
 #[cfg(target_os = "macos")]
 fn title_and_rank_preserve_source_and_reject_stale_writes() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before =
         "* TODO Old :tag:\r\n:PROPERTIES:\r\n:ID: task\r\n:EXTRA: keep\r\n:END:\r\nbody\r\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
-    let result = fixture.run("edit-title", &revision, "New");
+    let result = run_mutation(&fixture, "edit-title", "task", &revision, "New");
     assert!(
         result.status.success(),
         "{}",
@@ -198,11 +168,11 @@ fn title_and_rank_preserve_source_and_reject_stale_writes() {
     let after_title =
         "* TODO New :tag:\r\n:PROPERTIES:\r\n:ID: task\r\n:EXTRA: keep\r\n:END:\r\nbody\r\n";
     assert_eq!(fs::read_to_string(&path).unwrap(), after_title);
-    let stale = fixture.run("set-rank", &revision, "a1");
+    let stale = run_mutation(&fixture, "set-rank", "task", &revision, "a1");
     assert_eq!(stale.status.code(), Some(5));
     assert_eq!(fs::read_to_string(&path).unwrap(), after_title);
     let revision = FileRevision::from_bytes(after_title.as_bytes()).to_string();
-    let result = fixture.run("set-rank", &revision, "a1");
+    let result = run_mutation(&fixture, "set-rank", "task", &revision, "a1");
     assert!(
         result.status.success(),
         "{}",
@@ -219,28 +189,36 @@ fn title_and_rank_preserve_source_and_reject_stale_writes() {
 #[test]
 fn invalid_ambiguous_and_pending_move_never_write() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     assert_eq!(
-        fixture.run("edit-title", &revision, " \t").status.code(),
+        run_mutation(&fixture, "edit-title", "task", &revision, " \t")
+            .status
+            .code(),
         Some(3)
     );
     assert_eq!(
-        fixture.run("set-rank", &revision, "bad rank").status.code(),
+        run_mutation(&fixture, "set-rank", "task", &revision, "bad rank")
+            .status
+            .code(),
         Some(3)
     );
-    fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
+    fs::write(fixture.root().join("locks/move.journal"), b"pending").unwrap();
     assert_eq!(
-        fixture.run("edit-title", &revision, "New").status.code(),
+        run_mutation(&fixture, "edit-title", "task", &revision, "New")
+            .status
+            .code(),
         Some(5)
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
-    fs::remove_file(fixture.root.join("locks/move.journal")).unwrap();
-    fs::write(fixture.root.join("vault/other.org"), before).unwrap();
+    fs::remove_file(fixture.root().join("locks/move.journal")).unwrap();
+    fs::write(fixture.root().join("vault/other.org"), before).unwrap();
     assert_eq!(
-        fixture.run("edit-title", &revision, "New").status.code(),
+        run_mutation(&fixture, "edit-title", "task", &revision, "New")
+            .status
+            .code(),
         Some(3)
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -249,21 +227,23 @@ fn invalid_ambiguous_and_pending_move_never_write() {
 #[test]
 fn rejects_internal_lock_directory_and_conflicted_source() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n<<<<<<< HEAD\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     assert_eq!(
-        fixture.run("edit-title", &revision, "New").status.code(),
+        run_mutation(&fixture, "edit-title", "task", &revision, "New")
+            .status
+            .code(),
         Some(3)
     );
-    let result = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .arg("edit-title")
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("vault"))
-        .args(["task", &revision, "New"])
-        .output()
-        .unwrap();
+    let result = fixture.run(|process| {
+        process
+            .arg("edit-title")
+            .arg(fixture.root().join("vault"))
+            .arg(fixture.root().join("vault"))
+            .args(["task", &revision, "New"]);
+    });
     assert_eq!(result.status.code(), Some(3));
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
@@ -272,7 +252,7 @@ fn rejects_internal_lock_directory_and_conflicted_source() {
 #[cfg(target_os = "macos")]
 fn mutation_format_flags_and_help_are_consistent() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     for (before_command, before_args, after_args) in [
@@ -283,16 +263,16 @@ fn mutation_format_flags_and_help_are_consistent() {
         (vec![], vec![], vec!["--format", "json"]),
     ] {
         fs::write(&path, before).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .args(before_command)
-            .arg("edit-title")
-            .args(before_args)
-            .arg(fixture.root.join("vault"))
-            .arg(fixture.root.join("locks"))
-            .args(["task", &revision, "New"])
-            .args(after_args)
-            .output()
-            .unwrap();
+        let output = fixture.run(|process| {
+            process
+                .args(before_command)
+                .arg("edit-title")
+                .args(before_args)
+                .arg(fixture.vault())
+                .arg(fixture.locks())
+                .args(["task", &revision, "New"])
+                .args(after_args);
+        });
         assert!(
             output.status.success(),
             "{}",
@@ -304,22 +284,21 @@ fn mutation_format_flags_and_help_are_consistent() {
     }
 
     for command in ["edit-title", "set-rank"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .args([command, "--help"])
-            .output()
-            .unwrap();
+        let output = fixture.run(|process| {
+            process.args([command, "--help"]);
+        });
         assert!(output.status.success());
         assert!(String::from_utf8_lossy(&output.stdout).contains("--format human|json"));
     }
 
     fs::write(&path, before).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .arg("edit-title")
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("locks"))
-        .args(["task", &revision, "--json"])
-        .output()
-        .unwrap();
+    let output = fixture.run(|process| {
+        process
+            .arg("edit-title")
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args(["task", &revision, "--json"]);
+    });
     assert!(output.status.success());
     assert!(
         fs::read_to_string(&path)
@@ -327,13 +306,13 @@ fn mutation_format_flags_and_help_are_consistent() {
             .starts_with("* TODO --json\n")
     );
     fs::write(&path, before).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .args(["--json", "edit-title", "--json"])
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("locks"))
-        .args(["task", &revision, "New"])
-        .output()
-        .unwrap();
+    let output = fixture.run(|process| {
+        process
+            .args(["--json", "edit-title", "--json"])
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args(["task", &revision, "New"]);
+    });
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
@@ -347,7 +326,7 @@ fn committed_mutation_is_reported_to_stderr_when_stdout_fails() {
     };
 
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     let after = "* TODO New\n:PROPERTIES:\n:ID: task\n:END:\n";
     let before_revision = FileRevision::from_bytes(before.as_bytes()).to_string();
@@ -356,15 +335,15 @@ fn committed_mutation_is_reported_to_stderr_when_stdout_fails() {
         fs::write(&path, before).unwrap();
         let (writer, reader) = UnixStream::pair().unwrap();
         drop(reader);
-        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .arg("edit-title")
-            .arg(fixture.root.join("vault"))
-            .arg(fixture.root.join("locks"))
-            .args(["task", &before_revision, "New"])
-            .args(flags)
-            .stdout(Stdio::from(OwnedFd::from(writer)))
-            .output()
-            .unwrap();
+        let output = fixture.run(|process| {
+            process
+                .arg("edit-title")
+                .arg(fixture.vault())
+                .arg(fixture.locks())
+                .args(["task", &before_revision, "New"])
+                .args(flags)
+                .stdout(Stdio::from(OwnedFd::from(writer)));
+        });
         assert_eq!(output.status.code(), Some(4));
         assert_eq!(fs::read_to_string(&path).unwrap(), after);
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -382,7 +361,7 @@ fn metadata_bearing_files_are_not_replaced() {
 
     for kind in ["xattr", "acl", "flags", "hardlink"] {
         let fixture = Fixture::new();
-        let path = fixture.root.join("vault/tasks.org");
+        let path = fixture.root().join("vault/tasks.org");
         let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
         fs::write(&path, before).unwrap();
         let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
@@ -411,7 +390,7 @@ fn metadata_bearing_files_are_not_replaced() {
                     .unwrap()
                     .success()
             ),
-            "hardlink" => fs::hard_link(&path, fixture.root.join("linked.org")).unwrap(),
+            "hardlink" => fs::hard_link(&path, fixture.root().join("linked.org")).unwrap(),
             _ => unreachable!(),
         }
         let before_metadata = fs::metadata(&path).unwrap();
@@ -421,7 +400,7 @@ fn metadata_bearing_files_are_not_replaced() {
             .output()
             .unwrap()
             .stdout;
-        let output = fixture.run("edit-title", &revision, "New");
+        let output = run_mutation(&fixture, "edit-title", "task", &revision, "New");
         assert_eq!(
             output.status.code(),
             Some(4),
@@ -468,7 +447,7 @@ fn metadata_bearing_files_are_not_replaced() {
 #[test]
 fn inherited_staging_acl_is_refused() {
     let fixture = Fixture::new();
-    let vault = fixture.root.join("vault");
+    let vault = fixture.root().join("vault");
     let path = vault.join("tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, before).unwrap();
@@ -481,7 +460,7 @@ fn inherited_staging_acl_is_refused() {
             .unwrap()
             .success()
     );
-    let output = fixture.run("edit-title", &revision, "New");
+    let output = run_mutation(&fixture, "edit-title", "task", &revision, "New");
     assert_eq!(
         output.status.code(),
         Some(4),
@@ -508,7 +487,7 @@ fn atomic_mutation_preserves_creation_time() {
     };
 
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, before).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
@@ -516,7 +495,7 @@ fn atomic_mutation_preserves_creation_time() {
     let birthtime = (metadata.st_birthtime(), metadata.st_birthtime_nsec());
     let mode = metadata.mode();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
-    let output = fixture.run("edit-title", &revision, "New");
+    let output = run_mutation(&fixture, "edit-title", "task", &revision, "New");
     assert!(output.status.success());
     let metadata = fs::metadata(&path).unwrap();
     assert_eq!(
@@ -534,11 +513,11 @@ fn atomic_mutation_preserves_creation_time() {
 #[test]
 fn mutations_fail_closed_when_metadata_safety_is_unavailable() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
-    let output = fixture.run("edit-title", &revision, "New");
+    let output = run_mutation(&fixture, "edit-title", "task", &revision, "New");
     assert_eq!(output.status.code(), Some(4));
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(
@@ -548,7 +527,7 @@ fn mutations_fail_closed_when_metadata_safety_is_unavailable() {
             .contains("metadata-safe replacement is unavailable")
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
-    let complete = fixture.run_state("complete", "task", &revision, None);
+    let complete = run_state(&fixture, "complete", "task", &revision, None);
     assert_eq!(complete.status.code(), Some(4));
     assert_eq!(fs::read_to_string(path).unwrap(), before);
 }
@@ -557,7 +536,7 @@ fn mutations_fail_closed_when_metadata_safety_is_unavailable() {
 #[cfg(target_os = "macos")]
 fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = concat!(
         "#+TITLE: 東京\r\n",
         "# comment\r\n",
@@ -575,7 +554,7 @@ fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
     fs::write(&path, before).unwrap();
     let rev1 = FileRevision::from_bytes(before.as_bytes()).to_string();
 
-    let completed = fixture.run_state("complete", "EXP-1", &rev1, None);
+    let completed = run_state(&fixture, "complete", "EXP-1", &rev1, None);
     assert!(
         completed.status.success(),
         "{}",
@@ -609,17 +588,17 @@ fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
         FileRevision::from_bytes(after_complete.as_bytes()).to_string()
     );
 
-    let stale = fixture.run_state("complete", "EXP-1", &rev1, None);
+    let stale = run_state(&fixture, "complete", "EXP-1", &rev1, None);
     assert_eq!(stale.status.code(), Some(5));
     assert_eq!(fs::read_to_string(&path).unwrap(), after_complete);
 
-    let reopened = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .arg("reopen")
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("locks"))
-        .args(["task-id", &rev2, "--at", "2026-12-27 12:00"])
-        .output()
-        .unwrap();
+    let reopened = fixture.run(|process| {
+        process
+            .arg("reopen")
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args(["task-id", &rev2, "--at", "2026-12-27 12:00"]);
+    });
     assert!(
         reopened.status.success(),
         "{}",
@@ -643,13 +622,13 @@ fn complete_and_reopen_preserve_exact_bytes_and_support_key_lookup() {
 #[cfg(target_os = "macos")]
 fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/custom.org");
+    let path = fixture.root().join("vault/custom.org");
 
     let single_custom =
         "#+TODO: OPEN | SHIPPED\n* OPEN Ship release\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, single_custom).unwrap();
     let rev = FileRevision::from_bytes(single_custom.as_bytes()).to_string();
-    let out = fixture.run_state("complete", "task", &rev, None);
+    let out = run_state(&fixture, "complete", "task", &rev, None);
     assert!(
         out.status.success(),
         "{}",
@@ -661,7 +640,7 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
     let rev = FileRevision::from_bytes(shipped.as_bytes()).to_string();
-    let out = fixture.run_state("reopen", "task", &rev, None);
+    let out = run_state(&fixture, "reopen", "task", &rev, None);
     assert!(
         out.status.success(),
         "{}",
@@ -678,7 +657,7 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
         "#+TODO: BACKLOG DOING SHIPPED\n* DOING Build\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, implicit_terminal).unwrap();
     let rev = FileRevision::from_bytes(implicit_terminal.as_bytes()).to_string();
-    let out = fixture.run_state("complete", "task", &rev, None);
+    let out = run_state(&fixture, "complete", "task", &rev, None);
     assert!(
         out.status.success(),
         "{}",
@@ -690,10 +669,10 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
     let rev = FileRevision::from_bytes(shipped.as_bytes()).to_string();
-    let ambiguous_reopen = fixture.run_state("reopen", "task", &rev, None);
+    let ambiguous_reopen = run_state(&fixture, "reopen", "task", &rev, None);
     assert_eq!(ambiguous_reopen.status.code(), Some(3));
     assert_eq!(fs::read_to_string(&path).unwrap(), shipped);
-    let explicit_reopen = fixture.run_state("reopen", "task", &rev, Some("DOING"));
+    let explicit_reopen = run_state(&fixture, "reopen", "task", &rev, Some("DOING"));
     assert!(
         explicit_reopen.status.success(),
         "{}",
@@ -712,7 +691,7 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
     );
     fs::write(&path, multi).unwrap();
     let rev = FileRevision::from_bytes(multi.as_bytes()).to_string();
-    let ambiguous_complete = fixture.run_state("complete", "task", &rev, None);
+    let ambiguous_complete = run_state(&fixture, "complete", "task", &rev, None);
     assert_eq!(ambiguous_complete.status.code(), Some(3));
     let err: Value = serde_json::from_slice(&ambiguous_complete.stdout).unwrap();
     assert!(
@@ -723,7 +702,7 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), multi);
 
-    let cancelled = fixture.run_state("complete", "task", &rev, Some("DROPPED"));
+    let cancelled = run_state(&fixture, "complete", "task", &rev, Some("DROPPED"));
     assert!(
         cancelled.status.success(),
         "{}",
@@ -735,7 +714,7 @@ fn complete_and_reopen_respect_custom_workflows_and_reject_ambiguous_defaults() 
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), dropped);
     let rev = FileRevision::from_bytes(dropped.as_bytes()).to_string();
-    let reopened = fixture.run_state("reopen", "task", &rev, Some("OPEN"));
+    let reopened = run_state(&fixture, "reopen", "task", &rev, Some("OPEN"));
     assert!(
         reopened.status.success(),
         "{}",
@@ -903,10 +882,10 @@ fn complete_and_reopen_reject_invalid_ambiguous_and_unsupported_cases_without_wr
 
     for (source, command, state, expected_code, expected_message) in cases {
         let fixture = Fixture::new();
-        let path = fixture.root.join("vault/tasks.org");
+        let path = fixture.root().join("vault/tasks.org");
         fs::write(&path, source).unwrap();
         let rev = FileRevision::from_bytes(source.as_bytes()).to_string();
-        let out = fixture.run_state(command, "task", &rev, *state);
+        let out = run_state(&fixture, command, "task", &rev, *state);
         assert_eq!(
             out.status.code(),
             Some(i32::from(*expected_code)),
@@ -926,45 +905,44 @@ fn complete_and_reopen_reject_invalid_ambiguous_and_unsupported_cases_without_wr
 #[test]
 fn complete_and_reopen_reject_stale_revision_and_pending_move_and_usage_errors() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Work\n:PROPERTIES:\n:ID: task\n:END:\n";
     fs::write(&path, before).unwrap();
     let rev = FileRevision::from_bytes(before.as_bytes()).to_string();
 
-    fs::write(fixture.root.join("locks/move.journal"), b"pending").unwrap();
-    let pending = fixture.run_state("complete", "task", &rev, None);
+    fs::write(fixture.root().join("locks/move.journal"), b"pending").unwrap();
+    let pending = run_state(&fixture, "complete", "task", &rev, None);
     assert_eq!(pending.status.code(), Some(5));
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
-    fs::remove_file(fixture.root.join("locks/move.journal")).unwrap();
+    fs::remove_file(fixture.root().join("locks/move.journal")).unwrap();
 
-    let stale = fixture.run_state("complete", "task", "stale-revision", None);
+    let stale = run_state(&fixture, "complete", "task", "stale-revision", None);
     assert_eq!(stale.status.code(), Some(5));
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
 
     for command in ["complete", "reopen"] {
-        let help = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .args([command, "--help"])
-            .output()
-            .unwrap();
+        let help = fixture.run(|process| {
+            process.args([command, "--help"]);
+        });
         assert!(help.status.success());
         assert!(String::from_utf8_lossy(&help.stdout).contains(&format!("exp {command}")));
 
-        let too_few = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .arg(command)
-            .arg(fixture.root.join("vault"))
-            .arg(fixture.root.join("locks"))
-            .arg("task")
-            .output()
-            .unwrap();
+        let too_few = fixture.run(|process| {
+            process
+                .arg(command)
+                .arg(fixture.vault())
+                .arg(fixture.locks())
+                .arg("task");
+        });
         assert_eq!(too_few.status.code(), Some(2));
 
-        let trailing_help = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .arg(command)
-            .arg(fixture.root.join("vault"))
-            .arg(fixture.root.join("locks"))
-            .args(["task", "--help"])
-            .output()
-            .unwrap();
+        let trailing_help = fixture.run(|process| {
+            process
+                .arg(command)
+                .arg(fixture.vault())
+                .arg(fixture.locks())
+                .args(["task", "--help"]);
+        });
         assert!(trailing_help.status.success());
         assert!(String::from_utf8_lossy(&trailing_help.stdout).contains(&format!("exp {command}")));
 
@@ -976,13 +954,13 @@ fn complete_and_reopen_reject_stale_revision_and_pending_move_and_usage_errors()
             vec!["task", &rev, "--json", "--format", "json"],
             vec!["task", &rev, "--format", "human", "--json"],
         ] {
-            let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-                .arg(command)
-                .arg(fixture.root.join("vault"))
-                .arg(fixture.root.join("locks"))
-                .args(&trailing_usage)
-                .output()
-                .unwrap();
+            let output = fixture.run(|process| {
+                process
+                    .arg(command)
+                    .arg(fixture.vault())
+                    .arg(fixture.locks())
+                    .args(&trailing_usage);
+            });
             assert_eq!(
                 output.status.code(),
                 Some(2),
@@ -995,13 +973,13 @@ fn complete_and_reopen_reject_stale_revision_and_pending_move_and_usage_errors()
             assert_eq!(report["error"]["code"], "usage_error");
         }
 
-        let dup_format = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .args(["--json", command])
-            .arg(fixture.root.join("vault"))
-            .arg(fixture.root.join("locks"))
-            .args(["task", &rev, "--json"])
-            .output()
-            .unwrap();
+        let dup_format = fixture.run(|process| {
+            process
+                .args(["--json", command])
+                .arg(fixture.vault())
+                .arg(fixture.locks())
+                .args(["task", &rev, "--json"]);
+        });
         assert_eq!(dup_format.status.code(), Some(2));
     }
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
@@ -1011,7 +989,7 @@ fn complete_and_reopen_reject_stale_revision_and_pending_move_and_usage_errors()
 #[test]
 fn complete_preserves_metadata_protection_and_accepts_format_flag_positions() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Work\n:PROPERTIES:\n:ID: task\n:END:\n";
     let rev = FileRevision::from_bytes(before.as_bytes()).to_string();
 
@@ -1025,17 +1003,17 @@ fn complete_preserves_metadata_protection_and_accepts_format_flag_positions() {
         (vec![], vec![], vec!["DONE", "--format", "json"]),
     ] {
         fs::write(&path, before).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_exp"))
-            .args(before_command)
-            .arg("complete")
-            .args(before_args)
-            .arg(fixture.root.join("vault"))
-            .arg(fixture.root.join("locks"))
-            .args(["task", &rev])
-            .args(after_args)
-            .args(["--at", "2026-12-27 12:00"])
-            .output()
-            .unwrap();
+        let output = fixture.run(|process| {
+            process
+                .args(before_command)
+                .arg("complete")
+                .args(before_args)
+                .arg(fixture.vault())
+                .arg(fixture.locks())
+                .args(["task", &rev])
+                .args(after_args)
+                .args(["--at", "2026-12-27 12:00"]);
+        });
         assert!(
             output.status.success(),
             "{}",
@@ -1055,7 +1033,7 @@ fn complete_preserves_metadata_protection_and_accepts_format_flag_positions() {
             .unwrap()
             .success()
     );
-    let refused = fixture.run_state("complete", "task", &rev, None);
+    let refused = run_state(&fixture, "complete", "task", &rev, None);
     assert_eq!(refused.status.code(), Some(4));
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
 }
@@ -1066,13 +1044,13 @@ fn noop_edit_title_and_set_rank_skip_durable_replacement() {
     use std::os::unix::fs::MetadataExt;
 
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Old\n:PROPERTIES:\n:ID: task\n:EXP_RANK: a1\n:END:\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
     for (command, value) in [("edit-title", "Old"), ("set-rank", "a1")] {
         let metadata = fs::metadata(&path).unwrap();
-        let result = fixture.run(command, &revision, value);
+        let result = run_mutation(&fixture, command, "task", &revision, value);
         assert!(
             result.status.success(),
             "{}",
@@ -1092,7 +1070,7 @@ fn noop_edit_title_and_set_rank_skip_durable_replacement() {
 #[test]
 fn complete_and_reopen_preserve_existing_logbook_and_remove_closed() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = concat!(
         "#+TODO: TODO NEXT | DONE CANCELLED\n",
         "* NEXT With history\n",
@@ -1109,7 +1087,7 @@ fn complete_and_reopen_preserve_existing_logbook_and_remove_closed() {
     fs::write(&path, before).unwrap();
     let rev = FileRevision::from_bytes(before.as_bytes()).to_string();
     let original_rev = rev.clone();
-    let completed = fixture.run_state("complete", "task", &rev, Some("DONE"));
+    let completed = run_state(&fixture, "complete", "task", &rev, Some("DONE"));
     assert!(
         completed.status.success(),
         "{}",
@@ -1132,7 +1110,7 @@ fn complete_and_reopen_preserve_existing_logbook_and_remove_closed() {
     assert_eq!(fs::read_to_string(&path).unwrap(), after_complete);
     let report: Value = serde_json::from_slice(&completed.stdout).unwrap();
     let rev = report["data"]["revision"].as_str().unwrap().to_owned();
-    let reopened = fixture.run_state("reopen", "task", &rev, Some("NEXT"));
+    let reopened = run_state(&fixture, "reopen", "task", &rev, Some("NEXT"));
     assert!(
         reopened.status.success(),
         "{}",
@@ -1156,30 +1134,30 @@ fn complete_and_reopen_preserve_existing_logbook_and_remove_closed() {
     assert_eq!(fs::read_to_string(&path).unwrap(), after_reopen);
 
     fs::write(&path, before).unwrap();
-    let missing_at = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .arg("complete")
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("locks"))
-        .args(["task", &original_rev, "DONE"])
-        .output()
-        .unwrap();
+    let missing_at = fixture.run(|process| {
+        process
+            .arg("complete")
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args(["task", &original_rev, "DONE"]);
+    });
     assert_eq!(missing_at.status.code(), Some(2));
     assert_eq!(fs::read_to_string(&path).unwrap(), before);
 
-    let custom_time = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .arg("complete")
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("locks"))
-        .args([
-            "task",
-            &original_rev,
-            "DONE",
-            "--at",
-            "2026-12-28 08:30",
-            "--json",
-        ])
-        .output()
-        .unwrap();
+    let custom_time = fixture.run(|process| {
+        process
+            .arg("complete")
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args([
+                "task",
+                &original_rev,
+                "DONE",
+                "--at",
+                "2026-12-28 08:30",
+                "--json",
+            ]);
+    });
     assert!(
         custom_time.status.success(),
         "{}",
