@@ -23,7 +23,7 @@ for (const name of targets) {
     configFile: false,
     envFile: false,
     publicDir: false,
-    plugins: [solid({ hot: false })],
+    plugins: [solid({ hot: false, solid: { delegateEvents: false } })],
     resolve: { conditions: ["browser", "production"] },
     build: {
       outDir: resolve(outDir),

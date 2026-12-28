@@ -44,6 +44,7 @@ module.exports = (() => {
       (typeof MessageChannel !== "undefined" ? MessageChannel : null);
     const pendingVersions = new Set();
     const trackedWorkers = new WeakSet();
+    const chromeListeners = new Set();
 
     const state = {
       started: false,
@@ -62,56 +63,33 @@ module.exports = (() => {
       listeners: [],
     };
 
-    function byId(id) {
-      if (!doc) return null;
-      if (typeof doc.getElementById === "function") return doc.getElementById(id);
-      return typeof doc.querySelector === "function"
-        ? doc.querySelector(`#${id}`)
-        : null;
-    }
-
     function listen(target, type, listener) {
       if (!target || typeof target.addEventListener !== "function") return;
       target.addEventListener(type, listener);
       state.listeners.push({ target, type, listener });
     }
 
-    function makeBanner(id, kind, role, state, message, buttonId, buttonLabel, onAction) {
-      const existing = byId(id);
-      if (existing) return existing;
-      if (!doc) return null;
-      const region = byId("banner-region");
-      const banner = doc.createElement("div");
-      banner.setAttribute("id", id);
-      banner.className = `exp-banner exp-banner-${kind}`;
-      banner.setAttribute("data-kind", kind);
-      banner.setAttribute("data-state", state);
-      banner.setAttribute("role", role);
-      const content = doc.createElement("span");
-      content.className = "exp-banner-content";
-      content.textContent = message;
-      const actions = doc.createElement("div");
-      actions.className = "exp-banner-actions";
-      const button = doc.createElement("button");
-      button.setAttribute("id", buttonId);
-      button.type = "button";
-      button.className = "exp-btn exp-btn-ghost";
-      button.textContent = buttonLabel;
-      listen(button, "click", onAction);
-      actions.append(button);
-      banner.append(content, actions);
-      if (region) region.append(banner);
-      return banner;
+    function chromeSnapshot() {
+      return {
+        serviceUnavailable: Boolean(state.serviceShown),
+        updateAvailable: Boolean(state.updateShown),
+      };
     }
 
-    function removeBanner(id) {
-      const banner = byId(id);
-      if (!banner) return;
-      if (typeof banner.remove === "function") {
-        banner.remove();
-      } else if (banner.parentNode && typeof banner.parentNode.removeChild === "function") {
-        banner.parentNode.removeChild(banner);
+    function notifyChrome() {
+      const snapshot = chromeSnapshot();
+      for (const listener of Array.from(chromeListeners)) {
+        listener(snapshot);
       }
+    }
+
+    function subscribe(listener) {
+      if (typeof listener !== "function") return () => {};
+      chromeListeners.add(listener);
+      listener(chromeSnapshot());
+      return () => {
+        chromeListeners.delete(listener);
+      };
     }
 
     function publishServiceAvailable(available) {
@@ -126,26 +104,17 @@ module.exports = (() => {
     }
 
     function showServiceUnavailable() {
-      state.serviceShown = true;
-      makeBanner(
-        "service-unavailable",
-        "warning",
-        "alert",
-        "service-unavailable",
-        SERVICE_UNAVAILABLE_MESSAGE,
-        "service-retry",
-        "Retry",
-        () => {
-          refresh();
-        }
-      );
+      if (!state.serviceShown) {
+        state.serviceShown = true;
+        notifyChrome();
+      }
       publishServiceAvailable(false);
     }
 
     function hideServiceUnavailable() {
       if (state.serviceShown) {
         state.serviceShown = false;
-        removeBanner("service-unavailable");
+        notifyChrome();
       }
       publishServiceAvailable(true);
     }
@@ -153,18 +122,7 @@ module.exports = (() => {
     function showUpdateAvailable() {
       if (state.updateShown) return;
       state.updateShown = true;
-      makeBanner(
-        "update-available",
-        "info",
-        "status",
-        "update",
-        UPDATE_MESSAGE,
-        "update-reload",
-        "Reload",
-        () => {
-          reloadForUpdate();
-        }
-      );
+      notifyChrome();
     }
 
     function requestWorkerVersion(controller) {
@@ -399,8 +357,9 @@ module.exports = (() => {
         }
       }
       state.listeners = [];
-      removeBanner("service-unavailable");
-      removeBanner("update-available");
+      state.serviceShown = false;
+      state.updateShown = false;
+      notifyChrome();
     }
 
     return {
@@ -411,6 +370,7 @@ module.exports = (() => {
       reloadForUpdate,
       requestAssetVersion,
       registerServiceWorker,
+      subscribe,
     };
   }
 

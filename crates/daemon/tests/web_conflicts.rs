@@ -87,12 +87,7 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
         assert!(!headers.contains("unsafe-eval"), "{path} CSP");
         if path == "/conflicts" {
             assert!(headers.contains("text/html; charset=utf-8"));
-            for expected in [
-                "id=\"conflicts-nav\"",
-                "id=\"conflicts-count\"",
-                "href=\"/conflicts\"",
-                "src=\"/app.js\"",
-            ] {
+            for expected in ["id=\"app-root\"", "data-exp-ui-root", "src=\"/app.js\""] {
                 assert!(body.contains(expected), "shell missing {expected}");
             }
         } else {
@@ -108,7 +103,9 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
                     "/conflicts.js missing {expected}"
                 );
             }
-            assert!(!body.contains("innerHTML"));
+            assert_eq!(body.matches("innerHTML").count(), 1);
+            assert!(!body.contains("outerHTML"));
+            assert!(!body.contains("insertAdjacentHTML"));
             assert!(!body.contains("eval("));
         }
     }
@@ -283,7 +280,7 @@ fn conflicts_route_reports_empty_and_error_states_without_writes() {
     let (status, headers, body) = get(&server, "/conflicts");
     assert_eq!(status, 200);
     assert!(headers.contains("text/html"));
-    assert!(body.contains("id=\"conflicts-nav\""));
+    assert!(body.contains("id=\"app-root\""));
 
     let empty = server.ok("diagnostics.list", None);
     assert_eq!(empty["coordination_checked"], false);

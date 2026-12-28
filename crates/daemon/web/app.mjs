@@ -1,5 +1,9 @@
 import { createRoot, onCleanup } from "solid-js";
 import ExpDom from "./dom.js";
+import LegacyHosts from "./legacy-hosts.js";
+import { createUiModel } from "./ui/model.js";
+import { renderUi } from "./ui/mount.jsx";
+import { createInlineTitleMount } from "./ui/inline-title.jsx";
 import Commands from "./commands.js";
 import Keys from "./keys.js";
 import Palette from "./palette.js";
@@ -63,7 +67,160 @@ export function createCommandHandlerMap(registry, groups) {
 }
 
 export function createApp(options) {
-  return createRoot((dispose) => mountApp(options, dispose));
+  const doc = options.document;
+  const win = options.window;
+  const launch = consumeLaunchToken(win);
+  const ui = createUiModel(doc, win);
+  const actions = {};
+  const host = ensureUiHost(doc);
+  const disposeUi = renderUi(ui, actions, host);
+  let disposeController = () => {};
+  let api = null;
+  createRoot((dispose) => {
+    disposeController = dispose;
+    api = mountApp(options, launch, ui, actions);
+  });
+  let disposed = false;
+  api.dispose = function dispose() {
+    if (disposed) return;
+    disposed = true;
+    try {
+      disposeController();
+    } finally {
+      disposeUi();
+    }
+  };
+  return api;
+}
+
+function ensureUiHost(doc) {
+  let host = doc.querySelector("[data-exp-ui-root]");
+  if (!host) {
+    host = doc.createElement("div");
+    host.setAttribute("id", "app-root");
+    host.setAttribute("data-exp-ui-root", "");
+    const target = doc.body || doc.documentElement;
+    target.appendChild(host);
+  } else if (typeof host.replaceChildren === "function") {
+    host.replaceChildren();
+  } else {
+    host.textContent = "";
+  }
+  return host;
+}
+
+function decodeQueryComponent(value) {
+  const text = String(value || "").replace(/\+/g, " ");
+  try {
+    return decodeURIComponent(text);
+  } catch (error) {
+    return text;
+  }
+}
+
+function decodeTokenValue(value) {
+  const text = String(value || "");
+  try {
+    return decodeURIComponent(text);
+  } catch (error) {
+    return text;
+  }
+}
+
+function querySegments(search) {
+  const raw = String(search || "").startsWith("?")
+    ? String(search || "").slice(1)
+    : String(search || "");
+  return raw ? raw.split("&").filter(Boolean) : [];
+}
+
+function querySegmentKey(segment) {
+  const separator = segment.indexOf("=");
+  return decodeQueryComponent(separator >= 0 ? segment.slice(0, separator) : segment);
+}
+
+function splitQueryToken(search) {
+  const kept = [];
+  let token = "";
+  let found = false;
+  for (const segment of querySegments(search)) {
+    const separator = segment.indexOf("=");
+    if (querySegmentKey(segment) === "token") {
+      if (!found) token = decodeTokenValue(separator >= 0 ? segment.slice(separator + 1) : "");
+      found = true;
+      continue;
+    }
+    kept.push(segment);
+  }
+  return { kept, token, found };
+}
+
+function searchWithoutToken(search) {
+  const kept = splitQueryToken(search).kept;
+  return kept.length ? `?${kept.join("&")}` : "";
+}
+
+function readLocationParts(windowRef) {
+  const loc = windowRef && windowRef.location ? windowRef.location : null;
+  if (!loc) return null;
+  let pathname = typeof loc.pathname === "string" ? loc.pathname : "";
+  let search = typeof loc.search === "string" ? loc.search : "";
+  let hash = typeof loc.hash === "string" ? loc.hash : "";
+  if (!search && typeof loc.href === "string") {
+    const href = loc.href;
+    const hashIndex = href.indexOf("#");
+    const beforeHash = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
+    const queryIndex = beforeHash.indexOf("?");
+    if (queryIndex >= 0) {
+      search = beforeHash.slice(queryIndex);
+      if (!pathname) {
+        const schemeIndex = beforeHash.indexOf("://");
+        const pathStart = schemeIndex >= 0 ? beforeHash.indexOf("/", schemeIndex + 3) : 0;
+        pathname = pathStart >= 0 ? beforeHash.slice(pathStart, queryIndex) : "/";
+      }
+    }
+    if (!hash && hashIndex >= 0) hash = href.slice(hashIndex);
+  }
+  if (!pathname) pathname = "/";
+  return { pathname, search, hash };
+}
+
+function consumeLaunchToken(windowRef) {
+  const result = { token: "", stripped: true, nextUrl: null };
+  const parts = readLocationParts(windowRef);
+  const loc = windowRef && windowRef.location ? windowRef.location : null;
+  if (!parts || !loc) return result;
+  const { kept, token, found } = splitQueryToken(parts.search);
+  if (!found) return result;
+  const nextSearch = kept.length ? `?${kept.join("&")}` : "";
+  const nextUrl = `${parts.pathname}${nextSearch}${parts.hash}`;
+  result.token = token;
+  result.nextUrl = nextUrl;
+  result.stripped = false;
+  if (windowRef.history && typeof windowRef.history.replaceState === "function") {
+    try {
+      windowRef.history.replaceState(null, "", nextUrl);
+      const current = readLocationParts(windowRef);
+      if (
+        current &&
+        current.pathname === parts.pathname &&
+        current.search === nextSearch &&
+        (!current.hash || current.hash === parts.hash)
+      ) {
+        result.stripped = true;
+      }
+    } catch (error) {
+      result.stripped = false;
+    }
+  }
+  if (!result.stripped && typeof loc.replace === "function") {
+    try {
+      loc.replace(nextUrl);
+    } catch (error) {
+      // Keep the sanitized manual-entry fallback when reload also fails.
+    }
+  }
+  return result;
 }
 
 class ExpiredConnection extends Error {
@@ -74,7 +231,7 @@ class ExpiredConnection extends Error {
   }
 }
 
-function mountApp(options, dispose) {
+function mountApp(options, launch, ui, actions) {
   const HistoryApi = Modules.history;
   const HISTORY_UNDO_METHOD = "history" + ".undo";
   const HISTORY_REDO_METHOD = "history" + ".redo";
@@ -245,8 +402,6 @@ function mountApp(options, dispose) {
     syncEngineState();
   }
 
-  const shell = Array.from(doc.querySelectorAll("#app-shell, #palette-layer, #help-layer, #announcer"),
-    (node) => [node, node.cloneNode(true)]);
   const rootElement = doc.documentElement;
   const rootAttributes = rootElement
     ? ["data-theme", "data-density", "data-text-size"].map((name) => [
@@ -265,55 +420,36 @@ function mountApp(options, dispose) {
           Modules.exportModule.downloadTextFile(payload, { window: win, document: doc })
       ));
 
+  const routeHost = doc.querySelector('[data-legacy-host="route"]');
+  if (routeHost) LegacyHosts.buildRouteShell(doc, routeHost);
+  const draftsHost = doc.querySelector('[data-legacy-host="drafts"]');
+  if (draftsHost) LegacyHosts.buildDraftsSidebar(doc, draftsHost);
+  const overlayHost = doc.querySelector('[data-legacy-host="overlays"]');
+  if (overlayHost) {
+    overlayHost.append(LegacyHosts.buildPaletteOverlay(doc));
+    overlayHost.append(LegacyHosts.buildHelpOverlay(doc));
+  }
   const tokenInput = doc.querySelector("#token");
-  const launch = consumeLaunchToken(win);
   const launchToken = launch.stripped ? launch.token : "";
   if (tokenInput && launchToken) tokenInput.value = launchToken;
   const connectButton = doc.querySelector("#connect");
-  const reloadButton = doc.querySelector("#reload");
-  const statusLine = doc.querySelector("#status");
-  const staleLine = doc.querySelector("#stale");
-  let titleFeedbackLine = doc.querySelector("#title-feedback");
-  let lifecycleFeedbackLine = doc.querySelector("#lifecycle-feedback");
-  const historyFeedbackLine = doc.querySelector("#history-feedback");
-  const historyUndoButton = doc.querySelector("#history-undo");
-  const historyRedoButton = doc.querySelector("#history-redo");
-  const historyUndoReason = doc.querySelector("#history-undo-reason");
-  const historyRedoReason = doc.querySelector("#history-redo-reason");
-  const vaultLabel = doc.querySelector("#vault-label");
   const tabs = doc.querySelector("#tabs");
   const viewTitle = doc.querySelector("#view-title");
   const viewQuery = doc.querySelector("#view-query");
   const view = doc.querySelector("#view");
   const mainContent = doc.querySelector("#main-content");
-  const editPanel = doc.querySelector("#edit-panel");
-  const selectionLabel = doc.querySelector("#selection-label");
   let selectionToolbar = doc.querySelector("#selection-toolbar");
   let contextMenuHost = doc.querySelector("#context-menu");
   let contextMenuAnchor = null;
-  const editTitle = doc.querySelector("#edit-title");
+  let editTitle = doc.querySelector("#edit-title");
   const saveButton = doc.querySelector("#save-title");
-  const editStatus = doc.querySelector("#edit-status");
-  const commandsList = doc.querySelector("#commands");
-  const appShell = doc.querySelector("#app-shell");
-  const connectionPill = doc.querySelector("#connection-pill");
   const sidebarToggle = doc.querySelector("#sidebar-toggle");
-  const newTaskButton = doc.querySelector("#new-task");
   const draftsSection = doc.querySelector("#drafts-section");
   const draftsList = doc.querySelector("#drafts-list");
   const draftsCompare = doc.querySelector("#draft-compare");
   const draftStorageStatus = doc.querySelector("#draft-storage-status");
-  let composerFeedbackLine = doc.querySelector("#composer-feedback");
-  const connectionGate = doc.querySelector("#connection-gate");
-  const connectionGateMessage = doc.querySelector("#connection-gate-message");
   const sidebar = doc.querySelector("#sidebar");
-  const drawerScrim = doc.querySelector("#drawer-scrim");
-  const newTaskReason = doc.querySelector("#new-task-reason");
-  const topbar = doc.querySelector(".exp-topbar");
-  const workspace = doc.querySelector(".exp-workspace");
-  const skipLink = doc.querySelector(".exp-skip-link");
   const modeIndicator = doc.querySelector("#mode-indicator");
-  const announcer = doc.querySelector("#announcer");
   const paletteLayer = doc.querySelector("#palette-layer");
   const paletteInput = doc.querySelector("#palette-input");
   const paletteListbox = doc.querySelector("#palette-listbox");
@@ -344,9 +480,6 @@ function mountApp(options, dispose) {
     modalRoot.className = "exp-modal-root";
     if (doc.body && typeof doc.body.append === "function") doc.body.append(modalRoot);
   }
-  const toastViewport = doc.querySelector("#toast-viewport");
-  const searchTrigger = doc.querySelector("#search-trigger");
-  const helpTrigger = doc.querySelector("#help-trigger");
   const favoriteViewButton = doc.querySelector("#favorite-view");
   const viewOverflowButton = doc.querySelector("#view-overflow");
   const viewMenu = doc.querySelector("#view-menu");
@@ -375,11 +508,39 @@ function mountApp(options, dispose) {
     authRequired: false,
     stale: false,
     serviceUnavailable: false,
-    statusText: statusLine ? statusLine.textContent : "",
-    connectionState:
-      connectionPill && connectionPill.getAttribute("data-state")
-        ? connectionPill.getAttribute("data-state")
-        : "connecting",
+    statusText: "Not connected",
+    connectionState: "connecting",
+    vaultLabelText: "",
+    activePath: "",
+    reportedCommands: [],
+    conflictsCount: 0,
+    updateAvailable: false,
+    gateMessage: "",
+    connectDisabled: false,
+    reloadDisabled: true,
+    newTaskDisabled: true,
+    newTaskTitle: "Task composer is not available in this preview yet",
+    newTaskReasonText: "Task composer is not available in this preview yet",
+    searchDisabled: true,
+    searchTitle: "Global search requires the search query API",
+    helpDisabled: true,
+    helpTitle: "Keyboard help is not available yet",
+    undoControl: {
+      ariaDisabled: "true",
+      title: "Not connected to the local service.",
+      reason: "Not connected to the local service.",
+    },
+    redoControl: {
+      ariaDisabled: "true",
+      title: "Not connected to the local service.",
+      reason: "Not connected to the local service.",
+    },
+    peekMode: "closed",
+    backgroundInert: false,
+    peekInert: false,
+    titleFeedback: "",
+    composerFeedback: { message: "", kind: "success", actionLabel: "", actionId: "" },
+    composerFeedbackAction: null,
     attempted: false,
     saving: false,
     checking: false,
@@ -547,17 +708,122 @@ function mountApp(options, dispose) {
     },
   };
 
-  const editTitleHome =
-    editTitle && editTitle.parentNode && typeof editTitle.parentNode.append === "function"
-      ? editTitle.parentNode
-      : null;
-  const editTitleHomeClass = editTitle ? editTitle.className || "exp-input" : "exp-input";
+  function publishShell() {
+    const drawerVisible = Boolean(state.compact && state.drawerOpen);
+    const sidebar = state.compact
+      ? "expanded"
+      : state.sidebarCollapsed
+        ? "collapsed"
+        : "expanded";
+    const toggleLabel = state.compact
+      ? drawerVisible
+        ? "Close sidebar"
+        : "Open sidebar"
+      : state.sidebarCollapsed
+        ? "Expand sidebar"
+        : "Collapse sidebar";
+    const toggleExpanded = String(state.compact ? drawerVisible : !state.sidebarCollapsed);
+    const count = Math.max(0, Number(state.conflictsCount) || 0);
+    const connectionState = state.serviceUnavailable ? "offline" : state.connectionState;
+    const gateHidden =
+      state.serviceUnavailable ||
+      (!state.authRequired && (Boolean(state.snapshot) || isPaged()));
+    const navLabel =
+      count > 0
+        ? "Conflicts and diagnostics, " + count + (count === 1 ? " finding" : " findings")
+        : "Conflicts and diagnostics";
+    ui.setShell({
+      sidebar,
+      drawerOpen: drawerVisible,
+      connection: connectionState,
+      peekOpen: state.peekOpen ? "open" : "closed",
+      peekMode: state.peekMode || "closed",
+      statusText: state.serviceUnavailable ? "Local service unavailable" : state.statusText,
+      vaultLabel: state.vaultLabelText || "",
+      activePath: state.activePath || "",
+      conflicts: {
+        hidden: count <= 0,
+        text: count > 999 ? "999+" : String(count),
+        label: count + (count === 1 ? " finding" : " findings"),
+        navLabel,
+      },
+      commands: Array.isArray(state.reportedCommands) ? state.reportedCommands : [],
+      gateHidden,
+      gateMessage: state.gateMessage || "",
+      connectDisabled: Boolean(state.connectDisabled),
+      reloadDisabled: Boolean(state.reloadDisabled),
+      newTask: {
+        disabled: Boolean(state.newTaskDisabled),
+        title: state.newTaskTitle || state.newTaskReasonText || "",
+        reason: state.newTaskReasonText || "",
+      },
+      search: {
+        disabled: Boolean(state.searchDisabled),
+        title: state.searchTitle || "",
+      },
+      help: {
+        disabled: Boolean(state.helpDisabled),
+        title: state.helpTitle || "",
+      },
+      undo: { ...state.undoControl },
+      redo: { ...state.redoControl },
+      sidebarToggle: { label: toggleLabel, expanded: toggleExpanded },
+      inert: Boolean(state.backgroundInert),
+      peekInert: Boolean(state.peekInert),
+    });
+  }
+
+  function historyBannerModel() {
+    const notice = state.historyNotice || "";
+    const warning = state.historyEvictionWarning || "";
+    const message = notice && warning ? `${notice} ${warning}` : notice || warning;
+    if (!message) return { message: "", kind: "success", alert: false };
+    const kind =
+      notice && state.historyNoticeKind === "danger"
+        ? "danger"
+        : warning
+          ? "warning"
+          : state.historyNoticeKind || "success";
+    const alert = kind === "danger" || kind === "error" || kind === "warning";
+    return {
+      message,
+      kind: kind === "error" ? "danger" : kind,
+      alert,
+    };
+  }
+
+  function publishBanners() {
+    const lifecycleKind = state.lifecycleNoticeKind || "info";
+    const composer = state.composerFeedback || {};
+    ui.setBanners({
+      stale: state.stale ? state.staleReason || "" : "",
+      title: state.titleFeedback || "",
+      historyBanner: historyBannerModel(),
+      composer: {
+        message: composer.message || "",
+        kind: composer.kind || "success",
+        actionLabel: composer.actionLabel || "",
+        actionId: composer.actionId || "",
+      },
+      lifecycle: {
+        message: state.lifecycleNotice || "",
+        kind: lifecycleKind,
+        alert: lifecycleKind === "danger" || lifecycleKind === "warning",
+      },
+      serviceUnavailable: Boolean(state.serviceUnavailable),
+      updateAvailable: Boolean(state.updateAvailable),
+    });
+  }
 
   if (!launch.stripped && launch.nextUrl) {
     state.forcedLocation = splitUrl(launch.nextUrl);
   }
 
   let engine = null;
+  let inlineTitleMount = null;
+  let editTitleHome = doc.querySelector("#edit-panel [data-title-input-slot]");
+  let pwaUnsubscribe = null;
+  let tokenComposing = false;
   let commandHandlers = null;
   let keymap = null;
   let registry = null;
@@ -2977,40 +3243,9 @@ function mountApp(options, dispose) {
   }
 
   function setLifecycleFeedback(message, kind) {
-    const text = String(message || "");
-    state.lifecycleNotice = text;
+    state.lifecycleNotice = String(message || "");
     state.lifecycleNoticeKind = kind || "info";
-    if (!text) {
-      if (lifecycleFeedbackLine) {
-        lifecycleFeedbackLine.textContent = "";
-        lifecycleFeedbackLine.hidden = true;
-        if (typeof lifecycleFeedbackLine.setAttribute === "function") {
-          lifecycleFeedbackLine.setAttribute("hidden", "");
-        }
-      }
-      return;
-    }
-    if (!lifecycleFeedbackLine) {
-      if (typeof doc.createElement !== "function") return;
-      const region =
-        typeof doc.querySelector === "function" ? doc.querySelector("#banner-region") : null;
-      lifecycleFeedbackLine = doc.createElement("p");
-      lifecycleFeedbackLine.setAttribute("id", "lifecycle-feedback");
-      if (region && typeof region.append === "function") region.append(lifecycleFeedbackLine);
-    }
-    if (!lifecycleFeedbackLine) return;
-    const danger = kind === "danger" || kind === "warning";
-    const resolvedKind = kind || "info";
-    lifecycleFeedbackLine.className = `exp-banner exp-banner-${resolvedKind} exp-lifecycle-feedback`;
-    lifecycleFeedbackLine.setAttribute("role", danger ? "alert" : "status");
-    lifecycleFeedbackLine.setAttribute("aria-live", danger ? "assertive" : "polite");
-    lifecycleFeedbackLine.setAttribute("aria-atomic", "true");
-    lifecycleFeedbackLine.setAttribute("data-kind", resolvedKind);
-    lifecycleFeedbackLine.textContent = text;
-    lifecycleFeedbackLine.hidden = false;
-    if (typeof lifecycleFeedbackLine.removeAttribute === "function") {
-      lifecycleFeedbackLine.removeAttribute("hidden");
-    }
+    publishBanners();
   }
 
   function clearLifecycleFeedback() {
@@ -3023,25 +3258,18 @@ function mountApp(options, dispose) {
       state.lifecycleToastTimer = null;
     }
     state.lifecycleToast = null;
-    if (toastViewport && typeof toastViewport.replaceChildren === "function") {
-      toastViewport.replaceChildren();
-    }
+    ui.setToast(null);
   }
 
   function showLifecycleToast(options) {
-    if (!toastViewport || !ExpDom || typeof ExpDom.toast !== "function") {
-      return;
-    }
     const config = options || {};
     dismissLifecycleToast();
     state.lifecycleSeq += 1;
     const id = `lifecycle-${state.lifecycleSeq}`;
-    const node = ExpDom.toast(doc, {
+    state.lifecycleToast = {
       id,
-      kind: "success",
       title: config.title || "Task updated",
-      body: config.body || "",
-      actionLabel: config.actionLabel || "Undo",
+      historyEntryId: config.historyEntryId || null,
       onAction: () => {
         const expectedId = config.historyEntryId || null;
         const top = historyStore ? historyStore.peekUndo() : null;
@@ -3052,14 +3280,15 @@ function mountApp(options, dispose) {
         }
         executeHistoryStep("undo");
       },
-      onDismiss: () => dismissLifecycleToast(),
-    });
-    toastViewport.replaceChildren(node);
-    state.lifecycleToast = {
-      id,
-      title: config.title || "Task updated",
-      historyEntryId: config.historyEntryId || null,
     };
+    ui.setToast({
+      id,
+      kind: "success",
+      title: config.title || "Task updated",
+      body: config.body || "",
+      actionLabel: config.actionLabel || "Undo",
+      dismissible: true,
+    });
     state.lifecycleToastTimer = scheduleTimeout(() => {
       state.lifecycleToastTimer = null;
       if (state.lifecycleToast && state.lifecycleToast.id === id) dismissLifecycleToast();
@@ -3067,35 +3296,7 @@ function mountApp(options, dispose) {
   }
 
   function renderHistoryFeedback() {
-    if (!historyFeedbackLine) return;
-    const notice = state.historyNotice || "";
-    const warning = state.historyEvictionWarning || "";
-    const message = notice && warning ? `${notice} ${warning}` : notice || warning;
-    if (!message) {
-      historyFeedbackLine.textContent = "";
-      historyFeedbackLine.hidden = true;
-      if (typeof historyFeedbackLine.setAttribute === "function") {
-        historyFeedbackLine.setAttribute("hidden", "");
-      }
-      return;
-    }
-    const kind =
-      notice && state.historyNoticeKind === "danger"
-        ? "danger"
-        : warning
-          ? "warning"
-          : state.historyNoticeKind || "success";
-    const danger = kind === "danger" || kind === "error" || kind === "warning";
-    historyFeedbackLine.className = "exp-banner exp-history-feedback";
-    historyFeedbackLine.setAttribute("role", danger ? "alert" : "status");
-    historyFeedbackLine.setAttribute("aria-live", danger ? "assertive" : "polite");
-    historyFeedbackLine.setAttribute("aria-atomic", "true");
-    historyFeedbackLine.setAttribute("data-kind", kind === "error" ? "danger" : kind);
-    historyFeedbackLine.textContent = message;
-    historyFeedbackLine.hidden = false;
-    if (typeof historyFeedbackLine.removeAttribute === "function") {
-      historyFeedbackLine.removeAttribute("hidden");
-    }
+    publishBanners();
   }
 
   function setHistoryFeedback(message, kind) {
@@ -3119,27 +3320,23 @@ function mountApp(options, dispose) {
   }
 
   function updateHistoryControls() {
-    for (const [button, direction, reasonLine] of [
-      [historyUndoButton, "undo", historyUndoReason],
-      [historyRedoButton, "redo", historyRedoReason],
-    ]) {
-      if (!button) continue;
+    for (const direction of ["undo", "redo"]) {
       const reason = historyDisabledReason(direction);
       const enabled = !reason;
-      if (button.disabled) button.disabled = false;
-      if (typeof button.removeAttribute === "function" && button.hasAttribute && button.hasAttribute("disabled")) {
-        button.removeAttribute("disabled");
-      }
-      button.setAttribute("aria-disabled", String(!enabled));
-      button.setAttribute("aria-describedby", direction === "undo" ? "history-undo-reason" : "history-redo-reason");
       const command = registry ? registry.get(direction === "undo" ? "edit.undo" : "edit.redo") : null;
       const label = command ? command.title : direction === "undo" ? "Undo" : "Redo";
       const description = enabled
         ? `${label} (${historyShortcutLabel(direction)})`
         : reason;
-      button.setAttribute("title", description);
-      if (reasonLine) reasonLine.textContent = description;
+      const control = {
+        ariaDisabled: String(!enabled),
+        title: description || "",
+        reason: description || "",
+      };
+      if (direction === "undo") state.undoControl = control;
+      else state.redoControl = control;
     }
+    publishShell();
   }
 
   function handleHistoryEviction(outcome) {
@@ -3426,120 +3623,6 @@ function mountApp(options, dispose) {
     return currentRevisionForPath(path);
   }
 
-  function decodeQueryComponent(value) {
-    const text = String(value || "").replace(/\+/g, " ");
-    try {
-      return decodeURIComponent(text);
-    } catch (error) {
-      return text;
-    }
-  }
-
-  function decodeTokenValue(value) {
-    const text = String(value || "");
-    try {
-      return decodeURIComponent(text);
-    } catch (error) {
-      return text;
-    }
-  }
-
-  function querySegments(search) {
-    const raw = String(search || "").startsWith("?")
-      ? String(search || "").slice(1)
-      : String(search || "");
-    return raw ? raw.split("&").filter(Boolean) : [];
-  }
-
-  function querySegmentKey(segment) {
-    const separator = segment.indexOf("=");
-    return decodeQueryComponent(separator >= 0 ? segment.slice(0, separator) : segment);
-  }
-
-  function splitQueryToken(search) {
-    const kept = [];
-    let token = "";
-    let found = false;
-    for (const segment of querySegments(search)) {
-      const separator = segment.indexOf("=");
-      if (querySegmentKey(segment) === "token") {
-        if (!found) token = decodeTokenValue(separator >= 0 ? segment.slice(separator + 1) : "");
-        found = true;
-        continue;
-      }
-      kept.push(segment);
-    }
-    return { kept, token, found };
-  }
-
-  function searchWithoutToken(search) {
-    const kept = splitQueryToken(search).kept;
-    return kept.length ? `?${kept.join("&")}` : "";
-  }
-
-  function readLocationParts(windowRef) {
-    const loc = windowRef && windowRef.location ? windowRef.location : null;
-    if (!loc) return null;
-    let pathname = typeof loc.pathname === "string" ? loc.pathname : "";
-    let search = typeof loc.search === "string" ? loc.search : "";
-    let hash = typeof loc.hash === "string" ? loc.hash : "";
-    if (!search && typeof loc.href === "string") {
-      const href = loc.href;
-      const hashIndex = href.indexOf("#");
-      const beforeHash = hashIndex >= 0 ? href.slice(0, hashIndex) : href;
-      const queryIndex = beforeHash.indexOf("?");
-      if (queryIndex >= 0) {
-        search = beforeHash.slice(queryIndex);
-        if (!pathname) {
-          const schemeIndex = beforeHash.indexOf("://");
-          const pathStart = schemeIndex >= 0 ? beforeHash.indexOf("/", schemeIndex + 3) : 0;
-          pathname = pathStart >= 0 ? beforeHash.slice(pathStart, queryIndex) : "/";
-        }
-      }
-      if (!hash && hashIndex >= 0) hash = href.slice(hashIndex);
-    }
-    if (!pathname) pathname = "/";
-    return { pathname, search, hash };
-  }
-
-  function consumeLaunchToken(windowRef) {
-    const result = { token: "", stripped: true, nextUrl: null };
-    const parts = readLocationParts(windowRef);
-    const loc = windowRef && windowRef.location ? windowRef.location : null;
-    if (!parts || !loc) return result;
-    const { kept, token, found } = splitQueryToken(parts.search);
-    if (!found) return result;
-    const nextSearch = kept.length ? `?${kept.join("&")}` : "";
-    const nextUrl = `${parts.pathname}${nextSearch}${parts.hash}`;
-    result.token = token;
-    result.nextUrl = nextUrl;
-    result.stripped = false;
-    if (windowRef.history && typeof windowRef.history.replaceState === "function") {
-      try {
-        windowRef.history.replaceState(null, "", nextUrl);
-        const current = readLocationParts(windowRef);
-        if (
-          current &&
-          current.pathname === parts.pathname &&
-          current.search === nextSearch &&
-          (!current.hash || current.hash === parts.hash)
-        ) {
-          result.stripped = true;
-        }
-      } catch (error) {
-        result.stripped = false;
-      }
-    }
-    if (!result.stripped && typeof loc.replace === "function") {
-      try {
-        loc.replace(nextUrl);
-      } catch (error) {
-        // Keep the sanitized manual-entry fallback when reload also fails.
-      }
-    }
-    return result;
-  }
-
   function detectRoute(windowRef) {
     const pathname =
       windowRef &&
@@ -3589,24 +3672,9 @@ function mountApp(options, dispose) {
   }
 
   function updateConflictAttention(count) {
-    const numeric = Math.max(0, Number(count) || 0);
-    if (conflictsCount) {
-      conflictsCount.hidden = numeric <= 0;
-      conflictsCount.textContent = numeric > 999 ? "999+" : String(numeric);
-      conflictsCount.setAttribute(
-        "aria-label",
-        numeric + (numeric === 1 ? " finding" : " findings")
-      );
-    }
-    if (conflictsNav) {
-      conflictsNav.setAttribute(
-        "aria-label",
-        numeric > 0
-          ? "Conflicts and diagnostics, " + numeric + (numeric === 1 ? " finding" : " findings")
-          : "Conflicts and diagnostics"
-      );
-      if (isConflictsRoute()) conflictsNav.setAttribute("aria-current", "page");
-    }
+    state.conflictsCount = Math.max(0, Number(count) || 0);
+    if (isConflictsRoute()) state.activePath = "/conflicts";
+    publishShell();
   }
 
   function classifyDiagnosticsError(error) {
@@ -3775,9 +3843,7 @@ function mountApp(options, dispose) {
   }
 
   function announceAssertive(message) {
-    const region =
-      typeof doc.querySelector === "function" ? doc.querySelector("#live-assertive") : null;
-    if (region) region.textContent = message || "";
+    ui.setAssertiveMessage(message || "");
   }
 
   async function loadDiagnostics(options) {
@@ -3873,11 +3939,9 @@ function mountApp(options, dispose) {
     const newlyRequired = !state.authRequired;
     state.authRequired = true;
     state.connected = false;
-    if (connectionGateMessage) {
-      connectionGateMessage.textContent =
-        "The local service restarted or its token changed. Enter the current access token to reconnect.";
-      connectionGateMessage.hidden = false;
-    }
+    state.gateMessage =
+      "The local service restarted or its token changed. Enter the current access token to reconnect.";
+    publishShell();
     if (newlyRequired) {
       state.statusText = "Disconnected: authentication required";
       state.connectionState = "offline";
@@ -3985,6 +4049,8 @@ function mountApp(options, dispose) {
       restoreEditTitleHome();
     }
     if (editTitle) editTitle.value = "";
+    publishTitleModels();
+    disposeInlineTitleMount();
     state.editNotice = "";
   }
 
@@ -5504,27 +5570,8 @@ function mountApp(options, dispose) {
   }
 
   function applySidebarState() {
-    if (!appShell) return;
     detectCompactLayout();
-    const drawerVisible = state.compact && state.drawerOpen;
-    appShell.setAttribute("data-sidebar", state.compact ? "expanded" : state.sidebarCollapsed ? "collapsed" : "expanded");
-    appShell.setAttribute("data-drawer", drawerVisible ? "open" : "closed");
-    if (sidebarToggle) {
-      sidebarToggle.setAttribute(
-        "aria-expanded",
-        String(state.compact ? drawerVisible : !state.sidebarCollapsed)
-      );
-      const label = state.compact
-        ? drawerVisible
-          ? "Close sidebar"
-          : "Open sidebar"
-        : state.sidebarCollapsed
-          ? "Expand sidebar"
-          : "Collapse sidebar";
-      sidebarToggle.setAttribute("aria-label", label);
-      sidebarToggle.setAttribute("title", label);
-    }
-    if (drawerScrim) drawerScrim.hidden = !drawerVisible;
+    publishShell();
   }
 
   function focusElement(node) {
@@ -5933,52 +5980,37 @@ function mountApp(options, dispose) {
 
   function updateShellControls() {
     updateHistoryControls();
-    if (connectionGate) {
-      connectionGate.hidden =
-        state.serviceUnavailable ||
-        (!state.authRequired && (Boolean(state.snapshot) || isPaged()));
-    }
     if (isPaged()) {
       updatePagedControls();
       return;
     }
-    if (newTaskButton) {
-      let reason = null;
-      if (isConflictsRoute()) {
-        reason = "Conflicts view is read-only";
-      } else if (state.serviceUnavailable) {
-        reason = "Local service unavailable; start the service and retry";
-      } else if (!state.snapshot) {
-        reason = "Connect to the vault before creating tasks";
-      } else if (!state.snapshot.editing) {
-        reason = "Vault is read-only; creating tasks is disabled";
-      } else if (state.stale) {
-        reason = "Reload the stale view before editing";
-      } else if (!state.connected) {
-        reason = "Reconnect and reload before editing";
-      } else {
-        reason = captureCreateDisabledReason();
-      }
-      newTaskButton.disabled = Boolean(reason);
-      newTaskButton.setAttribute("title", reason || "Create a task (c)");
-      if (newTaskReason) {
-        newTaskReason.textContent = reason || "Create a task";
-      }
+    let reason = null;
+    if (isConflictsRoute()) {
+      reason = "Conflicts view is read-only";
+    } else if (state.serviceUnavailable) {
+      reason = "Local service unavailable; start the service and retry";
+    } else if (!state.snapshot) {
+      reason = "Connect to the vault before creating tasks";
+    } else if (!state.snapshot.editing) {
+      reason = "Vault is read-only; creating tasks is disabled";
+    } else if (state.stale) {
+      reason = "Reload the stale view before editing";
+    } else if (!state.connected) {
+      reason = "Reconnect and reload before editing";
+    } else {
+      reason = captureCreateDisabledReason();
     }
+    state.newTaskDisabled = Boolean(reason);
+    state.newTaskTitle = reason || "Create a task (c)";
+    state.newTaskReasonText = reason || "Create a task";
     updateSearchControls();
     updateExportControls();
+    publishShell();
   }
 
   function renderConnectionChrome() {
-    if (statusLine) {
-      statusLine.textContent = state.serviceUnavailable
-        ? "Local service unavailable"
-        : state.statusText;
-    }
-    const connectionState = state.serviceUnavailable ? "offline" : state.connectionState;
-    if (connectionPill) connectionPill.setAttribute("data-state", connectionState);
-    if (appShell) appShell.setAttribute("data-connection", connectionState);
     updateShellControls();
+    publishBanners();
     updateConflictChrome();
   }
 
@@ -6000,36 +6032,8 @@ function mountApp(options, dispose) {
   }
 
   function setTitleFeedback(message) {
-    const text = String(message || "");
-    if (!text) {
-      if (titleFeedbackLine) {
-        titleFeedbackLine.textContent = "";
-        titleFeedbackLine.hidden = true;
-        if (typeof titleFeedbackLine.setAttribute === "function") {
-          titleFeedbackLine.setAttribute("hidden", "");
-        }
-      }
-      return;
-    }
-    if (!titleFeedbackLine) {
-      const bannerRegion = typeof doc.querySelector === "function" ? doc.querySelector("#banner-region") : null;
-      if (bannerRegion && typeof doc.createElement === "function") {
-        titleFeedbackLine = doc.createElement("p");
-        titleFeedbackLine.setAttribute("id", "title-feedback");
-        bannerRegion.append(titleFeedbackLine);
-      }
-    }
-    if (!titleFeedbackLine) return;
-    titleFeedbackLine.className = "exp-banner exp-banner-success exp-title-feedback";
-    titleFeedbackLine.setAttribute("role", "status");
-    titleFeedbackLine.setAttribute("aria-live", "polite");
-    titleFeedbackLine.setAttribute("aria-atomic", "true");
-    titleFeedbackLine.setAttribute("data-kind", "success");
-    titleFeedbackLine.textContent = text;
-    titleFeedbackLine.hidden = false;
-    if (typeof titleFeedbackLine.removeAttribute === "function") {
-      titleFeedbackLine.removeAttribute("hidden");
-    }
+    state.titleFeedback = String(message || "");
+    publishBanners();
   }
 
   function setStale(message) {
@@ -6039,12 +6043,6 @@ function mountApp(options, dispose) {
     if (message) setTitleFeedback("");
     state.stale = Boolean(message);
     state.staleReason = message || "";
-    staleLine.textContent = message || "";
-    staleLine.hidden = !message;
-    staleLine.className = "exp-banner exp-banner-warning";
-    staleLine.setAttribute("data-kind", "stale");
-    staleLine.setAttribute("role", "alert");
-    staleLine.setAttribute("tabindex", "-1");
     state.connectionState = message
       ? "stale"
       : state.connected
@@ -6058,7 +6056,7 @@ function mountApp(options, dispose) {
         state.pagedDiagnostics ||
         (state.diagnostics && state.diagnostics.report))
     ) {
-      reloadButton.disabled = false;
+      state.reloadDisabled = false;
     }
     renderConnectionChrome();
     updateEditPanel();
@@ -6082,10 +6080,8 @@ function mountApp(options, dispose) {
   }
 
   function renderCommands(commands) {
-    commandsList.replaceChildren();
-    for (const command of commands) {
-      commandsList.append(element("li", "", command));
-    }
+    state.reportedCommands = Array.isArray(commands) ? commands.slice() : [];
+    publishShell();
   }
 
   function focusSelectedTab() {
@@ -6699,108 +6695,146 @@ function mountApp(options, dispose) {
     };
   }
 
-  function restoreEditTitleHome() {
-    if (!editTitle) return;
-    editTitle.className = editTitleHomeClass;
-    editTitle.disabled = false;
-    editTitle.readOnly = false;
-    if (typeof editTitle.removeAttribute === "function") {
-      editTitle.removeAttribute("readonly");
-      editTitle.removeAttribute("aria-disabled");
-      editTitle.removeAttribute("data-inline-title-editor");
-      editTitle.removeAttribute("data-node-id");
-      editTitle.removeAttribute("data-surface");
-      editTitle.removeAttribute("aria-label");
-    }
-    if (editTitleHome && typeof editTitleHome.append === "function") {
-      editTitleHome.append(editTitle);
+  function disposeInlineTitleMount() {
+    if (inlineTitleMount) {
+      inlineTitleMount.dispose();
+      inlineTitleMount = null;
     }
   }
 
-  function applyInlineTitleEditorState(node) {
+  function registerTitleInputHome(node) {
+    editTitleHome = node;
+  }
+
+  function registerTitleInput(node) {
+    if (node) editTitle = node;
+  }
+
+  function restoreEditTitleHome() {
+    if (!editTitle || !editTitleHome) return;
+    if (typeof editTitleHome.append === "function") editTitleHome.append(editTitle);
+  }
+
+  function inlineTitleModel() {
     const editor = state.inlineEditor;
-    if (!editor) return;
-    const info = titleEditorFeedback(node || inlineEditorNode());
-    const wrapper = editor.wrapper;
-    if (wrapper) {
-      const busy = info.pending || info.awaitingRefresh;
-      wrapper.setAttribute("data-pending", String(Boolean(busy)));
-      wrapper.setAttribute("aria-busy", String(Boolean(busy)));
-      wrapper.setAttribute("data-feedback-phase", info.phase || "");
+    if (!editor) return null;
+    const node = inlineEditorNode();
+    const info = titleEditorFeedback(node);
+    return {
+      nodeId: node ? itemId(node) : editor.nodeId,
+      surface: editor.surface,
+      draft: editor.draft || "",
+      pending: info.pending,
+      awaitingRefresh: info.awaitingRefresh,
+      locked: info.locked,
+      statusText: info.statusText,
+      phase: info.phase || "",
+      reloadOffer: info.reloadOffer,
+    };
+  }
+
+  function titlePanelModel() {
+    const conflicts = isConflictsRoute();
+    const inline = Boolean(state.inlineEditor);
+    const paged = isPaged();
+    const node = inline ? inlineEditorNode() : selectedNode();
+    const canEditPanel =
+      !inline &&
+      !conflicts &&
+      !paged &&
+      Boolean(node) &&
+      sourceCan("editTitle") &&
+      Boolean(node.id);
+    const info = titleEditorFeedback(node);
+    let statusText = info.statusText;
+    if (conflicts) statusText = "";
+    else if (!inline && !canEditPanel) statusText = state.editNotice || "";
+    let draft = "";
+    if (inline && state.inlineEditor) {
+      draft = state.inlineEditor.draft || "";
+    } else if (editTitle && typeof editTitle.value === "string") {
+      draft = editTitle.value;
+    } else if (node && typeof node.title === "string") {
+      draft = node.title;
     }
-    if (editTitle) {
-      editTitle.disabled = false;
-      editTitle.readOnly = Boolean(info.locked);
-      if (info.locked) editTitle.setAttribute("readonly", "");
-      else if (typeof editTitle.removeAttribute === "function") editTitle.removeAttribute("readonly");
-      editTitle.setAttribute("aria-disabled", String(Boolean(info.locked)));
-      const busy = info.pending || info.awaitingRefresh;
-      editTitle.setAttribute("data-pending", String(Boolean(busy)));
-      editTitle.setAttribute("aria-busy", String(Boolean(busy)));
+    return {
+      hidden: conflicts || inline || !canEditPanel,
+      selectionLabel: node
+        ? `${node.title || "(untitled)"} — ${node.path}:${node.line}`
+        : "",
+      draft,
+      disabled: conflicts || paged || info.disabled,
+      saveDisabled: conflicts || paged || info.disabled,
+      pending: info.pending,
+      awaitingRefresh: info.awaitingRefresh,
+      statusText,
+      phase: info.phase || "",
+      showInput: !inline,
+    };
+  }
+
+  function titleInputModel(panel, inline) {
+    if (inline) {
+      return {
+        context: "inline",
+        nodeId: inline.nodeId || "",
+        surface: inline.surface || "",
+        draft: inline.draft || "",
+        disabled: false,
+        locked: Boolean(inline.locked),
+        busy: Boolean(inline.pending || inline.awaitingRefresh),
+      };
     }
-    if (editor.statusNode) {
-      editor.statusNode.textContent = info.statusText;
-      editor.statusNode.setAttribute("data-feedback-phase", info.phase || "");
-      editor.statusNode.setAttribute("role", info.reloadOffer ? "alert" : "status");
-    }
-    if (editor.reloadButton) editor.reloadButton.hidden = !info.reloadOffer;
-    if (editor.copyButton) editor.copyButton.hidden = !info.reloadOffer;
+    return {
+      context: "panel",
+      nodeId: "",
+      surface: "",
+      draft: panel.draft || "",
+      disabled: Boolean(panel.disabled),
+      locked: false,
+      busy: Boolean(panel.pending || panel.awaitingRefresh),
+    };
+  }
+
+  function publishTitleModels() {
+    const panel = titlePanelModel();
+    const inline = inlineTitleModel();
+    ui.setTitlePanel(panel);
+    ui.setTitleInput(titleInputModel(panel, inline));
+    ui.setInlineTitle(inline);
   }
 
   function buildInlineTitleEditor(node, surface) {
     const editor = state.inlineEditor;
     if (!editor) return null;
     editor.surface = surface;
-    const wrapper = element("div", "exp-inline-title-editor");
-    wrapper.setAttribute("data-inline-title-editor", "true");
-    wrapper.setAttribute("data-node-id", itemId(node));
-    wrapper.setAttribute("data-surface", surface);
-    wrapper.setAttribute("role", "group");
-    wrapper.setAttribute("aria-label", "Edit title");
-    wrapper.setAttribute("data-pending", "false");
-    wrapper.setAttribute("aria-busy", "false");
-    if (editTitle) {
-      editTitle.className = "exp-input exp-title-input";
-      editTitle.disabled = false;
-      editTitle.setAttribute("autocomplete", "off");
-      editTitle.setAttribute("data-inline-title-editor", "true");
-      editTitle.setAttribute("data-node-id", itemId(node));
-      editTitle.setAttribute("data-surface", surface);
-      editTitle.setAttribute("aria-label", "Edit title");
-      wrapper.append(editTitle);
+    const mountMatches =
+      inlineTitleMount &&
+      inlineTitleMount.nodeId === itemId(node) &&
+      inlineTitleMount.surface === surface;
+    if (!mountMatches) {
+      disposeInlineTitleMount();
+      publishTitleModels();
+      inlineTitleMount = createInlineTitleMount({
+        document: doc,
+        getModel: () => ui.inlineTitle(),
+        getInert: () => Boolean(ui.shell().inert),
+        onReload: () => reloadVault(),
+        onCopyMine: () =>
+          copyText(
+            (editTitle && editTitle.value) || editor.draft || "",
+            "Draft text"
+          ),
+      });
+      inlineTitleMount.nodeId = itemId(node);
+      inlineTitleMount.surface = surface;
+      if (!editTitle) editTitle = doc.getElementById("edit-title");
+      const slot = inlineTitleMount.root.querySelector("[data-title-input-slot]");
+      if (slot && editTitle) slot.append(editTitle);
+    } else {
+      publishTitleModels();
     }
-    const feedback = element("div", "exp-inline-title-feedback");
-    const status = element("span", "exp-inline-title-status");
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    const reload = element(
-      "button",
-      "exp-btn exp-btn-ghost exp-btn-sm exp-inline-title-reload",
-      "Reload latest"
-    );
-    reload.setAttribute("type", "button");
-    reload.setAttribute("data-title-action", "reload");
-    reload.setAttribute("title", "Reload the authoritative vault and keep this draft");
-    reload.addEventListener("click", () => reloadVault());
-    const copy = element(
-      "button",
-      "exp-btn exp-btn-ghost exp-btn-sm exp-inline-title-copy",
-      "Copy mine"
-    );
-    copy.setAttribute("type", "button");
-    copy.setAttribute("data-title-action", "copy-mine");
-    copy.setAttribute("title", "Copy my draft text");
-    copy.addEventListener("click", () => {
-      copyText((editTitle && editTitle.value) || editor.draft || "", "Draft text");
-    });
-    feedback.append(status, reload, copy);
-    wrapper.append(feedback);
-    editor.wrapper = wrapper;
-    editor.statusNode = status;
-    editor.reloadButton = reload;
-    editor.copyButton = copy;
-    applyInlineTitleEditorState(node);
-    return wrapper;
+    return inlineTitleMount.root;
   }
 
   function inlineTitleEditorFor(node, surface) {
@@ -6810,54 +6844,99 @@ function mountApp(options, dispose) {
     return buildInlineTitleEditor(node, surface);
   }
 
-  function captureInlineEditorSelection() {
+  function captureInlineEditorSelection(target) {
     const editor = state.inlineEditor;
-    if (!editor || !editTitle) return;
-    editor.draft = editTitle.value;
+    const input = target || editTitle;
+    if (!editor || !input) return;
+    editor.draft = input.value;
     if (
-      typeof editTitle.selectionStart === "number" &&
-      Number.isFinite(editTitle.selectionStart)
+      typeof input.selectionStart === "number" &&
+      Number.isFinite(input.selectionStart)
     ) {
-      editor.selectionStart = editTitle.selectionStart;
+      editor.selectionStart = input.selectionStart;
       editor.selectionEnd =
-        typeof editTitle.selectionEnd === "number" && Number.isFinite(editTitle.selectionEnd)
-          ? editTitle.selectionEnd
-          : editTitle.selectionStart;
-      if (typeof editTitle.selectionDirection === "string") {
-        editor.selectionDirection = editTitle.selectionDirection;
+        typeof input.selectionEnd === "number" && Number.isFinite(input.selectionEnd)
+          ? input.selectionEnd
+          : input.selectionStart;
+      if (typeof input.selectionDirection === "string") {
+        editor.selectionDirection = input.selectionDirection;
       }
     }
-    if (doc.activeElement === editTitle) editor.shouldFocus = true;
+    if (doc.activeElement === input) editor.shouldFocus = true;
   }
 
-  function findInlineTitleWrapper() {
-    const predicate = (node) =>
-      typeof node.getAttribute === "function" &&
-      node.getAttribute("data-inline-title-editor") === "true";
-    return findDescendant(view, predicate) || findDescendant(peekRegion, predicate) || null;
+  function handleTitleInput(value, target) {
+    const text = String(
+      value !== undefined ? value : target ? target.value : editTitle ? editTitle.value : ""
+    );
+    if (state.inlineEditor) {
+      state.inlineEditor.draft = text;
+      if (target && typeof target.selectionStart === "number" && Number.isFinite(target.selectionStart)) {
+        state.inlineEditor.selectionStart = target.selectionStart;
+        state.inlineEditor.selectionEnd =
+          typeof target.selectionEnd === "number" && Number.isFinite(target.selectionEnd)
+            ? target.selectionEnd
+            : target.selectionStart;
+        if (typeof target.selectionDirection === "string") {
+          state.inlineEditor.selectionDirection = target.selectionDirection;
+        }
+      }
+      if (target && doc.activeElement === target) state.inlineEditor.shouldFocus = true;
+    }
+    if (engine) {
+      const top = engine.topLayer();
+      if (top && top.kind === "editor") {
+        const node = state.inlineEditor ? inlineEditorNode() : selectedNode();
+        const original =
+          top.data && top.data.original !== undefined
+            ? top.data.original
+            : node
+              ? node.title
+              : "";
+        const draft = text;
+        engine.updateTopLayerData({ draft, dirty: draft !== original });
+        if (node) {
+          const nodeId = itemId(node);
+          if (draft !== original && draft !== "") {
+            state.localDrafts.set(nodeId, draft);
+            const base = state.editBases.get(nodeId);
+            if (!base || Object.keys(base).length === 0) {
+              const revision = revisionForNode(
+                node,
+                state.inlineEditor ? state.inlineEditor.surface : "auto"
+              );
+              if (revision) state.editBases.set(nodeId, { [node.path]: revision });
+            }
+            scheduleEditDraftSave(node, draft);
+          } else {
+            state.localDrafts.delete(nodeId);
+            cancelDraftTimer();
+            if (storage() && currentDraftStore()) clearEditDraft(nodeId);
+          }
+        }
+      }
+    }
+    publishTitleModels();
   }
 
   function syncInlineTitleEditorDom() {
     if (!state.inlineEditor) return false;
     const editor = state.inlineEditor;
-    const wrapper = findInlineTitleWrapper();
-    if (!wrapper) return false;
-    if (editTitle && editTitle.parentNode !== wrapper && typeof wrapper.append === "function") {
-      wrapper.append(editTitle);
-    }
+    if (!inlineTitleMount) return false;
     const node = inlineEditorNode();
-    applyInlineTitleEditorState(node);
+    publishTitleModels();
+    const input = editTitle || doc.getElementById("edit-title");
     if (
-      editTitle &&
-      typeof editTitle.setSelectionRange === "function" &&
+      input &&
+      typeof input.setSelectionRange === "function" &&
       Number.isFinite(editor.selectionStart)
     ) {
-      const start = Math.max(0, Math.min(editor.selectionStart, String(editTitle.value || "").length));
+      const start = Math.max(0, Math.min(editor.selectionStart, String(input.value || "").length));
       const end = Number.isFinite(editor.selectionEnd)
-        ? Math.max(start, Math.min(editor.selectionEnd, String(editTitle.value || "").length))
+        ? Math.max(start, Math.min(editor.selectionEnd, String(input.value || "").length))
         : start;
       try {
-        editTitle.setSelectionRange(start, end, editor.selectionDirection || "none");
+        input.setSelectionRange(start, end, editor.selectionDirection || "none");
       } catch (error) {
         // Minimal DOM doubles may not implement a full selection range.
       }
@@ -6865,8 +6944,8 @@ function mountApp(options, dispose) {
     if (editor.shouldFocus) {
       editor.shouldFocus = false;
       const info = titleEditorFeedback(node);
-      if (info.editable && editTitle && typeof editTitle.focus === "function") {
-        editTitle.focus();
+      if (info.editable && input && typeof input.focus === "function") {
+        input.focus();
       }
     }
     return true;
@@ -6912,6 +6991,8 @@ function mountApp(options, dispose) {
     const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
     state.inlineEditor = null;
     restoreEditTitleHome();
+    publishTitleModels();
+    disposeInlineTitleMount();
     let closed = null;
     if (top && top.kind === "editor") closed = engine.closeLayer({ restoreFocus: false });
     else removeEditorLayers();
@@ -6958,10 +7039,10 @@ function mountApp(options, dispose) {
     const surface = editor.surface;
     state.inlineEditor = null;
     restoreEditTitleHome();
+    publishTitleModels();
+    disposeInlineTitleMount();
     if (editTitle) {
       editTitle.value = node && typeof node.title === "string" ? node.title : "";
-      editTitle.disabled = true;
-      editTitle.readOnly = false;
     }
     removeEditorLayers();
     state.editNotice =
@@ -6972,65 +7053,14 @@ function mountApp(options, dispose) {
     if (node) {
       refreshTitleEditorSurface(surface);
     }
+    publishTitleModels();
     announce(state.editNotice);
     return true;
   }
 
   function updateEditPanel() {
-    if (isConflictsRoute()) {
-      editPanel.hidden = true;
-      editTitle.disabled = true;
-      saveButton.disabled = true;
-      clearPendingAttributes();
-      syncEngineState();
-      return;
-    }
-    const inlineActive = Boolean(state.inlineEditor);
-    const node = inlineActive ? inlineEditorNode() : selectedNode();
-    if (!inlineActive) {
-      const canEdit =
-        Boolean(node) &&
-        !isPaged() &&
-        sourceCan("editTitle") &&
-        Boolean(node.id);
-      if (!canEdit) {
-        editPanel.hidden = true;
-        editTitle.disabled = true;
-        saveButton.disabled = true;
-        clearPendingAttributes();
-        if (state.editNotice) editStatus.textContent = state.editNotice;
-        syncEngineState();
-        return;
-      }
-    }
-    const info = titleEditorFeedback(node);
-    editPanel.hidden = inlineActive;
-    if (node) {
-      selectionLabel.textContent = `${node.title || "(untitled)"} — ${node.path}:${node.line}`;
-    }
-    saveButton.disabled = info.disabled;
-    if (inlineActive) {
-      setPendingAttributes(info.pending || info.awaitingRefresh, editPanel, editTitle, saveButton);
-      applyInlineTitleEditorState(node);
-    } else {
-      editTitle.disabled = info.disabled;
-      setPendingAttributes(info.pending || info.awaitingRefresh, editPanel, editTitle, saveButton);
-    }
-    editStatus.textContent = info.statusText;
-    editStatus.setAttribute("data-feedback-phase", info.phase || "");
+    publishTitleModels();
     syncEngineState();
-  }
-
-  function setPendingAttributes(pending, ...controls) {
-    for (const control of controls) {
-      if (!control || typeof control.setAttribute !== "function") continue;
-      control.setAttribute("data-pending", String(Boolean(pending)));
-      control.setAttribute("aria-busy", String(Boolean(pending)));
-    }
-  }
-
-  function clearPendingAttributes() {
-    setPendingAttributes(false, editPanel, editTitle, saveButton);
   }
 
   async function fetchRetryScope() {
@@ -7141,10 +7171,10 @@ function mountApp(options, dispose) {
     }
     cleanupMatchingStoredDrafts();
     renderDrafts();
-    vaultLabel.textContent = `Vault: ${snapshot.vault} · today ${snapshot.today}${
+    state.vaultLabelText = `Vault: ${snapshot.vault} · today ${snapshot.today}${
       snapshot.editing ? "" : " · read-only"
     }`;
-    reloadButton.disabled = false;
+    state.reloadDisabled = false;
     loadSidebarPreference(snapshot.vault);
     applySidebarState();
     updateShellControls();
@@ -7194,8 +7224,9 @@ function mountApp(options, dispose) {
     syncConnectionCommandUi();
     state.source?.dispose();
     state.attempted = true;
-    connectButton.disabled = true;
-    reloadButton.disabled = true;
+    state.connectDisabled = true;
+    state.reloadDisabled = true;
+    publishShell();
     if (state.snapshot || state.workspace) {
       setStatus("Reconnecting…");
     } else {
@@ -7205,7 +7236,8 @@ function mountApp(options, dispose) {
       await rpc("system.ping");
       if (state.authRequired) {
         state.authRequired = false;
-        if (connectionGateMessage) connectionGateMessage.hidden = true;
+        state.gateMessage = "";
+        publishShell();
       }
       const capabilitiesOutcome = rpc("system.capabilities").then(
         (value) => ({ ok: true, value }),
@@ -7317,8 +7349,9 @@ function mountApp(options, dispose) {
       commandDispatcher.reconcile();
       clearHistoryFeedback();
       syncEngineState();
-      if (vaultLabel && state.fallbackNotice) {
-        vaultLabel.textContent += " · snapshot fallback";
+      if (state.fallbackNotice) {
+        state.vaultLabelText = `${state.vaultLabelText || ""} · snapshot fallback`;
+        publishShell();
       }
     } catch (error) {
       if (!currentConnection(id)) return;
@@ -7342,8 +7375,9 @@ function mountApp(options, dispose) {
       updateEditPanel();
     } finally {
       if (currentConnection(id)) {
-        connectButton.disabled = false;
-        reloadButton.disabled = !(state.snapshot || state.workspace || state.detail);
+        state.connectDisabled = false;
+        state.reloadDisabled = !(state.snapshot || state.workspace || state.detail);
+        publishShell();
         updatePagedControls();
         updateShellControls();
         syncConnectionCommandUi();
@@ -7367,7 +7401,8 @@ function mountApp(options, dispose) {
       return ok;
     }
     if (!state.snapshot) return;
-    reloadButton.disabled = true;
+    state.reloadDisabled = true;
+    publishShell();
     setStatus("Reloading…");
     try {
       await rpc("system.ping");
@@ -7393,7 +7428,10 @@ function mountApp(options, dispose) {
       setStale("Reload failed; showing the last loaded vault data. It may be stale. Use Reload to retry.");
       updateEditPanel();
     } finally {
-      if (currentConnection(id)) reloadButton.disabled = !state.snapshot;
+      if (currentConnection(id)) {
+        state.reloadDisabled = !state.snapshot;
+        publishShell();
+      }
     }
   }
 
@@ -8089,7 +8127,7 @@ function mountApp(options, dispose) {
 
   function announce(message) {
     if (!message) return;
-    if (announcer) announcer.textContent = message;
+    ui.setAnnouncement(message);
   }
 
   function updateModeIndicator(label) {
@@ -8390,35 +8428,7 @@ function mountApp(options, dispose) {
   }
 
   function backgroundElements() {
-    return [
-      tokenInput,
-      connectButton,
-      reloadButton,
-      statusLine,
-      staleLine,
-      vaultLabel,
-      tabs,
-      viewTitle,
-      viewQuery,
-      mainContent,
-      view,
-      editPanel,
-      editTitle,
-      saveButton,
-      selectionLabel,
-      editStatus,
-      commandsList,
-      topbar,
-      connectionGate,
-      connectionPill,
-      sidebar,
-      sidebarToggle,
-      newTaskButton,
-      newTaskReason,
-      drawerScrim,
-      workspace,
-      skipLink,
-    ].filter(Boolean);
+    return [tabs, viewTitle, viewQuery, view].filter(Boolean);
   }
 
   function setElementInert(element, inert) {
@@ -8443,7 +8453,9 @@ function mountApp(options, dispose) {
 
   function setBackgroundInert(activeLayerKind) {
     const inert = Boolean(activeLayerKind);
+    state.backgroundInert = inert;
     for (const element of backgroundElements()) setElementInert(element, inert);
+    publishShell();
   }
 
   function syncBackgroundInert() {
@@ -8456,7 +8468,8 @@ function mountApp(options, dispose) {
     if (coveringOverlay) setBackgroundInert(paletteOpen ? "palette" : helpOpen ? "help" : "modal");
     else if (narrowPeekOpen) setBackgroundInert("peek");
     else setBackgroundInert(null);
-    if (peekRegion) setElementInert(peekRegion, coveringOverlay);
+    state.peekInert = Boolean(coveringOverlay);
+    publishShell();
     if (helpLayer) setElementInert(helpLayer, keymapOpen);
     if (paletteLayer) setElementInert(paletteLayer, keymapOpen);
   }
@@ -8565,7 +8578,6 @@ function mountApp(options, dispose) {
       active === paletteClose ||
       active === tokenInput ||
       active === connectButton ||
-      active === reloadButton ||
       active === saveButton ||
       active === viewTitle ||
       active === view
@@ -9269,6 +9281,7 @@ function mountApp(options, dispose) {
       state.inlineEditor.surface !== surface
     ) {
       const localDraft = state.localDrafts.get(id);
+      let initialDraft = "";
       if (localDraft !== undefined) {
         const existingBase = state.editBases.get(id);
         if ((!existingBase || Object.keys(existingBase).length === 0) && Modules.drafts) {
@@ -9281,24 +9294,25 @@ function mountApp(options, dispose) {
             if (revision) state.editBases.set(id, { [node.path]: revision });
           }
         }
-        editTitle.value = localDraft;
+        initialDraft = localDraft;
         state.editNotice = state.drafts.some((draft) => draft.id === editDraftId(id))
           ? "Recovered local draft."
           : "Recovered local draft for this session.";
       } else {
         state.editBases.delete(id);
-        editTitle.value = node.title;
+        initialDraft = node.title || "";
         state.editNotice = "";
       }
+      if (editTitle && !state.inlineEditor) editTitle.value = initialDraft;
       state.inlineEditor = {
         nodeId: id,
         nodeKey: nodeKey(node),
         path: node.path,
         surface,
         original: node.title,
-        draft: editTitle.value,
-        selectionStart: String(editTitle.value || "").length,
-        selectionEnd: String(editTitle.value || "").length,
+        draft: initialDraft,
+        selectionStart: String(initialDraft || "").length,
+        selectionEnd: String(initialDraft || "").length,
         selectionDirection: "none",
         shouldFocus: true,
         wrapper: null,
@@ -9306,6 +9320,7 @@ function mountApp(options, dispose) {
         reloadButton: null,
         copyButton: null,
       };
+      publishTitleModels();
       renderTitleEditorSurfaceForOpen(surface);
       if (!top || top.kind !== "editor") {
         engine.openLayer({
@@ -9319,8 +9334,8 @@ function mountApp(options, dispose) {
             path: node.path,
             multiline: false,
             original: node.title,
-            draft: editTitle.value,
-            dirty: editTitle.value !== node.title,
+            draft: initialDraft,
+            dirty: initialDraft !== node.title,
           },
         });
       } else if (top.data) {
@@ -9331,29 +9346,31 @@ function mountApp(options, dispose) {
           path: node.path,
           multiline: false,
           original: node.title,
-          draft: editTitle.value,
-          dirty: editTitle.value !== node.title,
+          draft: initialDraft,
+          dirty: initialDraft !== node.title,
         });
       }
     } else if (top.data) {
       engine.updateTopLayerData({
-        draft: editTitle.value,
-        dirty: editTitle.value !== top.data.original,
+        draft: editTitle ? editTitle.value : state.inlineEditor.draft || "",
+        dirty: (editTitle ? editTitle.value : state.inlineEditor.draft || "") !== top.data.original,
       });
     }
-    if (editPanel) editPanel.hidden = true;
-    if (typeof editTitle.focus === "function") editTitle.focus();
-    if (typeof editTitle.setSelectionRange === "function") {
-      const length = String(editTitle.value || "").length;
+    const activeInput = editTitle || doc.getElementById("edit-title");
+    const currentValue = activeInput ? String(activeInput.value || "") : state.inlineEditor ? state.inlineEditor.draft || "" : "";
+    if (activeInput && typeof activeInput.focus === "function") activeInput.focus();
+    if (activeInput && typeof activeInput.setSelectionRange === "function") {
+      const length = currentValue.length;
       try {
-        editTitle.setSelectionRange(length, length);
+        activeInput.setSelectionRange(length, length);
       } catch (error) {
         // Minimal DOM doubles may not implement selection ranges.
       }
     }
     if (state.inlineEditor) {
-      state.inlineEditor.selectionStart = String(editTitle.value || "").length;
-      state.inlineEditor.selectionEnd = String(editTitle.value || "").length;
+      state.inlineEditor.draft = currentValue;
+      state.inlineEditor.selectionStart = currentValue.length;
+      state.inlineEditor.selectionEnd = currentValue.length;
       state.inlineEditor.shouldFocus = false;
     }
     updateEditPanel();
@@ -15646,9 +15663,8 @@ function mountApp(options, dispose) {
   }
 
   function updateActiveNav() {
-    if (typeof doc.querySelectorAll !== "function") return;
     const route = state.route;
-    const activePath = route
+    state.activePath = route
       ? isConflictsRoute()
         ? "/conflicts"
         : route.kind === "view"
@@ -15657,14 +15673,7 @@ function mountApp(options, dispose) {
           ? "/my-work"
           : route.path
       : "";
-    const links = Array.from(doc.querySelectorAll("#sidebar .exp-nav-item"));
-    for (const link of links) {
-      if (!link || typeof link.getAttribute !== "function") continue;
-      const href = link.getAttribute("href") || "";
-      const path = splitUrl(href).pathname;
-      if (path && path === activePath) link.setAttribute("aria-current", "page");
-      else link.removeAttribute("aria-current");
-    }
+    publishShell();
   }
 
   function setViewMeta(label, countText, queryText) {
@@ -15687,13 +15696,10 @@ function mountApp(options, dispose) {
 
   function updateSearchControls() {
     const enabled = !isConflictsRoute() && state.connected && sourceCan("search");
-    if (searchTrigger) {
-      searchTrigger.disabled = !enabled;
-      searchTrigger.setAttribute(
-        "title",
-        enabled ? "Search vault (/)" : "Search is not available from this service yet."
-      );
-    }
+    state.searchDisabled = !enabled;
+    state.searchTitle = enabled
+      ? "Search vault (/)"
+      : "Search is not available from this service yet.";
     if (viewSearchButton) {
       viewSearchButton.disabled = !enabled;
       viewSearchButton.setAttribute(
@@ -15712,7 +15718,7 @@ function mountApp(options, dispose) {
       state.filterText.trim() ||
         (state.display && Modules.workspace.displayHasOverrides(state.display))
     );
-    if (newTaskButton) {
+    {
       let reason = isConflictsRoute()
         ? "Read-only conflicts view: creating tasks is not available."
         : state.serviceUnavailable
@@ -15725,15 +15731,13 @@ function mountApp(options, dispose) {
           plural ? "are" : "is"
         } enabled.`;
       }
-      newTaskButton.disabled = Boolean(reason);
-      newTaskButton.setAttribute("title", reason || "Create a task (c)");
-      if (newTaskReason) newTaskReason.textContent = reason || "Create a task";
+      state.newTaskDisabled = Boolean(reason);
+      state.newTaskTitle = reason || "Create a task (c)";
+      state.newTaskReasonText = reason || "Create a task";
     }
     updateSearchControls();
-    if (helpTrigger) {
-      helpTrigger.disabled = false;
-      helpTrigger.setAttribute("title", "Keyboard help (?)");
-    }
+    state.helpDisabled = false;
+    state.helpTitle = "Keyboard help (?)";
     if (favoriteViewButton) {
       favoriteViewButton.disabled = true;
       favoriteViewButton.setAttribute("title", "Favorites are not available yet");
@@ -15769,43 +15773,39 @@ function mountApp(options, dispose) {
       peekToggleButton.setAttribute("aria-expanded", String(Boolean(state.peekOpen)));
       peekToggleButton.setAttribute("title", enabled ? "Toggle Peek (Space)" : "Peek requires a task selection");
     }
-    if (editPanel && isPaged()) {
-      editPanel.hidden = true;
-    }
-    if (saveButton && isPaged()) saveButton.disabled = true;
     updateExportControls();
-    if (reloadButton) {
-      reloadButton.disabled =
-        state.reloading ||
-        !(
-          state.connected ||
-          state.workspace ||
-          state.detail ||
-          state.pagedDiagnostics ||
-          (state.diagnostics && state.diagnostics.report)
-        );
-    }
+    state.reloadDisabled =
+      state.reloading ||
+      !(
+        state.connected ||
+        state.workspace ||
+        state.detail ||
+        state.pagedDiagnostics ||
+        (state.diagnostics && state.diagnostics.report)
+      );
+    publishShell();
+    publishTitleModels();
   }
 
   function applyPagedChrome() {
     const caps = state.capabilities || {};
-    if (vaultLabel) {
+    {
       const today = (state.workspace && state.workspace.today) || localIsoDate();
       const diagnosticCount = state.pagedDiagnostics
         ? Number(state.pagedDiagnostics.count) || 0
         : state.diagnostics && state.diagnostics.report
           ? state.diagnostics.report.count
           : 0;
-      vaultLabel.textContent = `Vault: ${caps.vault || "Vault"} · today ${today} · ${
+      state.vaultLabelText = `Vault: ${caps.vault || "Vault"} · today ${today} · ${
         pagedEditingModeLabel()
       }${
         diagnosticCount > 0 ? ` · ${diagnosticCount} diagnostic${diagnosticCount === 1 ? "" : "s"}` : ""
       }`;
     }
-    if (connectionGate) connectionGate.hidden = state.serviceUnavailable || !state.authRequired;
     renderPagedTabs();
     updateActiveNav();
     updatePagedControls();
+    publishShell();
     syncEngineState();
   }
 
@@ -19651,10 +19651,8 @@ function mountApp(options, dispose) {
   function syncPeekShell() {
     const open = Boolean(state.peekOpen);
     const narrow = open && peekIsNarrow();
-    if (appShell) {
-      appShell.setAttribute("data-peek", open ? "open" : "closed");
-      appShell.setAttribute("data-peek-mode", open ? (narrow ? "narrow" : "desktop") : "closed");
-    }
+    state.peekMode = open ? (narrow ? "narrow" : "desktop") : "closed";
+    publishShell();
     syncBackgroundInert();
   }
 
@@ -23109,54 +23107,25 @@ function mountApp(options, dispose) {
     renderDrafts();
   }
 
-  function ensureComposerFeedbackLine() {
-    if (composerFeedbackLine) return composerFeedbackLine;
-    const region =
-      typeof doc.querySelector === "function" ? doc.querySelector("#banner-region") : null;
-    if (!region || typeof doc.createElement !== "function") return null;
-    composerFeedbackLine = doc.createElement("div");
-    composerFeedbackLine.setAttribute("id", "composer-feedback");
-    composerFeedbackLine.setAttribute("role", "status");
-    composerFeedbackLine.setAttribute("aria-live", "polite");
-    composerFeedbackLine.setAttribute("aria-atomic", "true");
-    composerFeedbackLine.hidden = true;
-    region.append(composerFeedbackLine);
-    return composerFeedbackLine;
-  }
-
   function clearComposerFeedback() {
-    if (!composerFeedbackLine) return;
-    composerFeedbackLine.replaceChildren();
-    composerFeedbackLine.textContent = "";
-    composerFeedbackLine.hidden = true;
-    if (typeof composerFeedbackLine.setAttribute === "function") {
-      composerFeedbackLine.setAttribute("hidden", "");
-    }
+    state.composerFeedback = { message: "", kind: "success", actionLabel: "", actionId: "" };
+    state.composerFeedbackAction = null;
+    publishBanners();
   }
 
   function setComposerFeedback(message, options) {
     const config = options || {};
-    const line = ensureComposerFeedbackLine();
-    if (!line) return;
-    line.replaceChildren();
-    line.className = `exp-banner exp-banner-${config.kind || "success"} exp-composer-feedback`;
-    line.setAttribute("data-kind", config.kind || "success");
-    line.setAttribute("role", config.kind === "danger" ? "alert" : "status");
-    line.setAttribute("aria-live", config.kind === "danger" ? "assertive" : "polite");
-    line.setAttribute("aria-atomic", "true");
-    const text = element("span", "exp-banner-text", message);
-    line.append(text);
-    if (config.actionLabel && typeof config.onAction === "function") {
-      const action = element("button", "exp-btn exp-btn-secondary exp-btn-sm", config.actionLabel);
-      action.type = "button";
-      if (config.actionId) action.setAttribute("id", config.actionId);
-      action.addEventListener("click", () => {
-        config.onAction();
-      });
-      line.append(action);
-    }
-    line.hidden = false;
-    if (typeof line.removeAttribute === "function") line.removeAttribute("hidden");
+    state.composerFeedback = {
+      message: String(message || ""),
+      kind: config.kind || "success",
+      actionLabel: config.actionLabel || "",
+      actionId: config.actionId || "",
+    };
+    state.composerFeedbackAction =
+      config.actionLabel && typeof config.onAction === "function"
+        ? config.onAction
+        : null;
+    publishBanners();
   }
 
   function generateManagedId() {
@@ -26201,7 +26170,7 @@ function mountApp(options, dispose) {
     }
     state.reloadError = null;
     state.reloading = true;
-    reloadButton.disabled = true;
+    state.reloadDisabled = true;
     setStatus("Reloading…");
     let readOk = true;
     try {
@@ -26294,7 +26263,8 @@ function mountApp(options, dispose) {
     } finally {
       if (currentConnection(id)) {
         state.reloading = false;
-        reloadButton.disabled = false;
+        state.reloadDisabled = false;
+        publishShell();
         updatePagedControls();
       }
     }
@@ -26307,6 +26277,8 @@ function mountApp(options, dispose) {
     if (state.inlineEditor) {
       state.inlineEditor = null;
       restoreEditTitleHome();
+      publishTitleModels();
+      disposeInlineTitleMount();
     }
     state.fieldEditor = null;
     removeEditorLayers();
@@ -26329,8 +26301,9 @@ function mountApp(options, dispose) {
       if (!currentConnection(id)) return;
       await refreshSnapshot();
       if (!currentConnection(id)) return;
-      if (state.fallbackNotice && vaultLabel) {
-        vaultLabel.textContent += " · snapshot fallback";
+      if (state.fallbackNotice) {
+        state.vaultLabelText = `${state.vaultLabelText || ""} · snapshot fallback`;
+        publishShell();
       }
       setStatus("Connected");
     } catch (error) {
@@ -26468,61 +26441,6 @@ function mountApp(options, dispose) {
         });
       });
     }
-    const syncEditorDraft = () => {
-      if (!engine) return;
-      const top = engine.topLayer();
-      if (!top || top.kind !== "editor") return;
-      const node = state.inlineEditor ? inlineEditorNode() : selectedNode();
-      const original =
-        top.data && top.data.original !== undefined
-          ? top.data.original
-          : node
-            ? node.title
-            : "";
-      const draft = editTitle ? editTitle.value : "";
-      if (state.inlineEditor && editTitle) {
-        state.inlineEditor.draft = draft;
-        if (
-          typeof editTitle.selectionStart === "number" &&
-          Number.isFinite(editTitle.selectionStart)
-        ) {
-          state.inlineEditor.selectionStart = editTitle.selectionStart;
-          state.inlineEditor.selectionEnd =
-            typeof editTitle.selectionEnd === "number" && Number.isFinite(editTitle.selectionEnd)
-              ? editTitle.selectionEnd
-              : editTitle.selectionStart;
-          if (typeof editTitle.selectionDirection === "string") {
-            state.inlineEditor.selectionDirection = editTitle.selectionDirection;
-          }
-        }
-      }
-      engine.updateTopLayerData({ draft, dirty: draft !== original });
-      if (node) {
-        const nodeId = itemId(node);
-        if (draft !== original && draft !== "") {
-          state.localDrafts.set(nodeId, draft);
-          const base = state.editBases.get(nodeId);
-          if (!base || Object.keys(base).length === 0) {
-            const revision = revisionForNode(
-              node,
-              state.inlineEditor ? state.inlineEditor.surface : "auto"
-            );
-            if (revision) state.editBases.set(nodeId, { [node.path]: revision });
-          }
-          scheduleEditDraftSave(node, draft);
-        } else {
-          state.localDrafts.delete(nodeId);
-          cancelDraftTimer();
-          if (storage() && currentDraftStore()) clearEditDraft(nodeId);
-        }
-      }
-    };
-    if (editTitle && typeof editTitle.addEventListener === "function") {
-      listen(editTitle, "input", syncEditorDraft);
-      listen(editTitle, "keyup", captureInlineEditorSelection);
-      listen(editTitle, "select", captureInlineEditorSelection);
-      listen(editTitle, "click", captureInlineEditorSelection);
-    }
     domAdapter = Modules.keys.attachDomAdapter({
       document: doc,
       engine,
@@ -26559,14 +26477,147 @@ function mountApp(options, dispose) {
     });
   }
 
-  if (searchTrigger && typeof searchTrigger.addEventListener === "function") {
-    listen(searchTrigger, "click", () => {
+  function connectionGateHidden() {
+    return (
+      state.serviceUnavailable ||
+      (!state.authRequired && (Boolean(state.snapshot) || isPaged()))
+    );
+  }
+
+  function handleTokenKeyDown(event, composing) {
+    if (!event || event.key !== "Enter" || event.repeat) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (
+      composing ||
+      tokenComposing ||
+      event.isComposing ||
+      event.keyCode === 229 ||
+      event.which === 229 ||
+      (engine && typeof engine.isComposing === "function" && engine.isComposing())
+    ) {
+      return;
+    }
+    if (
+      event.defaultPrevented ||
+      connectionGateHidden() ||
+      state.connectDisabled ||
+      state.serviceUnavailable
+    ) {
+      return;
+    }
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    connectToVault();
+  }
+
+  function handleSidebarTogglePointer() {
+    if (state.compact) {
+      if (state.drawerOpen) closeDrawer(true);
+      else openDrawer();
+      return;
+    }
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    persistSidebarPreference();
+    applySidebarState();
+  }
+
+  function handleHistoryButtonPointer(direction) {
+    const reason = historyDisabledReason(direction);
+    if (reason) {
+      announce(reason);
+      updateHistoryControls();
+      return;
+    }
+    dispatchPointerCommand(
+      direction === "undo" ? "edit.undo" : "edit.redo",
+      { kind: "app", ids: [], count: 1 },
+      {}
+    );
+  }
+
+  function handleShellNavigation(href, event) {
+    if (!event || event.defaultPrevented) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (typeof event.button === "number" && event.button !== 0) return;
+    if (typeof href !== "string" || !href.startsWith("/") || href.startsWith("//")) return;
+    if (/\s/.test(href)) return;
+    if (!isPaged()) {
+      const parsed = Modules.workspace.parseRoute(splitUrl(href).pathname, splitUrl(href).search);
+      const handled = [
+        "root",
+        "search",
+        "detail",
+        "key",
+        "view",
+        "query",
+        "tag",
+        "saved-view",
+        "conflicts",
+      ].includes(parsed.kind);
+      if (!handled) return;
+    }
+    if (typeof event.preventDefault === "function") event.preventDefault();
+    navigate(href);
+  }
+
+  function handlePwaChrome(chrome) {
+    if (disposed || !chrome) return;
+    const nextUpdate = Boolean(chrome.updateAvailable);
+    const changedUpdate = state.updateAvailable !== nextUpdate;
+    state.updateAvailable = nextUpdate;
+    if (typeof chrome.serviceUnavailable === "boolean") {
+      const nextUnavailable = Boolean(chrome.serviceUnavailable);
+      if (state.serviceUnavailable !== nextUnavailable) {
+        state.serviceUnavailable = nextUnavailable;
+        renderConnectionChrome();
+      }
+    }
+    if (changedUpdate) publishBanners();
+  }
+
+  function bindUiActions() {
+    actions.onSidebarToggle = handleSidebarTogglePointer;
+    actions.onScrim = () => closeDrawer(true);
+    actions.onSidebarKeyDown = (event) => trapDrawerFocus(event);
+    actions.onSearch = () => {
       if (sourceCan("search")) pointerInvoke("search.open");
-    });
+    };
+    actions.onHelp = () => pointerInvoke("help.open");
+    actions.onReload = () =>
+      dispatchPointerCommand(
+        "vault.reload",
+        { kind: "app", ids: [], viewId: state.activeView, count: 1 },
+        {}
+      );
+    actions.onHistory = handleHistoryButtonPointer;
+    actions.onNewTask = () => {
+      if (state.newTaskDisabled) return;
+      dispatchPointerCommand("node.create", { kind: "app", ids: [], count: 1 }, {});
+    };
+    actions.onConnect = () => connectToVault();
+    actions.onTokenKeyDown = handleTokenKeyDown;
+    actions.onTokenComposition = (active) => {
+      tokenComposing = Boolean(active);
+    };
+    actions.onNavigate = handleShellNavigation;
+    actions.onPwaRetry = () => options.pwa?.refresh?.();
+    actions.onPwaReload = () => options.pwa?.reloadForUpdate?.();
+    actions.onComposerAction = () => {
+      if (typeof state.composerFeedbackAction === "function") state.composerFeedbackAction();
+    };
+    actions.onToastAction = () => {
+      if (state.lifecycleToast && typeof state.lifecycleToast.onAction === "function") {
+        state.lifecycleToast.onAction();
+      }
+    };
+    actions.onToastDismiss = () => dismissLifecycleToast();
+    actions.registerTitleInputHome = registerTitleInputHome;
+    actions.registerTitleInput = registerTitleInput;
+    actions.onTitleInput = handleTitleInput;
+    actions.onTitleCapture = captureInlineEditorSelection;
+    actions.onTitleSave = () =>
+      dispatchPointerCommand("node.edit_title", editTitleTarget(), { action: "commit" });
   }
-  if (helpTrigger && typeof helpTrigger.addEventListener === "function") {
-    listen(helpTrigger, "click", () => pointerInvoke("help.open"));
-  }
+
   if (filterToggle && typeof filterToggle.addEventListener === "function") {
     listen(filterToggle, "click", () => {
       if (isPaged()) pointerInvoke("filter.focus");
@@ -26746,80 +26797,6 @@ function mountApp(options, dispose) {
     listen(modalRoot, "keydown", trapModalFocus);
   }
 
-  listen(connectButton, "click", connectToVault);
-  let tokenComposing = false;
-  if (tokenInput && typeof tokenInput.addEventListener === "function") {
-    listen(tokenInput, "compositionstart", () => {
-      tokenComposing = true;
-    });
-    listen(tokenInput, "compositionend", () => {
-      tokenComposing = false;
-    });
-    listen(tokenInput, "keydown", (event) => {
-      if (!event || event.key !== "Enter" || event.repeat) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (
-        tokenComposing ||
-        event.isComposing ||
-        event.keyCode === 229 ||
-        event.which === 229 ||
-        (engine && typeof engine.isComposing === "function" && engine.isComposing())
-      ) {
-        return;
-      }
-      if (
-        event.defaultPrevented ||
-        (connectionGate && connectionGate.hidden) ||
-        connectButton.disabled ||
-        state.serviceUnavailable
-      ) {
-        return;
-      }
-      if (typeof event.preventDefault === "function") event.preventDefault();
-      connectToVault();
-    });
-  }
-  listen(reloadButton, "click", () =>
-    dispatchPointerCommand(
-      "vault.reload",
-      { kind: "app", ids: [], viewId: state.activeView, count: 1 },
-      {}
-    )
-  );
-  for (const [button, commandId, direction] of [
-    [historyUndoButton, "edit.undo", "undo"],
-    [historyRedoButton, "edit.redo", "redo"],
-  ]) {
-    if (!button || typeof button.addEventListener !== "function") continue;
-    listen(button, "click", () => {
-      const reason = historyDisabledReason(direction);
-      if (reason) {
-        announce(reason);
-        updateHistoryControls();
-        return;
-      }
-      dispatchPointerCommand(
-        commandId,
-        { kind: "app", ids: [], count: 1 },
-        {}
-      );
-    });
-  }
-  listen(saveButton, "click", () =>
-    dispatchPointerCommand("node.edit_title", editTitleTarget(), {
-      action: "commit",
-    })
-  );
-  if (newTaskButton && typeof newTaskButton.addEventListener === "function") {
-    listen(newTaskButton, "click", () => {
-      if (newTaskButton.disabled) return;
-      dispatchPointerCommand(
-        "node.create",
-        { kind: "app", ids: [], count: 1 },
-        {}
-      );
-    });
-  }
   for (const [button, commandId] of [
     [exportCsvButton, "view.exportCsv"],
     [exportMarkdownButton, "view.exportMarkdown"],
@@ -26878,24 +26855,6 @@ function mountApp(options, dispose) {
       if (state.peekOpen) refreshPeekAfterResize();
     });
   }
-  if (sidebarToggle && appShell) {
-    listen(sidebarToggle, "click", () => {
-      if (state.compact) {
-        if (state.drawerOpen) closeDrawer(true);
-        else openDrawer();
-        return;
-      }
-      state.sidebarCollapsed = !state.sidebarCollapsed;
-      persistSidebarPreference();
-      applySidebarState();
-    });
-  }
-  if (sidebar) {
-    listen(sidebar, "keydown", trapDrawerFocus);
-  }
-  if (drawerScrim) {
-    listen(drawerScrim, "click", () => closeDrawer(true));
-  }
   if (typeof doc.addEventListener === "function") {
     listen(doc, "keydown", (event) => {
       if (event.defaultPrevented) return;
@@ -26939,16 +26898,26 @@ function mountApp(options, dispose) {
       draftChannel = null;
     }
   }
+  bindUiActions();
+  if (options.pwa && typeof options.pwa.subscribe === "function") {
+    pwaUnsubscribe = options.pwa.subscribe((chrome) => handlePwaChrome(chrome));
+  } else if (typeof options.pwa?.state?.serviceAvailable === "boolean") {
+    state.serviceUnavailable = !options.pwa.state.serviceAvailable;
+  }
   applySidebarState();
   updateShellControls();
+  publishBanners();
+  publishTitleModels();
   if (isConflictsRoute()) {
-    if (conflictsNav) conflictsNav.setAttribute("aria-current", "page");
+    state.activePath = "/conflicts";
     updateConflictAttention(0);
     renderView();
   }
   const poll = schedule(checkConnection, RECONNECT_INTERVAL_MS);
   onCleanup(() => {
     disposed = true;
+    pwaUnsubscribe?.();
+    pwaUnsubscribe = null;
     cancelSchedule(poll);
     commandDispatcher.dispose();
     for (const timer of timeouts) cancelTimeout(timer);
@@ -26956,22 +26925,18 @@ function mountApp(options, dispose) {
     for (const remove of listeners) remove();
     listeners.length = 0;
     domAdapter?.detach();
+    disposeInlineTitleMount();
     teardownDrag(state.drag || state.dragPending);
     draftChannel?.close?.();
     draftChannel = null;
     state.source?.dispose();
     state.source = null;
     options.pwa?.stop();
-    tokenInput.value = "";
+    if (tokenInput) tokenInput.value = "";
     if (contextMenuHost) {
       if (typeof contextMenuHost.remove === "function") contextMenuHost.remove();
       else contextMenuHost.parentNode?.removeChild?.(contextMenuHost);
       contextMenuHost = null;
-    }
-    for (const [node, original] of shell) {
-      const token = original.querySelector("#token");
-      if (token) token.value = "";
-      node.replaceWith(original);
     }
     if (rootElement) {
       for (const [name, value] of rootAttributes) {
@@ -26984,7 +26949,6 @@ function mountApp(options, dispose) {
   options.pwa?.start();
 
   return {
-    dispose,
     state,
     connectToVault,
     reloadVault,

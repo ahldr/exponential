@@ -130,7 +130,7 @@ fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
             "route {route}: {}",
             response.lines().next().unwrap_or("")
         );
-        assert!(response.contains("id=\"main-content\""), "route {route}");
+        assert!(response.contains("id=\"app-root\""), "route {route}");
     }
     for (path, expected, needle) in [
         ("/app.js", "text/javascript", "view.query"),
@@ -141,7 +141,18 @@ fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
         assert!(response.contains(expected), "{path} content type");
         assert!(response.contains("no-store"), "{path} no-store");
         assert!(response.contains(needle), "{path} missing {needle}");
-        for forbidden in ["http://", "https://", "innerHTML", "eval("] {
+        assert_eq!(
+            response.matches("innerHTML").count(),
+            1,
+            "{path} Solid template helper"
+        );
+        for forbidden in [
+            "http://",
+            "https://",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "eval(",
+        ] {
             assert!(!response.contains(forbidden), "{path} contains {forbidden}");
         }
     }

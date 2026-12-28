@@ -1,0 +1,122 @@
+import { createSignal } from "solid-js";
+import { withDocumentWindow } from "./globals.js";
+
+const INITIAL_SHELL = {
+  sidebar: "expanded",
+  drawerOpen: false,
+  connection: "connecting",
+  peekOpen: "closed",
+  peekMode: "closed",
+  statusText: "Not connected",
+  vaultLabel: "",
+  activePath: "",
+  conflicts: {
+    hidden: true,
+    text: "",
+    label: "0 findings",
+    navLabel: "Conflicts and diagnostics",
+  },
+  commands: [],
+  gateHidden: false,
+  gateMessage: "",
+  connectDisabled: false,
+  reloadDisabled: true,
+  newTask: {
+    disabled: true,
+    title: "Task composer is not available in this preview yet",
+    reason: "Task composer is not available in this preview yet",
+  },
+  search: {
+    disabled: true,
+    title: "Global search requires the search query API",
+  },
+  help: {
+    disabled: true,
+    title: "Keyboard help is not available yet",
+  },
+  undo: {
+    ariaDisabled: "true",
+    title: "Not connected to the local service.",
+    reason: "Not connected to the local service.",
+  },
+  redo: {
+    ariaDisabled: "true",
+    title: "Not connected to the local service.",
+    reason: "Not connected to the local service.",
+  },
+  sidebarToggle: { label: "Open sidebar", expanded: "false" },
+  inert: false,
+  peekInert: false,
+};
+
+const INITIAL_BANNERS = {
+  stale: "",
+  title: "",
+  historyBanner: { message: "", kind: "success", alert: false },
+  composer: { message: "", kind: "success", actionLabel: "", actionId: "" },
+  lifecycle: { message: "", kind: "info", alert: false },
+  serviceUnavailable: false,
+  updateAvailable: false,
+};
+
+const INITIAL_TITLE_INPUT = {
+  context: "panel",
+  nodeId: "",
+  surface: "",
+  draft: "",
+  disabled: true,
+  locked: false,
+  busy: false,
+};
+
+const INITIAL_TITLE_PANEL = {
+  hidden: true,
+  selectionLabel: "",
+  draft: "",
+  disabled: true,
+  saveDisabled: true,
+  pending: false,
+  awaitingRefresh: false,
+  statusText: "",
+  phase: "",
+  showInput: true,
+};
+
+export function createUiModel(doc, win) {
+  const wrap = (callback) => withDocumentWindow(doc, win, callback);
+  const [shell, setShellState] = createSignal({ ...INITIAL_SHELL });
+  const [banners, setBannersState] = createSignal({ ...INITIAL_BANNERS });
+  const [toast, setToastSignal] = createSignal(null);
+  const [announcement, setAnnouncement] = createSignal("");
+  const [politeMessage, setPoliteMessage] = createSignal("");
+  const [assertiveMessage, setAssertiveMessage] = createSignal("");
+  const [titlePanel, setTitlePanelState] = createSignal({ ...INITIAL_TITLE_PANEL });
+  const [titleInput, setTitleInputState] = createSignal({ ...INITIAL_TITLE_INPUT });
+  const [inlineTitle, setInlineTitleSignal] = createSignal(null);
+
+  return {
+    shell,
+    banners,
+    toast,
+    announcement,
+    politeMessage,
+    assertiveMessage,
+    titlePanel,
+    titleInput,
+    inlineTitle,
+    setShell: (patch) =>
+      wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
+    setBanners: (patch) =>
+      wrap(() => setBannersState((previous) => ({ ...previous, ...patch }))),
+    setToast: (value) => wrap(() => setToastSignal(value)),
+    setAnnouncement: (value) => wrap(() => setAnnouncement(String(value || ""))),
+    setPoliteMessage: (value) => wrap(() => setPoliteMessage(String(value || ""))),
+    setAssertiveMessage: (value) =>
+      wrap(() => setAssertiveMessage(String(value || ""))),
+    setTitlePanel: (value) =>
+      wrap(() => setTitlePanelState({ ...INITIAL_TITLE_PANEL, ...value })),
+    setTitleInput: (value) =>
+      wrap(() => setTitleInputState({ ...INITIAL_TITLE_INPUT, ...value })),
+    setInlineTitle: (value) => wrap(() => setInlineTitleSignal(value)),
+  };
+}

@@ -1,4 +1,5 @@
 import ExpDom from "../dom.js";
+import { createApp } from "../app.mjs";
 
 (async function renderVisualFixture() {
   try {
@@ -11,6 +12,15 @@ import ExpDom from "../dom.js";
   window.addEventListener("error", (event) => errors.push(String(event.message || event.error || "error")));
   window.addEventListener("unhandledrejection", (event) => errors.push(String(event.reason || "rejection")));
 
+  createApp({
+    document: doc,
+    window,
+    fetch: async () => {
+      throw new Error("visual fixture must not fetch");
+    },
+    schedule: () => 0,
+    cancelSchedule: () => {},
+  });
   doc.documentElement.setAttribute("data-theme", theme);
   doc.documentElement.setAttribute("data-density", density);
   const shell = doc.querySelector("#app-shell");

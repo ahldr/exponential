@@ -5567,3 +5567,11 @@ svg {
   max-height: 140px;
   overflow: auto;
 }
+
+.exp-legacy-host {
+  display: contents;
+}
+
+.exp-title-input-slot {
+  display: contents;
+}

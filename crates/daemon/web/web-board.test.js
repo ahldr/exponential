@@ -1868,8 +1868,8 @@ test("disposing during an active drag or pending touch long-press cancels timers
   assert.equal(harness.app.state.drag, null);
   assert.equal(harness.app.state.dragPending, null);
   assert.equal(source.getAttribute("data-dragging"), null);
-  fire(doc.getElementById("view"), "pointermove", { clientX: 20, clientY: 260 });
-  fire(doc.getElementById("view"), "pointerup", { clientX: 20, clientY: 260 });
+  fire(doc.body, "pointermove", { clientX: 20, clientY: 260 });
+  fire(doc.body, "pointerup", { clientX: 20, clientY: 260 });
   await settle();
   assert.equal(harness.client.sent.length, sentBeforeDispose);
   assert.equal(server.state.calls.length, callsBeforeDispose);
@@ -1895,7 +1895,7 @@ test("disposing during an active drag or pending touch long-press cancels timers
   assert.equal(touchHarness.clock.pending(), 0);
   assert.equal(touchSource.getAttribute("data-dragging"), null);
   touchHarness.clock.advance(300);
-  fire(touchDoc.getElementById("view"), "pointerup", { clientX: 0, clientY: 0, pointerType: "touch" });
+  fire(touchDoc.body, "pointerup", { clientX: 0, clientY: 0, pointerType: "touch" });
   await settle();
   assert.equal(touchHarness.client.sent.length, touchSent);
   assert.equal(touchHarness.app.state.drag, null);

@@ -3,8 +3,10 @@
 Paths are relative to `crates/daemon/web`. Browser UI tests use a fresh jsdom
 instance parsed from the real `index.html` against a loopback URL, with the
 Vite-built CommonJS test client (`client.cjs`) loaded from `EXP_WEB_BUILD`.
-Tests never execute shell scripts or fetch resources. Build the client and run
-one file from the repository root:
+`index.html` now carries only the sprite and `#app-root`; `createApp` mounts the
+Solid shell and legacy mount hosts before the controller queries route/overlay
+elements. Tests never execute shell scripts or fetch resources. Build the
+client and run one file from the repository root:
 
 ```sh
 nix develop -c sh -c 'export EXP_WEB_BUILD="$PWD/target/web-check"; node crates/daemon/web/build-web.mjs "$EXP_WEB_BUILD" app client visual; node --test crates/daemon/web/web-keys.test.js'
@@ -31,7 +33,8 @@ original global descriptors.
   scenario geometry.
 - Real UI in the harness: `web-<feature>.test.js` where feature is `workspace`,
   `keys`, `tree`, `board`, `structure`, `bulk`, `capture`, `complete`,
-  `title-editor`, `fields`, `feedback`, `drafts`, `history` or `lifecycle`.
+  `title-editor`, `fields`, `feedback`, `drafts`, `history`, `shell` or
+  `lifecycle`.
   Assert visible state, focus, selected IDs and emitted mutations. Avoid
   call-order assertions; dispose apps before closing windows and keep repeated
   mounts/idempotent disposal covered in `app-lifecycle.test.js`.

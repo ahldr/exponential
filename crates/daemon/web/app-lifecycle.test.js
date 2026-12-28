@@ -90,8 +90,9 @@ test("disposing a mounted shell cancels owned work before a fresh mount on the s
   assert.equal(polls.size, 0);
   assert.equal(channels.size, 0);
   assert.equal(oldToken.value, "");
-  assert.equal(document.getElementById("token").value, "");
-  assert.equal(document.getElementById("view").children.length, 0);
+  assert.equal(document.getElementById("app-shell"), null);
+  assert.equal(document.getElementById("token"), null);
+  assert.equal(document.getElementById("view"), null);
   const calls = client.sent.length;
   await click(oldConnect);
   assert.equal(press(document.body, "KeyG", { key: "g" }).defaultPrevented, false);
@@ -202,7 +203,7 @@ test("disposing during an in-flight save ignores its expired response", async ()
   assert.equal(app.state.stale, false);
   assert.notEqual(app.state.commandFeedback && app.state.commandFeedback.phase, "uncertain");
   assert.equal(app.state.editNotice.includes("We couldn’t confirm"), false);
-  assert.equal(document.getElementById("status").textContent, "Not connected");
+  assert.equal(document.getElementById("app-shell"), null);
   assert.equal(client.sent.filter((entry) => entry.method === "node.edit_title").length, 1);
 });
 

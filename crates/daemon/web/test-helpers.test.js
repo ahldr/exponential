@@ -3,8 +3,10 @@
 const assert = require("node:assert/strict");
 const { test } = require("./test-helpers/test.js");
 const {
+  configureWindow,
   createDocument,
 } = require("./test-helpers/dom.js");
+const { createApp } = require("./test-helpers/client.js");
 
 const {
   DEFAULT_ACTOR,
@@ -22,14 +24,30 @@ const {
 
 test("the document loads the real shell without running its scripts or fetching resources", () => {
   const doc = createDocument();
+  configureWindow(doc, {});
+  const rawHtml = doc.documentElement.outerHTML;
+  assert.equal(doc.defaultView.Exponential, undefined);
+  assert.equal(doc.getElementById("app-shell"), null);
+  assert.ok(doc.getElementById("app-root"));
+  createApp({
+    document: doc,
+    window: doc.defaultView,
+    fetch: async () => {
+      throw new Error("shell rendering must not fetch");
+    },
+    schedule: () => ({ callback() {} }),
+    cancelSchedule: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
   const rawIds = Array.from(doc.querySelectorAll("[id]"), (element) => element.id);
   const attrs = ["for", "aria-controls", "aria-labelledby", "aria-describedby"];
   const rawRefs = [...doc.querySelectorAll(attrs.map((name) => `[${name}]`).join(","))]
     .flatMap((element) => attrs.flatMap((attr) => (element.getAttribute(attr) || "")
       .split(/\s+/).filter(Boolean).map((target) => ({ attr, target, tag: element.tagName }))));
   assert.equal(doc.defaultView.Exponential, undefined);
-  assert.ok(rawIds.length >= 60, `expected full index.html IDs, got ${rawIds.length}`);
-  assert.equal(new Set(rawIds).size, rawIds.length, "index.html must have no duplicate IDs");
+  assert.ok(rawIds.length >= 60, `expected full rendered shell IDs, got ${rawIds.length}`);
+  assert.equal(new Set(rawIds).size, rawIds.length, "rendered shell must have no duplicate IDs");
 
   assert.equal(doc.documentElement.getAttribute("lang"), "en");
   assert.equal(doc.documentElement.getAttribute("data-theme"), "dark");
@@ -45,7 +63,7 @@ test("the document loads the real shell without running its scripts or fetching 
   assert.equal(doc.querySelector('a.exp-nav-item[href="/conflicts"]'), doc.getElementById("conflicts-nav"));
 
   for (const id of rawIds) {
-    assert.ok(doc.getElementById(id), `missing parsed #${id}`);
+    assert.ok(doc.getElementById(id), `missing rendered #${id}`);
   }
   for (const ref of rawRefs) {
     assert.ok(
@@ -53,6 +71,7 @@ test("the document loads the real shell without running its scripts or fetching 
       `dangling ${ref.attr}="${ref.target}" on <${ref.tag}>`
     );
   }
+  assert.ok(rawHtml.includes("app-root"));
 });
 
 test("test-helpers/rpc emits schema-accurate daemon capabilities, preview, detail, workflow, and edit_title payloads", async () => {

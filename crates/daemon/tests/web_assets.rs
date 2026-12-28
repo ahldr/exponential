@@ -90,63 +90,27 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
     assert!(html.starts_with("<!doctype html>"));
     assert!(html.contains("lang=\"en\""));
     for expected in [
-        "class=\"exp-skip-link\"",
-        "href=\"#main-content\"",
-        "role=\"banner\"",
-        "id=\"sidebar\"",
-        "aria-label=\"Primary\"",
-        "id=\"main-content\"",
-        "id=\"view-header\"",
-        "id=\"filter-bar\"",
-        "id=\"stale\"",
-        "role=\"alert\"",
-        "id=\"connection-gate\"",
-        "id=\"token\"",
-        "id=\"connect\"",
-        "id=\"status\"",
-        "role=\"status\"",
-        "id=\"reload\"",
-        "id=\"view\"",
-        "id=\"edit-title\"",
-        "id=\"save-title\"",
-        "id=\"tabs\"",
-        "role=\"tablist\"",
-        "id=\"peek-region\"",
-        "id=\"palette-root\"",
-        "id=\"modal-root\"",
-        "id=\"toast-viewport\"",
-        "id=\"live-polite\"",
-        "aria-live=\"polite\"",
-        "id=\"live-assertive\"",
-        "aria-live=\"assertive\"",
+        "id=\"app-root\"",
+        "data-exp-ui-root",
         "src=\"/boot.js\"",
-        "id=\"drafts-section\"",
-        "id=\"drafts-list\"",
-        "id=\"draft-storage-status\"",
-        "id=\"history-undo\"",
-        "id=\"history-redo\"",
-        "id=\"history-undo-reason\"",
-        "id=\"history-redo-reason\"",
-        "id=\"history-feedback\"",
-        "href=\"/favicon.ico\"",
         "src=\"/app.js\"",
-        "id=\"export-csv\"",
-        "id=\"export-markdown\"",
-        "id=\"export-warning\"",
-        "Exports leave the protected vault",
+        "href=\"/favicon.ico\"",
         "href=\"/app.css\"",
         "name=\"theme-color\"",
         "rel=\"manifest\" href=\"/manifest.webmanifest\"",
         "rel=\"icon\" type=\"image/svg+xml\" href=\"/icons/icon.svg\"",
-        "id=\"drawer-scrim\"",
-        "id=\"new-task-reason\"",
-        "id=\"conflicts-nav\"",
-        "id=\"conflicts-count\"",
-        "href=\"/conflicts\"",
-        "data-kind=\"stale\"",
+        "name=\"viewport\"",
     ] {
-        assert!(html.contains(expected), "shell missing {expected}");
+        assert!(html.contains(expected), "static shell missing {expected}");
     }
+    assert!(
+        !html.contains("id=\"app-shell\""),
+        "shell markup is owned by Solid"
+    );
+    assert!(
+        !html.contains("id=\"token\""),
+        "connection gate is owned by Solid"
+    );
     assert_eq!(html.matches("<script ").count(), 2);
     assert!(html.contains("<script src=\"/boot.js\"></script>"));
     assert!(html.contains("<script src=\"/app.js\" defer></script>"));
@@ -157,6 +121,45 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
     assert!(!html.contains(" style="));
     assert!(!html.contains("<style"));
     assert!(!html.contains(" onclick="));
+
+    let (_, bundle_body) = get(addr, "/app.js");
+    let bundle = text(&bundle_body);
+    for expected in [
+        "exp-skip-link",
+        "app-shell",
+        "exp-topbar",
+        "sidebar",
+        "main-content",
+        "view-header",
+        "filter-bar",
+        "peek-region",
+        "palette-root",
+        "modal-root",
+        "toast-viewport",
+        "banner-region",
+        "live-polite",
+        "live-assertive",
+        "connection-gate",
+        "new-task-reason",
+        "conflicts-nav",
+        "conflicts-count",
+        "drafts-list",
+        "draft-storage-status",
+        "history-undo",
+        "history-redo",
+        "history-undo-reason",
+        "history-redo-reason",
+        "history-feedback",
+        "export-csv",
+        "export-markdown",
+        "Exports leave the protected vault",
+        "drawer-scrim",
+    ] {
+        assert!(
+            bundle.contains(expected),
+            "Solid shell bundle missing {expected}"
+        );
+    }
 
     let required_icons = [
         "mark",
@@ -328,8 +331,13 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
             "{path} frame CSP"
         );
         let source = text(&body);
+        let expected_inner_html = if path == "/app.js" { 1 } else { 0 };
+        assert_eq!(
+            source.matches("innerHTML").count(),
+            expected_inner_html,
+            "{path} innerHTML references"
+        );
         for forbidden in [
-            "innerHTML",
             "outerHTML",
             "insertAdjacentHTML",
             "document.write",
@@ -455,7 +463,7 @@ fn shell_routes_serve_the_app_and_unknown_or_traversal_paths_stay_404() {
         assert_eq!(status(&headers), 200, "{path}");
         assert!(headers.contains("text/html"), "{path}");
         assert!(headers.contains("frame-ancestors 'none'"), "{path}");
-        assert!(text(&body).contains("id=\"main-content\""), "{path}");
+        assert!(text(&body).contains("id=\"app-root\""), "{path}");
     }
     for path in [
         "/unknown",
