@@ -221,8 +221,10 @@ permission to intercept text input or IME composition.
 
 Use the pinned Nix shell. Keep `Cargo.lock` and `flake.lock` under version
 control. Update the Rust toolchain file alongside a compiler change in Nix.
-Prefer the standard library. Add dependencies only when needed, scoped to the
-consuming crate. Check maintenance, license and target support first.
+Use the standard library for simple needs. Prefer popular, well-maintained
+libraries over rolling our own. Add dependencies only when needed, scope
+them to the consumer, and check maintenance, license, target support and fit
+with the project's boundaries first.
 
 Use Rust 2024, workspace lints and rustfmt defaults. Return actionable errors
 with file or command context. Avoid panics on user input. Test observable

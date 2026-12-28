@@ -11,6 +11,7 @@ superseding decisions before relying on an older document.
 | Offline commands and MCP | [CLI reference](../crates/cli/README.md), ADRs 0007 and 0016 |
 | Auth, change feed, retries, errors | [RPC reference](../crates/daemon/README.md), ADRs 0012 (proposed), 0015 and 0017 |
 | Visual behavior and acceptance | [Frontend design](frontend-design.md): §1.6 milestones, §2.7 keys, §2.9 review, §3.6 budgets, §3.9 verification |
+| Web renderer, build and test harness | [ADR 0019](adr/0019-solidjs-web-frontend.md), [SolidJS migration notes](solidjs-migration.md) |
 | Timing and fixtures | [Web performance](web-performance.md), [index benchmark](index-benchmark.md) |
 | Platform direction | ADR 0015 for desktop, 0018 for Android. The native desktop and Neovim prototype decisions are historical. |
 

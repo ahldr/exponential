@@ -330,7 +330,8 @@ Use a temporary copy when testing the CLI.
 | [0012](docs/adr/0012-fence-uncertain-rpc-retries.md) | Proposed | Record local retry intent and never replay uncertain Org writes |
 | [0013](docs/adr/0013-neovim-motion-daemon.md) | Superseded | Drive desktop Vim motions via a hardened embedded Neovim daemon with built-in fallback; superseded by [0015](docs/adr/0015-web-first-local-frontend.md) |
 | [0014](docs/adr/0014-guard-cross-file-metadata.md) | Proposed | Keep metadata-safe replacement mandatory in cross-file move recovery |
-| [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security, platform timing and key-map amendments; Android timing amended by 0018 |
+| [0015](docs/adr/0015-web-first-local-frontend.md) | Accepted | Web-first local frontend; retire egui/Neovim prototype; shell, storage, security and key map; Android timing amended by 0018, renderer by 0019 |
 | [0016](docs/adr/0016-shared-validated-command-execution.md) | Accepted | Shared validated command planning, previews, batches and history for CLI and RPC |
 | [0017](docs/adr/0017-local-web-launch-token.md) | Accepted | One-shot local web launch URL token for `--open`/`just web`, stripped before connect with fail-closed fallback |
 | [0018](docs/adr/0018-native-android-client.md) | Accepted | Native Kotlin/Compose Android phone client using local Org files and shared core contracts, after web MVP and device prerequisites; mobile web best-effort only |
+| [0019](docs/adr/0019-solidjs-web-frontend.md) | Accepted | Adopt SolidJS directly for the local web UI with a pinned Vite build and jsdom tests; retain existing service and vault contracts |

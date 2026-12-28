@@ -1,6 +1,6 @@
 # 0015. Adopt a web-first local frontend
 
-**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) for one-shot local loopback launch URL token provisioning, and by [0018](0018-native-android-client.md) for D-10 and Android platform timing (native Kotlin/Compose phone client; mobile web best-effort only).
+**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) for one-shot local loopback launch URL token provisioning, [0018](0018-native-android-client.md) for D-10 and Android platform timing (native Kotlin/Compose phone client; mobile web best-effort only), and [0019](0019-solidjs-web-frontend.md) for the D-03 renderer and build.
 
 ## Context
 
@@ -19,6 +19,9 @@ authoritative over boundaries.
 ## Decision
 
 ### Web-first frontend and delivery
+
+The framework-free renderer preference below is historical; [0019](0019-solidjs-web-frontend.md)
+adopts SolidJS without changing the loopback service or vault boundary.
 
 Adopt a browser-based single-page frontend served by the existing local service
 on numeric loopback (`127.0.0.1`/`::1`) over one Org vault. The server returns
@@ -268,7 +271,7 @@ the detailed slice and disposition tables.
 | --- | --- |
 | D-01 | Triage `/triage` = `INBOX` task intake; Inbox `/inbox` = notifications; My Work tabs Focus/Due/Waiting/Triage/Activity. |
 | D-02 | `/backlog` category after `IDX-8` with interim grouped-by-epic notice; `/tasks`/`/active` built-ins; `/outline`/`/list` aliases; preserve grouped default. |
-| D-03 | Framework-free static SPA shell over same-origin JSON-RPC, bundled versioned assets, strict CSP, no remote assets/executable vault text. |
+| D-03 | Static SPA shell over same-origin JSON-RPC, bundled versioned assets, strict CSP, no remote assets/executable vault text. Renderer amended by [0019](0019-solidjs-web-frontend.md). |
 | D-04 | ADR 0004/0013 superseded; prototype/Neovim daemon retired and removed; ADR 0005 command semantics kept with web key-map amendments. |
 | D-05 | No persisted cycle entity in v1; derived device-local review windows and pending pickers; schema ADR required for `EXP_TYPE: cycle`. |
 | D-06 | Rules device-local JSON with export/import; saved views device-local until inert `views.org` schema approval (`VIEW-14`); preferences/reminders/notifications always device-local. |

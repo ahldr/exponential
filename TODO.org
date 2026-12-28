@@ -1757,43 +1757,28 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4f8d93f5eeea][FIX-3]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fb42ef0f02c][SYNC-7]]
 Restore a fresh device from Org files alone and verify current project state through the packaged service and web artifact; add the restore proof for the chosen deliverables.
 
-* Reduce test duplication and simplify the web frontend :DEBT:
+* Simplify the web frontend with SolidJS :DEBT:
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7484-9e41-867fc121bef1
 :EXP_TYPE: epic
 :END:
-Run DEBT-0001 through DEBT-0009 and DEBT-0021 independently once their linked
-prerequisites and resources are available. DEBT-0009 is the adoption gate:
-only an accepted ADR and passing measurements make it DONE. On failure,
-leave it open, stop DEBT-0010 through DEBT-0020 and report the failed metrics.
-Do not substitute another framework or relax a budget.
+[[file:docs/adr/0019-solidjs-web-frontend.md][ADR 0019]] adopts SolidJS directly.
+The DEBT-0009 pilot's failed line-count gate and the DEBT-0010 through
+DEBT-0020 chain are superseded, not prerequisites. There is no new bake-off
+or source-line target. The [[file:docs/solidjs-migration.md][migration notes]]
+define the build, behavior and verification contract.
 
-Implementation contract for all children (paths relative to crates/daemon/web
-unless qualified): SolidJS with plain JavaScript JSX, Vite and vite-plugin-solid.
-Use ES modules for new UI code under ui/. Use Solid signals for local input
-and transient UI state, memos for derived values, onCleanup for subscriptions.
-Keep domain rules in Rust and existing JS models authoritative. Components
-receive read accessors and named callbacks. No router, global state library,
-component kit, CSS framework, SSR, hydration, second vault cache or direct
-RPC from components. Preserve app.css tokens, roles, labels and keyboard map.
-Render vault values as text, never raw HTML. Never write from a reactive effect.
+Prefer maintained libraries and existing tooling over custom equivalents
+when they fit the security, offline, budget and single-user boundaries.
+Keep existing models, named commands and vault semantics. Remove each
+replaced renderer in its slice and keep one DOM owner per surface. Where
+practical, keep slices independently revertible through Git.
 
-During migration each screen has exactly one DOM owner. Mount on a dedicated
-host, retain the disposer and call it before replacing that host. Keep
-createApp(options) injectable. Pure models remain runnable with node --test.
-No new global event bus, mutable app-wide context object or parallel renderer
-behind a permanent flag. Where tickets touch the same integration file,
-rebase on the merged owner and rerun checks before integrating.
-
-For each migration, run the affected journeys before and after, remove the
-replaced code and report net source lines including shared helpers. Keep each
-slice independently revertible. Use temporary vault copies for write checks.
-Run `nix develop -c just web-check` for web changes and
-`nix develop -c just check` before integration. Record baseline and candidate commits, commands,
-test counts, measurements and remaining limitations in the ticket. No new
-skips, weakened assertions or production test hooks. Browser tickets require
-the served release shell and a recorded browser version. Existing MVP
-acceptance tickets retain their own gates.
+Run the affected journeys before and after, `nix develop -c just web-check`
+per slice, and `nix develop -c just check` before integration. Use temporary
+vault copies and private coordination directories for writes. Preserve
+critical assertions; a skipped check is not evidence. Browser checks use
+the served release shell. Existing MVP acceptance gates stay in place.
 
 ** DONE Share the workspace, tree and board test fixtures
 CLOSED: [2026-12-28 Mon 11:06]
@@ -1994,329 +1979,83 @@ Increment a connection generation on dispose and a request counter per read
 channel. Accept a result only when both the generation and counter match. Keep
 mode checks inside source selection and capability policy, not components.
 Verified 2026-12-28 in isolated worktree branch task/debt-0008 rebased onto master e179875 (candidate commit ea7089e): added `workspace.js::createDataSource` selected by `capabilitiesSupportPaged` with one interface exposing `readView`, `readDetail`, `search`, `can`, `dispose`, normalized `nodes`/`sections`/`layout`/`rows`/`currentView`, local snapshot view/detail/search projections, paged `view.query`/`node.detail`/`search.query` reads and paging, per-channel request counters, a generation incremented on dispose, stale-result rejection, malformed-response validation, runtime retry-scope policy for paged structure/tree/board commands, unchanged search handling, key-over-id detail selector precedence, and named `SnapshotUnsupportedError` (-32602, `snapshot_unsupported`) rejection of snapshot ad-hoc queries, URL filters, cursor paging, display overrides and missing views. Wired `app.js::installDataSource` at connect and reconnect with capability negotiation that never downgrades on authentication, malformed capabilities/data or transport failure; routed rows, selection resolution, revision probes, detail, peek, search and command handlers through the source with identity/generation guards; routed initial and navigated fallback deep links through `handleSnapshotRoute`/`loadViewQuery`, set `state.activeView` from source results, assigned `state.filterText` from route filters (clearing stale paged filter state on reconnect), surfaced fallback `state.viewError` UI, enabled snapshot search/detail commands with Back route restoration, and routed active-view and field/checklist capability reasons through `source.can`. Kept the labelled snapshot fallback and its write restrictions, disposed old sources on reconnect, and verified stale old-connection responses cannot populate the new workspace. Rebasing onto e179875 ported snapshot-enabled search/detail command handlers into master's DEBT-0006 command handler map while preserving DEBT-0007 transitions and unrelated TODO statuses/evidence. Files changed: `crates/daemon/web/workspace.js`, `crates/daemon/web/app.js`, `crates/daemon/web/MAP.md`, `crates/daemon/web/workspace.test.js`, `crates/daemon/web/web-workspace.test.js`. Checks: `nix develop -c node --test crates/daemon/web/workspace.test.js` (20 pass); `nix develop -c node --test crates/daemon/web/web-workspace.test.js` (81 pass); `nix develop -c node --test crates/daemon/web/web-tree.test.js` (9 pass); `nix develop -c node --test crates/daemon/web/app.test.js` (31 pass); `nix develop -c just web-check` (514 pass); `git diff --check` clean. Limits: snapshot fallback only projects stored snapshot views and explicitly rejects unsupported routes/filters/display overrides; paged-only mutations remain capability-gated; no Rust files changed so Rust checks were not run; real-browser IME, screen-reader and platform checks remain unverified.
-** TODO Benchmark SolidJS against modular vanilla rendering and decide
+** CANCELLED Benchmark SolidJS against modular vanilla rendering and decide
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-744a-8c51-8390fd5d510f
 :EXP_KEY: DEBT-0009
-:EXP_MODEL: openai/gpt-6-sol#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2ad65-f003-7316-97ed-f81abc978b83][WEB-8]]
-Depends on: [[id:01a2b98d-237f-7f61-8595-31f00d08f549][WEB-20]]
-Prototype the same searchable command palette in SolidJS and extracted
-vanilla modules. Use identical commands, keyboard journeys and fixtures.
-Compare both against master for hand-written code including glue and tests,
-dependency and build cost, compressed shell bytes, startup, p95 open/filter
-latency, heap and focus restoration. Check CSP, inert vault text, offline
-delivery, license, maintenance and supported browser compatibility.
-
-Proceed only if SolidJS reduces maintained UI and test code versus modular
-vanilla, removes manual DOM synchronization and meets frontend-design §3.6,
-including the 500 KB compressed shell and 50/30 ms palette limits. Record
-the measurements and decision. Adoption requires a reviewed ADR amending
-0015 and a README link. Discard experimental code outside the chosen path.
-
-Use 88aa2b0 as the frozen pre-debt baseline for final size reporting. For
-the pilot use one recorded master SHA for both candidate builds. Replace
-only renderPalette and its DOM listeners in each temporary build; keep
-palette.js, commands.js, key handling, CSS and test journeys identical.
-Build the Solid candidate with solid-js, vite and vite-plugin-solid in
-production client mode. No other UI dependencies. Include the runtime in
-the served shell measurement. Never serve both implementations together.
-
-Run the WEB-8 release fixture on the same host/browser for each build.
-Discard five warm-ups, record 50 open/filter/close samples and use sorted
-sample 48 for p95. Count nonblank, noncomment lines with the same tokei
-version for each candidate, including new build glue, adapters and tests;
-exclude generated output, lockfiles and installed packages. Require strictly
-fewer combined maintained lines than modular vanilla, no extra runtime
-network requests, keyboard/focus parity and all applicable §3.6 budgets.
-Publish raw counts, dependency versions, browser versions and the rollback
-SHA in the ADR. Do not mark DONE for a negative or inconclusive result.
-Verified 2026-12-28 in isolated worktree branch task/debt-0009: pilot baseline
-master c8e8420 (frozen final-size baseline 88aa2b0), Chrome 159.0.8154.113
-macOS arm64, tokei 15.0.0; exact pinned dependencies solid-js 1.9.21, vite
-7.3.8 and vite-plugin-solid 2.11.17. Decision: FAIL — do not adopt SolidJS; no
-ADR or README change, experimental prototype code discarded, DEBT-0009 left
-open, and DEBT-0010 through DEBT-0020 stopped per epic requirements.
-Maintained tokei code lines (production / tests-tooling / combined): frozen
-88aa2b0 46,389 / 44,369 / 90,758; master c8e8420 46,533 / 41,849 / 88,382;
-modular vanilla 46,589 / 41,850 / 88,439; SolidJS 46,661 / 42,232 / 88,893.
-SolidJS fails the strictly-fewer-lines gate versus modular vanilla by +454
-combined (+72 production, +382 tests-tooling). Served shell compressed: master
-482.405 KB, vanilla 483.280 KB, Solid 487.564 KB (all <= 500 KB; 0 remote
-references). Palette p95 open/filter/close in ms (50 samples after 5 warm-ups,
-sorted sample 48): master 10.70 / 0.90 / 15.30, vanilla 11.00 / 1.00 / 15.70,
-Solid 11.70 / 1.50 / 21.20 (all within 50/30 ms). Keyboard/focus/inert parity
-and `just web-check` 496/496 passed on both candidates. Unresolved §3.6
-failures: scroll frame p95 in headless Chrome ~22-24 ms FAIL on all three
-builds; master and vanilla view-switch p95 ~51.5-51.7 ms FAIL (Solid 49.8 ms
-PASS on that run); only Chrome exercised, with WebKit, Firefox, Linux, real
-IME and screen-reader checks unverified. Raw temporary artifacts:
-/tmp/debt-0009-pilot/results (plus temporary scripts and candidate source
-trees under /tmp/debt-0009-pilot; not committed).
-** TODO Build and serve reproducible SolidJS assets
+The 2026-12-28 palette pilot failed the old gate by 454 maintained lines
+against modular vanilla. Its Solid candidate measured 487.564 KB compressed
+and 11.70/1.50 ms p95 palette open/filter on Chrome 159/macOS. Scroll missed
+the target on all three builds; native input and other engines were not
+verified. Full evidence remains in Git at 6bb122b. ADR 0019 supersedes the
+gate; the prototype is not a deliverable or an implementation prerequisite.
+** CANCELLED Build and serve reproducible SolidJS assets
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7e87-b843-947fc4dd578a
 :EXP_KEY: DEBT-0010
-:EXP_MODEL: openai/gpt-6-sol#high
-:EXP_REQUIRES: github
 :END:
-Depends on: [[id:01a2bbf8-7f29-744a-8c51-8390fd5d510f][DEBT-0009]]
-Depends on: [[id:01a2bbf8-d742-7ba4-a9cb-2954b7abb706][DEBT-0021]]
-Pin the accepted compiler, runtime and build dependencies in the Nix workflow
-and lockfiles. Compile JSX for browser and headless tests from the same
-source. Integrate with just web, web-check, daemon packaging and CI. Keep
-the offline CLI build independent of Node. Verify clean Linux and macOS
-builds, matching asset hashes on repeated builds, strict CSP, static-only
-service-worker caching and rollback to the previous shell. Run nix flake check.
-
-Use a private package.json and package-lock.json under crates/daemon/web.
-Pin exact versions from the accepted pilot. Provide dependencies from the
-pinned flake with importNpmLock; no package installation or network requests
-in Cargo build scripts. Use Vite library mode, vite-plugin-solid, one browser
-IIFE client bundle, no dynamic chunks, inline scripts, dev server or CDN.
-Keep boot.js synchronous and sw.js separate. Keep existing CSS external.
-Compile the injectable createApp export for node --test with browser resolution
-conditions so Solid's server stub is never used for DOM tests.
-
-Have crates/daemon/build.rs invoke the Nix-provided build command into
-OUT_DIR and declare rerun inputs for sources, configuration and lockfile.
-Embed the output through src/web.rs at /app.js. Preserve the existing
-versioned URL policy. Update index.html, asset parity tests and service
-worker inventory together. Do not check in generated JS. Keep node_modules
-and build output out of source discovery. Validate a clean checkout with
-the documented Cargo commands inside nix develop, not just `just web`.
-** TODO Replace the handwritten test DOM with a standards-based headless DOM
+Superseded by [[id:01a2bc82-2fbf-730f-9a97-d1724bb6ff56][DEBT-0022]].
+** CANCELLED Replace the handwritten test DOM with a standards-based headless DOM
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7819-82dc-e6457c4dbb64
 :EXP_KEY: DEBT-0011
-:EXP_MODEL: openai/gpt-6-luna#high
 :END:
-Depends on: [[id:01a2bbf8-7f29-7114-bc5b-3f3ee9a35b74][DEBT-0001]]
-Depends on: [[id:01a2bbf8-7f29-7759-98be-6d7d825c059b][DEBT-0002]]
-Depends on: [[id:01a2bbf8-7f29-76a6-9581-19ee3ec31eee][DEBT-0003]]
-Depends on: [[id:01a2bbf8-7f29-7e87-b843-947fc4dd578a][DEBT-0010]]
-Use a maintained test-only DOM that can mount the compiled client and parse
-the real shell. Replace FakeDocument, FakeElement and the custom selector
-parser. Retain deterministic clocks, gated RPC and explicit geometry stubs
-only where layout is unavailable. Verify event propagation, focus, accessible
-names and cleanup across repeated mounts. Run all web suites without a
-display or network. Exclude test dependencies from production assets.
-
-Use jsdom as a pinned devDependency and keep node:test and node:assert/strict.
-Create a fresh JSDOM from index.html per test with a loopback URL and script
-execution and resource loading disabled. Mount createApp explicitly. Add
-idempotent dispose() to the object returned by createApp(options). Track
-the poll handle, listeners and BroadcastChannel and release them on dispose.
-Use the window's native events and focus. Dispose before closing the window
-in test teardown. Isolate any required browser globals per test process and
-restore them on teardown. Do not emulate layout in a second DOM. Delete the
-handwritten parser and both fake classes after their last caller migrates.
-No jsdom dependency may appear in the served bundle.
-** TODO Ship the command palette as the first SolidJS component
+Superseded by [[id:01a2bc82-2fbf-730f-9a97-d1724bb6ff56][DEBT-0022]].
+** CANCELLED Ship the command palette as the first SolidJS component
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-756b-b589-8948398518ee
 :EXP_KEY: DEBT-0012
-:EXP_MODEL: openai/gpt-6-luna#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-7212-9fd9-a27dc02c674d][DEBT-0006]]
-Depends on: [[id:01a2bbf8-7f29-7819-82dc-e6457c4dbb64][DEBT-0011]]
-Mount the palette under one owned root. Reuse palette.js matching and the
-command registry. Remove the old palette renderer and listeners in the same
-change. Verify search, disabled reasons, nested Escape, IME suppression and
-return focus. Repeated open/close cycles must not accumulate handlers or
-dispatch twice. Repeat the pilot measurements against the served bundle.
-
-Implement ui/CommandPalette.jsx at #palette-layer. Keep the host outside
-the inert background. Replace its static children, retaining palette-input,
-palette-listbox, palette-status and aria-activedescendant semantics. Feed a
-signal from paletteModel.snapshot() after model updates. Keep keys.js as
-the single keyboard owner, including command-line mode. Remove renderPalette
-and its replaceChildren loop. After ten open/close cycles, one Enter on an
-enabled result must dispatch exactly once and return to the original target.
-** TODO Move list, outline and search rendering to keyed components
+Superseded by [[id:01a2bc82-2fc0-796b-b400-9b3b987a87d4][DEBT-0023]].
+** CANCELLED Move list, outline and search rendering to keyed components
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-77ba-b637-b7d2e4625501
 :EXP_KEY: DEBT-0013
-:EXP_MODEL: openai/gpt-6-sol#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-70a1-8bbc-e5e9f973d550][DEBT-0008]]
-Depends on: [[id:01a2bbf8-7f29-756b-b589-8948398518ee][DEBT-0012]]
-Keep one workspace owner for query results, selection, folding and paging.
-Render stable rows without rebuilding unaffected nodes or mirroring the
-vault in another store. Verify duplicate titles, unmanaged rows, stale
-search results, paging and manual scroll. On the 10,000-task fixture keep
-at most 150 rows mounted and selection/focus at or below 16 ms p95.
-
-Use ui/Workspace.jsx, TaskRow.jsx and SearchResults.jsx. Mount the active
-list or outline under #view. Key managed rows by vault and ID, unmanaged
-rows by path, revision and byte_start. Never use titles or array positions.
-Reconcile row identity across refreshes; a Solid For over freshly allocated
-objects alone is insufficient. Use one windowed range with overscan counted
-in the 150-row limit. Preserve focus by identity, not by forcing scroll on
-every reactive update. Verify with web-workspace.test.js and web-tree.test.js.
-** TODO Migrate the board and its move controls
+Superseded by [[id:01a2bc82-2fc0-796b-b400-9b3b987a87d4][DEBT-0023]].
+** CANCELLED Migrate the board and its move controls
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-78a8-872f-719a21e96a1e
 :EXP_KEY: DEBT-0014
-:EXP_MODEL: openai/gpt-6-luna#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-77ba-b637-b7d2e4625501][DEBT-0013]]
-Depends on: [[id:01a2bbf8-7f29-7de4-a18d-d897e9bc8135][DEBT-0007]]
-Render columns and cards from workspace state. Reuse existing state and rank
-planning for keyboard and pointer actions. Check horizontal navigation,
-selection after refresh, cancellation and stale refusal. Compare the exact
-Org diff and board order after a clean reindex on a temporary vault.
-
-Implement ui/Board.jsx as the board layout of Workspace, not a second route
-or selection store. Key columns by workflow keyword and cards by the same
-identity as TaskRow. Send pointer and keyboard intents through the registered
-handlers for executeBoardStateCommand and executeBoardRankCommand. Do not
-reorder optimistically. Verify equal titles with different IDs, a stale
-destination revision and a cancelled move in web-board.test.js. Do not
-implement new drag/drop or custom-column behavior from VIEW-2 here.
-** TODO Share detail and Peek components and field editors
+Superseded by [[id:01a2bc82-2fc0-78ce-91bb-38f9e95b173f][DEBT-0024]].
+** CANCELLED Share detail and Peek components and field editors
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7bd8-b090-3835cce55040
 :EXP_KEY: DEBT-0015
-:EXP_MODEL: openai/gpt-6-sol#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-77ba-b637-b7d2e4625501][DEBT-0013]]
-Depends on: [[id:01a2bbf8-7f29-7de4-a18d-d897e9bc8135][DEBT-0007]]
-Share task content, title, field and checklist editors across detail and
-Peek. Keep navigation history and return focus specific to each surface.
-Verify nested Peek, same-title targets, IME composition, explicit draft
-recovery and stale external edits. An unrelated refresh must not replace
-the active input, move its caret or submit a command.
-
-Implement ui/TaskDetail.jsx and FieldEditor.jsx, mounted by the detail
-route and #peek-region. Pass a surface-specific return target to the same
-editor. Use fields.js for value conversion and drafts.js for recovery.
-Bind the editing session to vault, task ID, field and base revision. A
-revision change marks the session stale instead of replacing its text.
-Render notes as text. Exercise web-fields.test.js, web-title-editor.test.js
-and web-drafts.test.js with a second-tab edit during composition.
-** TODO Migrate capture and reusable dialog behavior
+Superseded by [[id:01a2bc82-2fc0-7623-ac8d-059a4eccc393][DEBT-0025]].
+** CANCELLED Migrate capture and reusable dialog behavior
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-792a-99a2-393676eb98ae
 :EXP_KEY: DEBT-0016
-:EXP_MODEL: openai/gpt-6-luna#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-756b-b589-8948398518ee][DEBT-0012]]
-Depends on: [[id:01a2bbf8-7f29-7de4-a18d-d897e9bc8135][DEBT-0007]]
-Replace renderComposerModal with a component using composer.js and drafts.js.
-Share dialog labelling, focus containment, Escape and focus return with the
-palette where behavior matches. Check managed creation and INBOX capture,
-dirty cancellation, interrupted saves, draft expiry and return to the
-original task and scroll position. Confirm exactly one write per submission.
-
-Implement ui/Dialog.jsx and Composer.jsx at #modal-root. Dialog owns focus
-containment and invokes the key engine's existing top-layer close action.
-Keep #palette-layer outside the inert background; share focus behavior
-without moving that host. Composer owns input values and delegates validation
-to composer.js. Only the form submit handler may issue the create intent;
-Mod-Enter calls requestSubmit outside composition. Disable repeat submit
-until resolution. Test both Escape and Mod-Enter with web-capture.test.js.
-** TODO Migrate bulk previews, structure pickers and undo feedback
+Superseded by [[id:01a2bc82-2fc0-7c3a-ab2c-8a19a1131b1b][DEBT-0026]].
+** CANCELLED Migrate bulk previews, structure pickers and undo feedback
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-79ee-b7a2-d46521a622e8
 :EXP_KEY: DEBT-0017
-:EXP_MODEL: openai/gpt-6-sol#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-792a-99a2-393676eb98ae][DEBT-0016]]
-Depends on: [[id:01a2bbf8-7f29-77ba-b637-b7d2e4625501][DEBT-0013]]
-Use the shared dialog behavior and existing bulk.js and history.js models.
-Keep preview targets and revisions fixed across refreshes. Verify cross-page
-selection, destructive confirmation, move cancellation, per-item failures,
-uncertain outcomes and undo after a selection change. No mutation may run
-from a render effect or from merely reopening a dialog.
-
-Implement ui/BulkDialog.jsx, StructurePicker.jsx and HistoryFeedback.jsx.
-Freeze the preview's ordered IDs, revisions and parameters on entry. If
-selection or revisions change, disable confirmation and require a fresh
-preview. Confirm once with batch.apply; never retry the successful subset.
-Bind Undo to the returned history entry, not current selection. Remove
-buildBulkDialogContent after migrating its last action. Run web-bulk.test.js,
-web-structure.test.js and web-history.test.js.
-** TODO Migrate shell navigation, preferences and connection states
+Superseded by [[id:01a2bc82-2fc0-7c3a-ab2c-8a19a1131b1b][DEBT-0026]].
+** CANCELLED Migrate shell navigation, preferences and connection states
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7cb8-983a-ce0f6b15093d
 :EXP_KEY: DEBT-0018
-:EXP_MODEL: openai/gpt-6-luna#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-756b-b589-8948398518ee][DEBT-0012]]
-Depends on: [[id:01a2bbf8-7f29-70a1-8bbc-e5e9f973d550][DEBT-0008]]
-Move route chrome, saved views, display controls, help, key remapping and
-connection banners into bounded components. Preserve the boot token handoff
-before mounting, explicit stale and offline states, read-only conflicts and
-device-local preferences. Verify deep links, reload, reconnect and disposal
-without duplicate polling, leaked credentials or mutation RPCs on navigation.
-
-Use ui/Shell.jsx, HelpDialog.jsx and DisplayControls.jsx. Keep existing URL
-parsing, history integration and storage keys. boot.js only applies visual
-preferences. Run consumeLaunchToken before mounting or connecting, with
-the same fail-closed URL stripping. Own the poll timer, storage listener
-and BroadcastChannel in the connection lifecycle, not in individual views.
-Extend the disposer from DEBT-0011 to dispose all mounted roots.
-After dispose/remount only the new instance may poll or handle shortcuts.
-** TODO Retire the legacy app renderer and duplicate asset paths
+Superseded by [[id:01a2bc82-2fc0-796b-b400-9b3b987a87d4][DEBT-0023]].
+** CANCELLED Retire the legacy app renderer and duplicate asset paths
 :PROPERTIES:
 :ID: 01a2bbf8-d742-7845-b545-2bd9f8f91b37
 :EXP_KEY: DEBT-0019
-:EXP_MODEL: openai/gpt-6-sol#high
-:EXP_REQUIRES: browser
 :END:
-Depends on: [[id:01a2bbf8-7f29-78a8-872f-719a21e96a1e][DEBT-0014]]
-Depends on: [[id:01a2bbf8-7f29-7bd8-b090-3835cce55040][DEBT-0015]]
-Depends on: [[id:01a2bbf8-7f29-79ee-b7a2-d46521a622e8][DEBT-0017]]
-Depends on: [[id:01a2bbf8-7f29-7cb8-983a-ce0f6b15093d][DEBT-0018]]
-Reduce app.js to startup and teardown. Remove unused DOM builders, duplicate
-module loading, obsolete CSS and transitional mounts. Keep one owner per
-listener, timer and subscription. Check the asset manifest, static cache,
-export, diagnostics and all routes from a clean build. Verify the previous
-shell can be restored without changing the vault or service contract.
-
-Keep app.js as the composition root exporting createApp(options). Move
-automatic browser startup to a single browser entry. Remove obsolete
-globalThis module discovery, duplicate script tags and unused web.rs asset
-entries after checking all consumers, including sw.js and the journey driver.
-Do not delete the snapshot data source. No feature markup, per-command
-switch or direct write RPC belongs in app.js. Verify one copy of Solid in
-the production bundle and no test helpers, JSX source or dev runtime served.
-** TODO Verify the migrated frontend against the original workspace
+Superseded by per-slice removal and [[id:01a2bc82-2fc0-7c62-9d7f-7b5b8c03c4d4][DEBT-0027]].
+** CANCELLED Verify the migrated frontend against the original workspace
 :PROPERTIES:
 :ID: 01a2bbf8-d742-70e3-a2a2-b36b1d85d6eb
 :EXP_KEY: DEBT-0020
-:EXP_MODEL: openai/gpt-6-luna#high
-:EXP_REQUIRES: browser mac
 :END:
-Depends on: [[id:01a2bbf8-d742-7845-b545-2bd9f8f91b37][DEBT-0019]]
-Repeat the pilot baseline and frontend-design §§2.9, 3.6 and 3.9 on the
-integrated release build. Compare production and test source separately,
-compressed bytes, build and test times, p95 latency, heap and mounted rows.
-Run keyboard and pointer journeys on supported browsers, including real
-macOS IME, clipboard and VoiceOver, offline startup and stale second-tab
-edits. Compare exact temporary-vault diffs. Require lower maintained UI and
-test code, all existing budgets and no lost behavior. Record missing evidence
-as unverified and keep this ticket open until regressions are resolved.
-
-Use the same tokei version on 88aa2b0 and the candidate. Count tracked
-JS, MJS, JSX, CSS and HTML under crates/daemon/web plus new frontend build
-glue. Classify *.test.*, test-helpers, test-fixtures, web_journey_driver
-and perf_browser as tests/tooling. Include renamed or relocated equivalents.
-Both production and test/tooling totals must fall independently. Repeat
-the DEBT-0009 timing protocol and WEB-8 fixtures. Record WebKit on macOS
-and Chromium and Gecko on macOS and Linux, current and previous majors.
-Verify rollback by serving the previous release against a copy of the same
-vault and comparing read results and unchanged file hashes.
+Superseded by [[id:01a2bc82-2fc0-7c62-9d7f-7b5b8c03c4d4][DEBT-0027]].
 ** DONE Fix Linux Clippy failures in the web example integration test
 CLOSED: [2026-12-28 Mon 12:01]
 :PROPERTIES:
@@ -2336,3 +2075,130 @@ or blanket test exclusions. Verify Linux Clippy with --all-targets
 --all-features --locked -- -D warnings and the macOS web_example test in
 hosted CI. This fixes the regression only; REL-1 owns the wider CI matrix.
 Verified 2026-12-28 in isolated worktree branch task/debt-0021 from master 8058f69 (code commit 92cf8da; branch head c7c6181 includes the prerequisite DEBT-0004 Linux Clippy follow-up commits 613355c and c7c6181): gated BufRead, BufReader, http_rpc and assert_editing_change_feed, plus the macOS-only serde_json imports, in crates/daemon/tests/web_example.rs with `#[cfg(target_os = "macos")]` to match their callers, keeping common Read and Write imports and Linux tests enabled without lint allowances or blanket exclusions. Local macOS checks passed: `nix develop -c cargo test --locked -p exponential-daemon --test web_example` (2 passed); `nix develop -c cargo fmt --all -- --check`; `nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`; `git diff --check`. Hosted CI at c7c6181 passed Rust CI run 52279594690 (https://github.com/ahldr/exponential/actions/runs/52279594690) formatting and Lint workspace (`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`), and macOS native checks run 52279594680 (https://github.com/ahldr/exponential/actions/runs/52279594680) including `cargo test --locked -p exponential-daemon` with the web_example test and web-check. Rust CI run 52279594690 later failed Run workspace tests on the pre-existing unrelated Linux metadata-safe replacement test `command::tests::cli_net_revert_batch_records_no_history_entry_and_preserves_prior_redo`; that failure is outside DEBT-0021 scope and REL-1 owns the wider CI matrix.
+
+** TODO Build the SolidJS bundle and replace the test DOM
+:PROPERTIES:
+:ID: 01a2bc82-2fbf-730f-9a97-d1724bb6ff56
+:EXP_KEY: DEBT-0022
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:EXP_REQUIRES: browser github
+:END:
+Use pinned SolidJS, Vite/vite-plugin-solid and test-only jsdom through Nix
+and the npm lockfile. Check maintenance, license, supported targets and
+scope; use their standard tooling instead of a custom loader or DOM shim.
+Add the Cargo OUT_DIR build, embed the single /app.js bundle, and update
+shell/worker inventories, asset tests, web-check and Linux/macOS CI paths
+together. Bundle the existing views without redesigning them in this slice.
+
+Split auto-start from injectable createApp(options), with idempotent
+disposal. Move the shared/local fake DOMs and Rust-driven Node journeys to
+jsdom; keep pure models on node:test. Verify repeated mounts, timer/listener
+and channel cleanup, rejection of late reads and restored globals.
+Verify clean and repeatable daemon builds, Node-free offline exp build,
+`nix flake check`, served asset parity, the 500 KB compressed shell limit,
+strict CSP and static-only offline loading. Update the development and test
+maps with the new entry points.
+
+** TODO Migrate the shell and list workspace to SolidJS
+:PROPERTIES:
+:ID: 01a2bc82-2fc0-796b-b400-9b3b987a87d4
+:EXP_KEY: DEBT-0023
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:EXP_REQUIRES: browser
+:END:
+Depends on: [[id:01a2bc82-2fbf-730f-9a97-d1724bb6ff56][DEBT-0022]]
+Move navigation, connection/PWA chrome, drafts sidebar, preferences/saved
+views, display/filters, help/remapping, palette, conflicts and export UI,
+and list/outline/search to Solid. Keep one route and selection owner over
+paged and snapshot reads. Provide the shared inline title control and the
+route, Peek and overlay mount boundaries used by the remaining slices.
+Remove old markup and listeners for migrated surfaces; leave separate
+hosts only for unmigrated ones.
+
+Verify launch-token strip/fail-closed behavior, deep links, offline/reload
+and stale reads, zero writes on reads, paging and bounded rows, selection
+by identity, fold/manual scroll, and inline edit focus/caret. Check palette
+focus return, Escape, IME, disabled reasons, one dispatch on repeat opens
+and p95 open/filter within 50/30 ms on the served release build. Add palette
+timing to the existing perf_browser.mjs probe.
+
+** TODO Migrate board rendering and moves
+:PROPERTIES:
+:ID: 01a2bc82-2fc0-78ce-91bb-38f9e95b173f
+:EXP_KEY: DEBT-0024
+:EXP_MODEL: openai/gpt-6-luna#high
+:EXP_REQUIRES: browser mac
+:END:
+Depends on: [[id:01a2bc82-2fc0-796b-b400-9b3b987a87d4][DEBT-0023]]
+Replace board markup and drag wiring in the workspace layout, including
+snapshot compatibility. Reuse shared row identity, title editing and
+move plans. Keep the existing state/rank commands and dispatcher; no
+optimistic reorder or new board features.
+
+Verify keyboard/palette/pointer parity, same-title cards, empty/custom
+columns, filtered rank targets, stale refusal and Esc cancellation.
+Check selection/focus after refresh, exact temporary-vault bytes and
+board order after reindex, and native pointer/keyboard moves.
+
+** TODO Migrate detail, Peek and their editors
+:PROPERTIES:
+:ID: 01a2bc82-2fc0-7623-ac8d-059a4eccc393
+:EXP_KEY: DEBT-0025
+:EXP_MODEL: openai/gpt-6-luna#high
+:EXP_REQUIRES: browser mac
+:END:
+Depends on: [[id:01a2bc82-2fc0-796b-b400-9b3b987a87d4][DEBT-0023]]
+Replace detail and Peek markup with shared task content, title and field
+controls, including notes/checklists and complete/reopen affordances.
+Reuse fields.js, drafts.js, the shared title control and existing commands.
+Keep task-specific confirmations and return navigation with this surface.
+
+Verify nested Peek return, disabled/read-only reasons, stale second-tab
+edits, explicit draft recovery, exact byte diffs and undo where available.
+In a real browser check composition and caret stability across unrelated
+refreshes, focus return and zero submission during composition.
+
+** TODO Migrate capture, edit dialogs and command feedback
+:PROPERTIES:
+:ID: 01a2bc82-2fc0-7c3a-ab2c-8a19a1131b1b
+:EXP_KEY: DEBT-0026
+:EXP_MODEL: openai/gpt-6.2-sol#high
+:EXP_REQUIRES: browser mac
+:END:
+Depends on: [[id:01a2bc82-2fc0-796b-b400-9b3b987a87d4][DEBT-0023]]
+Replace the composer, selection toolbar, mutation menus, bulk/structure
+pickers, subtree delete/duplicate confirmations and shared history
+feedback. Use the shell's overlay boundary and existing composer, bulk,
+draft, history and dispatcher models; do not add a modal framework.
+
+Verify managed/unmanaged and relative capture, cancelled and interrupted
+edits, focus return, and one mutation per explicit confirmation. Freeze
+preview targets/revisions; changed targets require a new preview. Check
+per-item results, no replay after an uncertain result, and undo tied to the
+returned history entry rather than current selection. Verify cancel, apply
+and undo bytes in a temporary vault and run keyboard/IME dialog journeys
+in the served build.
+
+** TODO Remove migration bridges and verify the release shell
+:PROPERTIES:
+:ID: 01a2bc82-2fc0-7c62-9d7f-7b5b8c03c4d4
+:EXP_KEY: DEBT-0027
+:EXP_MODEL: openai/gpt-6-luna#high
+:EXP_REQUIRES: browser mac
+:END:
+Depends on: [[id:01a2bc82-2fc0-78ce-91bb-38f9e95b173f][DEBT-0024]]
+Depends on: [[id:01a2bc82-2fc0-7623-ac8d-059a4eccc393][DEBT-0025]]
+Depends on: [[id:01a2bc82-2fc0-7c3a-ab2c-8a19a1131b1b][DEBT-0026]]
+Delete remaining migration hosts, DOM builders, obsolete asset paths and
+unused CSS, not pure models or snapshot compatibility. Verify one app
+bundle and no second renderer, test dependencies or feature flags.
+
+On the served release build, use the WEB-8 fixtures to prove the complete
+compressed shell is at most 500 KB with zero non-loopback requests and
+palette p95 open/filter at most 50/30 ms. Check existing workspace
+performance for regressions. Run supported desktop browser smoke journeys
+including real macOS IME, clipboard and VoiceOver, stale second-tab edits,
+CSP/inert rendering, and PWA offline/update behavior. Record versions and
+unverified checks; fix migration regressions. Prove Git rollback by serving
+the previous complete shell against the same temporary vault and comparing
+read results and unchanged file bytes.

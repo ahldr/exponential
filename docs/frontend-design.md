@@ -2,6 +2,10 @@
 
 **Status:** [ADR 0015](adr/0015-web-first-local-frontend.md) accepted the web direction. [ADR 0018](adr/0018-native-android-client.md) amends D-10: the planned phone path is a native Kotlin/Compose Android client after the web MVP and device prerequisites; mobile browser support remains out of MVP and best-effort only. WEB-13 delivered the read workspace. Start with [the visual study](design/reading-room.html) and §2.9 for daily interaction. [TODO.org](../TODO.org) owns scheduling, status and direct prerequisites. Method names are illustrative until registered by the service.
 
+[ADR 0019](adr/0019-solidjs-web-frontend.md) adopts SolidJS for the web renderer.
+See the [migration notes](solidjs-migration.md) for the build and test
+contract; the product and service boundaries below still apply.
+
 **Scope:** A single-user, local-first web frontend served by the existing service on numeric loopback over one Org vault, reusing shared `exp` core/commands. It covers product terminology and Org mapping, routes and shell, information architecture, fields and display policy, workflows F1–F17, roadmap S0–S5, ticket dispositions, visual tokens and components, keyboard/mouse/touch/IME interaction, accessibility and tests, the loopback service contract, security, performance budgets and verification. Out of scope: product code, new Org schema without an ADR, hosted services, teams/roles, plugin runtimes and agent UI features.
 
 **How to use this guide:** Parts 1–3 are normative by subject: Part 1 owns labels, routes, workflows and product scope; Part 2 owns visual tokens, shell metrics, components, keyboard dispatch, accessibility and UI acceptance (keys follow research `03b` as integrated in §2.7.4); Part 3 owns the service contract, security, budgets, rollout and definition of done. `AGENTS.md` and accepted ADRs remain authoritative over boundaries. `Mod` = Cmd on macOS, Ctrl elsewhere. Method names other than the registered list in §3 are proposals until a service ticket and tests define them. "Benchmark" means the studied reference product; no brand name, branded URL, asset, copy, color, CSS or icon is reproduced.
@@ -860,7 +864,7 @@ and full snapshots exceed 1 MiB. Remaining contract (`research/05` §4.3, `resea
 | Change feed | `changes.subscribe`/`changes.poll` (exists) or authenticated same-origin stream | opaque cursor; `vault.invalidated` events, `watcher.overflow` | Poll ≤ 3 events per page, 128-event retention, 4,096 bytes/event; `-32005` means resubscribe + rescan. No token in API or change-feed query strings. |
 | Device-local store | `preferences.get/set`, `drafts.*`, `notifications.*` | versioned, vault-ID-keyed records; read/snooze/dismiss/quiet hours/sources | Owned by service host so tabs agree; never in Org, never in API response caches. Browser notifications only while open. |
 | Diagnostics | `diagnostics.list` | conflict markers, sync-conflict copies, duplicate IDs/keys, pending move journals, unsupported schema | Read-only; paths and locations, not whole file bodies. |
-| Static assets | `/`, `/app.{js,css}` | content-hash versioned JS/CSS/fonts; entry HTML + `/api` no-store | Cache-Control immutable for hashed assets; strict `default-src 'self'` CSP; no inline script. |
+| Static assets | `/`, `/app.{js,css}` | Local embedded assets with a content-derived shell version | Stable URLs and `no-store`; strict `default-src 'none'` CSP with same-origin allowlists; no inline scripts. |
 
 Error codes are contract, not message text: `-32001` auth, `-32003` revision /
 identity / coordinated-write conflict, `-32004` retry scope mismatch, `-32005`
@@ -905,19 +909,16 @@ Browser code is a thin projection; policy stays in Rust.
 | `crates/org`, `crates/index` | span parsing/edits, journals, derived SQLite/FTS | workflow policy, web concerns |
 | `crates/commands` | adapter-shared validated command specs/bounds, snapshot revision planning, exact preview hunks, batch primitives and coordinated execution for CLI and RPC (ADR 0016) | domain workflow policy, transport/retry envelopes, UI layout |
 | `crates/daemon` service | method registry, capability handshake, view/search/detail read models, mutation adapters, change feed, device-local stores, HTTP security | ad-hoc Org patching, UI layout |
-| Browser shell (`app.js` split into modules) | connection/capability client, RPC envelope + error mapping, state store (snapshot + revision + stale flag), route/selection by node ID, command registry + web key engine, DOM view renderers, draft store adapter, theme/display tokens | authority over vault bytes, second database, business rules |
+| Browser shell | connection/capability client, RPC envelope + error mapping, workspace read state and revisions, routes and selection by node ID, command registry + web key engine, SolidJS views, draft store adapter, theme/display tokens | authority over vault bytes, second database, business rules |
 | Browser storage | memory for token/snapshot; localStorage/IndexedDB only for preferences, favorites, folder/recents, drafts (opt-in, expiring), UI collapses keyed by vault ID | vault replicas, offline queue, tokens, parsed Org cache |
 
-Suggested browser modules (one responsibility each): `rpc.js` (envelope,
-bounds, error taxonomy), `session.js` (token, capabilities, reachability,
-stale state), `store.js` (entities by ID, revisions, views), `changes.js`
-(cursor lifecycle, overflow rescan), `commands.js` + `keys.js` (command
-dispatch, modes, remap, browser-conflict list), `dom.js` (text-node-only
-renderers, allowlisted link/markup conversion), `editor.js` (IME-safe span
-edits, draft attach), `drafts.js`, `preferences.js`, `views/*` (list, board,
-detail, peek, palette, search), `a11y.js` (initial focus, live regions, focus
-return). Every UI control, shortcut, drag/drop and menu emits the same named
-command with the same explicit target.
+Keep routing, session lifetime and transport outside components. Reuse
+`workspace.js` for read projections, `commands.js` and `keys.js` for command
+metadata and input dispatch, `dispatcher.js` for mutation feedback and retry
+policy, and the feature models for validation and drafts. Components own
+markup and transient interaction state. Every UI control, shortcut, drag/drop
+and menu emits the same named command with the same explicit target. See the
+[migration notes](solidjs-migration.md#ownership-and-behavior).
 
 ### 3.4 State placement, exclusions and decisions needing ADR/schema
 
@@ -1059,7 +1060,7 @@ as unverified, not passed; docs/backlog updated; commit carries `Task: EXP_KEY`.
 | Unit (core/query/parser/error mapping) | `cargo test -p <crate>` / Node unit tests | Deterministic, derived from contract |
 | Integration (RPC ↔ vault/index/organization) | service tests over temp vault + coordination dir | Exact before/after fixtures, rebuild vs fresh scan |
 | System CLI parity | run `exp` on temp vault; same operations offline | Same diff/errors without daemon |
-| Browser logic | `node --check crates/daemon/web/app.js`, `node --test crates/daemon/web/app.test.js`; extend harness | Selection/focus/live-region/state transitions |
+| Browser logic | `nix develop -c just web-check`; `node:test` for pure models and jsdom for compiled client views | Selection/focus/live-region/state transitions; verify native input separately |
 | Playwright/headless browser | route, keyboard, multi-tab, reload, offline network log | Only loopback requests; zero console errors; stale rules |
 | Accessibility automation | axe-core or equivalent on shell/list/board/detail/peek/palette/modal; token contrast table | Zero serious/critical; AA contrast, focus rings, landmarks, ARIA |
 | Visual screenshots | fixed fixture, 1×/2× DPR at 1280×800, 1440×900, 1024×768, 768×1024, 390×844, 320 px reflow, 200% zoom, forced colors/reduced motion | Geometry/tokens/state shots per `research/02` §10 |
