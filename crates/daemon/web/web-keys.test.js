@@ -780,6 +780,37 @@ test("pointer clicks, focus changes, input events and editable keys cancel pendi
   assert.equal(app.state.commandLog.length, before);
 });
 
+test("keyboard, palette and pointer dispatch the same command once", async () => {
+  const { doc, app } = await setup();
+  const helpDispatches = () =>
+    app.state.commandLog.filter((entry) => entry.commandId === "help.open");
+  const closeHelp = () => {
+    keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
+    assert.equal(doc.byId("help-layer").hidden, true);
+  };
+
+  keydown(doc, doc.byId("view"), "Slash", { shiftKey: true, key: "?" });
+  assert.equal(helpDispatches().length, 1);
+  assert.equal(helpDispatches()[0].source, "key");
+  assert.equal(doc.byId("help-layer").hidden, false);
+  closeHelp();
+
+  keydown(doc, doc.byId("view"), "KeyK", { metaKey: true, key: "k" });
+  const input = doc.byId("palette-input");
+  input.value = "keyboard help";
+  input.emit("input", { target: input });
+  keydown(doc, input, "Enter", { key: "Enter" });
+  assert.equal(helpDispatches().length, 2);
+  assert.equal(helpDispatches()[1].source, "palette");
+  assert.equal(doc.byId("help-layer").hidden, false);
+  closeHelp();
+
+  await doc.byId("help-trigger").click();
+  assert.equal(helpDispatches().length, 3);
+  assert.equal(helpDispatches()[2].source, "pointer");
+  assert.equal(doc.byId("help-layer").hidden, false);
+});
+
 test("macOS Option resolution ignores non-macOS platforms and AltGraph events", async () => {
   const nonMac = await setup({ platform: "Linux x86_64" });
   const nonMacOption = keydown(

@@ -42,6 +42,32 @@ const Modules =
         composer: globalThis.ExponentialComposer,
       };
 
+function createCommandHandlerMap(registry, groups) {
+  const handlers = new Map();
+  for (const [groupName, entries] of Object.entries(groups || {})) {
+    if (!Array.isArray(entries)) {
+      throw new Error(`Command handler group ${groupName} must be a list of entries.`);
+    }
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length !== 2) {
+        throw new Error(`Invalid command handler entry in ${groupName}.`);
+      }
+      const [commandId, handler] = entry;
+      if (typeof handler !== "function") {
+        throw new Error(`Missing command handler for ${commandId} in ${groupName}.`);
+      }
+      if (handlers.has(commandId)) {
+        throw new Error(`Duplicate command handler for ${commandId}.`);
+      }
+      if (!registry || !registry.get(commandId)) {
+        throw new Error(`Command ${commandId} is missing from the command registry.`);
+      }
+      handlers.set(commandId, handler);
+    }
+  }
+  return handlers;
+}
+
 function createApp(options) {
   const HistoryApi = Modules.history;
   const HISTORY_UNDO_METHOD = "history" + ".undo";
@@ -358,6 +384,7 @@ function createApp(options) {
   }
 
   let engine = null;
+  let commandHandlers = null;
   let keymap = null;
   let registry = null;
   let paletteModel = null;
@@ -14310,63 +14337,311 @@ function createApp(options) {
     });
   }
 
-  function executeCommand(commandId, target, options) {
-    const config = options || {};
-    const command = registry ? registry.get(commandId) : null;
-    state.commandLog.push({
-      commandId,
-      target,
-      source: config.source || "command",
-      args: config.args || {},
-    });
-    if (isConflictsRoute()) {
-      const navigation = handleConflictNavigation(commandId, target, config);
-      if (navigation) return navigation.result;
-      const allowed = [
-        "palette.open",
-        "commandLine.open",
-        "palette.moveNext",
-        "palette.movePrevious",
-        "palette.pageDown",
-        "palette.pageUp",
-        "palette.tab",
-        "palette.accept",
-        "palette.pageBack",
-        "palette.close",
-        "help.open",
-        "help.focusSearch",
-        "help.tab",
-        "help.close",
-        "help.remap.open",
-        "keymap.edit",
-        "modal.cancel",
-        "vault.reload",
-      ];
-      if (!allowed.includes(commandId)) {
-        announce("Read-only conflicts view: that action is not available.");
+  function navigationCommandHandlers() {
+    const goTargets = {
+      "view.goInbox": "/inbox",
+      "view.goMyWork": "/my-work",
+      "view.goTriage": "/triage",
+      "view.goAllTasks": "/tasks",
+      "view.goBacklog": "/backlog",
+      "view.goProjects": "/projects",
+      "view.goViews": "/views",
+      "view.goCycles": "/cycles",
+      "view.goRoadmap": "/roadmap",
+    };
+    const goRoute = (commandId) => (target, config) => {
+      if (!isPaged()) {
+        const command = registry ? registry.get(commandId) : null;
+        announce(`${command ? command.title : "Navigation"} is not available from this service yet.`);
         return;
       }
-    }
-    switch (commandId) {
-      case "palette.open":
-      case "commandLine.open":
-        openPalette({ commandLine: commandId === "commandLine.open" });
+      return navigate(goTargets[commandId]);
+    };
+    const focusOrOpenFilter = (commandId) => (target, config) => {
+      if (isPaged()) {
+        focusFilterInput();
         return;
-      case "palette.moveNext":
-      case "palette.movePrevious": {
-        if (!paletteModel) return;
-        const item = paletteModel.move(commandId === "palette.moveNext" ? 1 : -1);
-        renderPalette();
-        return item;
       }
-      case "palette.pageDown":
-      case "palette.pageUp": {
-        if (!paletteModel) return;
-        const item = paletteModel.pageBy(commandId === "palette.pageDown" ? 1 : -1);
-        renderPalette();
-        return item;
-      }
-      case "palette.tab": {
+      const command = registry ? registry.get(commandId) : null;
+      announce(`${command ? command.title : "Filter"} is not available from this service yet.`);
+    };
+    return [
+      ["search.openHit", (target, config) => {
+        if (!isPaged()) return;
+        const hitId = config.args && config.args.id ? String(config.args.id) : "";
+        if (!hitId) return;
+        state.returnView = {
+          url: state.route ? state.route.url : "/search",
+          selectedId: state.pendingSelectId || null,
+        };
+        return navigate(Modules.workspace.idPath(hitId));
+      }],
+      ["search.open", (target, config) => {
+        if (!isPaged()) {
+          announce("Search is not available from this service yet.");
+          return;
+        }
+        if (!(state.capabilities && Array.isArray(state.capabilities.methods) && state.capabilities.methods.includes("search.query"))) {
+          announce("Search requires the search.query read method.");
+          return;
+        }
+        return navigate("/search").then(() => {
+          const input = view && view.querySelector ? view.querySelector("#search-input") : null;
+          if (input && typeof input.focus === "function") input.focus();
+        });
+      }],
+      ["search.loadMore", (target, config) => {
+        if (isPaged()) return runSearch({ append: true });
+        return;
+      }],
+      ["filter.focus", focusOrOpenFilter("filter.focus")],
+      ["view.filter.open", focusOrOpenFilter("view.filter.open")],
+      ["view.loadMore", (target, config) => {
+        if (isPaged()) return loadMoreView();
+        return;
+      }],
+      ["view.query", (target, config) => {
+        if (!isPaged()) {
+          announce("Query view is not available from this service yet.");
+          return;
+        }
+        const rawQuery = config.args && config.args.query ? String(config.args.query).trim() : "";
+        if (!rawQuery) {
+          announce(":query requires a query string.");
+          return;
+        }
+        if (!invalidateQueryScopedState("the view query changed")) return;
+        state.filterText = rawQuery;
+        const current = state.route;
+        if (current && ["view", "query", "tag", "my-work", "saved-view"].includes(current.kind)) {
+          replaceRouteQuery({ filter: rawQuery });
+          const spec = Modules.workspace.routeQuerySpec(state.route, state.savedViews);
+          if (spec) {
+            renderPagedFilterBar();
+            return loadViewQuery(spec, { keepSelection: false });
+          }
+        }
+        return navigate(`/tasks?filter=${encodeURIComponent(rawQuery)}`);
+      }],
+      ["settings.open", (target, config) => {
+        if (isPaged()) return navigate("/settings");
+        announce("Settings are not available from this service yet.");
+        return;
+      }],
+      ["peek.toggle", (target, config) => {
+        if (!isPaged()) return;
+        const keyArg = config.args && config.args.nodeKey ? String(config.args.nodeKey) : "";
+        if (state.peekOpen && !keyArg) {
+          closePeek({ restoreFocus: true });
+          return;
+        }
+        const node = keyArg
+          ? currentNodes().find((candidate) => nodeKey(candidate) === keyArg || itemId(candidate) === keyArg) || null
+          : selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
+        if (!node) {
+          announce("Select a task before opening Peek.");
+          return;
+        }
+        openPeekForNode(node);
+        return;
+      }],
+      ["peek.open", (target, config) => {
+        if (!isPaged()) return;
+        const keyArg = config.args && config.args.nodeKey ? String(config.args.nodeKey) : "";
+        const node = keyArg
+          ? currentNodes().find((candidate) => nodeKey(candidate) === keyArg || itemId(candidate) === keyArg) || null
+          : selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
+        if (!node) {
+          announce("Select a task before opening Peek.");
+          return;
+        }
+        openPeekForNode(node);
+        return;
+      }],
+      ["peek.close", (target, config) => {
+        if (!isPaged()) return;
+        closePeek({
+          restoreFocus: config.source !== "key",
+          closeLayer: config.source !== "key",
+        });
+        return;
+      }],
+      ["peek.back", (target, config) => {
+        if (!isPaged()) return;
+        backPeekFrame();
+        return;
+      }],
+      ["detail.open", (target, config) => {
+        if (isPaged()) {
+          const explicitId = (config.args && config.args.id) || (target && target.ids && target.ids[0]);
+          const node = selectedNode();
+          if (node && (!explicitId || String(node.id || "") === String(explicitId))) {
+            openDetailForNode(node);
+            return;
+          }
+          if (explicitId) {
+            state.returnView = {
+              url: state.route ? state.route.url : "/tasks",
+              selectedId: state.pendingSelectId || null,
+            };
+            return navigate(Modules.workspace.idPath(explicitId));
+          }
+          announce("Select a task with a stable ID before opening detail.");
+          return;
+        }
+        return;
+      }],
+      ["detail.close", (target, config) => {
+        if (!isPaged()) return;
+        goBackFromDetail();
+        return;
+      }],
+      ["view.goInbox", goRoute("view.goInbox")],
+      ["view.goMyWork", goRoute("view.goMyWork")],
+      ["view.goTriage", goRoute("view.goTriage")],
+      ["view.goAllTasks", goRoute("view.goAllTasks")],
+      ["view.goBacklog", goRoute("view.goBacklog")],
+      ["view.goProjects", goRoute("view.goProjects")],
+      ["view.goViews", goRoute("view.goViews")],
+      ["view.goCycles", goRoute("view.goCycles")],
+      ["view.goRoadmap", goRoute("view.goRoadmap")],
+      ["view.select", (target, config) => {
+        if (blockSelectionWhileEditing("Finish or cancel title editing before changing views.")) return;
+        const viewId =
+          (config.args && config.args.viewId) ||
+          (target && target.viewId) ||
+          state.activeView;
+        if (isPaged()) {
+          const targetPath = routeForCommandLineView(viewId);
+          if (!targetPath) {
+            announce(`View “${viewId}” was not found.`);
+            return;
+          }
+          return navigate(targetPath);
+        }
+        if (!state.snapshot || !state.snapshot.views.some((entry) => entry.id === viewId)) {
+          announce("That view is not in the current snapshot.");
+          return;
+        }
+        state.activeView = viewId;
+        clearSelectionState();
+        renderTabs();
+        renderView();
+        updateEditPanel();
+        focusActiveOrView();
+        return;
+      }],
+      ["layout.toggle", (target, config) => {
+        if (blockSelectionWhileEditing("Finish or cancel title editing before changing layout.")) return;
+        if (isPaged()) {
+          togglePagedLayout();
+          return;
+        }
+        toggleLayoutView();
+        return;
+      }],
+      ["motion.next", (target, config) => {
+        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
+        moveActiveBy(count);
+        return;
+      }],
+      ["motion.previous", (target, config) => {
+        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
+        moveActiveBy(-count);
+        return;
+      }],
+      ["motion.right", (target, config) => {
+        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
+        moveHorizontal(count);
+        return;
+      }],
+      ["motion.left", (target, config) => {
+        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
+        moveHorizontal(-count);
+        return;
+      }],
+      ["motion.first", (target, config) => {
+        const entries = visibleEntries();
+        const requested = (config.args && config.args.requestedCount) || 0;
+        if (entries.length > 0) {
+          const index = requested > 0 ? Math.min(requested - 1, entries.length - 1) : 0;
+          setActiveEntry(entries[Math.max(0, index)]);
+        }
+        return;
+      }],
+      ["motion.last", (target, config) => {
+        const entries = visibleEntries();
+        const requested = (config.args && config.args.requestedCount) || 0;
+        if (entries.length > 0) {
+          const index =
+            requested > 0 ? Math.min(requested - 1, entries.length - 1) : entries.length - 1;
+          setActiveEntry(entries[Math.max(0, index)]);
+        }
+        return;
+      }],
+      ["motion.top", (target, config) => {
+        const entries = visibleEntries();
+        if (entries.length > 0) setActiveEntry(entries[0]);
+        return;
+      }],
+      ["motion.bottom", (target, config) => {
+        const entries = visibleEntries();
+        if (entries.length > 0) setActiveEntry(entries[entries.length - 1]);
+        return;
+      }],
+      ["motion.middle", (target, config) => {
+        const entries = visibleEntries();
+        if (entries.length > 0) setActiveEntry(entries[Math.floor(entries.length / 2)]);
+        return;
+      }],
+      ["halfPageDown", (target, config) => {
+        moveActiveBy(5);
+        return;
+      }],
+      ["halfPageUp", (target, config) => {
+        moveActiveBy(-5);
+        return;
+      }],
+      ["fold.toggle", (target, config) => executeFoldToggle(config, target)],
+    ];
+  }
+
+  function overlayCommandHandlers() {
+    const movePaletteRow = (delta) => (target, config) => {
+      if (!paletteModel) return;
+      const item = paletteModel.move(delta);
+      renderPalette();
+      return item;
+    };
+    const pagePaletteRows = (direction) => (target, config) => {
+      if (!paletteModel) return;
+      const item = paletteModel.pageBy(direction);
+      renderPalette();
+      return item;
+    };
+    const openKeymapFromCommand = (target, config) => {
+      openKeymapDialog({
+        triggerId:
+          config.args && typeof config.args.triggerId === "string"
+            ? config.args.triggerId
+            : null,
+      });
+      return;
+    };
+    return [
+      ["palette.open", (target, config) => {
+        openPalette({ commandLine: false });
+        return;
+      }],
+      ["commandLine.open", (target, config) => {
+        openPalette({ commandLine: true });
+        return;
+      }],
+      ["palette.moveNext", movePaletteRow(1)],
+      ["palette.movePrevious", movePaletteRow(-1)],
+      ["palette.pageDown", pagePaletteRows(1)],
+      ["palette.pageUp", pagePaletteRows(-1)],
+      ["palette.tab", (target, config) => {
         if (!paletteModel) return;
         const reverse = Boolean(config.args && config.args.reverse) || config.chord === "Shift+Tab";
         if (!reverse && doc.activeElement === paletteInput) {
@@ -14387,8 +14662,8 @@ function createApp(options) {
           paletteModel.setFocusControl(controlId);
         }
         return { kind: "footer", control: controlId };
-      }
-      case "palette.accept": {
+      }],
+      ["palette.accept", (target, config) => {
         if (!paletteModel) return;
         if (paletteModel.getState().commandLine) return executeCommandLine();
         const opener = engine.topLayer() ? engine.topLayer().returnTarget : null;
@@ -14419,14 +14694,14 @@ function createApp(options) {
           return invocation.result;
         }
         return outcome;
-      }
-      case "palette.pageBack": {
+      }],
+      ["palette.pageBack", (target, config) => {
         if (!paletteModel) return;
         const outcome = paletteModel.popPage();
         renderPalette();
         return outcome;
-      }
-      case "palette.close": {
+      }],
+      ["palette.close", (target, config) => {
         if (paletteModel) paletteModel.close("close");
         renderPalette();
         syncBackgroundInert();
@@ -14438,23 +14713,18 @@ function createApp(options) {
           engine.closeLayer({ restoreFocus: true });
         }
         return;
-      }
-      case "help.open":
+      }],
+      ["help.open", (target, config) => {
         openHelp();
         return;
-      case "help.remap.open":
-      case "keymap.edit":
-        openKeymapDialog({
-          triggerId:
-            config.args && typeof config.args.triggerId === "string"
-              ? config.args.triggerId
-              : null,
-        });
-        return;
-      case "help.focusSearch":
+      }],
+      ["help.remap.open", openKeymapFromCommand],
+      ["keymap.edit", openKeymapFromCommand],
+      ["help.focusSearch", (target, config) => {
         if (helpSearch && typeof helpSearch.focus === "function") helpSearch.focus();
         return;
-      case "help.tab": {
+      }],
+      ["help.tab", (target, config) => {
         const reverse = Boolean(config.args && config.args.reverse) || config.chord === "Shift+Tab";
         const next = cycleFocusWithin(helpFocusables(), reverse);
         return {
@@ -14462,8 +14732,8 @@ function createApp(options) {
           control:
             next === helpSearch ? "help-search" : next === helpClose ? "help-close" : null,
         };
-      }
-      case "help.close": {
+      }],
+      ["help.close", (target, config) => {
         if (helpLayer) helpLayer.hidden = true;
         syncBackgroundInert();
         if (
@@ -14474,92 +14744,23 @@ function createApp(options) {
           engine.closeLayer({ restoreFocus: true });
         }
         return;
-      }
-      case "search.openHit": {
-        if (!isPaged()) return;
-        const hitId = config.args && config.args.id ? String(config.args.id) : "";
-        if (!hitId) return;
-        state.returnView = {
-          url: state.route ? state.route.url : "/search",
-          selectedId: state.pendingSelectId || null,
-        };
-        return navigate(Modules.workspace.idPath(hitId));
-      }
-      case "search.open": {
-        if (!isPaged()) {
-          announce("Search is not available from this service yet.");
-          return;
-        }
-        if (!(state.capabilities && Array.isArray(state.capabilities.methods) && state.capabilities.methods.includes("search.query"))) {
-          announce("Search requires the search.query read method.");
-          return;
-        }
-        return navigate("/search").then(() => {
-          const input = view && view.querySelector ? view.querySelector("#search-input") : null;
-          if (input && typeof input.focus === "function") input.focus();
-        });
-      }
-      case "search.loadMore": {
-        if (isPaged()) return runSearch({ append: true });
-        return;
-      }
-      case "filter.focus":
-      case "view.filter.open": {
-        if (isPaged()) {
-          focusFilterInput();
-          return;
-        }
-        announce(`${command ? command.title : "Filter"} is not available from this service yet.`);
-        return;
-      }
-      case "view.display.open": {
+      }],
+      ["view.display.open", (target, config) => {
         if (isPaged()) {
           openDisplayDialog();
           return;
         }
         announce("Display options are not available from this service yet.");
         return;
-      }
-      case "view.save": {
+      }],
+      ["view.save", (target, config) => {
         if (isPaged()) {
           openSaveViewDialog();
           return;
         }
         return;
-      }
-      case "view.loadMore": {
-        if (isPaged()) return loadMoreView();
-        return;
-      }
-      case "view.query": {
-        if (!isPaged()) {
-          announce("Query view is not available from this service yet.");
-          return;
-        }
-        const rawQuery = config.args && config.args.query ? String(config.args.query).trim() : "";
-        if (!rawQuery) {
-          announce(":query requires a query string.");
-          return;
-        }
-        if (!invalidateQueryScopedState("the view query changed")) return;
-        state.filterText = rawQuery;
-        const current = state.route;
-        if (current && ["view", "query", "tag", "my-work", "saved-view"].includes(current.kind)) {
-          replaceRouteQuery({ filter: rawQuery });
-          const spec = Modules.workspace.routeQuerySpec(state.route, state.savedViews);
-          if (spec) {
-            renderPagedFilterBar();
-            return loadViewQuery(spec, { keepSelection: false });
-          }
-        }
-        return navigate(`/tasks?filter=${encodeURIComponent(rawQuery)}`);
-      }
-      case "settings.open": {
-        if (isPaged()) return navigate("/settings");
-        announce("Settings are not available from this service yet.");
-        return;
-      }
-      case "modal.cancel": {
+      }],
+      ["modal.cancel", (target, config) => {
         if (state.deleteConfirm) {
           resolveDeleteConfirm(false);
           return;
@@ -14617,8 +14818,8 @@ function createApp(options) {
           return;
         }
         return;
-      }
-      case "app.escape": {
+      }],
+      ["app.escape", (target, config) => {
         if (isPaged() && state.filterText.trim()) {
           applyViewFilter("");
           if (view) {
@@ -14632,102 +14833,36 @@ function createApp(options) {
           return;
         }
         return;
+      }],
+      ["drag.cancel", (target, config) => cancelDrag({ announce: false })],
+    ];
+  }
+
+  function selectionCommandHandlers() {
+    const extendSelection = (delta) => (target, config) => {
+      if (blockSelectionWhileEditing()) return;
+      if (state.bulkPending) {
+        const reason = "A bulk action is in progress; wait for its receipt.";
+        announce(reason);
+        return { kind: "disabled", reason };
       }
-      case "peek.toggle": {
-        if (!isPaged()) return;
-        const keyArg = config.args && config.args.nodeKey ? String(config.args.nodeKey) : "";
-        if (state.peekOpen && !keyArg) {
-          closePeek({ restoreFocus: true });
-          return;
-        }
-        const node = keyArg
-          ? currentNodes().find((candidate) => nodeKey(candidate) === keyArg || itemId(candidate) === keyArg) || null
-          : selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
-        if (!node) {
-          announce("Select a task before opening Peek.");
-          return;
-        }
-        openPeekForNode(node);
-        return;
-      }
-      case "peek.open": {
-        if (!isPaged()) return;
-        const keyArg = config.args && config.args.nodeKey ? String(config.args.nodeKey) : "";
-        const node = keyArg
-          ? currentNodes().find((candidate) => nodeKey(candidate) === keyArg || itemId(candidate) === keyArg) || null
-          : selectedNode() || (state.detail && state.detail.model ? state.detail.model.node : null);
-        if (!node) {
-          announce("Select a task before opening Peek.");
-          return;
-        }
-        openPeekForNode(node);
-        return;
-      }
-      case "peek.close": {
-        if (!isPaged()) return;
-        closePeek({
-          restoreFocus: config.source !== "key",
-          closeLayer: config.source !== "key",
-        });
-        return;
-      }
-      case "peek.back": {
-        if (!isPaged()) return;
-        backPeekFrame();
-        return;
-      }
-      case "detail.open": {
-        if (isPaged()) {
-          const explicitId = (config.args && config.args.id) || (target && target.ids && target.ids[0]);
-          const node = selectedNode();
-          if (node && (!explicitId || String(node.id || "") === String(explicitId))) {
-            openDetailForNode(node);
-            return;
-          }
-          if (explicitId) {
-            state.returnView = {
-              url: state.route ? state.route.url : "/tasks",
-              selectedId: state.pendingSelectId || null,
-            };
-            return navigate(Modules.workspace.idPath(explicitId));
-          }
-          announce("Select a task with a stable ID before opening detail.");
-          return;
-        }
-        return;
-      }
-      case "detail.close": {
-        if (!isPaged()) return;
-        goBackFromDetail();
-        return;
-      }
-      case "view.goInbox":
-      case "view.goMyWork":
-      case "view.goTriage":
-      case "view.goAllTasks":
-      case "view.goBacklog":
-      case "view.goProjects":
-      case "view.goViews":
-      case "view.goCycles":
-      case "view.goRoadmap": {
-        if (!isPaged()) {
-          announce(`${command ? command.title : "Navigation"} is not available from this service yet.`);
-          return;
-        }
-        const targets = {
-          "view.goInbox": "/inbox",
-          "view.goMyWork": "/my-work",
-          "view.goTriage": "/triage",
-          "view.goAllTasks": "/tasks",
-          "view.goBacklog": "/backlog",
-          "view.goProjects": "/projects",
-          "view.goViews": "/views",
-          "view.goCycles": "/cycles",
-          "view.goRoadmap": "/roadmap",
-        };
-        return navigate(targets[commandId]);
-      }
-      case "selection.activate": {
+      const entries = visibleEntries();
+      const index = currentIndex();
+      if (index < 0 || entries.length === 0) return;
+      const next = Math.max(0, Math.min(entries.length - 1, index + delta));
+      const targetEntry = entries[next];
+      state.selectedKey = targetEntry.key;
+      if (!titleEditorActive()) editTitle.value = targetEntry.node.title;
+      const anchor =
+        state.anchorKey || entries[index].id;
+      state.anchorKey = anchor;
+      selectRange(anchor, targetEntry.id);
+      refreshSelectionSurface();
+      if (!focusNodeByKey(targetEntry.key)) focusActiveOrView();
+      return;
+    };
+    return [
+      ["selection.activate", (target, config) => {
         if (blockSelectionWhileEditing()) return;
         const keyArg = config.args && config.args.nodeKey;
         const sourceNodes = isPaged() ? currentNodes() : state.snapshot ? state.snapshot.nodes : [];
@@ -14747,108 +14882,8 @@ function createApp(options) {
         }
         if (!focusNodeByKey(keyArg)) focusActiveOrView();
         return;
-      }
-      case "view.exportCsv":
-        return executeExport("csv");
-      case "view.exportMarkdown":
-        return executeExport("markdown");
-      case "view.select": {
-        if (blockSelectionWhileEditing("Finish or cancel title editing before changing views.")) return;
-        const viewId =
-          (config.args && config.args.viewId) ||
-          (target && target.viewId) ||
-          state.activeView;
-        if (isPaged()) {
-          const targetPath = routeForCommandLineView(viewId);
-          if (!targetPath) {
-            announce(`View “${viewId}” was not found.`);
-            return;
-          }
-          return navigate(targetPath);
-        }
-        if (!state.snapshot || !state.snapshot.views.some((entry) => entry.id === viewId)) {
-          announce("That view is not in the current snapshot.");
-          return;
-        }
-        state.activeView = viewId;
-        clearSelectionState();
-        renderTabs();
-        renderView();
-        updateEditPanel();
-        focusActiveOrView();
-        return;
-      }
-      case "vault.reload":
-        return reloadVault();
-      case "layout.toggle":
-        if (blockSelectionWhileEditing("Finish or cancel title editing before changing layout.")) return;
-        if (isPaged()) {
-          togglePagedLayout();
-          return;
-        }
-        toggleLayoutView();
-        return;
-      case "motion.next": {
-        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
-        moveActiveBy(count);
-        return;
-      }
-      case "motion.previous": {
-        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
-        moveActiveBy(-count);
-        return;
-      }
-      case "motion.right": {
-        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
-        moveHorizontal(count);
-        return;
-      }
-      case "motion.left": {
-        const count = Math.max(1, (config.args && config.args.count) || (target && target.count) || 1);
-        moveHorizontal(-count);
-        return;
-      }
-      case "motion.first": {
-        const entries = visibleEntries();
-        const requested = (config.args && config.args.requestedCount) || 0;
-        if (entries.length > 0) {
-          const index = requested > 0 ? Math.min(requested - 1, entries.length - 1) : 0;
-          setActiveEntry(entries[Math.max(0, index)]);
-        }
-        return;
-      }
-      case "motion.last": {
-        const entries = visibleEntries();
-        const requested = (config.args && config.args.requestedCount) || 0;
-        if (entries.length > 0) {
-          const index =
-            requested > 0 ? Math.min(requested - 1, entries.length - 1) : entries.length - 1;
-          setActiveEntry(entries[Math.max(0, index)]);
-        }
-        return;
-      }
-      case "motion.top": {
-        const entries = visibleEntries();
-        if (entries.length > 0) setActiveEntry(entries[0]);
-        return;
-      }
-      case "motion.bottom": {
-        const entries = visibleEntries();
-        if (entries.length > 0) setActiveEntry(entries[entries.length - 1]);
-        return;
-      }
-      case "motion.middle": {
-        const entries = visibleEntries();
-        if (entries.length > 0) setActiveEntry(entries[Math.floor(entries.length / 2)]);
-        return;
-      }
-      case "halfPageDown":
-        moveActiveBy(5);
-        return;
-      case "halfPageUp":
-        moveActiveBy(-5);
-        return;
-      case "selection.toggle": {
+      }],
+      ["selection.toggle", (target, config) => {
         if (blockSelectionWhileEditing()) return;
         if (state.bulkPending) {
           const reason = "A bulk action is in progress; wait for its receipt.";
@@ -14905,8 +14940,8 @@ function createApp(options) {
         const noun = state.selectedKeys.length === 1 ? "item" : "items";
         announce(`Selection: ${state.selectedKeys.length} ${noun}.`);
         return;
-      }
-      case "selection.range": {
+      }],
+      ["selection.range", (target, config) => {
         if (blockSelectionWhileEditing()) return;
         if (state.bulkPending) {
           const reason = "A bulk action is in progress; wait for its receipt.";
@@ -14925,11 +14960,9 @@ function createApp(options) {
         focusActiveOrView();
         announce(`Selection: ${state.selectedKeys.length} items.`);
         return;
-      }
-      case "selection.selectAll": {
-        return handleSelectAllCommand(config);
-      }
-      case "selection.clear": {
+      }],
+      ["selection.selectAll", (target, config) => handleSelectAllCommand(config)],
+      ["selection.clear", (target, config) => {
         clearSelectionState();
         if (state.contextMenu) closeContextMenu({ restoreFocus: false, closeLayer: true });
         refreshSelectionSurface();
@@ -14940,8 +14973,8 @@ function createApp(options) {
           typeof config.args.visual === "boolean";
         if (!fromEscape) announce("Selection cleared.");
         return;
-      }
-      case "selection.visual": {
+      }],
+      ["selection.visual", (target, config) => {
         if (!engine) return;
         const entering = engine.getMode() !== "visual";
         engine.setMode(entering ? "visual" : "normal");
@@ -14960,58 +14993,44 @@ function createApp(options) {
         refreshSelectionSurface();
         focusActiveOrView();
         return;
-      }
-      case "bulk.setStatus":
-      case "bulk.setPriority":
-      case "bulk.setTags":
-      case "bulk.setScheduled":
-      case "bulk.setDeadline":
-      case "bulk.setEffort":
-      case "bulk.setEnergy":
-      case "bulk.archive":
-      case "bulk.delete":
-        return openBulkActionDialog(commandId);
-      case "selection.extendNext":
-      case "selection.extendPrevious": {
-        if (blockSelectionWhileEditing()) return;
-        if (state.bulkPending) {
-          const reason = "A bulk action is in progress; wait for its receipt.";
-          announce(reason);
-          return { kind: "disabled", reason };
-        }
-        const entries = visibleEntries();
-        const index = currentIndex();
-        if (index < 0 || entries.length === 0) return;
-        const delta = commandId === "selection.extendNext" ? 1 : -1;
-        const next = Math.max(0, Math.min(entries.length - 1, index + delta));
-        const targetEntry = entries[next];
-        state.selectedKey = targetEntry.key;
-        if (!titleEditorActive()) editTitle.value = targetEntry.node.title;
-        const anchor =
-          state.anchorKey || entries[index].id;
-        state.anchorKey = anchor;
-        selectRange(anchor, targetEntry.id);
-        refreshSelectionSurface();
-        if (!focusNodeByKey(targetEntry.key)) focusActiveOrView();
-        return;
-      }
-      case "node.delete":
-        return executeDeleteSubtree(target, config);
-      case "node.duplicate_subtree":
-        return executeDuplicateSubtree(target, config);
-      case "clipboard.copyText":
-        return executeCopyTaskText(target, config);
-      case "node.create":
+      }],
+      ["selection.extendNext", extendSelection(1)],
+      ["selection.extendPrevious", extendSelection(-1)],
+    ];
+  }
+
+  function editCommandHandlers() {
+    const openBulkFor = (commandId) => (target, config) => openBulkActionDialog(commandId);
+    const createRelative = (commandId) => (target, config) =>
+      executeRelativeCreate(commandId, target, config);
+    const runStructureCommand = (commandId) => (target, config) =>
+      executeStructureCommand(commandId, target, config);
+    return [
+      ["view.exportCsv", (target, config) => executeExport("csv")],
+      ["view.exportMarkdown", (target, config) => executeExport("markdown")],
+      ["bulk.setStatus", openBulkFor("bulk.setStatus")],
+      ["bulk.setPriority", openBulkFor("bulk.setPriority")],
+      ["bulk.setTags", openBulkFor("bulk.setTags")],
+      ["bulk.setScheduled", openBulkFor("bulk.setScheduled")],
+      ["bulk.setDeadline", openBulkFor("bulk.setDeadline")],
+      ["bulk.setEffort", openBulkFor("bulk.setEffort")],
+      ["bulk.setEnergy", openBulkFor("bulk.setEnergy")],
+      ["bulk.archive", openBulkFor("bulk.archive")],
+      ["bulk.delete", openBulkFor("bulk.delete")],
+      ["node.delete", (target, config) => executeDeleteSubtree(target, config)],
+      ["node.duplicate_subtree", (target, config) => executeDuplicateSubtree(target, config)],
+      ["clipboard.copyText", (target, config) => executeCopyTaskText(target, config)],
+      ["node.create", (target, config) => {
         return openComposer({
           source: config.source || "key",
           returnTarget: currentReturnTarget(),
         });
-      case "task.createSiblingBelow":
-      case "task.createSiblingAbove":
-      case "task.createSubtask":
-      case "task.createSubtaskFromDetail":
-        return executeRelativeCreate(commandId, target, config);
-      case "node.set_workflow_state": {
+      }],
+      ["task.createSiblingBelow", createRelative("task.createSiblingBelow")],
+      ["task.createSiblingAbove", createRelative("task.createSiblingAbove")],
+      ["task.createSubtask", createRelative("task.createSubtask")],
+      ["task.createSubtaskFromDetail", createRelative("task.createSubtaskFromDetail")],
+      ["node.set_workflow_state", (target, config) => {
         const onTaskSurface =
           isPaged() &&
           (state.peekOpen ||
@@ -15021,47 +15040,25 @@ function createApp(options) {
           return executeWorkflowStateCommand(target, config);
         }
         return executeBoardStateCommand(target, config);
-      }
-      case "node.set_rank":
-        return executeBoardRankCommand(target, config);
-      case "node.reorderColumnLeft":
-        return executeBoardColumnMove(-1, target, config);
-      case "node.reorderColumnRight":
-        return executeBoardColumnMove(1, target, config);
-      case "node.edit_title":
-        return executeEditTitle(target, config);
-      case "node.edit_body":
-        return executeFieldCommand("body", target, config);
-      case "node.set_priority":
-        return executeFieldCommand("priority", target, config);
-      case "node.set_tags":
-        return executeFieldCommand("tags", target, config);
-      case "node.set_deadline":
-        return executeFieldCommand("deadline", target, config);
-      case "node.schedule":
-        return executeFieldCommand("scheduled", target, config);
-      case "node.set_effort":
-        return executeFieldCommand("effort", target, config);
-      case "node.set_energy":
-        return executeFieldCommand("energy", target, config);
-      case "fold.toggle":
-        return executeFoldToggle(config, target);
-      case "node.promote_subtree":
-      case "node.demote_subtree":
-      case "node.reorder_subtree":
-      case "node.set_parent":
-        return executeStructureCommand(commandId, target, config);
-      case "drag.cancel":
-        return cancelDrag({ announce: false });
-      case "node.complete":
-        return executeLifecycleCommand("node.complete", "complete", config);
-      case "node.reopen":
-        return executeLifecycleCommand("node.reopen", "reopen", config);
-      case "edit.undo":
-        return executeHistoryStep("undo");
-      case "edit.redo":
-        return executeHistoryStep("redo");
-      case "editor.commit": {
+      }],
+      ["node.set_rank", (target, config) => executeBoardRankCommand(target, config)],
+      ["node.reorderColumnLeft", (target, config) => executeBoardColumnMove(-1, target, config)],
+      ["node.reorderColumnRight", (target, config) => executeBoardColumnMove(1, target, config)],
+      ["node.edit_title", (target, config) => executeEditTitle(target, config)],
+      ["node.edit_body", (target, config) => executeFieldCommand("body", target, config)],
+      ["node.set_priority", (target, config) => executeFieldCommand("priority", target, config)],
+      ["node.set_tags", (target, config) => executeFieldCommand("tags", target, config)],
+      ["node.set_deadline", (target, config) => executeFieldCommand("deadline", target, config)],
+      ["node.schedule", (target, config) => executeFieldCommand("scheduled", target, config)],
+      ["node.set_effort", (target, config) => executeFieldCommand("effort", target, config)],
+      ["node.set_energy", (target, config) => executeFieldCommand("energy", target, config)],
+      ["node.promote_subtree", runStructureCommand("node.promote_subtree")],
+      ["node.demote_subtree", runStructureCommand("node.demote_subtree")],
+      ["node.reorder_subtree", runStructureCommand("node.reorder_subtree")],
+      ["node.set_parent", runStructureCommand("node.set_parent")],
+      ["node.complete", (target, config) => executeLifecycleCommand("node.complete", "complete", config)],
+      ["node.reopen", (target, config) => executeLifecycleCommand("node.reopen", "reopen", config)],
+      ["editor.commit", (target, config) => {
         if (state.fieldEditor) return saveFieldEditor();
         if (composerOpen()) return submitComposer();
         const innerTarget = engine ? engine.targetFor("node.edit_title", 1) : target;
@@ -15069,8 +15066,8 @@ function createApp(options) {
           source: config.source || "key",
           args: { action: "commit" },
         });
-      }
-      case "editor.cancel": {
+      }],
+      ["editor.cancel", (target, config) => {
         if (state.fieldEditor) return cancelFieldEditor({ source: config.source || "pointer" });
         if (composerOpen()) {
           handleComposerCancel(config.args || {});
@@ -15123,12 +15120,59 @@ function createApp(options) {
             : "Edit cancelled."
         );
         return;
-      }
-      default: {
-        const title = command ? command.title : commandId;
-        announce(`${title} is not available in this preview yet.`);
+      }],
+    ];
+  }
+
+  function historyCommandHandlers() {
+    return [
+      ["vault.reload", (target, config) => reloadVault()],
+      ["edit.undo", (target, config) => executeHistoryStep("undo")],
+      ["edit.redo", (target, config) => executeHistoryStep("redo")],
+    ];
+  }
+
+  function executeCommand(commandId, target, options) {
+    const config = options || {};
+    const command = registry ? registry.get(commandId) : null;
+    state.commandLog.push({
+      commandId,
+      target,
+      source: config.source || "command",
+      args: config.args || {},
+    });
+    if (isConflictsRoute()) {
+      const navigation = handleConflictNavigation(commandId, target, config);
+      if (navigation) return navigation.result;
+      const allowed = [
+        "palette.open",
+        "commandLine.open",
+        "palette.moveNext",
+        "palette.movePrevious",
+        "palette.pageDown",
+        "palette.pageUp",
+        "palette.tab",
+        "palette.accept",
+        "palette.pageBack",
+        "palette.close",
+        "help.open",
+        "help.focusSearch",
+        "help.tab",
+        "help.close",
+        "help.remap.open",
+        "keymap.edit",
+        "modal.cancel",
+        "vault.reload",
+      ];
+      if (!allowed.includes(commandId)) {
+        announce("Read-only conflicts view: that action is not available.");
+        return;
       }
     }
+    const handler = commandHandlers ? commandHandlers.get(commandId) : null;
+    if (handler) return handler(target, config);
+    const title = command ? command.title : commandId;
+    announce(`${title} is not available in this preview yet.`);
   }
 
   function pagedCapabilities() {
@@ -26156,6 +26200,14 @@ function createApp(options) {
 
   setupKeyEngine();
 
+  commandHandlers = createCommandHandlerMap(registry, {
+    navigation: navigationCommandHandlers(),
+    overlay: overlayCommandHandlers(),
+    selection: selectionCommandHandlers(),
+    edit: editCommandHandlers(),
+    history: historyCommandHandlers(),
+  });
+
   function pointerInvoke(commandId, args) {
     if (!engine) return undefined;
     return engine.invoke(commandId, {
@@ -26593,7 +26645,7 @@ function createApp(options) {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { RECONNECT_INTERVAL_MS, createApp };
+  module.exports = { RECONNECT_INTERVAL_MS, createApp, createCommandHandlerMap };
 } else {
   createApp({
     document,
