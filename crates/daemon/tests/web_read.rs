@@ -1,158 +1,15 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::net::TcpStream;
+use std::path::Path;
 use std::time::Duration;
 
-use exponential_daemon::{MethodRegistry, VaultViews, WebServer, WebToken};
+use exponential_daemon::{MethodRegistry, VaultViews};
 use exponential_org::FileRevision;
 use serde_json::{Value, json};
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+mod support;
 
-struct TempVault {
-    root: PathBuf,
-}
-
-impl TempVault {
-    fn new(label: &str) -> Self {
-        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("exp-web-read-{label}-{}-{id}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn write(&self, relative: &str, contents: &str) {
-        self.write_bytes(relative, contents.as_bytes());
-    }
-
-    fn write_bytes(&self, relative: &str, contents: &[u8]) {
-        let path = self.root.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, contents).unwrap();
-    }
-
-    fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        fn walk(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
-            for entry in fs::read_dir(directory).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                let metadata = fs::symlink_metadata(&path).unwrap();
-                if metadata.is_dir() {
-                    walk(root, &path, files);
-                } else if metadata.is_file() {
-                    files.push((
-                        path.strip_prefix(root).unwrap().to_owned(),
-                        fs::read(&path).unwrap(),
-                    ));
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(&self.root, &self.root, &mut files);
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-        files
-    }
-}
-
-impl Drop for TempVault {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-struct Server {
-    _server: WebServer,
-    token: String,
-    addr: SocketAddr,
-}
-
-impl Server {
-    fn new(registry: MethodRegistry) -> Self {
-        let token = WebToken::generate().unwrap();
-        let secret = token.expose().to_owned();
-        let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
-        let addr = server.local_addr();
-        Self {
-            _server: server,
-            token: secret,
-            addr,
-        }
-    }
-
-    fn registry(vault: &TempVault, editing: bool, coordination: Option<&Path>) -> MethodRegistry {
-        let mut registry = MethodRegistry::with_builtins();
-        let mut views = VaultViews::open(&vault.root, editing).unwrap();
-        if let Some(directory) = coordination {
-            views = views.with_coordination_dir(directory);
-        }
-        views.register(&mut registry).unwrap();
-        registry
-    }
-
-    fn from_vault(vault: &TempVault, editing: bool, coordination: Option<&Path>) -> Self {
-        Self::new(Self::registry(vault, editing, coordination))
-    }
-
-    fn raw(&self, method: &str, path: &str, headers: &str, body: &str) -> String {
-        let mut stream = TcpStream::connect(self.addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                Err(error) => panic!("cannot read response: {error}"),
-            }
-        }
-        String::from_utf8(bytes).unwrap()
-    }
-
-    fn headers(&self) -> String {
-        format!(
-            "Host: {}\r\nOrigin: http://{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n",
-            self.addr, self.addr, self.token
-        )
-    }
-
-    fn call(&self, method: &str, params: Option<Value>) -> Value {
-        let body = match params {
-            Some(params) => json!({"jsonrpc":"2.0","method":method,"params":params,"id":1}),
-            None => json!({"jsonrpc":"2.0","method":method,"id":1}),
-        };
-        let response = self.raw("POST", "/api", &self.headers(), &body.to_string());
-        let status: u16 = response.split_whitespace().nth(1).unwrap().parse().unwrap();
-        assert_eq!(status, 200, "{response}");
-        let body = response.split_once("\r\n\r\n").unwrap().1;
-        serde_json::from_str(body).unwrap()
-    }
-
-    fn ok(&self, method: &str, params: Option<Value>) -> Value {
-        let response = self.call(method, params);
-        assert!(response.get("result").is_some(), "{response}");
-        response["result"].clone()
-    }
-
-    fn error(&self, method: &str, params: Option<Value>, code: i32) -> Value {
-        let response = self.call(method, params);
-        assert_eq!(response["error"]["code"], code, "{response}");
-        response
-    }
-}
+use support::Fixture;
 
 fn flat_titles(response: &Value) -> Vec<String> {
     response["hits"]
@@ -191,10 +48,38 @@ fn check_highlight_ranges(snippets: &Value) {
 }
 
 #[test]
+fn fixtures_isolate_roots_ports_credentials_and_stop_server_before_removing_root() {
+    let first = Fixture::new("fixture-first");
+    let second = Fixture::new("fixture-second");
+    first.write("a.org", "* TODO First\n:PROPERTIES:\n:ID: first\n:END:\n");
+    second.write("a.org", "* TODO Second\n:PROPERTIES:\n:ID: second\n:END:\n");
+    let first_server = first.serve_vault(false, None);
+    let second_server = second.serve_vault(false, None);
+    assert_ne!(first.root(), second.root());
+    assert_ne!(first_server.addr, second_server.addr);
+    assert_ne!(first_server.token, second_server.token);
+    let first_files = first_server.ok("vault.files", Some(json!({"today": "2026-12-23"})));
+    assert_eq!(first_files["files"][0]["path"], "a.org");
+    let first_detail = first_server.ok("node.detail", Some(json!({"id": "first"})));
+    assert_eq!(first_detail["node"]["title"], "First");
+    let second_detail = second_server.ok("node.detail", Some(json!({"id": "second"})));
+    assert_eq!(second_detail["node"]["title"], "Second");
+
+    let first_addr = first_server.addr;
+    let first_root = first.root().to_path_buf();
+    drop(first);
+    assert!(!first_root.exists());
+    assert!(TcpStream::connect_timeout(&first_addr, Duration::from_millis(200)).is_err());
+    assert!(second.root().exists());
+    let second_detail = second_server.ok("node.detail", Some(json!({"id": "second"})));
+    assert_eq!(second_detail["node"]["title"], "Second");
+}
+
+#[test]
 fn capabilities_handshake_reports_live_methods_flags_and_limits() {
-    let vault = TempVault::new("capabilities");
+    let vault = Fixture::new("capabilities");
     vault.write("a.org", "* TODO A\n:PROPERTIES:\n:ID: a\n:END:\n");
-    let mut registry = Server::registry(&vault, true, None);
+    let mut registry = vault.registry(true, None);
     registry
         .register("node.edit_title", |_| Ok(json!({})))
         .unwrap();
@@ -210,14 +95,14 @@ fn capabilities_handshake_reports_live_methods_flags_and_limits() {
         .unwrap();
     let feed = exponential_daemon::ChangeFeed::new("capabilities-feed").unwrap();
     feed.register(&mut registry).unwrap();
-    let server = Server::new(registry);
+    let server = vault.serve(registry);
 
     for params in [None, Some(json!({})), Some(json!([]))] {
         let result = server.ok("system.capabilities", params);
         assert_eq!(result["protocol_version"], 1);
         assert_eq!(
             result["vault"],
-            vault.root.file_name().unwrap().to_str().unwrap()
+            vault.root().file_name().unwrap().to_str().unwrap()
         );
         assert_eq!(result["vault_id"].as_str().unwrap().len(), 64);
         assert_eq!(result["asset_version"].as_str().unwrap().len(), 64);
@@ -266,7 +151,7 @@ fn capabilities_handshake_reports_live_methods_flags_and_limits() {
     let invalid = server.call("system.capabilities", Some(json!({"unexpected": true})));
     assert_eq!(invalid["error"]["code"], -32602);
 
-    let simple = Server::from_vault(&vault, false, None);
+    let simple = vault.serve_vault(false, None);
     let result = simple.ok("system.capabilities", None);
     assert_eq!(result["editing"], false);
     assert_eq!(result["previews"], false);
@@ -283,9 +168,9 @@ fn capabilities_handshake_reports_live_methods_flags_and_limits() {
 
 #[test]
 fn read_methods_enforce_http_boundaries_and_no_store() {
-    let vault = TempVault::new("boundaries");
+    let vault = Fixture::new("boundaries");
     vault.write("a.org", "* TODO A\n:PROPERTIES:\n:ID: a\n:END:\n");
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let valid = server.headers();
     let body = r#"{"jsonrpc":"2.0","method":"system.capabilities","id":1}"#;
     let allowed = server.raw("POST", "/api", &valid, body);
@@ -347,8 +232,8 @@ fn read_methods_enforce_http_boundaries_and_no_store() {
 fn read_methods_skip_symlinked_vault_content_and_never_leak_outside_files() {
     use std::os::unix::fs::symlink;
 
-    let vault = TempVault::new("symlink-boundary");
-    let outside = TempVault::new("symlink-outside");
+    let vault = Fixture::new("symlink-boundary");
+    let outside = Fixture::new("symlink-outside");
     outside.write(
         "secret.org",
         "* TODO Outside leak\n:PROPERTIES:\n:ID: outside-secret\n:END:\nOutsideLeakMarker\n",
@@ -358,14 +243,14 @@ fn read_methods_skip_symlinked_vault_content_and_never_leak_outside_files() {
         "* TODO Real item\n:PROPERTIES:\n:ID: real-1\n:END:\nRealMarker\n",
     );
     symlink(
-        outside.root.join("secret.org"),
-        vault.root.join("linked.org"),
+        outside.root().join("secret.org"),
+        vault.root().join("linked.org"),
     )
     .unwrap();
-    symlink(&outside.root, vault.root.join("linked-dir")).unwrap();
+    symlink(outside.root(), vault.root().join("linked-dir")).unwrap();
     let vault_before = vault.snapshot();
     let outside_before = outside.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
 
     let snapshot = server.ok("vault.snapshot", Some(json!({"today": "2026-12-23"})));
     let files = snapshot["files"].as_array().unwrap();
@@ -461,12 +346,12 @@ const VIEW_DUP: &str = "\
 
 #[test]
 fn view_query_paginates_matches_snapshot_and_never_returns_bodies() {
-    let vault = TempVault::new("view-query");
+    let vault = Fixture::new("view-query");
     vault.write("work.org", VIEW_WORK);
     vault.write("extra.org", VIEW_EXTRA);
     vault.write("zdup.org", VIEW_DUP);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let today = "2026-12-23";
     let snapshot = server.ok("vault.snapshot", Some(json!({"today": today})));
     let snapshot_revision = snapshot["snapshot_revision"].as_str().unwrap().to_owned();
@@ -702,7 +587,7 @@ fn view_query_paginates_matches_snapshot_and_never_returns_bodies() {
         }
     }
     assert_eq!(
-        fs::read_to_string(vault.root.join("work.org")).unwrap(),
+        fs::read_to_string(vault.root().join("work.org")).unwrap(),
         external
     );
 }
@@ -769,16 +654,16 @@ Depends on: [[id:task-focus]]\n\
 
 #[test]
 fn node_detail_reports_metadata_relations_activity_and_diagnostics() {
-    let vault = TempVault::new("node-detail");
+    let vault = Fixture::new("node-detail");
     vault.write("tasks.org", DETAIL_SOURCE);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
 
     for params in [json!({"id": "task-focus"}), json!({"key": "FOCUS-1"})] {
         let detail = server.ok("node.detail", Some(params));
         assert_eq!(
             detail["vault"],
-            vault.root.file_name().unwrap().to_str().unwrap()
+            vault.root().file_name().unwrap().to_str().unwrap()
         );
         assert_eq!(detail["node"]["id"], "task-focus");
         assert_eq!(detail["node"]["title"], "Focus task");
@@ -1034,11 +919,11 @@ Separate file solar mention.\n";
 
 #[test]
 fn search_query_returns_ranked_fts_snippets_and_bounds_pages() {
-    let vault = TempVault::new("search-query");
+    let vault = Fixture::new("search-query");
     vault.write("search.org", SEARCH_MAIN);
     vault.write("notes/other.org", SEARCH_OTHER);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let today = "2026-12-23";
 
     let response = server.ok(
@@ -1531,7 +1416,7 @@ fn search_query_returns_ranked_fts_snippets_and_bounds_pages() {
 
 #[test]
 fn search_query_caps_total_results_at_500() {
-    let vault = TempVault::new("search-cap");
+    let vault = Fixture::new("search-cap");
     let mut source = String::from("#+TITLE: Bulk\n#+TODO: TODO | DONE\n");
     for index in 0..505 {
         source.push_str(&format!(
@@ -1540,7 +1425,7 @@ fn search_query_caps_total_results_at_500() {
     }
     vault.write("bulk.org", &source);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let response = server.ok(
         "search.query",
         Some(json!({"query": "bulkword", "today": "2026-12-23"})),
@@ -1563,7 +1448,7 @@ fn search_query_caps_total_results_at_500() {
 
 #[test]
 fn diagnostics_list_reports_conflicts_duplicates_schema_and_journals_read_only() {
-    let vault = TempVault::new("diagnostics");
+    let vault = Fixture::new("diagnostics");
     vault.write(
         "a.org",
         "#+TITLE: A\n* TODO Existing\n:PROPERTIES:\n:ID: shared\n:EXP_KEY: DUP\n:END:\n<<<<<<< HEAD\n=======\n>>>>>>> branch\n",
@@ -1590,16 +1475,16 @@ fn diagnostics_list_reports_conflicts_duplicates_schema_and_journals_read_only()
         "workflow.org",
         "#+SEQ_TODO: TODO | DONE\n* TODO Work\n:PROPERTIES:\n:ID: workflow-task\n:END:\n",
     );
-    let coordination = TempVault::new("diagnostics-coord");
+    let coordination = Fixture::new("diagnostics-coord");
     coordination.write("move.journal", "journal-bytes");
     let vault_before = vault.snapshot();
     let coordination_before = coordination.snapshot();
 
-    let server = Server::from_vault(&vault, false, Some(&coordination.root));
+    let server = vault.serve_vault(false, Some(coordination.root()));
     let result = server.ok("diagnostics.list", Some(json!({})));
     assert_eq!(
         result["vault"],
-        vault.root.file_name().unwrap().to_str().unwrap()
+        vault.root().file_name().unwrap().to_str().unwrap()
     );
     assert_eq!(result["coordination_checked"], true);
     let diagnostics = result["diagnostics"].as_array().unwrap();
@@ -1644,7 +1529,7 @@ fn diagnostics_list_reports_conflicts_duplicates_schema_and_journals_read_only()
         .unwrap();
     assert_eq!(marker["path"], "a.org");
     assert_eq!(marker["line"], 7);
-    let source = fs::read_to_string(vault.root.join("a.org")).unwrap();
+    let source = fs::read_to_string(vault.root().join("a.org")).unwrap();
     assert_eq!(
         &source[marker["byte_start"].as_u64().unwrap() as usize
             ..marker["byte_end"].as_u64().unwrap() as usize],
@@ -1727,7 +1612,7 @@ fn diagnostics_list_reports_conflicts_duplicates_schema_and_journals_read_only()
     assert_eq!(vault.snapshot(), vault_before);
     assert_eq!(coordination.snapshot(), coordination_before);
 
-    let plain = Server::from_vault(&vault, false, None);
+    let plain = vault.serve_vault(false, None);
     let plain_result = plain.ok("diagnostics.list", None);
     assert_eq!(plain_result["coordination_checked"], false);
     assert!(
@@ -1741,11 +1626,11 @@ fn diagnostics_list_reports_conflicts_duplicates_schema_and_journals_read_only()
 
 #[test]
 fn node_detail_reads_file_level_node_without_returning_body_text() {
-    let vault = TempVault::new("file-detail");
+    let vault = Fixture::new("file-detail");
     let source = ":PROPERTIES:\n:ID: proj-file\n:EXP_SCHEMA: 1\n:EXP_TYPE: project\n:END:\n#+TITLE: Project\n:LOGBOOK:\nCLOCK: [2026-12-20 Sun 09:00]--[2026-12-20 Sun 09:30] => 0:30\n:END:\nBODY_SECRET_FILE_PARAGRAPH\n* TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n";
     vault.write("project.org", source);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let detail = server.ok("node.detail", Some(json!({"id": "proj-file"})));
     assert_eq!(detail["node"]["id"], "proj-file");
     assert_eq!(detail["node"]["title"], "Project");
@@ -1778,7 +1663,7 @@ fn node_detail_reads_file_level_node_without_returning_body_text() {
 
 #[test]
 fn node_detail_exposes_editable_body_tag_origins_and_checklist_offsets() {
-    let vault = TempVault::new("editable-body");
+    let vault = Fixture::new("editable-body");
     let source = concat!(
         "#+TITLE: Project\r\n",
         "#+FILETAGS: :home:\r\n",
@@ -1798,7 +1683,7 @@ fn node_detail_exposes_editable_body_tag_origins_and_checklist_offsets() {
     );
     vault.write("tasks.org", source);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let detail = server.ok("node.detail", Some(json!({"id": "child"})));
     assert_eq!(detail["file"]["path"], "tasks.org");
     assert_eq!(detail["file"]["active_states"], json!(["TODO", "NEXT"]));
@@ -1835,7 +1720,7 @@ fn node_detail_exposes_editable_body_tag_origins_and_checklist_offsets() {
 
 #[test]
 fn node_detail_caps_summary_relations_diagnostics_and_sets_truncated() {
-    let vault = TempVault::new("detail-caps");
+    let vault = Fixture::new("detail-caps");
     let long_title = format!("Long {}", "A".repeat(5_000));
     let long_key = "K".repeat(5_000);
     let long_description = "D".repeat(5_000);
@@ -1851,7 +1736,7 @@ fn node_detail_caps_summary_relations_diagnostics_and_sets_truncated() {
     }
     vault.write("caps.org", &source);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let detail = server.ok("node.detail", Some(json!({"id": "long-target"})));
     assert_eq!(detail["truncated"], true);
     assert_eq!(
@@ -1907,14 +1792,15 @@ fn diagnostics_list_reports_unreadable_scan_paths_and_coordination_kinds() {
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::PermissionsExt;
 
-    let vault = TempVault::new("diagnostics-unreadable");
+    let vault = Fixture::new("diagnostics-unreadable");
     vault.write("ok.org", "* TODO Ok\n:PROPERTIES:\n:ID: ok\n:END:\n");
     vault.write("locked-file.org", "* TODO Locked\n");
     vault.write("locked-dir/inside.org", "* TODO Inside\n");
     let bad_name = OsString::from_vec(b"bad-\xff.org".to_vec());
-    let non_utf8_path_created = fs::write(vault.root.join(&bad_name), "* TODO Bad path\n").is_ok();
-    let locked_file = vault.root.join("locked-file.org");
-    let locked_dir = vault.root.join("locked-dir");
+    let non_utf8_path_created =
+        fs::write(vault.root().join(&bad_name), "* TODO Bad path\n").is_ok();
+    let locked_file = vault.root().join("locked-file.org");
+    let locked_dir = vault.root().join("locked-dir");
     let before = vault.snapshot();
     let file_permissions = fs::metadata(&locked_file).unwrap().permissions();
     let dir_permissions = fs::metadata(&locked_dir).unwrap().permissions();
@@ -1925,7 +1811,7 @@ fn diagnostics_list_reports_unreadable_scan_paths_and_coordination_kinds() {
     denied_dir.set_mode(0o000);
     fs::set_permissions(&locked_dir, denied_dir).unwrap();
 
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let result = server.ok("diagnostics.list", None);
     fs::set_permissions(&locked_file, file_permissions).unwrap();
     fs::set_permissions(&locked_dir, dir_permissions).unwrap();
@@ -1957,9 +1843,9 @@ fn diagnostics_list_reports_unreadable_scan_paths_and_coordination_kinds() {
         }));
     }
 
-    let malformed_coord = TempVault::new("diagnostics-coord-malformed");
-    fs::create_dir_all(malformed_coord.root.join("move.journal")).unwrap();
-    let malformed_server = Server::from_vault(&vault, false, Some(&malformed_coord.root));
+    let malformed_coord = Fixture::new("diagnostics-coord-malformed");
+    fs::create_dir_all(malformed_coord.root().join("move.journal")).unwrap();
+    let malformed_server = vault.serve_vault(false, Some(malformed_coord.root()));
     let malformed_result = malformed_server.ok("diagnostics.list", None);
     assert!(
         malformed_result["diagnostics"]
@@ -1971,14 +1857,14 @@ fn diagnostics_list_reports_unreadable_scan_paths_and_coordination_kinds() {
                 && diagnostic["scope"] == "coordination")
     );
 
-    let unreadable_coord = TempVault::new("diagnostics-coord-unreadable");
-    let coord_permissions = fs::metadata(&unreadable_coord.root).unwrap().permissions();
+    let unreadable_coord = Fixture::new("diagnostics-coord-unreadable");
+    let coord_permissions = fs::metadata(unreadable_coord.root()).unwrap().permissions();
     let mut denied_coord = coord_permissions.clone();
     denied_coord.set_mode(0o000);
-    fs::set_permissions(&unreadable_coord.root, denied_coord).unwrap();
-    let unreadable_server = Server::from_vault(&vault, false, Some(&unreadable_coord.root));
+    fs::set_permissions(unreadable_coord.root(), denied_coord).unwrap();
+    let unreadable_server = vault.serve_vault(false, Some(unreadable_coord.root()));
     let unreadable_result = unreadable_server.ok("diagnostics.list", None);
-    fs::set_permissions(&unreadable_coord.root, coord_permissions).unwrap();
+    fs::set_permissions(unreadable_coord.root(), coord_permissions).unwrap();
     assert!(
         unreadable_result["diagnostics"]
             .as_array()
@@ -2014,11 +1900,11 @@ BODY_OMEGA\n";
 
 #[test]
 fn read_cache_revalidates_content_even_with_same_size_and_mtime() {
-    let vault = TempVault::new("cache-content");
+    let vault = Fixture::new("cache-content");
     vault.write("a.org", CACHE_V1);
     assert_eq!(CACHE_V1.len(), CACHE_V2.len());
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let today = "2026-12-23";
 
     let first_view = server.ok(
@@ -2036,7 +1922,7 @@ fn read_cache_revalidates_content_even_with_same_size_and_mtime() {
     assert_eq!(first_detail["node"]["title"], "Alpha");
     assert_eq!(vault.snapshot(), before);
 
-    let path = vault.root.join("a.org");
+    let path = vault.root().join("a.org");
     let metadata = fs::metadata(&path).unwrap();
     let modified = metadata.modified().unwrap();
     let accessed = metadata.accessed().unwrap();
@@ -2104,9 +1990,9 @@ fn read_cache_revalidates_content_even_with_same_size_and_mtime() {
 
 #[test]
 fn read_cache_invalidates_on_add_rename_remove_and_separate_vaults() {
-    let vault = TempVault::new("cache-tree");
+    let vault = Fixture::new("cache-tree");
     vault.write("a.org", CACHE_V1);
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let today = "2026-12-23";
     let list_params = json!({"view": "list", "today": today, "limit": 50});
 
@@ -2130,7 +2016,7 @@ fn read_cache_invalidates_on_add_rename_remove_and_separate_vaults() {
             .any(|file| file["path"] == "b.org")
     );
 
-    fs::rename(vault.root.join("b.org"), vault.root.join("c.org")).unwrap();
+    fs::rename(vault.root().join("b.org"), vault.root().join("c.org")).unwrap();
     let renamed = server.ok("view.query", Some(list_params.clone()));
     let renamed_revision = renamed["snapshot_revision"].as_str().unwrap().to_owned();
     assert_ne!(added_revision, renamed_revision);
@@ -2156,15 +2042,15 @@ fn read_cache_invalidates_on_add_rename_remove_and_separate_vaults() {
             .any(|file| file["path"] == "b.org")
     );
 
-    fs::remove_file(vault.root.join("c.org")).unwrap();
+    fs::remove_file(vault.root().join("c.org")).unwrap();
     let removed = server.ok("view.query", Some(list_params.clone()));
     assert_ne!(renamed_revision, removed["snapshot_revision"]);
     assert_eq!(flat_titles(&removed), ["Alpha"]);
     server.error("node.detail", Some(json!({"id": "beta"})), -32009);
 
-    let other = TempVault::new("cache-other");
+    let other = Fixture::new("cache-other");
     other.write("z.org", CACHE_V2);
-    let other_server = Server::from_vault(&other, false, None);
+    let other_server = other.serve_vault(false, None);
     assert_eq!(
         flat_titles(&server.ok("view.query", Some(list_params.clone()))),
         ["Alpha"]
@@ -2186,9 +2072,9 @@ fn read_cache_invalidates_on_add_rename_remove_and_separate_vaults() {
 
 #[test]
 fn read_cache_keeps_today_and_known_revision_semantics() {
-    let vault = TempVault::new("cache-today");
+    let vault = Fixture::new("cache-today");
     vault.write("a.org", CACHE_V1);
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
 
     let day_one = server.ok(
         "view.query",
@@ -2250,10 +2136,10 @@ fn read_cache_keeps_today_and_known_revision_semantics() {
 
 #[test]
 fn read_cache_matches_cold_reads_never_writes_and_keeps_boundaries() {
-    let vault = TempVault::new("cache-parity");
+    let vault = Fixture::new("cache-parity");
     vault.write("a.org", CACHE_V1);
     let before = vault.snapshot();
-    let warm = Server::from_vault(&vault, false, None);
+    let warm = vault.serve_vault(false, None);
     let today = "2026-12-23";
     let requests = [
         (
@@ -2281,7 +2167,7 @@ fn read_cache_matches_cold_reads_never_writes_and_keeps_boundaries() {
         cached_repeats.push(second);
     }
 
-    let cold = Server::from_vault(&vault, false, None);
+    let cold = vault.serve_vault(false, None);
     for ((method, params), expected) in requests.iter().zip(&cached_repeats) {
         let response = cold.ok(method, Some(params.clone()));
         assert_eq!(response, *expected, "{method} differs from cold read");
@@ -2328,7 +2214,7 @@ fn read_cache_matches_cold_reads_never_writes_and_keeps_boundaries() {
 
 #[test]
 fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_changes() {
-    let vault = TempVault::new("detail-cache");
+    let vault = Fixture::new("detail-cache");
     let source_v1 = concat!(
         "#+TITLE: Cache\n",
         "#+TODO: TODO NEXT | DONE\n",
@@ -2372,8 +2258,8 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
     assert_eq!(source_v1.len(), source_v2.len());
     vault.write("tasks.org", source_v1);
     let before = vault.snapshot();
-    let warm = Server::from_vault(&vault, false, None);
-    let cold = Server::from_vault(&vault, false, None);
+    let warm = vault.serve_vault(false, None);
+    let cold = vault.serve_vault(false, None);
     let parent_params = json!({"id": "parent"});
     let parent_first = warm.ok("node.detail", Some(parent_params.clone()));
     let parent_repeat = warm.ok("node.detail", Some(parent_params.clone()));
@@ -2410,7 +2296,7 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
     );
     assert_eq!(child_first["checklists"][0]["state"], "unchecked");
     assert_eq!(vault.snapshot(), before);
-    let path = vault.root.join("tasks.org");
+    let path = vault.root().join("tasks.org");
 
     let metadata = fs::metadata(&path).unwrap();
     let modified = metadata.modified().unwrap();
@@ -2476,7 +2362,11 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
         parent_added
     );
 
-    fs::rename(vault.root.join("extra.org"), vault.root.join("moved.org")).unwrap();
+    fs::rename(
+        vault.root().join("extra.org"),
+        vault.root().join("moved.org"),
+    )
+    .unwrap();
     let parent_renamed = warm.ok("node.detail", Some(parent_params.clone()));
     assert_eq!(
         parent_renamed["relations"]["incoming"][0]["source_path"],
@@ -2487,7 +2377,7 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
         parent_renamed
     );
 
-    fs::remove_file(vault.root.join("moved.org")).unwrap();
+    fs::remove_file(vault.root().join("moved.org")).unwrap();
     let parent_removed = warm.ok("node.detail", Some(parent_params.clone()));
     assert_eq!(parent_removed["relations"]["incoming"], json!([]));
     assert_eq!(
@@ -2495,25 +2385,25 @@ fn node_detail_cache_matches_cold_reads_and_invalidates_across_content_file_chan
         parent_removed
     );
 
-    let other = TempVault::new("detail-cache-other");
+    let other = Fixture::new("detail-cache-other");
     other.write(
         "tasks.org",
         "* TODO Parent\n:PROPERTIES:\n:ID: parent\n:END:\nOther body\n",
     );
-    let other_server = Server::from_vault(&other, false, None);
+    let other_server = other.serve_vault(false, None);
     let other_detail = other_server.ok("node.detail", Some(parent_params.clone()));
     assert_eq!(other_detail["body"]["text"], "Other body\n");
     assert_eq!(other_detail["children"], json!([]));
     assert_eq!(warm.ok("node.detail", Some(parent_params)), parent_removed);
 
-    fs::remove_file(vault.root.join("tasks.org")).unwrap();
+    fs::remove_file(vault.root().join("tasks.org")).unwrap();
     warm.error("node.detail", Some(json!({"id": "parent"})), -32009);
     assert!(fs::read_to_string(&path).is_err());
 }
 
 #[test]
 fn node_detail_cache_preserves_children_checklist_and_limit_parity() {
-    let vault = TempVault::new("detail-cache-limits");
+    let vault = Fixture::new("detail-cache-limits");
     let long_title = format!("Long {}", "A".repeat(5_000));
     let mut source =
         format!("* TODO {long_title}\n:PROPERTIES:\n:ID: parent\n:EXP_KEY: PARENT\n:END:\n",);
@@ -2531,8 +2421,8 @@ fn node_detail_cache_preserves_children_checklist_and_limit_parity() {
     }
     vault.write("limits.org", &source);
     let before = vault.snapshot();
-    let warm = Server::from_vault(&vault, false, None);
-    let cold = Server::from_vault(&vault, false, None);
+    let warm = vault.serve_vault(false, None);
+    let cold = vault.serve_vault(false, None);
     let params = json!({"id": "parent"});
     let first = warm.ok("node.detail", Some(params.clone()));
     let repeat = warm.ok("node.detail", Some(params.clone()));
@@ -2554,7 +2444,7 @@ fn node_detail_cache_preserves_children_checklist_and_limit_parity() {
 
 #[test]
 fn node_detail_cache_preserves_null_and_unsupported_workflow_metadata() {
-    let vault = TempVault::new("detail-cache-metadata");
+    let vault = Fixture::new("detail-cache-metadata");
     vault.write(
         "custom.org",
         "#+TODO: OPEN | DONE\n* OPEN Custom task\n:PROPERTIES:\n:ID: custom-open\n:END:\n",
@@ -2564,8 +2454,8 @@ fn node_detail_cache_preserves_null_and_unsupported_workflow_metadata() {
         "#+SEQ_TODO: TODO | DONE\n* TODO Unsupported task\n:PROPERTIES:\n:ID: unsupported-task\n:END:\n",
     );
     let before = vault.snapshot();
-    let warm = Server::from_vault(&vault, false, None);
-    let cold = Server::from_vault(&vault, false, None);
+    let warm = vault.serve_vault(false, None);
+    let cold = vault.serve_vault(false, None);
 
     let custom_params = json!({"id": "custom-open"});
     let custom_first = warm.ok("node.detail", Some(custom_params.clone()));
@@ -2602,73 +2492,43 @@ fn node_detail_cache_preserves_null_and_unsupported_workflow_metadata() {
 
 #[test]
 fn read_cache_serves_concurrent_requests_consistently() {
-    fn call(addr: SocketAddr, token: &str, method: &str, params: Value) -> Value {
-        let body = json!({"jsonrpc":"2.0","method":method,"params":params,"id":1}).to_string();
-        let mut stream = TcpStream::connect(addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write!(
-            stream,
-            "POST /api HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).unwrap();
-        let response = String::from_utf8(bytes).unwrap();
-        let status: u16 = response.split_whitespace().nth(1).unwrap().parse().unwrap();
-        assert_eq!(status, 200);
-        let body = response.split_once("\r\n\r\n").unwrap().1;
-        let value: Value = serde_json::from_str(body).unwrap();
-        assert!(value.get("result").is_some(), "{value}");
-        value["result"].clone()
-    }
-
-    let vault = TempVault::new("cache-concurrent");
+    let vault = Fixture::new("cache-concurrent");
     vault.write("a.org", CACHE_V1);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
-    let addr = server.addr;
-    let token = server.token.clone();
+    let server = vault.serve_vault(false, None);
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
     let mut handles = Vec::new();
     for worker in 0..8 {
-        let token = token.clone();
+        let server = server.clone();
         let barrier = std::sync::Arc::clone(&barrier);
         handles.push(std::thread::spawn(move || {
             barrier.wait();
             for sample in 0..10 {
                 match (worker + sample) % 4 {
                     0 => {
-                        let result = call(
-                            addr,
-                            &token,
+                        let result = server.ok(
                             "view.query",
-                            json!({"query": "state:TODO archived:false", "today": "2026-12-23"}),
+                            Some(json!({
+                                "query": "state:TODO archived:false",
+                                "today": "2026-12-23",
+                            })),
                         );
                         assert_eq!(flat_titles(&result), ["Alpha"]);
                     }
                     1 => {
-                        let result = call(
-                            addr,
-                            &token,
+                        let result = server.ok(
                             "search.query",
-                            json!({"query": "Alpha", "today": "2026-12-23"}),
+                            Some(json!({"query": "Alpha", "today": "2026-12-23"})),
                         );
                         assert_eq!(flat_titles(&result), ["Alpha"]);
                     }
                     2 => {
-                        let result = call(addr, &token, "node.detail", json!({"id": "alpha"}));
+                        let result = server.ok("node.detail", Some(json!({"id": "alpha"})));
                         assert_eq!(result["node"]["title"], "Alpha");
                     }
                     _ => {
-                        let result = call(
-                            addr,
-                            &token,
-                            "vault.snapshot",
-                            json!({"today": "2026-12-23"}),
-                        );
+                        let result =
+                            server.ok("vault.snapshot", Some(json!({"today": "2026-12-23"})));
                         let revision = result["snapshot_revision"].as_str().unwrap();
                         let (hex, _) = revision.split_once(' ').unwrap();
                         assert_eq!(hex.len(), 64);
@@ -2685,12 +2545,12 @@ fn read_cache_serves_concurrent_requests_consistently() {
 
 #[test]
 fn vault_files_exposes_explicit_bounded_workflow_metadata() {
-    let vault = TempVault::new("files-metadata");
+    let vault = Fixture::new("files-metadata");
     vault.write("custom.org", "#+TODO: OPEN REVIEW | DONE\n");
     vault.write("unsupported.org", "#+SEQ_TODO: TODO | DONE\n");
     vault.write("inbox.org", "#+TODO: INBOX TODO | DONE\n* INBOX Existing\n");
     vault.write("default.org", "* TODO Default workflow\n");
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let result = server.ok("vault.files", Some(json!({"today": "2026-12-23"})));
     assert!(result.get("nodes").is_none());
     assert!(result.get("views").is_none());
@@ -2762,13 +2622,13 @@ fn vault_files_exposes_explicit_bounded_workflow_metadata() {
 
 #[test]
 fn vault_files_metadata_stays_bounded_for_large_vaults() {
-    let vault = TempVault::new("files-large");
+    let vault = Fixture::new("files-large");
     let mut source = String::from("#+TODO: TODO | DONE\n");
     for index in 0..10_000 {
         source.push_str(&format!("* TODO Task {index}\n"));
     }
     vault.write("tasks.org", &source);
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let result = server.ok("vault.files", Some(json!({"today": "2026-12-23"})));
     let files = result["files"].as_array().unwrap();
     assert_eq!(files.len(), 1);
@@ -2781,17 +2641,17 @@ fn vault_files_metadata_stays_bounded_for_large_vaults() {
 
 #[test]
 fn capabilities_advertise_editing_for_capture_only_mutations() {
-    let vault = TempVault::new("capture-only-capabilities");
+    let vault = Fixture::new("capture-only-capabilities");
     vault.write("inbox.org", "#+TODO: INBOX TODO | DONE\n");
     let mut registry = MethodRegistry::with_builtins();
-    VaultViews::open(&vault.root, true)
+    VaultViews::open(vault.root(), true)
         .unwrap()
         .register(&mut registry)
         .unwrap();
     for method in ["mutations.retry_scope", "inbox.capture", "node.create"] {
         registry.register(method, |_| Ok(json!({}))).unwrap();
     }
-    let server = Server::new(registry);
+    let server = vault.serve(registry);
     let result = server.ok("system.capabilities", None);
     assert_eq!(result["editing"], true);
     assert!(
@@ -2811,7 +2671,7 @@ fn capabilities_advertise_editing_for_capture_only_mutations() {
 }
 #[test]
 fn node_detail_reports_capped_workflow_children_and_open_subtasks_for_notes() {
-    let vault = TempVault::new("detail-workflow-caps");
+    let vault = Fixture::new("detail-workflow-caps");
     let long_state = format!("L{}", "S".repeat(4_100));
     let long_id = "I".repeat(5_000);
     let long_key = "K".repeat(5_000);
@@ -2835,7 +2695,7 @@ fn node_detail_reports_capped_workflow_children_and_open_subtasks_for_notes() {
     source.push_str("** Note without workflow\n:PROPERTIES:\n:ID: note-child\n:END:\n");
     vault.write("workflow.org", &source);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let detail = server.ok("node.detail", Some(json!({"id": "parent"})));
     assert_eq!(detail["truncated"], true);
     let workflow = &detail["workflow"];
@@ -2874,7 +2734,7 @@ fn node_detail_reports_capped_workflow_children_and_open_subtasks_for_notes() {
 
 #[test]
 fn node_detail_reads_logbook_state_entries_for_reopen_selection() {
-    let vault = TempVault::new("detail-logbook");
+    let vault = Fixture::new("detail-logbook");
     let source = concat!(
         "#+TODO: TODO REVIEW | DONE\n",
         "* DONE Logged task\n",
@@ -2887,7 +2747,7 @@ fn node_detail_reads_logbook_state_entries_for_reopen_selection() {
         ":END:\n",
     );
     vault.write("tasks.org", source);
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let detail = server.ok("node.detail", Some(json!({"id": "logged"})));
     assert_eq!(detail["workflow"]["active"], json!(["TODO", "REVIEW"]));
     assert_eq!(detail["workflow"]["terminal"], json!(["DONE"]));
@@ -2911,7 +2771,7 @@ fn node_detail_reads_logbook_state_entries_for_reopen_selection() {
 
 #[test]
 fn view_query_board_layout_carries_vault_workflow_metadata_for_filters_and_empty_results() {
-    let vault = TempVault::new("board-layout-filter");
+    let vault = Fixture::new("board-layout-filter");
     vault.write(
         "a.org",
         "#+TODO: OPEN WORK | SHIPPED\n* OPEN Alpha\n:PROPERTIES:\n:ID: alpha\n:EXP_RANK: A\n:END:\n",
@@ -2921,7 +2781,7 @@ fn view_query_board_layout_carries_vault_workflow_metadata_for_filters_and_empty
         "#+TODO: TODO NEXT | DONE\n* TODO Beta\n:PROPERTIES:\n:ID: beta\n:END:\n",
     );
     vault.write("c.org", "#+TODO: CUSTOM | ARCHIVED\n");
-    let server = Server::from_vault(&vault, false, None);
+    let server = vault.serve_vault(false, None);
     let today = "2026-12-23";
     let board = server.ok(
         "view.query",
