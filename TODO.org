@@ -1833,11 +1833,15 @@ with the request ID. Hold the apply response with createGate, submit twice,
 then release it. Assert the recorded target ID, revision and one mutation,
 not the number of preview or polling calls. Cancel before submission must
 record zero mutations. Never compute expected payloads with fields.js.
-** TODO Consolidate bulk, structure and history tests and retire private DOMs
+** DONE Consolidate bulk, structure and history tests and retire private DOMs
+CLOSED: [2026-12-28 Mon 11:06]
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-76a6-9581-19ee3ec31eee
 :EXP_KEY: DEBT-0003
 :EXP_MODEL: openai/gpt-6-luna#high
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 11:06]
 :END:
 Migrate web-bulk.test.js, web-structure.test.js and web-history.test.js to
 the shared test helpers. Keep per-item failures, uncertain responses and
@@ -1851,6 +1855,8 @@ results as literals. Use createGatedClient to drop a response after the
 server records a write; reconnect must not issue another batch. Assert
 the affected IDs and visible per-item outcomes. Keep test-helpers/rpc.js
 transport-only for these additions; do not implement a second Org editor.
+
+Verified 2026-12-28 in isolated worktree branch task/debt-0003 from master 740e858 (candidate commit 8c4f25c): migrated crates/daemon/web/web-bulk.test.js, web-structure.test.js and web-history.test.js to the shared dom and rpc helpers, removing all three private DOMs and duplicated RPC gates; the three suites net -1352 source lines (949 insertions, 2301 deletions) with test-helpers/rpc.js unchanged. `nix develop -c node --test crates/daemon/web/web-bulk.test.js` passed 25/25, `web-structure.test.js` 12/12, `web-history.test.js` 23/23, and all three together 60/60 (0 failed, 0 skipped); `nix develop -c just web-check` passed 484/484 tests; `git diff --check` passed. Limitations: these are headless DOM tests, and no served-shell native browser interaction was re-run for this test-only migration.
 ** TODO Share temporary vault and process setup across CLI integration tests
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-71de-99bc-f30e1cf5b8bb
