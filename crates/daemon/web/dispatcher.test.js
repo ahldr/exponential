@@ -108,14 +108,21 @@ test("dispatcher previews, delays Saving, awaits refresh and suppresses duplicat
     expected_revisions: { "tasks.org": "rev-1" },
     actor_label: "tester",
   });
-  assert.equal(dispatcher.getState("node.complete:task-1").phase, "acknowledged");
+  const acknowledged = dispatcher.getState("node.complete:task-1");
+  assert.equal(acknowledged.phase, "acknowledged");
+  assert.equal(acknowledged.pending, true);
+  assert.equal(acknowledged.acknowledged, true);
+  assert.equal(acknowledged.refreshing, true);
   assert.equal(states.includes("confirmed"), false);
 
   refreshGate.resolve();
   const outcome = await first;
   assert.equal(outcome.kind, "confirmed");
   assert.equal(outcome.state.phase, "confirmed");
-  assert.equal(dispatcher.getState("node.complete:task-1").pending, false);
+  assert.equal(outcome.state.pending, false);
+  assert.equal(outcome.state.acknowledged, false);
+  assert.equal(outcome.state.refreshing, false);
+  assert.equal(outcome.state.reloadRequired, false);
   assert.deepEqual(states, ["pending", "saving", "acknowledged", "confirmed"]);
 });
 
@@ -168,9 +175,117 @@ test("dispatcher fails instead of confirming when the refresh callback is missin
   assert.match(outcome.error.message, /refresh callback is required/);
   assert.equal(outcome.state.phase, "refresh-failed");
   assert.equal(outcome.state.pending, false);
+  assert.equal(outcome.state.acknowledged, true);
+  assert.equal(outcome.state.refreshing, false);
+  assert.equal(outcome.state.reloadRequired, true);
+  assert.equal(outcome.error.transport, false);
   assert.equal(phases.includes("confirmed"), false);
   assert.deepEqual(phases, ["pending", "acknowledged", "refresh-failed"]);
   assert.deepEqual(calls, ["command.preview", "node.edit_title"]);
+});
+
+test("dispatcher suppresses duplicate submits during delayed apply and never replays after a failed refresh", async () => {
+  const calls = [];
+  const applyGate = deferred();
+  const phases = [];
+  let refreshCalls = 0;
+  let retryCounter = 0;
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "command.preview") {
+        return { command: "node.edit_title", changed: true };
+      }
+      if (method === "node.edit_title") {
+        await applyGate.promise;
+        return { changed: true, revision: "rev-2" };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+  });
+  const intent = {
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+    refresh: async () => {
+      refreshCalls += 1;
+      return false;
+    },
+    onState: (state) => phases.push(state.phase),
+  };
+
+  const first = dispatcher.dispatch(intent);
+  await settle();
+  assert.equal(calls.filter((call) => call.method === "node.edit_title").length, 1);
+  const duplicate = await dispatcher.dispatch(intent);
+  assert.equal(duplicate.kind, "suppressed");
+  assert.equal(calls.filter((call) => call.method === "node.edit_title").length, 1);
+  assert.equal(dispatcher.getState("node.edit_title:task-1").phase, "pending");
+
+  applyGate.resolve();
+  const outcome = await first;
+  assert.equal(outcome.kind, "refresh-failed");
+  assert.equal(outcome.stage, "refresh");
+  assert.equal(outcome.error.transport, false);
+  assert.equal(outcome.state.phase, "refresh-failed");
+  assert.equal(outcome.state.acknowledged, true);
+  assert.equal(outcome.state.refreshing, false);
+  assert.equal(outcome.state.reloadRequired, true);
+  assert.equal(refreshCalls, 1);
+  assert.deepEqual(phases, ["pending", "acknowledged", "refresh-failed"]);
+  assert.equal(calls.filter((call) => call.method === "node.edit_title").length, 1);
+  assert.equal(calls.filter((call) => call.method === "node.edit_title")[0].params.retry_key, "key-1");
+
+  await settle();
+  assert.equal(calls.filter((call) => call.method === "node.edit_title").length, 1);
+  assert.equal(refreshCalls, 1);
+});
+
+test("dispatcher stale responses require reload and a later explicit attempt gets a fresh retry key", async () => {
+  const applyKeys = [];
+  let stale = true;
+  let retryCounter = 0;
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      if (method === "command.preview") {
+        return { command: "node.edit_title", changed: true };
+      }
+      applyKeys.push(params.retry_key);
+      if (stale) {
+        const error = new Error("files changed externally");
+        error.code = -32003;
+        throw error;
+      }
+      return { changed: true, revision: "rev-2" };
+    },
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+  });
+  const intent = {
+    command: "node.edit_title",
+    targetId: "task-1",
+    retryScope: "scope-1",
+    params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+    refresh: async () => true,
+  };
+  const refused = await dispatcher.dispatch(intent);
+  assert.equal(refused.kind, "stale");
+  assert.equal(refused.state.phase, "stale");
+  assert.equal(refused.state.stale, true);
+  assert.equal(refused.state.reloadRequired, true);
+  assert.equal(refused.state.pending, false);
+  assert.deepEqual(applyKeys, ["key-1"]);
+
+  stale = false;
+  const confirmed = await dispatcher.dispatch({
+    ...intent,
+    params: { id: "task-1", expected_revision: "rev-2", title: "Draft" },
+  });
+  assert.equal(confirmed.kind, "confirmed");
+  assert.equal(confirmed.state.phase, "confirmed");
+  assert.equal(confirmed.state.refreshing, false);
+  assert.deepEqual(applyKeys, ["key-1", "key-2"]);
 });
 
 test("dispatcher clears a reconciled retry key when an unchanged preview confirms without apply", async () => {

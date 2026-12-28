@@ -2,7 +2,11 @@
 
 `crates/daemon/web/dispatcher.js` is the shared browser command dispatcher
 for revision-checked writes. It implements the §2.9 Feedback lifecycle over
-the RPC-6 command surface and is wired to the inline DOM title editor in both
+the RPC-6 command surface, including the shared pending, acknowledged,
+refreshing, stale and uncertain transitions consumed through
+`createCommandFeedbackHandler` by title, workflow and board edits while each
+feature keeps its previews, batch results, draft contents and focus targets.
+It is wired to the inline DOM title editor in both
 the bundled paged workspace and the snapshot fallback, and to the detail/Peek
 field editors (priority, labels, scheduled/deadline dates, effort, energy,
 body and checklist toggles) and the capture/new task composer (see
@@ -162,9 +166,12 @@ For a command such as `node.edit_title`:
    `retry_key`, the command parameters (including the exact captured file
    revision(s)) and optional `actor_label`.
 4. **Acknowledged, awaiting refresh.** After an apply response the dispatcher
-   announces `Save accepted; refreshing the current vault…` and keeps the
-   pending control disabled. It does not announce success or claim confirmation
-   before the refresh completes.
+   marks the state `acknowledged` and `refreshing`, announces
+   `Save accepted; refreshing the current vault…` and keeps the pending control
+   disabled. It does not announce success or claim confirmation before the
+   refresh completes. Only the `confirmed` phase can show success; stale,
+   retry-conflict, uncertain and refresh-failed states carry
+   `reloadRequired: true` until an explicit reload reconciles them.
 5. **Confirmed refresh.** `vault.snapshot` (or a later surface's equivalent
    refresh) must complete successfully. The caller must provide a refresh
    callback; a missing callback fails closed into `refresh-failed` instead of
@@ -192,8 +199,9 @@ gets a fresh key.
 
 - **Stale (`-32003`)** covers both preview and apply races, including another
   tab writing after a relaxed preview. The draft stays in the field and session
-  draft map, the stale banner remains role `alert`, the existing status reports
-  the conflict, and the field shows `This file changed. Your draft is here.`.
+  draft map, the editor stays open, selection/focus is preserved, the stale
+  banner remains role `alert`, the existing status reports the conflict, and
+  the field shows `This file changed. Your draft is here.`.
   No automatic replay or reload occurs. The inline editor keeps its draft text
   and offers **Reload latest** (and **Copy mine**); explicit Reload
   (`vault.reload`) refreshes the snapshot, preserves the dirty draft, focus and
@@ -240,11 +248,12 @@ node --test crates/daemon/web/web-title-editor.test.js
 cargo test -p exponential-cli --test web_coordination --locked
 ```
 
-`dispatcher.test.js` covers the generic state machine: delayed preview, 300 ms
-Saving timing, duplicate suppression, preview-before-apply, refresh-gated
-confirmation, missing-refresh refusal, unchanged preview no-op clearing a
-reconciled retry key, uncertain lock/reconcile, retry-key reuse only for
-identical intent and `-32601` preview fallback.
+`dispatcher.test.js` covers the generic state machine: delayed preview and
+apply, 300 ms Saving timing, duplicate suppression, preview-before-apply,
+refresh-gated confirmation, missing or failed refresh refusal without replay,
+unchanged preview no-op clearing a reconciled retry key, stale reload
+requirement and fresh retry keys, uncertain lock/reconcile, retry-key reuse
+only for identical intent and `-32601` preview fallback.
 
 `web-feedback.test.js` drives `createApp` with a deterministic DOM, clock and
 delayed transport:
@@ -264,7 +273,10 @@ delayed transport:
   zero mutations on reconnect, clearing a ghost draft when the refreshed title
   matches it, reconciling on explicit Reload, blocked/suppressed visible
   feedback, successful fallback Connect reconciliation and (for the pre-write
-  failure) reusing the retry key only on explicit resubmit.
+  failure) reusing the retry key only on explicit resubmit;
+- an acknowledged apply whose refresh fails, keeping the written value out of
+  stale drafts, claiming no success, offering Reload, recording the history
+  entry once and sending zero writes on reconnect, reload or later resubmit.
 
 `web-title-editor.test.js` drives the inline DOM editor on paged and fallback
 list rows, board cards, real peek and detail targets with deterministic DOM,

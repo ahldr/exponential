@@ -21,6 +21,14 @@
   }
 
   function classifyFailure(error) {
+    if (error && typeof error.transport === "boolean") {
+      return {
+        transport: error.transport,
+        code: typeof error.code === "number" ? error.code : null,
+        message: error.message || "request failed",
+        data: error.data || null,
+      };
+    }
     if (error && typeof error.code === "number") {
       return {
         transport: false,
@@ -37,8 +45,176 @@
     };
   }
 
+  function localFailure(message) {
+    const error = new Error(message);
+    error.transport = false;
+    return error;
+  }
+
   function cloneState(state) {
     return { ...state };
+  }
+
+  function resolveText(value, args, fallback) {
+    const resolved = typeof value === "function" ? value(...args) : value;
+    return resolved === undefined || resolved === null ? fallback : String(resolved);
+  }
+
+  function resolveOptionalText(value, args) {
+    const resolved = typeof value === "function" ? value(...args) : value;
+    return resolved === undefined || resolved === null || resolved === "" ? null : String(resolved);
+  }
+
+  function createCommandFeedbackHandler(reporter, options) {
+    const config = options || {};
+    const call = (hook, ...args) => {
+      const handler = config[hook];
+      return typeof handler === "function" ? handler(...args) : undefined;
+    };
+    const politeFor = (phase) => {
+      const polite = config.politeAnnouncements;
+      if (typeof polite === "function") return Boolean(polite(phase));
+      return Array.isArray(polite) && polite.includes(phase);
+    };
+    return function handleCommandFeedback(feedback) {
+      if (!feedback || typeof feedback.phase !== "string") return;
+      const phase = feedback.phase;
+      if (phase === "pending" || phase === "saving") {
+        call("onPending", feedback, phase);
+        return;
+      }
+      if (phase === "acknowledged") {
+        call("onAcknowledged", feedback);
+        return;
+      }
+      if (phase === "confirmed") {
+        call("onConfirmed", feedback);
+        return;
+      }
+      const error = feedback.error || {};
+      const shared = {
+        phase,
+        transport: Boolean(error.transport),
+        detail: error.message || "unknown error",
+        error,
+        message: "",
+        announcement: "",
+      };
+      if (phase === "stale" || phase === "retry-conflict") {
+        const fallback =
+          phase === "stale"
+            ? "This file changed. Reload to continue."
+            : "This save key was already used for a different submission.";
+        shared.message = resolveText(
+          phase === "stale" ? config.staleMessage : config.retryConflictMessage,
+          [feedback, shared],
+          fallback
+        );
+        shared.announcement = resolveText(
+          phase === "stale" ? config.staleAnnouncement : config.retryConflictAnnouncement,
+          [feedback, shared],
+          shared.message
+        );
+        call("beforeFailure", phase, feedback, shared);
+        reporter.setStale(shared.message);
+        const status = resolveOptionalText(
+          phase === "stale" ? config.staleStatus : config.retryConflictStatus,
+          [feedback, shared]
+        );
+        if (status) reporter.setStatus(status);
+        if (politeFor(phase)) reporter.announce(shared.message);
+        reporter.announceAssertive(shared.announcement);
+        call("afterFailure", phase, feedback, shared);
+        return;
+      }
+      if (phase === "uncertain") {
+        shared.message = resolveText(
+          config.uncertainMessage,
+          [feedback, shared],
+          "We couldn’t confirm the save. Check the file before trying again."
+        );
+        const activity = resolveText(config.activity, [feedback, shared], "save");
+        const subject = resolveText(config.subject, [feedback, shared], "Save");
+        call("beforeFailure", phase, feedback, shared);
+        if (shared.transport) {
+          reporter.disconnect();
+          reporter.setStale(
+            `Disconnected during ${activity}; the outcome is uncertain. Reconnect and reload before retrying. ${shared.message}`
+          );
+          reporter.setStatus(
+            resolveText(
+              config.uncertainTransportStatus,
+              [feedback, shared],
+              "Disconnected: network error"
+            )
+          );
+        } else {
+          reporter.setStale(
+            `${subject} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${shared.message}`
+          );
+          reporter.setStatus(
+            resolveText(
+              config.uncertainStatus,
+              [feedback, shared],
+              `Connected — uncertain ${activity}`
+            )
+          );
+        }
+        if (politeFor(phase)) reporter.announce(shared.message);
+        reporter.announceAssertive(shared.message);
+        call("afterFailure", phase, feedback, shared);
+        return;
+      }
+      if (phase === "refresh-failed") {
+        shared.message = resolveText(
+          config.refreshFailedMessage,
+          [feedback, shared],
+          "Save completed, but reloading the vault failed. Reload before editing."
+        );
+        shared.announcement = resolveText(
+          config.refreshFailedAnnouncement,
+          [feedback, shared],
+          shared.message
+        );
+        call("beforeFailure", phase, feedback, shared);
+        if (shared.transport) reporter.disconnect();
+        reporter.setStale(shared.message);
+        if (shared.transport) {
+          reporter.setStatus(`Disconnected: ${shared.detail}`);
+        } else if (reporter.isAuthRequired()) {
+          reporter.setStatus("Disconnected: authentication required");
+        } else if (!reporter.isConnected()) {
+          reporter.setStatus(`Disconnected: ${shared.detail}`);
+        } else {
+          reporter.setStatus("Connected — reload failed");
+        }
+        if (politeFor(phase)) reporter.announce(shared.message);
+        reporter.announceAssertive(shared.announcement);
+        call("afterFailure", phase, feedback, shared);
+        return;
+      }
+      if (phase === "failed") {
+        shared.message = resolveText(
+          config.failedMessage,
+          [feedback, shared],
+          `Save refused: ${shared.detail}`
+        );
+        call("beforeFailure", phase, feedback, shared);
+        if (shared.transport) {
+          reporter.disconnect();
+          reporter.setStale(
+            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
+          );
+          reporter.setStatus(`Disconnected: ${shared.detail}`);
+        } else if (reporter.isConnected()) {
+          const status = resolveOptionalText(config.failedStatus, [feedback, shared]);
+          if (status) reporter.setStatus(status);
+        }
+        if (politeFor(phase)) reporter.announce(shared.message);
+        reporter.announceAssertive(shared.message);
+        call("afterFailure", phase, feedback, shared);
+      }
+    };
   }
 
   function createCommandDispatcher(options) {
@@ -141,8 +317,26 @@
 
     function finish(intent, state, patch, outcome) {
       clearSavingTimer(state);
-      const snapshot = update(intent, state, patch);
+      const snapshot = update(intent, state, {
+        pending: false,
+        savingVisible: false,
+        refreshing: false,
+        ...patch,
+      });
       return { ...outcome, state: snapshot };
+    }
+
+    function acknowledge(intent, state, patch) {
+      clearSavingTimer(state);
+      return update(intent, state, {
+        phase: "acknowledged",
+        pending: true,
+        acknowledged: true,
+        refreshing: true,
+        savingVisible: false,
+        reloadRequired: false,
+        ...patch,
+      });
     }
 
     async function run(intent, key, state) {
@@ -163,10 +357,16 @@
             previewUnsupported = true;
             preview = null;
           } else if (!info.transport && info.code === -32003) {
+            retryAttempts.delete(key);
             return finish(
               intent,
               state,
-              { phase: "stale", pending: false, stale: true, savingVisible: false, error: info },
+              {
+                phase: "stale",
+                stale: true,
+                reloadRequired: true,
+                error: info,
+              },
               { kind: "stale", stage: "preview", error: info }
             );
           } else {
@@ -175,8 +375,6 @@
               state,
               {
                 phase: "failed",
-                pending: false,
-                savingVisible: false,
                 error: { ...info, stage: "preview" },
               },
               { kind: "failed", stage: "preview", error: info }
@@ -185,15 +383,8 @@
         }
       }
       if (preview && preview.changed === false) {
-        clearSavingTimer(state);
         retryAttempts.delete(key);
-        update(intent, state, {
-          preview,
-          phase: "acknowledged",
-          pending: true,
-          acknowledged: true,
-          savingVisible: false,
-        });
+        acknowledge(intent, state, { preview });
         try {
           await refreshAfterApply(intent, { changed: false }, preview);
         } catch (error) {
@@ -203,21 +394,24 @@
             state,
             {
               phase: "refresh-failed",
-              pending: false,
               acknowledged: true,
+              reloadRequired: true,
               error: { ...info, stage: "refresh" },
             },
             { kind: "refresh-failed", stage: "refresh", error: info, result: { changed: false } }
           );
         }
-        update(intent, state, {
-          phase: "confirmed",
-          pending: false,
-          acknowledged: false,
-          savingVisible: false,
-          result: { changed: false },
-        });
-        return { kind: "confirmed", result: { changed: false, preview }, state: cloneState(state) };
+        const snapshot = finish(
+          intent,
+          state,
+          {
+            phase: "confirmed",
+            acknowledged: false,
+            result: { changed: false },
+          },
+          { kind: "confirmed" }
+        );
+        return { kind: "confirmed", result: { changed: false, preview }, state: snapshot.state };
       }
 
       if (!intent.retryScope) {
@@ -267,9 +461,8 @@
             state,
             {
               phase: "uncertain",
-              pending: false,
-              savingVisible: false,
               uncertain: true,
+              reloadRequired: true,
               error: { ...info, stage: "apply" },
             },
             { kind: "uncertain", stage: "apply", error: info }
@@ -280,7 +473,12 @@
           return finish(
             intent,
             state,
-            { phase: "stale", pending: false, savingVisible: false, stale: true, error: info },
+            {
+              phase: "stale",
+              stale: true,
+              reloadRequired: true,
+              error: info,
+            },
             { kind: "stale", stage: "apply", error: info }
           );
         }
@@ -289,7 +487,11 @@
           return finish(
             intent,
             state,
-            { phase: "retry-conflict", pending: false, savingVisible: false, error: info },
+            {
+              phase: "retry-conflict",
+              reloadRequired: true,
+              error: info,
+            },
             { kind: "retry-conflict", stage: "apply", error: info }
           );
         }
@@ -300,9 +502,8 @@
             state,
             {
               phase: "uncertain",
-              pending: false,
-              savingVisible: false,
               uncertain: true,
+              reloadRequired: true,
               error: { ...info, stage: "apply" },
             },
             { kind: "uncertain", stage: "apply", error: info }
@@ -314,23 +515,14 @@
           state,
           {
             phase: "failed",
-            pending: false,
-            savingVisible: false,
             error: { ...info, stage: "apply" },
           },
           { kind: "failed", stage: "apply", error: info }
         );
       }
 
-      clearSavingTimer(state);
       retryAttempts.delete(key);
-      update(intent, state, {
-        phase: "acknowledged",
-        pending: true,
-        acknowledged: true,
-        savingVisible: false,
-        result,
-      });
+      acknowledge(intent, state, { result });
       if (typeof intent.onApplied === "function") {
         intent.onApplied({ result, preview: preview || null });
       }
@@ -344,30 +536,33 @@
           state,
           {
             phase: "refresh-failed",
-            pending: false,
             acknowledged: true,
+            reloadRequired: true,
             error: { ...info, stage: "refresh" },
           },
           { kind: "refresh-failed", stage: "refresh", error: info, result }
         );
       }
 
-      const snapshot = update(intent, state, {
-        phase: "confirmed",
-        pending: false,
-        acknowledged: false,
-        savingVisible: false,
-        result,
-      });
-      return { kind: "confirmed", result, preview, state: snapshot };
+      const confirmed = finish(
+        intent,
+        state,
+        {
+          phase: "confirmed",
+          acknowledged: false,
+          result,
+        },
+        { kind: "confirmed" }
+      );
+      return { kind: "confirmed", result, preview, state: confirmed.state };
     }
 
     async function refreshAfterApply(intent, result, preview) {
       if (typeof intent.refresh !== "function") {
-        throw new Error("refresh callback is required before confirming a command");
+        throw localFailure("refresh callback is required before confirming a command");
       }
       const refreshed = await intent.refresh({ result, preview: preview || null });
-      if (refreshed === false) throw new Error("refresh failed");
+      if (refreshed === false) throw localFailure("refresh failed");
       return true;
     }
 
@@ -393,9 +588,11 @@
         pending: true,
         savingVisible: false,
         acknowledged: false,
+        refreshing: false,
         stale: false,
         uncertain: false,
         reconciled: false,
+        reloadRequired: false,
         reusedKey: false,
         retryKey: null,
         preview: null,
@@ -420,6 +617,7 @@
         if (!state || state.phase !== "uncertain" || state.reconciled) continue;
         state.reconciled = true;
         state.pending = false;
+        state.reloadRequired = false;
         reconciled += 1;
       }
       return reconciled;
@@ -461,5 +659,6 @@
     PREVIEW_METHOD,
     DEFAULT_SAVING_DELAY_MS,
     createCommandDispatcher,
+    createCommandFeedbackHandler,
   };
 });

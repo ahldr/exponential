@@ -379,6 +379,17 @@ function createApp(options) {
     clearTimeout: clearScheduledTimeout,
     createRetryKey: () => newRetryKey(),
   });
+  const commandFeedbackReporter = {
+    setStatus: (text) => setStatus(text),
+    setStale: (message) => setStale(message),
+    announce: (message) => announce(message),
+    announceAssertive: (message) => announceAssertive(message),
+    isConnected: () => state.connected,
+    isAuthRequired: () => state.authRequired,
+    disconnect: () => {
+      state.connected = false;
+    },
+  };
   const historyStore = HistoryApi
     ? HistoryApi.createHistory()
     : {
@@ -7199,15 +7210,44 @@ function createApp(options) {
   }
 
   function handleTitleFeedback(nodeId, title, surface) {
-    return (feedback) => {
-      state.commandFeedback = feedback;
-      state.saving = Boolean(feedback.pending || feedback.phase === "acknowledged");
-      if (isPaged() && feedback.phase !== "confirmed") setTitleFeedback("");
-      if (feedback.phase === "pending" || feedback.phase === "saving") {
+    return Modules.dispatcher.createCommandFeedbackHandler(commandFeedbackReporter, {
+      staleMessage:
+        "Stale edit conflict: This file changed. Your draft is here. The save was refused; reload before editing again.",
+      staleAnnouncement: "This file changed. Your draft is here.",
+      staleStatus: "Connected — stale edit conflict",
+      retryConflictMessage:
+        "Retry conflict: this retry key cannot be reused for this request. Reload before starting a new edit.",
+      retryConflictAnnouncement: "Save refused by a retry conflict.",
+      retryConflictStatus: "Connected — retry conflict",
+      uncertainMessage:
+        "We couldn’t confirm the save. Check the file before trying again.",
+      uncertainStatus: "Connected — uncertain save",
+      uncertainTransportStatus: "Disconnected: network error",
+      activity: "save",
+      subject: "Save",
+      refreshFailedMessage:
+        "Save completed, but reloading the vault failed. Reload before editing.",
+      refreshFailedAnnouncement: "Save completed, but reloading the vault failed.",
+      failedMessage: (feedback, shared) =>
+        shared.transport
+          ? `Save could not start: ${shared.detail}`
+          : `Save refused: ${shared.detail}`,
+      onPending: (feedback) => {
+        state.commandFeedback = feedback;
+        state.saving = Boolean(feedback.pending || feedback.phase === "acknowledged");
+        if (isPaged()) setTitleFeedback("");
         state.editNotice = "";
-      } else if (feedback.phase === "acknowledged") {
+        updateEditPanel();
+      },
+      onAcknowledged: (feedback) => {
+        state.commandFeedback = feedback;
+        state.saving = true;
+        if (isPaged()) setTitleFeedback("");
         state.editNotice = "Save accepted; refreshing the current vault…";
-      } else if (feedback.phase === "confirmed") {
+        updateEditPanel();
+      },
+      onConfirmed: (feedback) => {
+        state.commandFeedback = feedback;
         state.saving = false;
         clearEditDraft(nodeId, title);
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
@@ -7227,92 +7267,46 @@ function createApp(options) {
           closeInlineEditorState({ render: true });
         }
         announce(unchanged ? "No change." : "Saved.");
-      } else if (feedback.phase === "stale") {
+        updateEditPanel();
+      },
+      beforeFailure: (phase, feedback, shared) => {
+        state.commandFeedback = feedback;
         state.saving = false;
-        state.localDrafts.set(nodeId, title);
-        ensureEditDraftStored(nodeId, title);
-        setStale(
-          "Stale edit conflict: This file changed. Your draft is here. The save was refused; reload before editing again."
-        );
-        state.editNotice = "This file changed. Your draft is here.";
-        setStatus("Connected — stale edit conflict");
-        announceAssertive("This file changed. Your draft is here.");
-      } else if (feedback.phase === "retry-conflict") {
-        state.saving = false;
-        state.localDrafts.set(nodeId, title);
-        ensureEditDraftStored(nodeId, title);
-        setStale(
-          "Retry conflict: this retry key cannot be reused for this request. Reload before starting a new edit."
-        );
-        state.editNotice = "Save refused by a retry conflict; reload before starting a new edit.";
-        setStatus("Connected — retry conflict");
-        announceAssertive("Save refused by a retry conflict.");
-      } else if (feedback.phase === "uncertain") {
-        state.saving = false;
-        state.localDrafts.set(nodeId, title);
-        ensureEditDraftStored(nodeId, title);
-        state.editNotice = "We couldn’t confirm the save. Check the file before trying again.";
-        if (feedback.error && feedback.error.transport) {
-          state.connected = false;
-          setStale(
-            "Disconnected during save; the outcome is uncertain. Reconnect and reload before retrying. We couldn’t confirm the save. Check the file before trying again."
-          );
-          setStatus("Disconnected: network error");
-        } else {
-          setStale(
-            "Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. We couldn’t confirm the save. Check the file before trying again."
-          );
-          setStatus("Connected — uncertain save");
-        }
-        announceAssertive(state.editNotice);
-      } else if (feedback.phase === "refresh-failed") {
-        state.saving = false;
-        const acknowledged = Boolean(feedback.acknowledged);
-        const transport = Boolean(feedback.error && feedback.error.transport);
-        if (acknowledged) {
-          clearEditDraft(nodeId, title);
-          state.localDrafts.delete(nodeId);
-          state.editBases.delete(nodeId);
-        } else {
+        if (isPaged()) setTitleFeedback("");
+        if (phase === "stale") {
           state.localDrafts.set(nodeId, title);
           ensureEditDraftStored(nodeId, title);
+          state.editNotice = "This file changed. Your draft is here.";
+        } else if (phase === "retry-conflict") {
+          state.localDrafts.set(nodeId, title);
+          ensureEditDraftStored(nodeId, title);
+          state.editNotice = "Save refused by a retry conflict; reload before starting a new edit.";
+        } else if (phase === "uncertain") {
+          state.localDrafts.set(nodeId, title);
+          ensureEditDraftStored(nodeId, title);
+          state.editNotice = shared.message;
+        } else if (phase === "refresh-failed") {
+          if (feedback.acknowledged) {
+            clearEditDraft(nodeId, title);
+            state.localDrafts.delete(nodeId);
+            state.editBases.delete(nodeId);
+          } else {
+            state.localDrafts.set(nodeId, title);
+            ensureEditDraftStored(nodeId, title);
+          }
+          state.editNotice = shared.transport
+            ? "Save completed, but reloading failed; reconnect and reload."
+            : "Save completed, but reloading failed; reload before editing.";
+        } else if (phase === "failed") {
+          if (title) state.localDrafts.set(nodeId, title);
+          ensureEditDraftStored(nodeId, title);
+          state.editNotice = shared.message;
         }
-        const reason = feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
-        if (transport) {
-          state.connected = false;
-          setStatus(`Disconnected: ${reason}`);
-        } else if (state.authRequired) {
-          setStatus("Disconnected: authentication required");
-        } else if (!state.connected) {
-          setStatus(`Disconnected: ${reason}`);
-        } else {
-          setStatus("Connected — reload failed");
-        }
-        setStale("Save completed, but reloading the vault failed. Reload before editing.");
-        state.editNotice = transport
-          ? "Save completed, but reloading failed; reconnect and reload."
-          : "Save completed, but reloading failed; reload before editing.";
-        announceAssertive("Save completed, but reloading the vault failed.");
-      } else if (feedback.phase === "failed") {
-        state.saving = false;
-        if (title) state.localDrafts.set(nodeId, title);
-        ensureEditDraftStored(nodeId, title);
-        if (feedback.error && feedback.error.transport) {
-          state.connected = false;
-          state.editNotice = `Save could not start: ${feedback.error.message}`;
-          setStale(
-            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
-          );
-          setStatus(`Disconnected: ${feedback.error.message}`);
-        } else {
-          state.editNotice = `Save refused: ${
-            feedback.error && feedback.error.message ? feedback.error.message : "unknown error"
-          }`;
-        }
-        announceAssertive(state.editNotice);
-      }
-      updateEditPanel();
-    };
+      },
+      afterFailure: () => {
+        updateEditPanel();
+      },
+    });
   }
 
   async function refreshPagedAfterTitleEdit(surface, nodeId) {
@@ -11437,21 +11431,37 @@ function createApp(options) {
       if (state.boardPending === pendingRef) state.boardPending = null;
       syncBoardPendingDom();
     };
-    const onState = (feedback) => {
-      const phase = feedback.phase;
-      if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
+    const onState = Modules.dispatcher.createCommandFeedbackHandler(commandFeedbackReporter, {
+      politeAnnouncements: ["stale", "retry-conflict", "uncertain", "failed"],
+      staleMessage:
+        "Move refused; this file changed. Reload before editing. Nothing was changed.",
+      staleStatus: "Connected — stale board move",
+      retryConflictMessage:
+        "Move refused by a retry conflict; reload before trying again. Nothing was changed.",
+      retryConflictStatus: "Connected — retry conflict",
+      uncertainMessage: "We couldn’t confirm the move. Check the file before trying again.",
+      uncertainStatus: "Connected — uncertain move",
+      activity: "board move",
+      subject: "Board move",
+      refreshFailedMessage:
+        "Move completed, but reloading the vault failed. Reconnect and reload before trying again.",
+      failedMessage: (feedback, shared) => `${label} refused: ${shared.detail}`,
+      failedStatus: () => `Connected — ${label.toLowerCase()} failed`,
+      onPending: (feedback, phase) => {
         state.boardPending = pendingRef;
         pendingRef.saving = phase === "saving";
-        if (phase === "acknowledged") {
-          setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
-          setStatus("Connected — saving board move");
-        }
         updateBoardPendingDom();
-        return;
-      }
-      state.boardPending = null;
-      syncBoardPendingDom();
-      if (phase === "confirmed") {
+      },
+      onAcknowledged: () => {
+        state.boardPending = pendingRef;
+        pendingRef.saving = false;
+        setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
+        setStatus("Connected — saving board move");
+        updateBoardPendingDom();
+      },
+      onConfirmed: (feedback) => {
+        state.boardPending = null;
+        syncBoardPendingDom();
         const result = feedback.result || {};
         const failure = boardBatchFailure(result);
         if (failure) {
@@ -11508,94 +11518,17 @@ function createApp(options) {
           historyEntryId: topUndo ? topUndo.id : null,
         });
         finish();
-        return;
-      }
-      if (phase === "stale") {
-        const message =
-          "Move refused; this file changed. Reload before editing. Nothing was changed.";
-        state.editNotice = message;
-        setLifecycleFeedback(message, "danger");
-        setStale(message);
-        setStatus("Connected — stale board move");
-        announce(message);
-        announceAssertive(message);
+      },
+      beforeFailure: (_phase, _feedback, shared) => {
+        state.boardPending = null;
+        syncBoardPendingDom();
+        state.editNotice = shared.message;
+        setLifecycleFeedback(shared.message, "danger");
+      },
+      afterFailure: () => {
         finish();
-        return;
-      }
-      if (phase === "retry-conflict") {
-        const message =
-          "Move refused by a retry conflict; reload before trying again. Nothing was changed.";
-        state.editNotice = message;
-        setLifecycleFeedback(message, "danger");
-        setStale(message);
-        setStatus("Connected — retry conflict");
-        announce(message);
-        announceAssertive(message);
-        finish();
-        return;
-      }
-      if (phase === "uncertain") {
-        const message = "We couldn’t confirm the move. Check the file before trying again.";
-        state.editNotice = message;
-        setLifecycleFeedback(message, "danger");
-        if (feedback.error && feedback.error.transport) {
-          state.connected = false;
-          setStatus("Disconnected: network error");
-          setStale(
-            `Disconnected during board move; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
-          );
-        } else {
-          setStatus("Connected — uncertain move");
-          setStale(
-            `Board move outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
-          );
-        }
-        announce(message);
-        announceAssertive(message);
-        finish();
-        return;
-      }
-      if (phase === "refresh-failed") {
-        const message =
-          "Move completed, but reloading the vault failed. Reconnect and reload before trying again.";
-        state.editNotice = message;
-        setLifecycleFeedback(message, "danger");
-        const transport = Boolean(feedback.error && feedback.error.transport);
-        const detail =
-          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
-        if (transport || !state.connected) {
-          state.connected = false;
-          setStatus(`Disconnected: ${detail}`);
-        } else if (state.authRequired) {
-          setStatus("Disconnected: authentication required");
-        } else {
-          setStatus("Connected — reload failed");
-        }
-        setStale(message);
-        announceAssertive(message);
-        finish();
-        return;
-      }
-      if (phase === "failed") {
-        const error = feedback.error || {};
-        const detail = error.message || "unknown error";
-        const message = `${label} refused: ${detail}`;
-        state.editNotice = message;
-        setLifecycleFeedback(message, "danger");
-        if (error.transport) {
-          state.connected = false;
-          setStatus(`Disconnected: ${detail}`);
-          setStale(
-            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
-          );
-        } else if (state.connected) {
-          setStatus(`Connected — ${label.toLowerCase()} failed`);
-        }
-        announce(message);
-        announceAssertive(message);
-        finish();
-      }
-    };
+      },
+    });
     const intent = {
       command: plan.commands[0].method,
       params: plan.commands[0].params,
@@ -13931,23 +13864,35 @@ function createApp(options) {
       updateLifecyclePendingDom(false, pendingRef.target);
     };
     let movedOut = false;
-    const onState = (feedback) => {
-      const phase = feedback.phase;
-      if (phase === "pending" || phase === "saving") {
+    const onState = Modules.dispatcher.createCommandFeedbackHandler(commandFeedbackReporter, {
+      politeAnnouncements: ["stale", "retry-conflict", "uncertain", "failed"],
+      staleMessage:
+        "This file changed since this snapshot. Nothing was saved. Reload to continue.",
+      staleStatus: "Connected — stale status change",
+      retryConflictMessage: `${label} was refused by a retry conflict; reload before trying again.`,
+      retryConflictStatus: "Connected — status retry conflict",
+      uncertainMessage:
+        "We couldn’t confirm the status change. Check the file before trying again.",
+      uncertainStatus: "Connected — uncertain status change",
+      activity: "status change",
+      subject: label,
+      refreshFailedMessage:
+        "Status changed, but reloading the vault failed. Reconnect and reload before trying again.",
+      failedMessage: (feedback, shared) => `${label} failed: ${shared.detail}`,
+      failedStatus: "Connected — status change failed",
+      onPending: (feedback, phase) => {
         state.lifecyclePending = pendingRef;
         pendingRef.saving = phase === "saving";
         updateLifecyclePendingDom(true, pendingRef.target);
         if (phase === "saving") setLifecycleFeedback("Saving…", "info");
-        return;
-      }
-      if (phase === "acknowledged") {
+      },
+      onAcknowledged: () => {
         state.lifecyclePending = pendingRef;
         pendingRef.saving = false;
         updateLifecyclePendingDom(true, pendingRef.target);
         setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
-        return;
-      }
-      if (phase === "confirmed") {
+      },
+      onConfirmed: (feedback) => {
         settlePending();
         const result = feedback.result || {};
         if (result.changed === false) {
@@ -13967,101 +13912,16 @@ function createApp(options) {
           actionLabel: "Undo",
           historyEntryId: topUndo ? topUndo.id : null,
         });
-        return;
-      }
-      if (phase === "stale") {
+      },
+      beforeFailure: (_phase, _feedback, shared) => {
         settlePending();
-        const message =
-          "This file changed since this snapshot. Nothing was saved. Reload to continue.";
-        setLifecycleFeedback(message, "danger");
-        setStale(message);
-        setStatus("Connected — stale status change");
-        announce(message);
-        announceAssertive(message);
+        setLifecycleFeedback(shared.message, "danger");
+      },
+      afterFailure: () => {
         restoreWorkflowSurfaceFocus(surface, nodeId);
         syncEngineState();
-        return;
-      }
-      if (phase === "retry-conflict") {
-        settlePending();
-        const message = `${label} was refused by a retry conflict; reload before trying again.`;
-        setLifecycleFeedback(message, "danger");
-        setStale(message);
-        setStatus("Connected — status retry conflict");
-        announce(message);
-        announceAssertive(message);
-        restoreWorkflowSurfaceFocus(surface, nodeId);
-        syncEngineState();
-        return;
-      }
-      if (phase === "uncertain") {
-        settlePending();
-        const message =
-          "We couldn’t confirm the status change. Check the file before trying again.";
-        setLifecycleFeedback(message, "danger");
-        if (feedback.error && feedback.error.transport) {
-          state.connected = false;
-          setStatus("Disconnected: network error");
-          setStale(
-            `Disconnected during status change; the outcome is uncertain. Reconnect and reload before retrying. ${message}`
-          );
-        } else {
-          setStatus("Connected — uncertain status change");
-          setStale(
-            `${label} outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
-          );
-        }
-        announce(message);
-        announceAssertive(message);
-        restoreWorkflowSurfaceFocus(surface, nodeId);
-        syncEngineState();
-        return;
-      }
-      if (phase === "refresh-failed") {
-        settlePending();
-        const message =
-          "Status changed, but reloading the vault failed. Reconnect and reload before trying again.";
-        setLifecycleFeedback(message, "danger");
-        const transport = Boolean(feedback.error && feedback.error.transport);
-        const detail =
-          feedback.error && feedback.error.message ? feedback.error.message : "refresh failed";
-        if (transport) {
-          state.connected = false;
-          setStatus(`Disconnected: ${detail}`);
-        } else if (!state.connected) {
-          setStatus(`Disconnected: ${detail}`);
-        } else if (state.authRequired) {
-          setStatus("Disconnected: authentication required");
-        } else {
-          setStatus("Connected — reload failed");
-        }
-        setStale(message);
-        announceAssertive(message);
-        restoreWorkflowSurfaceFocus(surface, nodeId);
-        syncEngineState();
-        return;
-      }
-      if (phase === "failed") {
-        settlePending();
-        const error = feedback.error || {};
-        const detail = error.message || "unknown error";
-        const message = `${label} failed: ${detail}`;
-        setLifecycleFeedback(message, "danger");
-        announce(message);
-        announceAssertive(message);
-        if (error.transport) {
-          state.connected = false;
-          setStatus(`Disconnected: ${detail}`);
-          setStale(
-            "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
-          );
-        } else {
-          setStatus("Connected — status change failed");
-        }
-        restoreWorkflowSurfaceFocus(surface, nodeId);
-        syncEngineState();
-      }
-    };
+      },
+    });
     let outcome;
     try {
       outcome = await commandDispatcher.dispatch({
