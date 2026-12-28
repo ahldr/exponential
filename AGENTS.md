@@ -4,6 +4,32 @@ Exponential is a personal project manager for one person across devices. The
 user owns the Org files. Read [README.md](README.md) and the relevant decisions
 in `docs/adr/` before changing a boundary.
 
+## Find the smallest useful context
+
+1. For a ticket, run `just cli context KEY --vault . --exclude target`.
+   Use `--json` for `data.node.line`, `ancestors`, `outgoing_links` and
+   `blockers`. Read the full ticket at that location through the next headline
+   and its epic's introductory text. `context` omits body text and
+   `EXP_REQUIRES`. Use `just cli query 'kind:task tag:DEBT' --vault . --exclude target`
+   for structural work. Do not load the whole backlog to find one item.
+2. Read **one** relevant map below. Follow a second link only when crossing
+   that boundary. Maps describe current code; tickets describe proposed work.
+3. Search for the named symbol and relevant test, then read the enclosing
+   function or section. Prefer a failing assertion and its fixture to a full
+   log. Hand off paths, symbols, checks and blockers instead of file dumps.
+   Update the nearest map when moving an entry point or changing test ownership.
+
+| Start here | For |
+|---|---|
+| [Core](crates/core/MAP.md) | Workflow, dependencies, query language, dates |
+| [Org](crates/org/MAP.md) · [Edits](crates/org/src/edit/MAP.md) | Parsing, byte spans, file writes, recovery |
+| [Index](crates/index/MAP.md) | SQLite, search, views, rescan |
+| [Commands](crates/commands/MAP.md) · [Retry](crates/retry/MAP.md) | Preview, batch, undo, uncertain writes |
+| [CLI](crates/cli/MAP.md) · [MCP](crates/cli/src/mcp/MAP.md) | Offline commands, output, agent tools |
+| [Daemon](crates/daemon/MAP.md) · [Reads](crates/daemon/src/browser/MAP.md) · [Writes](crates/daemon/src/mutation/MAP.md) | Local RPC, security, service tests |
+| [Web](crates/daemon/web/MAP.md) · [UI tests](crates/daemon/web/test-helpers/MAP.md) | `app.js` symbols, JS models, browser journeys |
+| [Contracts](docs/MAP.md) · [CI](.github/workflows/MAP.md) | Design sections, decisions, checks |
+
 ## Backlog and decisions
 
 - `TODO.org` is the only backlog. Keep actionable work there as Org headlines.
