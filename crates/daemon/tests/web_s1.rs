@@ -1,145 +1,10 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
-use exponential_daemon::{MethodRegistry, VaultViews, WebServer, WebToken};
 use serde_json::{Value, json};
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+mod support;
 
-struct TempVault {
-    root: PathBuf,
-}
-
-impl TempVault {
-    fn new(label: &str) -> Self {
-        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root =
-            std::env::temp_dir().join(format!("exp-web-s1-{label}-{}-{id}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn write(&self, relative: &str, contents: &str) {
-        let path = self.root.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, contents).unwrap();
-    }
-
-    fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        fn walk(directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
-            for entry in fs::read_dir(directory).unwrap() {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                let metadata = fs::symlink_metadata(&path).unwrap();
-                if metadata.is_dir() {
-                    walk(&path, files);
-                } else if metadata.is_file() {
-                    files.push((path.clone(), fs::read(&path).unwrap()));
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(&self.root, &mut files);
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-        files
-    }
-}
-
-impl Drop for TempVault {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-struct Server {
-    _server: WebServer,
-    token: String,
-    addr: SocketAddr,
-}
-
-impl Server {
-    fn from_vault(vault: &TempVault) -> Self {
-        let mut registry = MethodRegistry::with_builtins();
-        VaultViews::open(&vault.root, false)
-            .unwrap()
-            .register(&mut registry)
-            .unwrap();
-        let token = WebToken::generate().unwrap();
-        let secret = token.expose().to_owned();
-        let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
-        let addr = server.local_addr();
-        Self {
-            _server: server,
-            token: secret,
-            addr,
-        }
-    }
-
-    fn raw_bytes(&self, method: &str, path: &str, headers: &str, body: &str) -> Vec<u8> {
-        let mut stream = TcpStream::connect(self.addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
-                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => break,
-                Err(error) => panic!("cannot read response: {error}"),
-            }
-        }
-        bytes
-    }
-
-    fn raw(&self, method: &str, path: &str, headers: &str, body: &str) -> String {
-        String::from_utf8(self.raw_bytes(method, path, headers, body)).unwrap()
-    }
-
-    fn headers(&self) -> String {
-        format!(
-            "Host: {}\r\nOrigin: http://{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n",
-            self.addr, self.addr, self.token
-        )
-    }
-
-    fn call(&self, method: &str, params: Option<Value>) -> Value {
-        let body = match params {
-            Some(params) => json!({"jsonrpc":"2.0","method":method,"params":params,"id":1}),
-            None => json!({"jsonrpc":"2.0","method":method,"id":1}),
-        };
-        let response = self.raw("POST", "/api", &self.headers(), &body.to_string());
-        let status: u16 = response.split_whitespace().nth(1).unwrap().parse().unwrap();
-        assert_eq!(status, 200, "{response}");
-        let body = response.split_once("\r\n\r\n").unwrap().1;
-        serde_json::from_str(body).unwrap()
-    }
-
-    fn ok(&self, method: &str, params: Option<Value>) -> Value {
-        let response = self.call(method, params);
-        assert!(response.get("result").is_some(), "{response}");
-        response["result"].clone()
-    }
-
-    fn error(&self, method: &str, params: Option<Value>, code: i32) -> Value {
-        let response = self.call(method, params);
-        assert_eq!(response["error"]["code"], code, "{response}");
-        response
-    }
-}
+use support::Fixture;
 
 fn titles(response: &Value) -> Vec<String> {
     let nodes = if let Some(nodes) = response["nodes"].as_array() {
@@ -224,14 +89,14 @@ const DUP_B: &str = "#+TITLE: Dup B\r\n* TODO Duplicate second\r\n:PROPERTIES:\r
 
 #[test]
 fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
-    let vault = TempVault::new("flow");
+    let vault = Fixture::new("flow");
     vault.write("work.org", WORK);
     vault.write("custom.org", CUSTOM);
     vault.write("archived.org", ARCHIVED_INBOX);
     vault.write("dup-a.org", DUP_A);
     vault.write("dup-b.org", DUP_B);
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault);
+    let server = vault.serve_vault(false, None);
 
     let shell = server.raw("GET", "/", &format!("Host: {}\r\n", server.addr), "");
     assert!(shell.starts_with("HTTP/1.1 200"));
@@ -547,13 +412,13 @@ fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
     );
     let stale = vault.snapshot();
     assert_eq!(stale.len(), before.len());
-    let edited = fs::read_to_string(vault.root.join("work.org")).unwrap();
+    let edited = fs::read_to_string(vault.root().join("work.org")).unwrap();
     assert_eq!(edited, changed);
 }
 
 #[test]
 fn s1_triage_excludes_archived_inbox_and_custom_terminal_states_leave_my_work() {
-    let vault = TempVault::new("terminal");
+    let vault = Fixture::new("terminal");
     vault.write(
         "triage.org",
         "\
@@ -600,7 +465,7 @@ DEADLINE: <2026-12-23 Wed>
 ",
     );
     let before = vault.snapshot();
-    let server = Server::from_vault(&vault);
+    let server = vault.serve_vault(false, None);
     let today = "2026-12-23";
 
     let built_in_inbox = server.ok(

@@ -1,159 +1,11 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
-use exponential_daemon::{MethodRegistry, VaultViews, WebServer, WebToken};
+use exponential_daemon::{MethodRegistry, VaultViews};
 use serde_json::{Value, json};
 
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+mod support;
 
-struct TempDir {
-    root: PathBuf,
-}
-
-impl TempDir {
-    fn new(label: &str) -> Self {
-        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "exp-web-conflicts-{label}-{}-{id}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&root).unwrap();
-        Self { root }
-    }
-
-    fn write(&self, relative: &str, contents: &str) {
-        self.write_bytes(relative, contents.as_bytes());
-    }
-
-    fn write_bytes(&self, relative: &str, contents: &[u8]) {
-        let path = self.root.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, contents).unwrap();
-    }
-
-    fn snapshot(&self) -> Vec<(PathBuf, Vec<u8>)> {
-        fn walk(root: &Path, directory: &Path, files: &mut Vec<(PathBuf, Vec<u8>)>) {
-            let entries = match fs::read_dir(directory) {
-                Ok(entries) => entries,
-                Err(_) => return,
-            };
-            for entry in entries {
-                let entry = entry.unwrap();
-                let path = entry.path();
-                let metadata = fs::symlink_metadata(&path).unwrap();
-                if metadata.is_dir() {
-                    walk(root, &path, files);
-                } else if metadata.is_file() {
-                    files.push((
-                        path.strip_prefix(root).unwrap().to_owned(),
-                        fs::read(&path).unwrap(),
-                    ));
-                }
-            }
-        }
-        let mut files = Vec::new();
-        walk(&self.root, &self.root, &mut files);
-        files.sort_by(|left, right| left.0.cmp(&right.0));
-        files
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-struct Server {
-    _server: WebServer,
-    token: String,
-    addr: SocketAddr,
-}
-
-impl Server {
-    fn new(registry: MethodRegistry) -> Self {
-        let token = WebToken::generate().unwrap();
-        let secret = token.expose().to_owned();
-        let server = WebServer::bind("127.0.0.1:0".parse().unwrap(), token, registry).unwrap();
-        let addr = server.local_addr();
-        Self {
-            _server: server,
-            token: secret,
-            addr,
-        }
-    }
-
-    fn for_vault(vault: &TempDir, coordination: Option<&Path>) -> Self {
-        let mut registry = MethodRegistry::with_builtins();
-        let mut views = VaultViews::open(&vault.root, false).unwrap();
-        if let Some(directory) = coordination {
-            views = views.with_coordination_dir(directory);
-        }
-        views.register(&mut registry).unwrap();
-        Self::new(registry)
-    }
-
-    fn raw(&self, method: &str, path: &str, headers: &str, body: &str) -> String {
-        let mut stream = TcpStream::connect(self.addr).unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        write!(
-            stream,
-            "{method} {path} HTTP/1.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
-        .unwrap();
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).unwrap();
-        String::from_utf8(bytes).unwrap()
-    }
-
-    fn get(&self, path: &str) -> (u16, String, String) {
-        let response = self.raw("GET", path, &format!("Host: {}\r\n", self.addr), "");
-        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, headers.to_owned(), body.to_owned())
-    }
-
-    fn call(&self, method: &str, params: Option<Value>) -> Value {
-        let body = match params {
-            Some(params) => json!({"jsonrpc":"2.0","method":method,"params":params,"id":1}),
-            None => json!({"jsonrpc":"2.0","method":method,"id":1}),
-        };
-        let response = self.raw(
-            "POST",
-            "/api",
-            &format!(
-                "Host: {}\r\nOrigin: http://{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\n",
-                self.addr, self.addr, self.token
-            ),
-            &body.to_string(),
-        );
-        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-        let status: u16 = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-        assert_eq!(status, 200, "{headers}\n{body}");
-        serde_json::from_str(body).unwrap()
-    }
-
-    fn ok(&self, method: &str, params: Option<Value>) -> Value {
-        let response = self.call(method, params);
-        assert!(response.get("result").is_some(), "{response}");
-        response["result"].clone()
-    }
-
-    fn error(&self, method: &str, params: Option<Value>, code: i32) -> Value {
-        let response = self.call(method, params);
-        assert_eq!(response["error"]["code"], code, "{response}");
-        response
-    }
-}
+use support::{Fixture, Server};
 
 fn diagnostic<'a>(result: &'a Value, kind: &str) -> Vec<&'a Value> {
     result["diagnostics"]
@@ -164,9 +16,16 @@ fn diagnostic<'a>(result: &'a Value, kind: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+fn get(server: &Server, path: &str) -> (u16, String, String) {
+    let response = server.raw("GET", path, &format!("Host: {}\r\n", server.addr), "");
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, headers.to_owned(), body.to_owned())
+}
+
 #[test]
 fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
-    let vault = TempDir::new("vault");
+    let vault = Fixture::new("vault");
     vault.write(
         "a.org",
         "#+TITLE: A\n* TODO Existing\n:PROPERTIES:\n:ID: shared\n:EXP_KEY: DUP\n:END:\n<<<<<<< HEAD\n=======\n>>>>>>> branch\n",
@@ -190,12 +49,12 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
         "* TODO Broken\n:PROPERTIES:\n:ID missing-colon\n:END:\n",
     );
     vault.write("locked.org", "* TODO Locked\n");
-    let coordination = TempDir::new("coord");
+    let coordination = Fixture::new("coord");
     coordination.write("move.journal", "journal-bytes");
     let vault_before = vault.snapshot();
     let coordination_before = coordination.snapshot();
 
-    let locked = vault.root.join("locked.org");
+    let locked = vault.root().join("locked.org");
     #[cfg(unix)]
     let locked_permissions = {
         use std::os::unix::fs::PermissionsExt;
@@ -207,10 +66,10 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
     };
     let blocked_unreadable = fs::read(&locked).is_err();
 
-    let server = Server::for_vault(&vault, Some(&coordination.root));
+    let server = vault.serve_vault(false, Some(coordination.root()));
 
     for path in ["/conflicts", "/conflicts.js"] {
-        let (status, headers, body) = server.get(path);
+        let (status, headers, body) = get(&server, path);
         assert_eq!(status, 200, "{path}");
         assert!(headers.contains("no-store"), "{path} no-store");
         assert!(headers.contains("nosniff"), "{path} nosniff");
@@ -288,12 +147,12 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
         "404",
         "conflicts shell route is GET-only"
     );
-    assert_eq!(server.get("/conflicts/extra").0, 404);
+    assert_eq!(get(&server, "/conflicts/extra").0, 404);
 
     let result = server.ok("diagnostics.list", Some(json!({})));
     assert_eq!(
         result["vault"],
-        vault.root.file_name().unwrap().to_str().unwrap()
+        vault.root().file_name().unwrap().to_str().unwrap()
     );
     assert_eq!(result["coordination_checked"], true);
     let count = result["count"].as_u64().unwrap() as usize;
@@ -305,7 +164,7 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
         .iter()
         .find(|diagnostic| diagnostic["path"] == "a.org" && diagnostic["line"] == 7)
         .unwrap();
-    let source = fs::read_to_string(vault.root.join("a.org")).unwrap();
+    let source = fs::read_to_string(vault.root().join("a.org")).unwrap();
     let start = marker["byte_start"].as_u64().unwrap() as usize;
     let end = marker["byte_end"].as_u64().unwrap() as usize;
     assert_eq!(&source[start..end], "<<<<<<< HEAD");
@@ -405,7 +264,7 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
     // Repeated reads and the route asset never modify vault or coordination bytes.
     let again = server.ok("diagnostics.list", None);
     assert_eq!(again["count"], result["count"]);
-    let route_again = server.get("/conflicts");
+    let route_again = get(&server, "/conflicts");
     assert_eq!(route_again.0, 200);
     #[cfg(unix)]
     fs::set_permissions(&locked, locked_permissions).unwrap();
@@ -440,11 +299,11 @@ fn conflicts_route_and_diagnostics_are_served_read_only_over_http() {
 
 #[test]
 fn conflicts_route_reports_empty_and_error_states_without_writes() {
-    let vault = TempDir::new("empty");
+    let vault = Fixture::new("empty");
     vault.write("empty.org", "");
     let before = vault.snapshot();
-    let server = Server::for_vault(&vault, None);
-    let (status, headers, body) = server.get("/conflicts");
+    let server = vault.serve_vault(false, None);
+    let (status, headers, body) = get(&server, "/conflicts");
     assert_eq!(status, 200);
     assert!(headers.contains("text/html"));
     assert!(body.contains("id=\"conflicts-nav\""));
@@ -455,16 +314,16 @@ fn conflicts_route_reports_empty_and_error_states_without_writes() {
     assert_eq!(empty["diagnostics"], json!([]));
     assert_eq!(vault.snapshot(), before);
 
-    let unregistered = Server::new(MethodRegistry::with_builtins());
+    let unregistered = vault.serve(MethodRegistry::with_builtins());
     unregistered.error("diagnostics.list", None, -32601);
     assert_eq!(vault.snapshot(), before);
 
-    let missing_root = TempDir::new("missing");
-    let views = VaultViews::open(&missing_root.root, false).unwrap();
+    let missing_root = Fixture::new("missing");
+    let views = VaultViews::open(missing_root.root(), false).unwrap();
     let mut registry = MethodRegistry::with_builtins();
     views.register(&mut registry).unwrap();
-    let missing_server = Server::new(registry);
-    fs::remove_dir_all(&missing_root.root).unwrap();
+    let missing_server = missing_root.serve(registry);
+    fs::remove_dir_all(missing_root.root()).unwrap();
     let missing = missing_server.error("diagnostics.list", None, -32006);
     assert!(missing["error"]["message"].is_string());
 }
