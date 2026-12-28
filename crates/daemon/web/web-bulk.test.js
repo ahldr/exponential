@@ -166,6 +166,7 @@ function makeOrgServer(options = {}) {
     historyEntries: settings.historyEntries || 200,
     historyBytes: settings.historyBytes || 20 * 1024 * 1024,
     grouped: Boolean(settings.grouped),
+    showArchived: Boolean(settings.showArchived),
     previews: [],
     batches: [],
     mutations: [],
@@ -610,7 +611,7 @@ function makeOrgServer(options = {}) {
       : all.filter((node) => {
           const query = String(params.query || "");
           if (query.includes("state:INBOX") && node.keyword !== "INBOX") return false;
-          if (query.includes("archived:false") && node.archived) return false;
+          if (!state.showArchived && query.includes("archived:false") && node.archived) return false;
           const match = /"([^"]+)"/.exec(query);
           if (match && !node.title.includes(match[1])) return false;
           return true;
@@ -1342,6 +1343,55 @@ test("archive and delete previews list targets, receipts and undo; oversized del
   await settle();
   assert.equal(evict.app.state.selectedKeys.length, 0);
   assert.equal(app.state.selectedKeys.length, 0);
+});
+
+test("delete parent with children and archive already-archived node refuse with zero writes", async () => {
+  const deleteParent = await setup();
+  deleteParent.server.state.docs.get("work.org").items.push({
+    id: "task-child",
+    title: "Child task",
+    keyword: "TODO",
+    priority: null,
+    tags: [],
+    scheduled: "",
+    deadline: "",
+    effort: "",
+    energy: "",
+    parent_id: "task-one",
+  });
+  await deleteParent.app.reloadCurrentRoute();
+  await settle();
+  await selectRow(deleteParent.doc, "task-one");
+  const beforeDelete = deleteParent.server.text("work.org");
+  await selectionAction(deleteParent.doc, "bulk.delete").click();
+  await settle();
+  const deletePreview = allText(modal(deleteParent.doc));
+  assert.match(deletePreview, /refused/i);
+  assert.match(deletePreview, /child/i);
+  const deleteApply = modalButton(deleteParent.doc, "bulk-apply");
+  assert.equal(deleteApply.disabled, true);
+  assert.match(deleteApply.getAttribute("title"), /refused/i);
+  assert.equal(deleteParent.server.state.batches.length, 0);
+  assert.equal(callsOf(deleteParent.server, "batch.apply").length, 0);
+  assert.equal(deleteParent.server.text("work.org"), beforeDelete);
+
+  const archived = await setup({ server: { showArchived: true } });
+  archived.server.state.docs.get("work.org").items.find((item) => item.id === "task-one").tags.push("ARCHIVE");
+  await archived.app.reloadCurrentRoute();
+  await settle();
+  await selectRow(archived.doc, "task-one");
+  const beforeArchive = archived.server.text("work.org");
+  await selectionAction(archived.doc, "bulk.archive").click();
+  await settle();
+  const archivePreview = allText(modal(archived.doc));
+  assert.match(archivePreview, /refused/i);
+  assert.match(archivePreview, /already archived/i);
+  const archiveApply = modalButton(archived.doc, "bulk-apply");
+  assert.equal(archiveApply.disabled, true);
+  assert.match(archiveApply.getAttribute("title"), /refused/i);
+  assert.equal(archived.server.state.batches.length, 0);
+  assert.equal(callsOf(archived.server, "batch.apply").length, 0);
+  assert.equal(archived.server.text("work.org"), beforeArchive);
 });
 
 test("bulk actions keep unsupported combinations disabled with a reason and read-only S1 sends zero writes", async () => {
