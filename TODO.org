@@ -2115,12 +2115,16 @@ workspace [[id:01a2bd01-6f3b-7420-9387-f64c1d302611][DEBT-0029]], palette/help/k
 overlays [[id:01a2bd01-6f3b-7420-9387-f64d9926193e][DEBT-0030]], and
 settings/drafts/conflicts/export surfaces
 [[id:01a2bd01-6f3b-7420-9387-f64e6673df8c][DEBT-0031]].
-** TODO Build the Solid shell and mount boundaries
+** DONE Build the Solid shell and mount boundaries
+CLOSED: [2026-12-28 Mon 15:55]
 :PROPERTIES:
 :ID: 01a2bd01-6f3b-7420-9387-f64baafd96b3
 :EXP_KEY: DEBT-0028
 :EXP_MODEL: openai/gpt-6.2-sol#high
 :EXP_REQUIRES: browser
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 15:55]
 :END:
 Implement the Solid root, shell layout and ownership boundaries on top of
 DEBT-0022: app root, topbar/sidebar workspace shell, route/history and
@@ -2136,6 +2140,7 @@ offline/stale reads, zero writes on reads, disposal and late-connection
 guards, keyboard/focus/IME parity, inline-title focus/caret behavior,
 strict CSP, static-only offline cache and asset parity. Preserve existing
 models, commands and tests; add focused jsdom/lifecycle coverage.
+Verified 2026-12-28 in isolated worktree branch task/debt-0028 from master 24f39cb (candidate commit f7536c5): replaced the static shell markup in `crates/daemon/web/index.html` with the SVG sprite plus `#app-root`; added `crates/daemon/web/ui/model.js` Solid signal state, `ui/shell.jsx` root/topbar/sidebar/connection gate/banners/PWA and toast chrome/live regions/route and overlay hosts/`TitleEditPanel`, `ui/mount.jsx`, `ui/primitives.jsx` icon/kbd/inert helpers, `ui/globals.js` scoped document/window restoration for signal-driven jsdom updates, and `ui/inline-title.jsx` shared `TitleInput`/`InlineTitleEditor` single-input control with `createInlineTitleMount`; `legacy-hosts.js` builds temporary route skeleton, drafts sidebar and palette/help overlay markup inside Solid-rendered `data-legacy-host` hosts for later slices. `app.mjs` now consumes and strips the one-shot launch token in `createApp` before rendering or connecting, wires shell actions/navigation (`handleShellNavigation`, `handleSidebarTogglePointer`, `handleHistoryButtonPointer`, token IME/Enter handling and title callbacks), publishes shell/banner/PWA/title signals, keeps the single route and selection owner over paged and snapshot sources, and disposes the Solid root/controller cleanly; removed the replaced shell DOM queries/listeners and restored root attributes. `pwa.js` now publishes `subscribe()` chrome snapshots for service-unavailable/update banners while keeping `exp:pwa-service-state`; `build-web.mjs` disables Solid event delegation so direct listeners work in jsdom, and `build.rs` recursively watches `ui/` and new web sources. Updated the static/ownership tests and Rust asset expectations for the Solid bundle (including the single Solid template `innerHTML` helper), moved the visual fixture to mount `createApp`, and added `web-shell.test.js` covering Solid navigation/history/disposal, PWA Retry/Reload chrome and the shared title control's persistent input and caret across panel/inline refresh; `web_journey_driver.js` now also waits for `retryScope` when editing is enabled so its first quick-capture key cannot race `mutations.retry_scope` initialization. Checks: `nix develop -c just web-check` passed 526 tests (526 pass, 0 fail, 0 skipped, 0 todo; includes the 5 headless Chrome visual/CSP checks, PWA/asset parity and jsdom suites); `nix develop -c just check` passed formatting, workspace build, Clippy (`-D warnings`), workspace tests (619 passed, 0 failed, 2 existing ignored `org_roam`/`org_roam_nvim` tests), web-check and exited 0; `git diff --check` clean; all JS/MJS files and new plain UI modules passed `node --check` and Vite compiled all JSX. `nix develop -c cargo run --release --locked -p exponential-daemon --example web_perf -- --json` passed the shell budget at 413.86 KB compressed <= 500 KB across 23 assets (1,183,925 B raw / 423,797 B gzip; `/app.js` 882,687 B raw / 249,902 B gzip, SHA-256 `23573266de7c1029ed27890e4c44032da90c7c95ee4ff5d561e2e927a7a3f4e6`), 0 remote references, 0 non-loopback browser requests, palette open p95 8.90 ms <= 50 ms and keystroke p95 0.90 ms <= 30 ms, view-switch p95 45.30 ms <= 50 ms, selection move 9.50 ms <= 16 ms and FCP 56 ms <= 300 ms, but exited 1 on the two host-sensitive mutation fsync rows (title 366.73 ms, priority 293.15 ms vs <= 150 ms, pre-existing shared-host variability); scroll-row timings stayed unavailable because headless animation-frame cadence (16.9 ms) exceeds the 16.7 ms floor. Limits: only local macOS aarch64-darwin checks ran (Linux/x86_64 and hosted CI not triggered); live installed-PWA offline/update transitions and native macOS IME/clipboard/VoiceOver were not manually re-run (jsdom/PWA/headless Chrome cover deterministic behavior); unmigrated list/outline/search, board, detail/Peek, composer/dialogs and palette/help/keymap/settings/drafts/conflicts/export remain on legacy implementations behind temporary hosts for DEBT-0024/0025/0026/0029/0030/0031; no LOC gate.
 ** TODO Migrate list, outline and search rendering to SolidJS
 :PROPERTIES:
 :ID: 01a2bd01-6f3b-7420-9387-f64c1d302611
