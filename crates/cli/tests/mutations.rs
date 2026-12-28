@@ -1,4 +1,7 @@
-use std::{fs, process::Command, process::Output};
+use std::fs;
+#[cfg(target_os = "macos")]
+use std::process::Command;
+use std::process::Output;
 
 use exponential_org::FileRevision;
 use serde_json::Value;
@@ -53,14 +56,17 @@ fn run_create(fixture: &Fixture, file: &str, revision: &str, state: &str, title:
     })
 }
 
+#[cfg(target_os = "macos")]
 const CLOSED_STAMP: &str = "[2026-12-27 Sun 12:00]";
 
+#[cfg(target_os = "macos")]
 fn log_entry_at(to: &str, from: &str, stamp: &str) -> String {
     let to = format!("\"{to}\"");
     let from = format!("\"{from}\"");
     format!("- State {to:<12} from {from:<12} {stamp}")
 }
 
+#[cfg(target_os = "macos")]
 fn log_entry(to: &str, from: &str) -> String {
     log_entry_at(to, from, CLOSED_STAMP)
 }
