@@ -1892,11 +1892,15 @@ Remove only the owned root on Drop. Keep scenario files and revision choices
 at the call sites. On macOS run
 `nix develop -c cargo test --locked -p exponential-cli --test capture --test create_task --test mutations`.
 Verified 2026-12-28 in isolated worktree branch task/debt-0004 from master f166665 (candidate commit 0e41851): added crates/cli/tests/support/mod.rs owning unique 0700 temporary roots with sibling 0700 vault/ and locks/ directories, shared exp Command launch returning Output and Drop cleanup; migrated crates/cli/tests/capture.rs, create_task.rs and mutations.rs to mod support while keeping Org bytes, expected JSON, revisions, scenario files and exit assertions at the call sites. Added fixtures_own_distinct_private_directories covering unique roots, 0700 directories, isolated vault/lock files and owned-root Drop cleanup. Checks passed on macOS: `nix develop -c cargo test --locked -p exponential-cli --test capture --test create_task --test mutations` (capture 7 passed, create_task 5 passed, mutations 18 passed; 30 total, 0 failed); `nix develop -c cargo fmt --all -- --check`; `nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`; `git diff --check`. Limits: only these three CLI integration binaries use the shared support; other CLI suites retain local fixtures, and no non-macOS target was exercised.
-** TODO Share daemon test server startup and teardown
+** DONE Share daemon test server startup and teardown
+CLOSED: [2026-12-28 Mon 11:40]
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7874-afd2-dc1fcd5c4ec1
 :EXP_KEY: DEBT-0005
 :EXP_MODEL: openai/gpt-6-luna#medium
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 11:40]
 :END:
 Consolidate repeated loopback server and temporary vault setup in web_read,
 web_s1 and web_conflicts under crates/daemon/tests. Use isolated ports,
@@ -1910,6 +1914,7 @@ bound address, never a fixed port or startup sleep. Stop the server before
 deleting its root. Keep service capabilities and expected response bodies
 in the suites. Run Clippy on all targets and
 `nix develop -c cargo test --locked -p exponential-daemon --test web_read --test web_s1 --test web_conflicts`.
+Verified 2026-12-28 in isolated worktree branch task/debt-0005 from master b4fb1dd (candidate commit 3a0b499): added crates/daemon/tests/support/mod.rs with a fixture owning a unique temporary root, per-server WebServer handles, bound 127.0.0.1:0 addresses and generated tokens, clearing stopped server handles before removing the root on Drop; migrated web_read.rs, web_s1.rs and web_conflicts.rs to the shared vault/server fixture while keeping capabilities, expected responses and raw malformed-request/authorization checks in the suites. Added fixtures_isolate_roots_ports_credentials_and_stop_server_before_removing_root covering distinct roots, ports and tokens, real service responses, server shutdown and root cleanup. Checks passed on macOS: `nix develop -c cargo test --locked -p exponential-daemon --test web_read --test web_s1 --test web_conflicts` (web_read 27 passed, web_s1 2 passed, web_conflicts 2 passed; 31 total, 0 failed), the three built test binaries run simultaneously (same 31 passed, 0 failed); `nix develop -c cargo fmt --all -- --check`; `nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`; `git diff --check` clean. Limits: only these three daemon integration suites use the shared fixture; other daemon suites retain local setup, the missing-root conflict test still removes its scenario root while its server is expected to report the missing vault, and no non-macOS target was exercised.
 ** DONE Split executeCommand into feature-owned handlers
 CLOSED: [2026-12-28 Mon 11:18]
 :PROPERTIES:
