@@ -5,7 +5,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 
-const { createApp, RECONNECT_INTERVAL_MS } = require("./app.js");
+const {
+  createApp,
+  createCommandHandlerMap,
+  RECONNECT_INTERVAL_MS,
+} = require("./app.js");
+const Commands = require("./commands.js");
 const { createPwaController } = require("./pwa.js");
 
 class FakeElement {
@@ -1135,6 +1140,66 @@ test("pointer controls dispatch the same named commands with explicit targets an
   );
   assert.ok(editCommand);
   assert.deepEqual(editCommand.target.ids, ["task-1"]);
+});
+
+test("command handler map rejects duplicate handlers and commands missing from the registry", () => {
+  const registry = Commands.createRegistry();
+  const handler = () => undefined;
+  assert.throws(
+    () =>
+      createCommandHandlerMap(registry, {
+        navigation: { "missing.command": handler },
+      }),
+    /Command missing\.command is missing from the command registry/
+  );
+  assert.throws(
+    () =>
+      createCommandHandlerMap(registry, {
+        navigation: { "motion.next": handler },
+        edit: { "motion.next": handler },
+      }),
+    /Duplicate command handler for motion\.next/
+  );
+  assert.throws(
+    () =>
+      createCommandHandlerMap(registry, {
+        edit: { "node.delete": null },
+      }),
+    /Missing command handler for node\.delete in edit/
+  );
+  const handlers = createCommandHandlerMap(registry, {
+    navigation: { "motion.next": handler },
+    edit: {},
+  });
+  assert.equal(handlers.get("motion.next"), handler);
+  assert.equal(handlers.has("quickOpen.tasks"), false);
+});
+
+test("unknown and metadata-only command ids announce unavailable without RPC", async () => {
+  const harness = setup(makeSnapshot({ editing: true }));
+  await connect(harness);
+  const callsBefore = harness.server.state.calls.length;
+  const unknown = await harness.app.executeCommand(
+    "no.such.command",
+    { kind: "view" },
+    { source: "key" }
+  );
+  assert.equal(unknown, undefined);
+  assert.equal(
+    harness.doc.byId("announcer").textContent,
+    "no.such.command is not available in this preview yet."
+  );
+  const metadataOnly = await harness.app.executeCommand(
+    "quickOpen.tasks",
+    { kind: "view" },
+    { source: "key" }
+  );
+  assert.equal(metadataOnly, undefined);
+  assert.equal(
+    harness.doc.byId("announcer").textContent,
+    "Quick-open tasks is not available in this preview yet."
+  );
+  assert.equal(harness.server.state.calls.length, callsBefore);
 });
 
 test("PWA availability and app connection checks share state without fighting over gate status or pill", async () => {
