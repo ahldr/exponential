@@ -1814,11 +1814,15 @@ requested cursor or ID. Do not copy the server switch. Reuse makeFileRecord
 for revisions. Assert that an older page resolving after a new query cannot
 replace its rows. No FakeElement, FakeDocument or new selector parser in
 these three files. Run these files with node --test before the full suite.
-** TODO Share capture, field and completion test fixtures
+** DONE Share capture, field and completion test fixtures
+CLOSED: [2026-12-28 Mon 11:13]
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7759-98be-6d7d825c059b
 :EXP_KEY: DEBT-0002
 :EXP_MODEL: openai/gpt-6-luna#high
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 11:13]
 :END:
 Use the shared DOM, storage and gated RPC client in web-capture.test.js,
 web-fields.test.js and web-complete.test.js. Remove duplicate browser and
@@ -1833,6 +1837,7 @@ with the request ID. Hold the apply response with createGate, submit twice,
 then release it. Assert the recorded target ID, revision and one mutation,
 not the number of preview or polling calls. Cancel before submission must
 record zero mutations. Never compute expected payloads with fields.js.
+Verified 2026-12-28 in isolated worktree branch task/debt-0002 from master 740e858 (candidate commit f5dd66d): migrated web-capture.test.js, web-fields.test.js and web-complete.test.js to the shared createDocument, createClock, memoryStorage, createMockServer and createGatedClient helpers, removing private FakeElement/FakeDocument, clock, storage, RPC client/gate and server-switch scaffolding (1,189 net lines removed: capture 3109->2674, fields 2166->1760, complete 3190->2842). Feature RPC replies come from options.handlers with rpcResponse/rpcError carrying the request ID; fixtures use makeSnapshot/makeNode/makeNodeDetail/makeFileRecord and literal expected payloads without fields.js. Strengthened checks cover cancelled capture/field/completion edits with zero mutations, draft retention across reload and debounce, stale revisions with explicit Reload/resubmit, and gated apply responses resubmitted twice with one recorded mutation plus asserted target ID and revision. Fixed checklist rendering so transient pending-save and stale locks do not leave the refreshed checklist button disabled or focus-unreachable (app.js). Checks passed: `nix develop -c node --test crates/daemon/web/web-capture.test.js` (38 pass, 0 fail); `nix develop -c node --test crates/daemon/web/web-fields.test.js` (22 pass, 0 fail); `nix develop -c node --test crates/daemon/web/web-complete.test.js` (28 pass, 0 fail); combined three-file run (88 pass, 0 fail); `nix develop -c just web-check` (484 pass, 0 fail); `git diff --check` clean. Limits: headless DOM harness only; real-browser/device IME, clipboard and screen-reader checks remain platform verification; no production behavior changes beyond the checklist refresh-lock fix.
 ** TODO Consolidate bulk, structure and history tests and retire private DOMs
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-76a6-9581-19ee3ec31eee
