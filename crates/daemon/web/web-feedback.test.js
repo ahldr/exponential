@@ -149,11 +149,14 @@ test("title submit previews first, shows delayed pending once, suppresses duplic
   assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
   assert.notEqual(harness.doc.byId("announcer").textContent, "Saved.");
   assert.equal(harness.app.state.commandFeedback.phase, "acknowledged");
+  assert.equal(harness.app.state.commandFeedback.refreshing, true);
+  assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
 
   refreshGate.release();
   await firstClick;
   await settle();
   assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
+  assert.equal(harness.app.state.commandFeedback.refreshing, false);
   assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
   assert.equal(harness.doc.byId("edit-title").value, "Beta");
   assert.ok(harness.doc.byId("edit-status").textContent.includes("Saved"));
@@ -212,6 +215,9 @@ test("two tabs: stale preview leaves the draft, sends zero apply and requires ex
   assert.equal(tabA.doc.byId("edit-title").value, "From A");
   assert.equal(tabA.doc.byId("edit-title").disabled, false);
   assert.equal(tabA.doc.byId("save-title").disabled, false);
+  assert.equal(tabA.app.state.commandFeedback.reconciled, true);
+  assert.equal(tabA.app.state.commandFeedback.reloadRequired, false);
+  assert.equal(tabA.app.state.commandFeedback.phase, "stale");
   assert.equal(countSent(tabA.client, "node.edit_title"), 0);
 
   await tabA.doc.byId("save-title").click();
@@ -276,6 +282,8 @@ test("two tabs: a delayed apply racing another tab's write returns stale, keeps 
   assert.ok(allText(tabA.doc.byId("view")).includes("From B"));
   assert.equal(tabA.doc.byId("edit-title").value, "From A");
   assert.equal(tabA.doc.byId("stale").hidden, true);
+  assert.equal(tabA.app.state.commandFeedback.reconciled, true);
+  assert.equal(tabA.app.state.commandFeedback.reloadRequired, false);
 });
 
 test("lost reply after write stays uncertain, keeps draft, sends zero reconnect mutations and reconciles on explicit reload", async () => {
@@ -324,6 +332,8 @@ test("lost reply after write stays uncertain, keeps draft, sends zero reconnect 
   assert.equal(harness.doc.byId("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
   assert.equal(harness.doc.byId("save-title").disabled, false);
+  assert.equal(harness.app.state.commandFeedback.reconciled, true);
+  assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
 
   await harness.doc.byId("save-title").click();
@@ -537,4 +547,74 @@ test("suppressed dispatcher outcome preserves pending state and announces progre
   await settle();
   assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
+});
+
+test("acknowledged refresh failure offers reload without claiming success or replaying the write", async () => {
+  const server = createServer(makeSnapshot());
+  const harness = setup(server);
+  await connect(harness);
+  await selectTask(harness);
+  harness.doc.byId("edit-title").value = "Beta";
+  harness.client.failures.push({
+    method: "vault.snapshot",
+    code: -32602,
+    message: "refresh rejected",
+  });
+
+  const outcome = await harness.app.saveTitle();
+  await settle();
+  assert.equal(outcome.kind, "refresh-failed");
+  assert.equal(server.state.writes, 1);
+  assert.equal(server.state.snapshot.nodes[0].title, "Beta");
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+  assert.equal(harness.app.state.commandFeedback.phase, "refresh-failed");
+  assert.equal(harness.app.state.commandFeedback.acknowledged, true);
+  assert.equal(harness.app.state.commandFeedback.refreshing, false);
+  assert.equal(harness.app.state.commandFeedback.reloadRequired, true);
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.doc.byId("status").textContent, "Connected — reload failed");
+  assert.equal(harness.doc.byId("stale").hidden, false);
+  assert.ok(
+    harness.doc.byId("stale").textContent.includes(
+      "Save completed, but reloading the vault failed. Reload before editing."
+    )
+  );
+  assert.equal(
+    harness.doc.byId("live-assertive").textContent,
+    "Save completed, but reloading the vault failed."
+  );
+  assert.equal(harness.doc.byId("edit-title").value, "Beta");
+  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
+  assert.equal(harness.doc.byId("edit-status").textContent.includes("Saved"), false);
+  assert.notEqual(harness.doc.byId("announcer").textContent, "Saved.");
+  assert.equal(harness.app.state.localDrafts.has("task-1"), false);
+  assert.equal(harness.app.state.history.undoCount(), 1);
+  assert.equal(harness.doc.byId("save-title").disabled, true);
+
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+  assert.equal(server.state.writes, 1);
+
+  await harness.doc.byId("reload").click();
+  await settle();
+  assert.equal(harness.doc.byId("status").textContent, "Connected");
+  assert.equal(harness.doc.byId("stale").hidden, true);
+  assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
+  assert.equal(harness.doc.byId("edit-title").value, "Beta");
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+  assert.equal(server.state.writes, 1);
+  assert.equal(harness.app.state.commandFeedback.reconciled, true);
+  assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
+  assert.equal(harness.app.state.commandFeedback.phase, "refresh-failed");
+
+  await harness.doc.byId("save-title").click();
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 2);
+  assert.equal(countSent(harness.client, "node.edit_title"), 1);
+  assert.equal(server.state.writes, 1);
+  assert.ok(harness.doc.byId("edit-status").textContent.includes("No change"));
 });

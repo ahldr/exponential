@@ -1941,11 +1941,15 @@ Reject duplicate keys at setup; unknown IDs must not fall through to RPC.
 Preserve disabled and metadata-only entries without dummy handlers. Remove
 the old switch, not just its call site. Run vim.test.js and web-keys.test.js.
 Verified 2026-12-28 in isolated worktree branch task/debt-0006 from master 4409cc4 (candidate commit 32acf05): changed crates/daemon/web/app.js, crates/daemon/web/app.test.js and crates/daemon/web/web-keys.test.js (3 files changed, +625/-466 lines; app.js +517/-465 lines). Replaced the executeCommand command switch with navigation, overlay, selection, edit and history handler groups built as ordered entry lists and assembled once into a Map beside setupKeyEngine by createCommandHandlerMap; setup rejects duplicate handler keys within or across groups, missing handler functions and handler IDs absent from the commands.js registry, while disabled and metadata-only registry entries remain handlerless. executeCommand keeps command logging, conflict navigation and the read-only allowlist ahead of handler lookup, and unknown or handlerless IDs announce unavailable without RPC. Added focused tests for handler map validation including same-group duplicates, unknown/metadata-only zero-RPC behavior and one keyboard, palette and pointer dispatch per command. Targeted checks: `nix develop -c node --test crates/daemon/web/vim.test.js` (27/27 pass), `nix develop -c node --test crates/daemon/web/web-keys.test.js` (10/10 pass), `nix develop -c node --test crates/daemon/web/app.test.js` (31/31 pass), `nix develop -c just web-check` (488 tests, 488 pass, 0 fail, 0 skipped), `git diff --check` clean. Remaining limitations: no browser or device check was required or run beyond the existing web-check headless Chrome suite.
-** TODO Centralize mutation progress, recovery and refresh handling
+** DONE Centralize mutation progress, recovery and refresh handling
+CLOSED: [2026-12-28 Mon 11:34]
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7de4-a18d-d897e9bc8135
 :EXP_KEY: DEBT-0007
 :EXP_MODEL: openai/gpt-6-sol#high
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 11:34]
 :END:
 Depends on: [[id:01a2b7d3-7cb6-7243-9921-3040fa9c98e5][WEB-16]]
 Extend dispatcher.js to own the repeated pending, acknowledged, refreshing,
@@ -1962,6 +1966,7 @@ replay. For -32003 keep the editor and draft intact; for uncertain block
 resubmission until explicit reconciliation. Preserve retry scope, key and
 fingerprint rules. Drive dispatcher.test.js, web-feedback.test.js and
 web-board.test.js with delayed apply, dropped response and failed refresh.
+Verified 2026-12-28 in isolated worktree branch task/debt-0007 from master 4e72128 (candidate commits 8561262, review fix 77a946c): extended crates/daemon/web/dispatcher.js with explicit acknowledged/refreshing and reloadRequired state, non-transport local refresh-failure classification, stale retry-key clearing and a shared createCommandFeedbackHandler used by crates/daemon/web/app.js for title, workflow and board edits while their previews, batch results, drafts and focus targets stay feature-local; reconcile() now clears reloadRequired and marks reconciled for stale, retry-conflict, uncertain and refresh-failed states, re-emits updated snapshots through intent.onState, lets title feedback update after reload and has legacy feature handlers ignore reconciled emissions while preserving uncertain retry-key reuse; updated docs/web-feedback.md and docs/web-board.md and added coverage in dispatcher.test.js, web-feedback.test.js and web-board.test.js for delayed apply duplicate suppression, dropped-response uncertain blocking and retry-key reuse, failed-refresh reload without replay, stale selection/draft preservation, and reconciled reloadRequired clearing/emission for stale, retry-conflict, refresh-failed and app title feedback. Checks: `nix develop -c node --test crates/daemon/web/dispatcher.test.js` passed 10/10; `nix develop -c node --test crates/daemon/web/web-feedback.test.js` passed 9/9; `nix develop -c node --test crates/daemon/web/web-board.test.js` passed 23/23; `nix develop -c just web-check` passed 493/493 (0 failed, 0 skipped); `git diff --check` clean. Limitations: headless DOM tests only, so native browser/device behavior was not re-run; lifecycle, field, composer and bulk surfaces still use their existing feature feedback handlers.
 ** TODO Isolate paged reads and snapshot compatibility from rendering
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-70a1-8bbc-e5e9f973d550

@@ -99,9 +99,12 @@ announcement when a filter no longer includes it), the result is announced and
 shown in the banner, and a toast offers one-step Undo. History
 records one entry per applied move or normalization batch (with aggregated
 before/after file revisions); Undo/Redo restore exact bytes and column order
-when revisions match. Uncertain/lost replies keep the last readable board,
-show “We couldn’t confirm the move. Check the file before trying again.”,
-block replay until explicit Reload reconciliation and never auto-retry.
+when revisions match. Uncertain/lost replies keep the last readable board and
+selection, show “We couldn’t confirm the move. Check the file before trying
+again.”, block replay until explicit Reload reconciliation and never
+auto-retry. An acknowledged move whose refresh fails offers Reload without
+claiming success or replaying the write; the same shared dispatcher transition
+rules cover row state-picker changes through `node.set_workflow_state`.
 
 ## Verification
 
@@ -122,9 +125,11 @@ unmanaged and multi-selection zero-RPC refusals, exact 4 px threshold,
 drop-on-current-slot no-op, pointer drop into empty columns, 300 ms touch
 long-press start/cancel, slot height/drop indicator/Esc cancellation/click
 suppression, `data-draggable` CSS targeting, absolutely positioned pending
-overlay geometry, Moving/Saving timing, duplicate suppression, uncertain
-pre-write Reload plus retry-key reuse, lost-reply Reload with no replay and
-uncertain blocked replay. `workspace.test.js` covers rank bounds/gaps, the pure
+overlay geometry, Moving/Saving timing, duplicate suppression, stale selection
+preservation, uncertain pre-write Reload plus retry-key reuse, lost-reply
+Reload with no replay, failed-refresh reload without replay and uncertain
+blocked replay, plus row workflow delayed-apply duplicate suppression,
+dropped-response retry-key reuse and failed-refresh reload. `workspace.test.js` covers rank bounds/gaps, the pure
 planner, zero/mixed custom file regrouping and legacy `active_states`-only
 metadata fallback. The Rust temp-vault test covers exact
 CRLF/Unicode/comment bytes, multi-file equal-rank normalization, declared

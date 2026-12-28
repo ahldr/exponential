@@ -995,10 +995,12 @@ test("stale preview refuses with zero apply, and explicit reload allows a fresh 
   assert.match(doc.byId("live-assertive").textContent, /Nothing was changed/);
   assert.deepEqual(server.state.nodes, nodesBefore);
   assert.equal(harness.app.state.history.canUndo(), false);
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
   await harness.app.reloadCurrentRoute();
   await settle();
   await settle();
   assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
   keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
@@ -1651,4 +1653,252 @@ test("non-board row state picker uses shared workflow command with focus, status
   assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
   assert.equal(harness.app.state.selectedKey, "a.org\u00000");
   assert.match(doc.byId("history-feedback").textContent, /Undid Set status\./);
+});
+
+test("board move failed refresh offers reload without success or automatic replay", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  await selectBoardCard(harness, "w1");
+  const selectedBefore = harness.app.state.selectedKey;
+  assert.equal(selectedBefore, "a.org\u00000");
+  harness.client.failures.push({
+    method: "view.query",
+    code: -32602,
+    message: "refresh rejected",
+  });
+
+  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 1);
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "D");
+  assert.equal(harness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.app.state.lifecycleNoticeKind, "danger");
+  assert.equal(
+    doc.byId("lifecycle-feedback").textContent,
+    "Move completed, but reloading the vault failed. Reconnect and reload before trying again."
+  );
+  assert.ok(
+    doc.byId("stale").textContent.includes(
+      "Move completed, but reloading the vault failed. Reconnect and reload before trying again."
+    )
+  );
+  assert.equal(
+    doc.byId("live-assertive").textContent,
+    "Move completed, but reloading the vault failed. Reconnect and reload before trying again."
+  );
+  assert.equal(doc.byId("status").textContent, "Connected — reload failed");
+  assert.equal(harness.app.state.history.canUndo(), true);
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1"]);
+  assert.equal(byClass(doc.byId("view"), "exp-board-move-pending").length, 0);
+  assert.equal(doc.byId("lifecycle-feedback").textContent.includes("Moved"), false);
+
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(harness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 1);
+
+  await harness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w2", "w1", "w3", "o1"]);
+  assert.equal(harness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 1);
+  assert.equal(harness.app.state.history.canUndo(), true);
+});
+
+test("workflow state change blocks duplicate submits during delayed apply and failed refresh offers reload", async () => {
+  const server = createBoardServer();
+  const gate = createGate("node.set_workflow_state", "before");
+  const harness = setup(server, { pathname: "/tasks", gates: [gate] });
+  await connect(harness);
+  await settle();
+  await settle();
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  const row = allElements(
+    view,
+    (element) =>
+      element.classList &&
+      element.classList.contains("node") &&
+      /Alpha/.test(element.getAttribute("aria-label") || "")
+  )[0];
+  assert.ok(row, "missing row for w1");
+  await row.click();
+  await settle();
+  const selectedBefore = harness.app.state.selectedKey;
+  assert.equal(selectedBefore, "a.org\u00000");
+
+  keydown(doc, view, "KeyS", { key: "s" });
+  await settle();
+  const work = byClass(doc.byId("modal-root"), "exp-structure-option").find(
+    (option) => allText(option) === "WORK"
+  );
+  assert.ok(work);
+  const choice = work.click();
+  await gate.entered;
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.set_workflow_state"), 1);
+  assert.equal(
+    server.state.calls.filter((call) => call.method === "node.set_workflow_state").length,
+    0
+  );
+  assert.equal(harness.app.state.lifecyclePending.saving, false);
+  keydown(doc, view, "KeyS", { key: "s" });
+  await settle();
+  assert.equal(countSent(harness.client, "command.preview"), 1);
+  assert.equal(countSent(harness.client, "node.set_workflow_state"), 1);
+  harness.clock.advance(300);
+  await settle();
+  assert.equal(harness.app.state.lifecyclePending.saving, true);
+  assert.equal(byClass(view, "exp-lifecycle-pending").length, 1);
+
+  harness.client.failures.push({
+    method: "view.query",
+    code: -32602,
+    message: "refresh rejected",
+  });
+  gate.release();
+  await choice;
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
+  assert.equal(
+    server.state.calls.filter((call) => call.method === "node.set_workflow_state").length,
+    1
+  );
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.app.state.lifecycleNoticeKind, "danger");
+  assert.equal(
+    harness.app.state.lifecycleNotice,
+    "Status changed, but reloading the vault failed. Reconnect and reload before trying again."
+  );
+  assert.equal(
+    doc.byId("live-assertive").textContent,
+    "Status changed, but reloading the vault failed. Reconnect and reload before trying again."
+  );
+  assert.equal(doc.byId("status").textContent, "Connected — reload failed");
+  assert.equal(harness.app.state.history.canUndo(), true);
+  assert.equal(harness.app.state.lifecyclePending, null);
+
+  await harness.app.checkConnection();
+  await settle();
+  assert.equal(
+    harness.client.sent.filter((call) => call.method === "node.set_workflow_state").length,
+    1
+  );
+
+  await harness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(
+    harness.client.sent.filter((call) => call.method === "node.set_workflow_state").length,
+    1
+  );
+  assert.equal(
+    server.state.calls.filter((call) => call.method === "node.set_workflow_state").length,
+    1
+  );
+});
+
+test("workflow state change dropped response never retries automatically and reuses its retry key on explicit resubmit", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, {
+    pathname: "/tasks",
+    failures: [
+      { method: "node.set_workflow_state", transport: true, message: "connection lost" },
+    ],
+  });
+  await connect(harness);
+  await settle();
+  await settle();
+  const doc = harness.doc;
+  const view = doc.byId("view");
+  const row = allElements(
+    view,
+    (element) =>
+      element.classList &&
+      element.classList.contains("node") &&
+      /Alpha/.test(element.getAttribute("aria-label") || "")
+  )[0];
+  assert.ok(row, "missing row for w1");
+  await row.click();
+  await settle();
+  const selectedBefore = harness.app.state.selectedKey;
+
+  const submitWorkflowState = async () => {
+    keydown(doc, view, "KeyS", { key: "s" });
+    await settle();
+    const option = byClass(doc.byId("modal-root"), "exp-structure-option").find(
+      (candidate) => allText(candidate) === "WORK"
+    );
+    assert.ok(option, "missing WORK option");
+    await option.click();
+    await settle();
+    await settle();
+    await settle();
+  };
+
+  await submitWorkflowState();
+  assert.equal(harness.client.sent.filter((call) => call.method === "node.set_workflow_state").length, 1);
+  assert.equal(harness.client.sent.filter((call) => call.method === "command.preview").length, 1);
+  assert.equal(
+    server.state.calls.filter((call) => call.method === "node.set_workflow_state").length,
+    0
+  );
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
+  assert.equal(harness.app.state.stale, true);
+  assert.equal(harness.app.state.connected, false);
+  assert.equal(doc.byId("status").textContent, "Disconnected: network error");
+  assert.equal(
+    doc.byId("live-assertive").textContent,
+    "We couldn’t confirm the status change. Check the file before trying again."
+  );
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  const firstRetryKey = harness.client.sent.find(
+    (call) => call.method === "node.set_workflow_state"
+  ).params.retry_key;
+
+  await harness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(harness.client.sent.filter((call) => call.method === "node.set_workflow_state").length, 1);
+  assert.equal(
+    server.state.calls.filter((call) => call.method === "node.set_workflow_state").length,
+    0
+  );
+
+  await submitWorkflowState();
+  const applyCalls = harness.client.sent.filter(
+    (call) => call.method === "node.set_workflow_state"
+  );
+  assert.equal(applyCalls.length, 2);
+  assert.equal(applyCalls[0].params.retry_key, firstRetryKey);
+  assert.equal(applyCalls[1].params.retry_key, firstRetryKey);
+  assert.equal(
+    server.state.calls.filter((call) => call.method === "node.set_workflow_state").length,
+    1
+  );
+  assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
+  assert.equal(doc.byId("stale").hidden, true);
+  assert.match(harness.app.state.lifecycleNotice, /Moved “Alpha” to WORK\./);
+  assert.equal(harness.app.state.selectedKey, selectedBefore);
+  assert.equal(harness.app.state.history.canUndo(), true);
 });
