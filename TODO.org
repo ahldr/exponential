@@ -1926,11 +1926,15 @@ key matching in keys.js. Keep the conflict-route allowlist ahead of lookup.
 Reject duplicate keys at setup; unknown IDs must not fall through to RPC.
 Preserve disabled and metadata-only entries without dummy handlers. Remove
 the old switch, not just its call site. Run vim.test.js and web-keys.test.js.
-** TODO Centralize mutation progress, recovery and refresh handling
+** DONE Centralize mutation progress, recovery and refresh handling
+CLOSED: [2026-12-28 Mon 11:34]
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-7de4-a18d-d897e9bc8135
 :EXP_KEY: DEBT-0007
 :EXP_MODEL: openai/gpt-6-sol#high
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-28 Mon 11:34]
 :END:
 Depends on: [[id:01a2b7d3-7cb6-7243-9921-3040fa9c98e5][WEB-16]]
 Extend dispatcher.js to own the repeated pending, acknowledged, refreshing,
@@ -1947,6 +1951,7 @@ replay. For -32003 keep the editor and draft intact; for uncertain block
 resubmission until explicit reconciliation. Preserve retry scope, key and
 fingerprint rules. Drive dispatcher.test.js, web-feedback.test.js and
 web-board.test.js with delayed apply, dropped response and failed refresh.
+Verified 2026-12-28 in isolated worktree branch task/debt-0007 from master 4e72128 (candidate commit 8561262): extended crates/daemon/web/dispatcher.js with explicit acknowledged/refreshing and reloadRequired state, non-transport local refresh-failure classification, stale retry-key clearing and a shared createCommandFeedbackHandler used by crates/daemon/web/app.js for title, workflow and board edits while their previews, batch results, drafts and focus targets stay feature-local; updated docs/web-feedback.md and docs/web-board.md and added coverage in dispatcher.test.js, web-feedback.test.js and web-board.test.js for delayed apply duplicate suppression, dropped-response uncertain blocking and retry-key reuse, failed-refresh reload without replay, and stale selection/draft preservation. Checks: `nix develop -c node --test crates/daemon/web/dispatcher.test.js` passed 9/9; `nix develop -c node --test crates/daemon/web/web-feedback.test.js` passed 9/9; `nix develop -c node --test crates/daemon/web/web-board.test.js` passed 23/23; `nix develop -c just web-check` passed 492/492 (0 failed, 0 skipped); `git diff --check` clean. Limitations: headless DOM tests only, so native browser/device behavior was not re-run; lifecycle, field, composer and bulk surfaces still use their existing feature feedback handlers.
 ** TODO Isolate paged reads and snapshot compatibility from rendering
 :PROPERTIES:
 :ID: 01a2bbf8-7f29-70a1-8bbc-e5e9f973d550
