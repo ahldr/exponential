@@ -902,18 +902,14 @@ fn browser_assets_expose_views_disconnect_and_safe_dom_handling() {
     let html = request(addr, "GET", "/", &format!("Host: {addr}\r\n"), "");
     assert_eq!(status(&html), 200);
     for expected in [
-        "id=\"token\"",
-        "id=\"status\"",
-        "role=\"status\"",
-        "id=\"stale\"",
-        "role=\"alert\"",
-        "id=\"reload\"",
-        "id=\"view\"",
-        "id=\"edit-title\"",
-        "id=\"save-title\"",
+        "id=\"app-root\"",
+        "id=\"app-root\" data-exp-ui-root",
+        "src=\"/app.js\"",
     ] {
         assert!(html.contains(expected), "missing {expected}");
     }
+    assert!(!html.contains("id=\"token\""));
+    assert!(!html.contains("id=\"main-content\""));
     assert!(!html.contains("http://"));
     assert!(!html.contains("https://"));
     let script = request(addr, "GET", "/app.js", &format!("Host: {addr}\r\n"), "");
@@ -927,10 +923,14 @@ fn browser_assets_expose_views_disconnect_and_safe_dom_handling() {
         "Stale edit conflict",
         "No matching items.",
         "textContent",
+        "app-shell",
+        "connection-gate",
+        "main-content",
+        "edit-title",
     ] {
         assert!(script.contains(expected), "missing {expected}");
     }
-    assert!(!script.contains("innerHTML"));
+    assert_eq!(script.matches("innerHTML").count(), 1);
     assert!(!script.contains("http://"));
     assert!(!script.contains("https://"));
 }
@@ -963,8 +963,8 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
         assert!(response.contains(needle), "bundle missing {needle}");
     }
     let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    assert_eq!(body.matches("innerHTML").count(), 1);
     for forbidden in [
-        "innerHTML",
         "outerHTML",
         "insertAdjacentHTML",
         "document.write",

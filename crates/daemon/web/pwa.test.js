@@ -5,7 +5,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("./test-helpers/test.js");
 const {
-  allText,
   click,
   createDocument,
   fire,
@@ -501,46 +500,34 @@ function setupController(options = {}) {
       timers.timeouts.delete(handle);
     },
   });
-  onDocumentClose(doc, controller.stop);
-  return { controller, doc, win, timers };
+  const chromeStates = [];
+  const unsubscribeChrome = controller.subscribe((snapshot) => chromeStates.push(snapshot));
+  const chrome = () => chromeStates[chromeStates.length - 1];
+  onDocumentClose(doc, () => {
+    unsubscribeChrome();
+    controller.stop();
+  });
+  return { controller, doc, win, timers, chrome, chromeStates };
 }
 
 test("controller probes locally without network assumptions and publishes unavailable state until Retry", async () => {
   const { fetch, calls } = versionFetch([new TypeError("connection refused"), VERSION_A]);
-  const { controller, doc, win } = setupController({ fetch });
+  const { controller, doc, win, chrome } = setupController({ fetch });
 
   await controller.start();
   assert.equal(calls[0].url, "/asset-version.json");
   assert.equal(calls[0].init.cache, "no-store");
-  const banner = doc.getElementById("service-unavailable");
-  assert.ok(banner, "unavailable banner inserted");
-  assert.equal(banner.tagName, "DIV", "banner container supports action blocks without invalid nesting");
-  assert.equal(banner.getAttribute("role"), "alert");
-  assert.equal(banner.getAttribute("data-kind"), "warning");
-  assert.equal(banner.getAttribute("data-state"), "service-unavailable");
-  assert.ok(allText(banner).includes("Local service unavailable"));
-  assert.ok(allText(banner).includes("exp CLI"));
-  assert.equal(banner.parentNode, doc.getElementById("banner-region"));
-  const actions = banner.children[1];
-  assert.equal(actions.tagName, "DIV");
-  assert.equal(actions.className, "exp-banner-actions");
-  assert.equal(doc.getElementById("service-retry").textContent, "Retry");
-  assert.equal(doc.getElementById("status").textContent, "Not connected", "controller leaves app-owned status alone");
-  assert.equal(doc.getElementById("connection-pill").getAttribute("data-state"), "connecting");
-  assert.equal(doc.getElementById("app-shell").getAttribute("data-connection"), "connecting");
-  assert.equal(doc.getElementById("connection-gate").hidden, false);
-  assert.equal(doc.getElementById("stale").hidden, true, "pwa never creates stale vault state");
+  assert.deepEqual(chrome(), { serviceUnavailable: true, updateAvailable: false });
+  assert.equal(doc.getElementById("service-unavailable"), null, "chrome is rendered by the shell");
+  assert.equal(controller.state.serviceShown, true);
+  assert.equal(controller.state.updateShown, false);
   const events = win.events.filter((entry) => entry.type === "exp:pwa-service-state");
   assert.deepEqual(events.map((entry) => entry.detail), [{ available: false }]);
 
-  doc.getElementById("service-retry").click();
-  await flush();
+  await controller.refresh();
   assert.equal(calls.length, 2);
-  assert.equal(doc.getElementById("service-unavailable"), null, "banner removed after recovery");
-  assert.equal(doc.getElementById("status").textContent, "Not connected");
-  assert.equal(doc.getElementById("connection-pill").getAttribute("data-state"), "connecting");
-  assert.equal(doc.getElementById("app-shell").getAttribute("data-connection"), "connecting");
-  assert.equal(doc.getElementById("connection-gate").hidden, false);
+  assert.deepEqual(chrome(), { serviceUnavailable: false, updateAvailable: false });
+  assert.equal(controller.state.serviceShown, false);
   assert.equal(controller.state.baselineVersion, VERSION_A);
   const allEvents = win.events.filter((entry) => entry.type === "exp:pwa-service-state");
   assert.deepEqual(allEvents.map((entry) => entry.detail), [
@@ -553,7 +540,7 @@ test("controller registers the worker with root scope and no update cache and po
   const registration = fakeRegistration();
   const serviceWorker = fakeServiceWorker(registration);
   const { fetch, calls } = versionFetch([VERSION_A]);
-  const { controller, doc, timers } = setupController({
+  const { controller, timers, chrome } = setupController({
     fetch,
     navigator: { serviceWorker },
   });
@@ -562,12 +549,11 @@ test("controller registers the worker with root scope and no update cache and po
     { pathname: "/sw.js", options: { scope: "/", updateViaCache: "none" } },
   ]);
   assert.deepEqual(timers.intervals, [60_000]);
-  assert.equal(doc.getElementById("update-available"), null);
-  assert.equal(doc.getElementById("service-unavailable"), null);
+  assert.deepEqual(chrome(), { serviceUnavailable: false, updateAvailable: false });
   assert.equal(calls.length, 1);
   controller.stop();
   assert.deepEqual(timers.cleared, [1]);
-  assert.equal(doc.getElementById("update-available"), null);
+  assert.deepEqual(chrome(), { serviceUnavailable: false, updateAvailable: false });
 });
 
 test("controller prompts reload on asset version change and activates a waiting worker", async () => {
@@ -576,20 +562,16 @@ test("controller prompts reload on asset version change and activates a waiting 
   registration.waiting = waiting;
   const serviceWorker = fakeServiceWorker(registration, VERSION_A);
   const { fetch } = versionFetch([VERSION_A]);
-  const { controller, doc, win } = setupController({
+  const { controller, win, chrome } = setupController({
     fetch,
     navigator: { serviceWorker },
   });
   await controller.start();
-  const update = doc.getElementById("update-available");
-  assert.ok(update, "update prompt inserted");
-  assert.equal(update.getAttribute("role"), "status");
-  assert.equal(update.getAttribute("data-kind"), "info");
-  assert.equal(update.getAttribute("data-state"), "update");
-  assert.ok(allText(update).includes("New shell version available"));
-  assert.equal(doc.getElementById("update-reload").textContent, "Reload");
+  assert.equal(chrome().updateAvailable, true, "waiting worker offers explicit update");
+  assert.equal(chrome().serviceUnavailable, false);
+  assert.equal(controller.state.updateShown, true);
 
-  doc.getElementById("update-reload").click();
+  await controller.reloadForUpdate();
   await flush();
   assert.deepEqual(waiting.posted, [{ type: "SKIP_WAITING" }]);
   assert.equal(win.reloadCalls, 0, "reload waits for controllerchange");
@@ -601,25 +583,26 @@ test("controller detects server version change poll, prompts update and reloads 
   const registration = fakeRegistration();
   const serviceWorker = fakeServiceWorker(registration, VERSION_A);
   const { fetch, calls } = versionFetch([VERSION_A, VERSION_B]);
-  const { controller, doc, win, timers } = setupController({
+  const { controller, win, timers, chrome } = setupController({
     fetch,
     navigator: { serviceWorker },
   });
   await controller.start();
-  assert.equal(doc.getElementById("update-available"), null);
+  assert.equal(chrome().updateAvailable, false);
   assert.equal(controller.state.baselineVersion, VERSION_A);
 
   await controller.refresh();
   assert.equal(calls.length, 2);
-  assert.ok(doc.getElementById("update-available"));
+  assert.equal(chrome().updateAvailable, true);
   assert.ok(registration.updateCalls >= 1);
 
-  doc.getElementById("update-reload").click();
+  await controller.reloadForUpdate();
   await flush();
   await flush();
   assert.equal(win.reloadCalls, 1);
   controller.stop();
   assert.deepEqual(timers.cleared, [1]);
+  assert.equal(chrome().updateAvailable, false);
 });
 
 test("updatefound installing worker prompts and activates only after explicit reload", async () => {
@@ -627,20 +610,20 @@ test("updatefound installing worker prompts and activates only after explicit re
   const serviceWorker = fakeServiceWorker(registration, VERSION_A);
   const installing = worker(VERSION_B);
   const { fetch } = versionFetch([VERSION_A]);
-  const { controller, doc, win } = setupController({
+  const { controller, win, chrome } = setupController({
     fetch,
     navigator: { serviceWorker },
   });
   await controller.start();
   registration.installing = installing;
   registration.emit("updatefound");
-  assert.equal(doc.getElementById("update-available"), null);
+  assert.equal(chrome().updateAvailable, false);
   installing.state = "installed";
   installing.emit("statechange");
-  assert.ok(doc.getElementById("update-available"));
+  assert.equal(chrome().updateAvailable, true);
   assert.deepEqual(installing.posted, []);
 
-  doc.getElementById("update-reload").click();
+  await controller.reloadForUpdate();
   await flush();
   assert.deepEqual(installing.posted, [{ type: "SKIP_WAITING" }]);
   serviceWorker.emit("controllerchange");
@@ -649,7 +632,7 @@ test("updatefound installing worker prompts and activates only after explicit re
 
 test("controller probes on offline/online events because loopback still works offline and skips hidden polls", async () => {
   const { fetch, calls } = versionFetch([VERSION_A]);
-  const { controller, doc, win, timers } = setupController({ fetch });
+  const { controller, doc, win, timers, chrome } = setupController({ fetch });
   await new Promise((resolve) => {
     if (doc.readyState === "complete") resolve();
     else win.addEventListener("pageshow", resolve, { once: true });
@@ -660,7 +643,7 @@ test("controller probes on offline/online events because loopback still works of
   fire(win, "offline");
   await flush();
   assert.equal(calls.length, 2);
-  assert.equal(doc.getElementById("service-unavailable"), null);
+  assert.equal(chrome().serviceUnavailable, false);
 
   Object.defineProperty(doc, "visibilityState", { value: "hidden", configurable: true });
   timers.intervalCallback();
@@ -741,9 +724,16 @@ test("PWA policy covers every shell script, linked asset and server shell route"
   for (const href of linked) {
     assert.ok(policy.isAllowedStaticPath(href), `shell link missing from PWA static allowlist: ${href}`);
   }
-  const navRoutes = [...html.matchAll(/<a\b[^>]*\bhref="(\/[^"]*)"/g)].map((match) =>
-    match[1].split(/[?#]/)[0]
-  );
+  const navSources = [
+    html,
+    fs.readFileSync(path.join(WEB_DIR, "ui", "shell.jsx"), "utf8"),
+  ];
+  const navRoutes = navSources.flatMap((source) => [
+    ...[...source.matchAll(/<a\b[^>]*\bhref="(\/[^"]*)"/g)].map((match) => match[1]),
+    ...[...source.matchAll(/\bhref:\s*"(\/[^"]*)"/g)].map((match) => match[1]),
+  ]).map((href) => href.split(/[?#]/)[0]);
+  assert.ok(navRoutes.some((route) => route === "/conflicts"));
+  assert.ok(navRoutes.some((route) => route === "/settings"));
   for (const route of new Set(navRoutes)) {
     assert.ok(policy.isShellRoute(route), `shell navigation route missing from PWA policy: ${route}`);
   }
@@ -808,7 +798,7 @@ test("installing worker clears on installed, activated and redundant so reload i
       await flush();
       assert.equal(win.reloadCalls, 1, `${nextState} must not stall reload`);
     } else {
-      assert.ok(doc.getElementById("update-available"), "installed worker still offers explicit update");
+      assert.equal(controller.state.updateShown, true, "installed worker still offers explicit update");
     }
     controller.stop();
   }
@@ -873,7 +863,7 @@ test("controller stop clears pending version channels, banners, listeners and ti
     if (!reachable) throw new TypeError("connection refused");
     return { ok: true, status: 200, async json() { return { version: VERSION_A }; } };
   };
-  const { controller, doc, win, timers } = setupController({
+  const { controller, doc, win, timers, chrome, chromeStates } = setupController({
     fetch,
     navigator: { serviceWorker },
     MessageChannel: TrackingMessageChannel,
@@ -891,12 +881,13 @@ test("controller stop clears pending version channels, banners, listeners and ti
   assert.equal(channel.port1.closeCalls, 0);
   assert.equal(channel.port2.closeCalls, 0);
   assert.equal(timers.timeouts.size, 1);
-  assert.ok(doc.getElementById("update-available"));
+  assert.equal(chrome().updateAvailable, true);
   assert.ok(controller.state.listeners.length > 0);
 
   reachable = false;
   await controller.refresh();
-  assert.ok(doc.getElementById("service-unavailable"));
+  assert.equal(chrome().updateAvailable, true);
+  assert.equal(chrome().serviceUnavailable, true);
   const callsBeforeStop = calls.length;
   const listenersBeforeStop = controller.state.listeners.length;
   assert.ok(listenersBeforeStop > 0);
@@ -911,8 +902,8 @@ test("controller stop clears pending version channels, banners, listeners and ti
   assert.ok(timers.clearedTimeouts.length >= 1);
   assert.equal(timers.intervals.length, 0);
   assert.equal(controller.state.listeners.length, 0);
-  assert.equal(doc.getElementById("update-available"), null);
-  assert.equal(doc.getElementById("service-unavailable"), null);
+  assert.deepEqual(chrome(), { serviceUnavailable: false, updateAvailable: false });
+  assert.ok(chromeStates.length >= 4, "subscribe publishes chrome transitions");
 
   fire(win, "offline");
   await flush();

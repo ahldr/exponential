@@ -186,15 +186,13 @@ async function rawRpc(env, method, params) {
 async function connectTab(tab, env, expectedMode = "paged") {
   tab.doc.getElementById("token").value = env.token;
   await click(tab.doc.getElementById("connect"));
-  await waitFor(
-    `${tab.label} connected`,
-    () =>
-      tab.app.state.connected &&
-      tab.app.state.mode === expectedMode &&
-      (expectedMode === "fallback"
-        ? Boolean(tab.app.state.snapshot)
-        : Boolean(tab.app.state.workspace || tab.app.state.detail))
-  );
+  await waitFor(`${tab.label} connected`, () => {
+    const state = tab.app.state;
+    if (!state.connected || state.mode !== expectedMode) return false;
+    if (expectedMode === "fallback") return Boolean(state.snapshot);
+    if (!(state.workspace || state.detail)) return false;
+    return !state.capabilities || state.capabilities.editing !== true || Boolean(state.retryScope);
+  });
   await flush();
 }
 

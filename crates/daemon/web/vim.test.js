@@ -1298,7 +1298,9 @@ test("DOM adapter converts events, composes with IME, detaches and respects nati
   const adapter = Keys.attachDomAdapter({ document: doc, engine: harness.engine });
   assert.equal(adapter.attached, true);
 
-  const host = doc.getElementById("view");
+  const host = doc.createElement("div");
+  host.setAttribute("id", "view");
+  doc.body.append(host);
   const optionTarget = doc.createElement("div");
   const inputTarget = doc.createElement("input");
   const buttonTarget = doc.createElement("button");
@@ -1966,10 +1968,15 @@ test("DOM adapter focusin and input events clear pending sequences and counts", 
   const doc = createDocument();
   const harness = createHarness();
   Keys.attachDomAdapter({ document: doc, engine: harness.engine });
-  const target = doc.getElementById("view");
+  const target = doc.createElement("div");
+  target.setAttribute("id", "view");
+  const main = doc.createElement("main");
+  main.setAttribute("id", "main-content");
+  main.setAttribute("tabindex", "-1");
+  doc.body.append(target, main);
   press(target, "KeyG", { key: "g" });
   assert.equal(harness.engine.getPending().tokens.length, 1);
-  doc.getElementById("main-content").focus();
+  main.focus();
   assert.equal(harness.engine.getPending().tokens.length, 0);
   press(target, "Digit4", { key: "4" });
   assert.equal(harness.engine.getPending().count, 4);

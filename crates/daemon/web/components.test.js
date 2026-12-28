@@ -10,10 +10,29 @@ const {
   byClass,
   byTag,
   click,
+  configureWindow,
   createDocument,
 } = require("./test-helpers/dom.js");
+const { createApp } = require("./test-helpers/client.js");
 
 const dom = require("./dom.js");
+
+function renderedShell() {
+  const document = createDocument();
+  configureWindow(document, {});
+  const app = createApp({
+    document,
+    window: document.defaultView,
+    fetch: async () => {
+      throw new Error("shell rendering must not fetch");
+    },
+    schedule: () => ({ callback() {} }),
+    cancelSchedule: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+  });
+  return { document, app };
+}
 
 function attr(node, name) {
   return node.getAttribute(name);
@@ -27,56 +46,11 @@ function attrNames(node) {
 
 test("static shell exposes landmarks, regions, local assets and no inline script or style", () => {
   const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-  const required = [
-    "<!doctype html>",
-    "lang=\"en\"",
-    "class=\"exp-skip-link\"",
-    "href=\"#main-content\"",
-    "<header class=\"exp-topbar\" role=\"banner\"",
-    "<nav id=\"sidebar\" class=\"exp-sidebar\" aria-label=\"Primary\"",
-    "<main id=\"main-content\" class=\"exp-main\"",
-    "id=\"view-header\"",
-    "id=\"filter-bar\"",
-    "id=\"tabs\" class=\"exp-tabs\" role=\"tablist\"",
-    "id=\"peek-region\"",
-    "id=\"palette-root\"",
-    "id=\"modal-root\"",
-    "id=\"toast-viewport\" class=\"exp-toast-viewport\" role=\"region\"",
-    "id=\"banner-region\"",
-    "id=\"live-polite\" class=\"exp-visually-hidden\" role=\"status\" aria-live=\"polite\"",
-    "id=\"live-assertive\" class=\"exp-visually-hidden\" role=\"alert\" aria-live=\"assertive\"",
-    "id=\"token\"",
-    "id=\"connect\"",
-    "id=\"status\"",
-    "id=\"stale\"",
-    "id=\"reload\"",
-    "id=\"view\"",
-    "id=\"edit-panel\"",
-    "id=\"edit-title\"",
-    "id=\"save-title\"",
-    "href=\"/app.css\"",
-    "src=\"/boot.js\"",
-    "src=\"/app.js\"",
-    "id=\"view-overflow\"",
-    "id=\"view-menu\"",
-    "id=\"view-menu-export\"",
-    "id=\"view-export-menu\"",
-    "id=\"view-export-warning\"",
-    "id=\"export-csv\"",
-    "id=\"export-markdown\"",
-    "id=\"export-warning\"",
-    "id=\"view-query\"",
-    "id=\"modal-root\"",
-  ];
-  for (const expected of required) assert.ok(html.includes(expected), `missing ${expected}`);
-  assert.ok(html.indexOf("id=\"personal\"") < 0);
-  const personal = html.indexOf("Personal");
-  const favorites = html.indexOf("Favorites");
-  const workspace = html.indexOf("Workspace");
-  const scopes = html.indexOf("Scopes");
-  assert.ok(personal > 0 && personal < favorites && favorites < workspace && workspace < scopes);
-  assert.ok(html.includes("New task") && html.includes("My work") && html.includes("Projects"));
-  assert.ok(html.includes("Settings") && html.includes("Help"));
+  assert.ok(html.includes("<!doctype html>"));
+  assert.ok(html.includes("lang=\"en\""));
+  assert.ok(html.includes("href=\"/app.css\""));
+  assert.ok(html.includes("src=\"/boot.js\""));
+  assert.ok(html.includes("src=\"/app.js\""));
   assert.equal(html.includes("float:"), false);
   assert.equal(html.includes("style="), false);
   assert.equal(/<style\b/i.test(html), false);
@@ -86,48 +60,87 @@ test("static shell exposes landmarks, regions, local assets and no inline script
   assert.equal(html.includes("https://"), false);
   assert.ok(html.includes("name=\"viewport\""));
   assert.equal(html.includes("maximum-scale"), false);
-  assert.match(html, /<p id="stale"[^>]*data-kind="stale"/);
-  assert.match(html, /<button id="sidebar-toggle"[^>]*aria-expanded="false"/);
+  assert.ok(html.includes('id="app-root"'));
+  assert.equal(html.includes('id="app-shell"'), false, "shell markup is owned by Solid");
+  assert.equal(html.includes('id="token"'), false, "connection gate markup is owned by Solid");
+  for (const id of ["i-mark", "i-plus", "i-search", "i-help", "i-refresh", "i-filter", "i-sliders", "i-sort", "i-command"]) {
+    assert.ok(html.includes(`id="${id}"`), `missing symbol ${id}`);
+  }
+
+  const { document: doc } = renderedShell();
+  const ids = Array.from(doc.querySelectorAll("[id]"), (element) => element.id);
+  assert.ok(ids.length >= 60, `expected full rendered shell IDs, got ${ids.length}`);
+  assert.equal(new Set(ids).size, ids.length, "rendered shell must have no duplicate IDs");
+  assert.equal(doc.querySelector(".exp-skip-link").getAttribute("href"), "#main-content");
+  assert.equal(byTag(doc, "header")[0].getAttribute("role"), "banner");
+  assert.equal(doc.getElementById("sidebar").getAttribute("aria-label"), "Primary");
+  assert.equal(doc.getElementById("main-content").tagName, "MAIN");
+  for (const id of [
+    "view-header", "filter-bar", "tabs", "peek-region", "palette-root", "modal-root",
+    "toast-viewport", "banner-region", "live-polite", "live-assertive", "token", "connect",
+    "status", "stale", "reload", "view", "edit-panel", "edit-title", "save-title",
+    "view-overflow", "view-menu", "view-menu-export", "view-export-menu",
+    "view-export-warning", "export-csv", "export-markdown", "export-warning", "view-query",
+  ]) {
+    assert.ok(doc.getElementById(id), `missing rendered #${id}`);
+  }
+  assert.equal(doc.getElementById("tabs").getAttribute("role"), "tablist");
+  assert.equal(doc.getElementById("toast-viewport").getAttribute("role"), "region");
+  assert.equal(doc.getElementById("live-polite").getAttribute("aria-live"), "polite");
+  assert.equal(doc.getElementById("live-assertive").getAttribute("aria-live"), "assertive");
+  const sidebarText = allText(doc.getElementById("sidebar"));
+  const personal = sidebarText.indexOf("Personal");
+  const favorites = sidebarText.indexOf("Favorites");
+  const workspace = sidebarText.indexOf("Workspace");
+  const scopes = sidebarText.indexOf("Scopes");
+  assert.ok(personal > 0 && personal < favorites && favorites < workspace && workspace < scopes);
+  for (const label of ["New task", "My work", "Projects", "Settings", "Help"]) {
+    assert.ok(sidebarText.includes(label), `sidebar missing ${label}`);
+  }
+  assert.equal(doc.getElementById("status").textContent, "Not connected");
+  assert.equal(doc.getElementById("reload").disabled, true);
+  assert.equal(doc.getElementById("mode-indicator").textContent, "NORMAL");
+  assert.equal(doc.getElementById("stale").hidden, true);
+  assert.equal(doc.getElementById("stale").getAttribute("data-kind"), "stale");
+  assert.equal(doc.getElementById("sidebar-toggle").getAttribute("aria-controls"), "sidebar");
+  assert.equal(doc.getElementById("connection-gate").hidden, false);
+  assert.equal(doc.getElementById("token").type, "password");
   for (const [id, reasonPattern] of [
-    ["search-trigger", /search query API/],
+    ["search-trigger", /Search is not available/i],
     ["help-trigger", /not available/i],
     ["favorite-view", /not available/i],
     ["filter-toggle", /not available/i],
     ["display-toggle", /not available/i],
     ["layout-list", /view queries/i],
     ["layout-board", /view queries/i],
-    ["view-search", /paged queries/i],
+    ["view-search", /Search is not available/i],
     ["peek-toggle", /detail reads/i],
-    ["new-task", /composer/i],
+    ["new-task", /Connect to the vault/i],
   ]) {
-    const match = html.match(new RegExp(`<button[^>]*id="${id}"[^>]*>`));
-    assert.ok(match, `missing button ${id}`);
-    assert.match(match[0], /\bdisabled\b/, `${id} must be disabled`);
-    const title = match[0].match(/title="([^"]+)"/);
-    assert.ok(title, `${id} missing reason title`);
-    assert.match(title[1], reasonPattern, `${id} title reason`);
+    const button = doc.getElementById(id);
+    assert.ok(button, `missing button ${id}`);
+    assert.equal(button.disabled, true, `${id} must be disabled`);
+    assert.match(button.getAttribute("title"), reasonPattern, `${id} title reason`);
   }
-  const overflow = html.match(/<button[^>]*id="view-overflow"[^>]*>/);
-  assert.ok(overflow);
-  assert.equal(/\bdisabled\b/.test(overflow[0]), false, "view overflow menu must be reachable");
-  assert.match(overflow[0], /aria-haspopup="menu"/);
-  assert.match(overflow[0], /aria-expanded="false"/);
-  assert.match(overflow[0], /aria-controls="view-menu"/);
-  assert.equal(html.includes("id=\"save-view\""), false, "unavailable Save view stays out of the toolbar");
-  const menuStart = html.indexOf("id=\"view-menu\"");
-  const exportStart = html.indexOf("id=\"view-export-menu\"");
-  const csvIndex = html.indexOf("id=\"export-csv\"");
-  const markdownIndex = html.indexOf("id=\"export-markdown\"");
-  assert.ok(menuStart > 0 && exportStart > menuStart && csvIndex > exportStart && markdownIndex > csvIndex);
-  const exportRegion = html.slice(exportStart, html.indexOf("</div>", markdownIndex));
-  assert.match(exportRegion, /role="menu"/);
-  assert.match(exportRegion, /id="export-csv"[^>]*role="menuitem"[^>]*aria-describedby="export-warning"/);
-  assert.match(exportRegion, /id="export-markdown"[^>]*role="menuitem"[^>]*aria-describedby="export-warning"/);
-  assert.equal((html.match(/Exports leave the protected vault/g) || []).length >= 2, true);
-
-  for (const id of ["i-mark", "i-plus", "i-search", "i-help", "i-refresh", "i-filter", "i-sliders", "i-sort", "i-command"]) {
-    assert.ok(html.includes(`id="${id}"`), `missing symbol ${id}`);
+  const overflow = doc.getElementById("view-overflow");
+  assert.equal(overflow.disabled, false, "view overflow menu must be reachable");
+  assert.equal(overflow.getAttribute("aria-haspopup"), "menu");
+  assert.equal(overflow.getAttribute("aria-expanded"), "false");
+  assert.equal(overflow.getAttribute("aria-controls"), "view-menu");
+  assert.equal(doc.getElementById("save-view"), null, "unavailable Save view stays out of the toolbar");
+  const menu = doc.getElementById("view-menu");
+  const exportMenu = doc.getElementById("view-export-menu");
+  assert.ok(menu.contains(exportMenu));
+  assert.equal(menu.getAttribute("role"), "menu");
+  assert.equal(exportMenu.getAttribute("role"), "menu");
+  for (const id of ["export-csv", "export-markdown"]) {
+    const item = doc.getElementById(id);
+    assert.equal(item.getAttribute("role"), "menuitem");
+    assert.equal(item.getAttribute("aria-describedby"), "export-warning");
+    assert.equal(item.disabled, true);
   }
+  assert.ok((html.match(/Exports leave the protected vault/g) || []).length === 0);
+  assert.ok((allText(doc.body).match(/Exports leave the protected vault/g) || []).length >= 2);
 });
 
 test("DOM helpers render vault text as text and reject unsafe markup, links and inline styles", async () => {
@@ -259,6 +272,13 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "history.js",
     "composer.js",
     "remap.js",
+    "legacy-hosts.js",
+    "ui/globals.js",
+    "ui/model.js",
+    "ui/mount.jsx",
+    "ui/primitives.jsx",
+    "ui/inline-title.jsx",
+    "ui/shell.jsx",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");
@@ -768,10 +788,11 @@ test("toasts, banners, states, progress and live regions keep documented semanti
   assert.equal(dom.normalizePriority("B").label, "Medium");
   assert.equal(dom.normalizePriority("Urgent").label, "No priority");
 
-  assert.equal(dom.announce(doc, "Selection cleared.", { assertive: false }).textContent, "Selection cleared.");
-  assert.equal(doc.querySelector("#live-assertive").textContent, "Selection cleared.".replace("Selection cleared.", ""));
-  assert.equal(dom.announce(doc, "Vault changed on disk.", { assertive: true }).textContent, "Vault changed on disk.");
-  assert.equal(doc.querySelector("#live-assertive").textContent, "Vault changed on disk.");
+  const { document: shellDoc } = renderedShell();
+  assert.equal(dom.announce(shellDoc, "Selection cleared.", { assertive: false }).textContent, "Selection cleared.");
+  assert.equal(shellDoc.querySelector("#live-assertive").textContent, "");
+  assert.equal(dom.announce(shellDoc, "Vault changed on disk.", { assertive: true }).textContent, "Vault changed on disk.");
+  assert.equal(shellDoc.querySelector("#live-assertive").textContent, "Vault changed on disk.");
 
   const group = dom.groupHeader(doc, { label: "ACTIVE", count: 8, status: "ACTIVE", collapsed: false });
   assert.equal(attr(byClass(group, "exp-group-header-title")[0], "aria-expanded"), "true");
@@ -1135,12 +1156,15 @@ test("boot applies vault-keyed preferences only through the active vault pointer
 
 
 test("banner region collapses with multiple hidden banners and title feedback uses success styling", () => {
-  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const { document: doc } = renderedShell();
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
-  assert.ok(html.includes('id="stale"'));
-  assert.ok(html.includes('id="title-feedback"'));
-  assert.ok(html.includes('class="exp-banner exp-banner-success exp-title-feedback"'));
-  assert.ok(html.includes('data-kind="success"'));
+  assert.ok(doc.getElementById("stale"));
+  const titleFeedback = doc.getElementById("title-feedback");
+  assert.ok(titleFeedback);
+  assert.ok(titleFeedback.classList.contains("exp-banner-success"));
+  assert.ok(titleFeedback.classList.contains("exp-title-feedback"));
+  assert.equal(titleFeedback.getAttribute("data-kind"), "success");
+  assert.equal(titleFeedback.hidden, true);
   assert.ok(
     /\.exp-banner-region:not\(:has\(> :not\(\[hidden\]\)\)\)\s*\{[^}]*display:\s*none;/.test(css),
     "banner region must collapse when every direct child is hidden"
