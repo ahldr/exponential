@@ -16,6 +16,7 @@ const {
   memoryStorage,
 } = require("./test-helpers/dom.js");
 const {
+  createGate,
   createGatedClient,
   createMockServer,
   makeFileRecord,
@@ -4386,4 +4387,584 @@ test("same-path filter route changes clear inline errors and cancel pending debo
   assert.equal(input.value, "state:INBOX");
   assert.equal(app.state.route.filter, "state:INBOX");
   assert.ok(allText(doc.byId("view")).includes("Triage mail"));
+});
+
+test("paged reads never downgrade to snapshot on malformed data, authentication or transport failures", async () => {
+  const malformedView = await setup({
+    path: "/tasks",
+    server: {
+      viewOverride() {
+        return response({ unexpected: true });
+      },
+    },
+  });
+  assert.equal(malformedView.app.state.mode, "paged");
+  assert.equal(malformedView.app.state.source.mode, "paged");
+  assert.equal(callsOf(malformedView.server, "vault.snapshot").length, 0);
+  assert.equal(malformedView.doc.byId("vault-label").textContent.includes("snapshot fallback"), false);
+
+  const malformedDetail = await setup({
+    path: "/tasks/task-mail",
+    server: { details: { "task-mail": { unexpected: true } } },
+  });
+  assert.equal(malformedDetail.app.state.mode, "paged");
+  assert.equal(malformedDetail.app.state.source.mode, "paged");
+  assert.equal(callsOf(malformedDetail.server, "vault.snapshot").length, 0);
+  assert.equal(malformedDetail.doc.byId("vault-label").textContent.includes("snapshot fallback"), false);
+
+  let rejectView = false;
+  const authenticated = await setup({
+    path: "/tasks",
+    wrapFetch: (baseFetch) => async (url, init) => {
+      const request = JSON.parse(init.body);
+      if (rejectView && request.method === "view.query") {
+        return {
+          ok: false,
+          status: 401,
+          async json() {
+            return {};
+          },
+        };
+      }
+      return baseFetch(url, init);
+    },
+  });
+  rejectView = true;
+  await authenticated.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(authenticated.app.state.mode, "paged");
+  assert.equal(authenticated.app.state.source.mode, "paged");
+  assert.equal(authenticated.app.state.authRequired, true);
+  assert.equal(callsOf(authenticated.server, "vault.snapshot").length, 0);
+  assert.equal(authenticated.doc.byId("vault-label").textContent.includes("snapshot fallback"), false);
+
+  const transport = await setup({ path: "/tasks" });
+  transport.server.state.failures.push({
+    method: "view.query",
+    transport: true,
+    message: "connection reset",
+  });
+  await transport.app.reloadCurrentRoute();
+  await flush();
+  assert.equal(transport.app.state.mode, "paged");
+  assert.equal(transport.app.state.source.mode, "paged");
+  assert.equal(transport.app.state.connected, false);
+  assert.equal(callsOf(transport.server, "vault.snapshot").length, 0);
+  assert.equal(transport.doc.byId("vault-label").textContent.includes("snapshot fallback"), false);
+});
+
+test("reconnect renegotiates capabilities, disposes the old source and preserves fallback write restrictions", async () => {
+  const capabilities = pagedCapabilities();
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    server: { capabilities, snapshot: makeSnapshot() },
+  });
+  assert.equal(app.state.mode, "paged");
+  const oldSource = app.state.source;
+  assert.equal(oldSource.mode, "paged");
+  assert.equal(oldSource.can("write"), false);
+  const viewQueriesBefore = callsOf(server, "view.query").length;
+
+  capabilities.methods = capabilities.methods.filter(
+    (method) => !["view.query", "node.detail", "search.query"].includes(method)
+  );
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(app.state.mode, "fallback");
+  assert.notEqual(app.state.source, oldSource);
+  assert.ok(oldSource.generation >= 1);
+  assert.equal(oldSource.can("write"), false);
+  assert.equal(app.state.source.mode, "snapshot");
+  assert.equal(callsOf(server, "vault.snapshot").length, 1);
+  assert.equal(callsOf(server, "view.query").length, viewQueriesBefore);
+  assert.match(doc.byId("vault-label").textContent, /snapshot fallback/);
+  assert.equal(app.state.source.can("pagedTitleEditing"), false);
+  assert.equal(app.state.source.can("complete"), false);
+  assert.equal(app.state.source.can("fields"), false);
+  assert.equal(app.state.source.can("bulk"), false);
+  assert.equal(app.state.source.can("treeMethod", "node.delete_subtree"), false);
+  assert.equal(app.state.source.can("write"), false);
+  assert.equal(doc.byId("new-task").disabled, true);
+
+  capabilities.methods = pagedCapabilities().methods;
+  await doc.byId("connect").click();
+  await flush();
+  assert.equal(app.state.mode, "paged");
+  assert.equal(app.state.source.mode, "paged");
+  assert.equal(callsOf(server, "vault.snapshot").length, 1);
+  assert.equal(doc.byId("vault-label").textContent.includes("snapshot fallback"), false);
+});
+
+test("stale responses from a disposed connection cannot populate the new workspace", async () => {
+  const gate = createGate("view.query", "before");
+  let viewCalls = 0;
+  const run = await setup({
+    path: "/tasks",
+    skipConnect: true,
+    gates: [gate],
+    server: {
+      viewOverride(params) {
+        viewCalls += 1;
+        const node = {
+          ...fixtureNodes().plan,
+          title: viewCalls === 1 ? "Fresh workspace" : "Stale old connection",
+        };
+        return response({
+          view: params.view,
+          label: "List",
+          layout: "list",
+          query: "kind:task archived:false",
+          today: "2026-12-23",
+          known_revision: "rev-1",
+          snapshot_revision: "rev-1",
+          files: [makeFileRecord("work.org", "file-rev-1")],
+          total: 1,
+          offset: 0,
+          limit: 50,
+          returned: 1,
+          has_more: false,
+          next_cursor: null,
+          grouped: false,
+          nodes: [node],
+        });
+      },
+    },
+  });
+  const doc = run.doc;
+  doc.byId("token").value = "secret-token";
+  const firstConnect = doc.byId("connect").click();
+  await gate.entered;
+  const oldSource = run.app.state.source;
+  assert.equal(oldSource.mode, "paged");
+  const reconnect = run.app.connectToVault();
+  await reconnect;
+  await flush();
+  assert.equal(viewCalls, 1);
+  assert.ok(allText(doc.byId("view")).includes("Fresh workspace"));
+  gate.release();
+  await firstConnect;
+  await flush();
+  assert.equal(viewCalls, 2);
+  assert.notEqual(run.app.state.source, oldSource);
+  assert.equal(run.app.state.source.mode, "paged");
+  assert.ok(allText(doc.byId("view")).includes("Fresh workspace"));
+  assert.equal(allText(doc.byId("view")).includes("Stale old connection"), false);
+});
+
+test("reconnect keeps the paged source when capability negotiation fails with authentication, malformed data or transport errors", async () => {
+  for (const mode of ["transport", "auth", "malformed"]) {
+    let failCapabilities = false;
+    const run = await setup({
+      path: "/tasks",
+      wrapFetch: (baseFetch) => async (url, init) => {
+        const request = JSON.parse(init.body);
+        if (failCapabilities && request.method === "system.capabilities") {
+          if (mode === "transport") throw new TypeError("capabilities offline");
+          if (mode === "auth") {
+            return {
+              ok: false,
+              status: 401,
+              async json() {
+                return {};
+              },
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            async json() {
+              return { jsonrpc: "2.0", result: { methods: "view.query" }, id: request.id };
+            },
+          };
+        }
+        return baseFetch(url, init);
+      },
+    });
+    const source = run.app.state.source;
+    assert.equal(source.mode, "paged");
+    failCapabilities = true;
+    await run.doc.byId("connect").click();
+    await flush();
+    assert.equal(run.app.state.mode, "paged", mode);
+    assert.equal(run.app.state.source, source, mode);
+    assert.equal(source.mode, "paged", mode);
+    assert.equal(callsOf(run.server, "vault.snapshot").length, 0, mode);
+    assert.equal(run.doc.byId("vault-label").textContent.includes("snapshot fallback"), false, mode);
+    assert.ok(allText(run.doc.byId("view")).includes("Triage mail"), mode);
+  }
+});
+
+test("paged structure, tree and board method capabilities require a working retry scope", async () => {
+  const capabilities = pagedCapabilities();
+  capabilities.editing = true;
+  capabilities.methods = [
+    ...capabilities.methods,
+    "mutations.retry_scope",
+    "node.edit_title",
+    "node.promote_subtree",
+    "node.delete_subtree",
+    "node.set_rank",
+    "node.set_workflow_state",
+  ];
+  const run = await setup({
+    path: "/tasks",
+    skipConnect: true,
+    server: { capabilities },
+  });
+  run.server.state.failures.push({
+    method: "mutations.retry_scope",
+    code: -32006,
+    message: "retry scope unavailable",
+  });
+  run.doc.byId("token").value = "secret-token";
+  await run.doc.byId("connect").click();
+  await flush();
+  assert.equal(run.app.state.retryScope, null);
+  assert.equal(run.app.state.source.can("structureMethod", "node.promote_subtree"), false);
+  assert.equal(run.app.state.source.can("treeMethod", "node.delete_subtree"), false);
+  assert.equal(run.app.state.source.can("boardMethod", "node.set_rank"), false);
+  const engineCaps = run.app.engine.getContext().capabilities;
+  assert.equal(engineCaps.move, false);
+  assert.equal(engineCaps.promote, false);
+  assert.equal(engineCaps.delete, false);
+  assert.equal(engineCaps.rank, false);
+
+  run.app.state.retryScope = "scope-1";
+  assert.equal(run.app.state.source.can("structureMethod", "node.promote_subtree"), true);
+  assert.equal(run.app.state.source.can("treeMethod", "node.delete_subtree"), true);
+  assert.equal(run.app.state.source.can("boardMethod", "node.set_rank"), true);
+});
+
+test("disposed connection page reads cannot merge old rows into selection resolution", async () => {
+  let releaseOldPage;
+  const oldPageReleased = new Promise((resolve) => {
+    releaseOldPage = resolve;
+  });
+  let markPageEntered;
+  const pageEntered = new Promise((resolve) => {
+    markPageEntered = resolve;
+  });
+  const pageResponse = (nodes, hasMore, nextCursor, offset) =>
+    response({
+      view: "list",
+      label: "List",
+      layout: "list",
+      query: "kind:task archived:false",
+      today: "2026-12-23",
+      known_revision: "rev-1",
+      snapshot_revision: "rev-1",
+      files: [makeFileRecord("work.org", "file-rev-1")],
+      total: 2,
+      offset,
+      limit: 50,
+      returned: nodes.length,
+      has_more: hasMore,
+      next_cursor: nextCursor,
+      grouped: false,
+      nodes,
+    });
+  const run = await setup({
+    path: "/tasks",
+    skipConnect: true,
+    wrapFetch: (baseFetch) => async (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "view.query" && request.params && request.params.cursor === "page-2") {
+        markPageEntered();
+        await oldPageReleased;
+      }
+      return baseFetch(url, init);
+    },
+    server: {
+      viewOverride(params) {
+        if (params.cursor === "page-2") {
+          return pageResponse(
+            [{ ...fixtureNodes().active, id: "task-old", title: "Old page task" }],
+            false,
+            null,
+            1
+          );
+        }
+        return pageResponse([fixtureNodes().plan], true, "page-2", 0);
+      },
+    },
+  });
+  const doc = run.doc;
+  doc.byId("token").value = "secret-token";
+  await doc.byId("connect").click();
+  await flush();
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+
+  const selecting = run.app.executeCommand(
+    "selection.selectAll",
+    { kind: "view", ids: [], count: 1 },
+    { source: "key" }
+  );
+  await pageEntered;
+  await run.app.connectToVault();
+  await flush();
+  releaseOldPage();
+  const outcome = await selecting;
+  await flush();
+  assert.equal(outcome.kind, "unavailable");
+  assert.equal(run.app.state.selectedKeys.length, 0);
+  assert.equal(run.app.state.selectedKeys.includes("task-old"), false);
+  assert.equal(allText(doc.byId("view")).includes("Old page task"), false);
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+});
+
+test("disposed connection revision probe cannot overwrite the new snapshot revision", async () => {
+  let markOldEntered;
+  const oldEntered = new Promise((resolve) => {
+    markOldEntered = resolve;
+  });
+  let releaseOld;
+  const oldReleased = new Promise((resolve) => {
+    releaseOld = resolve;
+  });
+  let viewQueries = 0;
+  const probeResponse = (revision, id) => ({
+    ok: true,
+    status: 200,
+    async json() {
+      return {
+        jsonrpc: "2.0",
+        result: {
+          view: null,
+          label: "",
+          layout: "list",
+          query: "archived:false",
+          today: "2026-12-23",
+          known_revision: revision,
+          snapshot_revision: revision,
+          files: [],
+          total: 0,
+          offset: 0,
+          limit: 1,
+          returned: 0,
+          has_more: false,
+          next_cursor: null,
+          grouped: false,
+          nodes: [],
+        },
+        id,
+      };
+    },
+  });
+  const run = await setup({
+    path: "/settings",
+    skipConnect: true,
+    wrapFetch: (baseFetch) => async (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "view.query") {
+        viewQueries += 1;
+        if (viewQueries === 1) {
+          markOldEntered();
+          await oldReleased;
+          return probeResponse("rev-old", request.id);
+        }
+        return probeResponse("rev-new", request.id);
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const doc = run.doc;
+  doc.byId("token").value = "secret-token";
+  const firstConnect = doc.byId("connect").click();
+  await oldEntered;
+  const oldSource = run.app.state.source;
+  await run.app.connectToVault();
+  await flush();
+  assert.equal(run.app.state.snapshotRevision, "rev-new");
+  releaseOld();
+  await firstConnect;
+  await flush();
+  assert.notEqual(run.app.state.source, oldSource);
+  assert.equal(run.app.state.snapshotRevision, "rev-new");
+});
+
+test("snapshot fallback routes detail and search reads through the snapshot source", async () => {
+  const run = await setup({
+    path: "/tasks",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(run.app.state.mode, "fallback");
+  await run.app.navigate("/search?q=Triage");
+  await flush();
+  assert.ok(allText(run.doc.byId("view")).includes("Triage mail"));
+  assert.equal(callsOf(run.server, "search.query").length, 0);
+  await run.app.navigate("/tasks/task-mail");
+  await flush();
+  assert.ok(allText(run.doc.byId("view")).includes("Triage mail"));
+  assert.equal(callsOf(run.server, "node.detail").length, 0);
+  assert.equal(callsOf(run.server, "view.query").length, 0);
+});
+
+test("snapshot fallback handles initial search and detail deep links through the source", async () => {
+  const searchRun = await setup({
+    path: "/search?q=Triage",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(searchRun.app.state.mode, "fallback");
+  assert.equal(searchRun.app.state.route.kind, "search");
+  assert.equal(searchRun.app.state.route.q, "Triage");
+  assert.ok(searchRun.app.state.search.hits.length > 0);
+  assert.ok(allText(searchRun.doc.byId("view")).includes("Triage mail"));
+  assert.equal(callsOf(searchRun.server, "search.query").length, 0);
+  assert.equal(searchRun.doc.byId("search-trigger").disabled, false);
+
+  const detailRun = await setup({
+    path: "/tasks/task-mail",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(detailRun.app.state.mode, "fallback");
+  assert.equal(detailRun.app.state.route.kind, "detail");
+  assert.equal(detailRun.app.state.route.orgId, "task-mail");
+  assert.equal(detailRun.app.state.detail.model.node.id, "task-mail");
+  assert.ok(allText(detailRun.doc.byId("view")).includes("Triage mail"));
+  assert.ok(allText(detailRun.doc.byId("view")).includes("Field editing is available on paged task detail and Peek."));
+  assert.equal(callsOf(detailRun.server, "node.detail").length, 0);
+});
+
+test("snapshot fallback view routes switch the active source view and reject query and tag routes", async () => {
+  const run = await setup({
+    path: "/",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(run.app.state.activeView, "inbox");
+  await run.app.navigate("/outline");
+  await flush();
+  assert.equal(run.app.state.route.kind, "view");
+  assert.equal(run.app.state.route.viewId, "outline");
+  assert.equal(run.app.state.activeView, "outline");
+  assert.equal(run.doc.byId("view-title").textContent, "Outline");
+  assert.ok(allText(run.doc.byId("view")).includes("work.org"));
+
+  await run.app.navigate("/triage");
+  await flush();
+  assert.equal(run.app.state.activeView, "inbox");
+  assert.equal(run.doc.byId("view-title").textContent, "Inbox");
+  assert.ok(allText(run.doc.byId("view")).includes("Triage mail"));
+
+  await run.app.navigate("/active");
+  await flush();
+  assert.equal(run.app.state.route.kind, "query");
+  assert.equal(run.app.state.viewError.kind, "snapshot_unsupported");
+  assert.equal(run.app.state.viewError.code, -32602);
+  assert.ok(allText(run.doc.byId("view")).includes("Snapshot fallback does not support"));
+  assert.ok(allText(run.doc.byId("view")).includes("snapshot_unsupported"));
+
+  await run.app.navigate("/tags/ops");
+  await flush();
+  assert.equal(run.app.state.route.kind, "tag");
+  assert.equal(run.app.state.viewError.kind, "snapshot_unsupported");
+  assert.ok(allText(run.doc.byId("view")).includes("Snapshot fallback does not support"));
+  assert.ok(allText(run.doc.byId("view")).includes("snapshot_unsupported"));
+
+  const rejected = await setup({
+    path: "/active",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(rejected.app.state.mode, "fallback");
+  assert.equal(rejected.app.state.viewError.kind, "snapshot_unsupported");
+  assert.ok(allText(rejected.doc.byId("view")).includes("snapshot_unsupported"));
+});
+
+test("snapshot fallback search hits open detail and Back restores the search route", async () => {
+  const run = await setup({
+    path: "/search?q=Triage",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  const hit = byClass(run.doc.byId("view"), "exp-search-hit-open")[0];
+  assert.ok(hit, "snapshot search hit button missing");
+  await hit.click();
+  await flush();
+  assert.equal(run.app.state.route.kind, "detail");
+  assert.equal(run.app.state.route.orgId, "task-mail");
+  assert.ok(allText(run.doc.byId("view")).includes("Triage mail"));
+  const back = byClass(run.doc.byId("view"), "exp-btn").find((button) => allText(button) === "Back");
+  assert.ok(back, "snapshot detail Back button missing");
+  await back.click();
+  await flush();
+  assert.equal(run.app.state.route.kind, "search");
+  assert.equal(run.app.state.route.q, "Triage");
+  assert.equal(run.win.location.pathname, "/search");
+  assert.equal(run.win.location.search, "?q=Triage");
+  assert.ok(run.app.state.search.hits.length > 0);
+  assert.ok(allText(run.doc.byId("view")).includes("Triage mail"));
+
+  await run.app.navigate("/outline");
+  await flush();
+  await byClass(run.doc.byId("view"), "node")[0].click();
+  await flush();
+  await run.app.executeCommand(
+    "detail.open",
+    { kind: "view", ids: [], count: 1 },
+    { source: "key" }
+  );
+  await flush();
+  assert.equal(run.app.state.route.kind, "detail");
+
+  const triggerRun = await setup({
+    path: "/",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  assert.equal(triggerRun.doc.byId("search-trigger").disabled, false);
+  await triggerRun.doc.byId("search-trigger").click();
+  await flush();
+  assert.equal(triggerRun.app.state.route.kind, "search");
+});
+
+test("snapshot fallback rejects URL filters with a named unsupported error and clears stale filters on reconnect", async () => {
+  for (const path of ["/outline?filter=priority:A", "/list?filter=priority:A"]) {
+    const run = await setup({
+      path,
+      server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+    });
+    assert.equal(run.app.state.mode, "fallback");
+    assert.notEqual(run.app.state.filterText, "");
+    assert.equal(run.app.state.viewError.kind, "snapshot_unsupported");
+    assert.equal(run.app.state.viewError.code, -32602);
+    assert.ok(allText(run.doc.byId("view")).includes("Snapshot fallback does not support view filters"));
+    assert.ok(allText(run.doc.byId("view")).includes("snapshot_unsupported"));
+  }
+
+  const navigated = await setup({
+    path: "/",
+    server: { capabilitiesRejected: true, snapshot: makeSnapshot() },
+  });
+  await navigated.app.navigate("/outline?filter=priority:A");
+  await flush();
+  assert.equal(navigated.app.state.route.kind, "view");
+  assert.equal(navigated.app.state.filterText, "priority:A");
+  assert.equal(navigated.app.state.viewError.kind, "snapshot_unsupported");
+  assert.ok(allText(navigated.doc.byId("view")).includes("Snapshot fallback does not support view filters"));
+
+  const capabilities = pagedCapabilities();
+  const reconnected = await setup({
+    path: "/tasks",
+    server: {
+      capabilities,
+      snapshot: makeSnapshot({
+        views: [
+          {
+            id: "list",
+            label: "List",
+            query: "kind:task archived:false",
+            layout: "list",
+            sections: [{ label: null, items: [0, 1, 2] }],
+          },
+        ],
+      }),
+    },
+  });
+  reconnected.app.state.filterText = "priority:B";
+  capabilities.methods = capabilities.methods.filter(
+    (method) => !["view.query", "node.detail", "search.query"].includes(method)
+  );
+  await reconnected.doc.byId("connect").click();
+  await flush();
+  assert.equal(reconnected.app.state.mode, "fallback");
+  assert.equal(reconnected.app.state.filterText, "");
+  assert.equal(reconnected.app.state.viewError, null);
+  assert.ok(allText(reconnected.doc.byId("view")).includes("Triage mail"));
 });

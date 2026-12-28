@@ -278,6 +278,7 @@ function createApp(options) {
     draftRefreshActive: false,
     draftReasserted: new Map(),
     mode: null,
+    source: null,
     capabilities: null,
     workspace: null,
     viewError: null,
@@ -1356,6 +1357,8 @@ function createApp(options) {
   }
 
   async function resolveAllSelectionNodes(expectedTotal) {
+    const source = state.source;
+    if (!source || !source.can("paged")) return { ok: false, reason: "No view is loaded." };
     if (state.stale) return { ok: false, reason: "The view is stale; reload before resolving all results." };
     const workspace = state.workspace;
     if (!workspace) return { ok: false, reason: "No view is loaded." };
@@ -1382,21 +1385,27 @@ function createApp(options) {
       Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50);
     let pages = 0;
     while (cursor) {
+      if (source !== state.source) {
+        return { ok: false, reason: "The connection changed while resolving all results." };
+      }
       if (pages > 1000) {
         return { ok: false, reason: "Too many result pages to resolve at one revision." };
       }
       pages += 1;
-      const params = Modules.workspace.buildViewQueryParams(spec, {
-        today,
-        filter: state.filterText,
-        display: state.display,
-        limit,
-        cursor,
-      });
       let response;
       try {
-        response = await rpc("view.query", params);
+        response = await source.readView(spec, {
+          today,
+          filter: state.filterText,
+          display: state.display,
+          limit,
+          cursor,
+          snapshotRevision: revision || state.snapshotRevision,
+        });
       } catch (error) {
+        if (source !== state.source) {
+          return { ok: false, reason: "The connection changed while resolving all results." };
+        }
         return {
           ok: false,
           reason:
@@ -1405,10 +1414,13 @@ function createApp(options) {
               : `Could not resolve remaining results: ${error && error.message ? error.message : "request failed"}.`,
         };
       }
+      if (source !== state.source) {
+        return { ok: false, reason: "The connection changed while resolving all results." };
+      }
       if (!response || response.unchanged) {
         return { ok: false, reason: "The view changed while resolving all results." };
       }
-      const nextRevision = response.snapshot_revision || response.known_revision || null;
+      const nextRevision = response.snapshotRevision || response.knownRevision || null;
       if (revision && nextRevision && nextRevision !== revision) {
         return { ok: false, reason: "The vault changed while resolving all results." };
       }
@@ -1429,7 +1441,7 @@ function createApp(options) {
         }
         fileRevisions[file.path] = String(file.revision);
       }
-      const pageNodes = Modules.workspace.responseNodes(response);
+      const pageNodes = Array.isArray(response.nodes) ? response.nodes : [];
       const seen = new Set(nodes.map((node) => itemId(node)));
       for (const node of pageNodes) {
         const id = itemId(node);
@@ -1437,8 +1449,8 @@ function createApp(options) {
         seen.add(id);
         nodes.push(node);
       }
-      if (response.has_more && response.next_cursor) {
-        cursor = response.next_cursor;
+      if (response.hasMore && response.nextCursor) {
+        cursor = response.nextCursor;
       } else {
         cursor = null;
       }
@@ -1449,10 +1461,14 @@ function createApp(options) {
   async function performSelectAllResolved(options) {
     const config = options || {};
     const workspace = state.workspace;
+    const source = state.source;
     const scopeLabel = selectionScopeDescription(workspace);
     if (!workspace) return { kind: "unavailable", reason: "No view is loaded." };
     const total = Math.max(Number(workspace.total) || 0, (workspace.nodes || []).length);
     const resolved = await resolveAllSelectionNodes(total);
+    if (state.source !== source || state.workspace !== workspace) {
+      return { kind: "unavailable", reason: "The view or connection changed while resolving all results." };
+    }
     if (!resolved.ok) {
       const loadedCount = Array.isArray(workspace.nodes) ? workspace.nodes.length : 0;
       const next = {
@@ -2384,44 +2400,43 @@ function createApp(options) {
     executeHistoryStep("undo");
   }
 
+  function installDataSource(capabilities, options) {
+    const config = options || {};
+    if (state.source) state.source.dispose();
+    const source = Modules.workspace.createDataSource({
+      capabilities,
+      forceSnapshot: Boolean(config.forceSnapshot),
+      rpc: (method, params) => rpc(method, params),
+      getSnapshot: () => state.snapshot,
+      getWorkspace: () => state.workspace,
+      getViewId: () => state.activeView,
+      getRetryScope: () => state.retryScope,
+      getConflicts: () => isConflictsRoute(),
+      makeError: (code, message, data) => new RpcFailure(code, message, data),
+    });
+    state.source = source;
+    state.mode = source.mode === "paged" ? "paged" : "fallback";
+    return source;
+  }
+
+  function sourceCan(action, value) {
+    return state.source ? state.source.can(action, value) : false;
+  }
+
   function isPaged() {
-    return state.mode === "paged";
+    return state.source ? state.source.can("paged") : false;
   }
 
   function currentNodes() {
-    if (isPaged()) {
-      return state.workspace && Array.isArray(state.workspace.nodes) ? state.workspace.nodes : [];
-    }
-    if (!state.snapshot || !Array.isArray(state.snapshot.nodes)) return [];
-    return state.snapshot.nodes;
+    return state.source ? state.source.nodes() : [];
   }
 
   function currentSections() {
-    if (isPaged()) {
-      if (!state.workspace || !Array.isArray(state.workspace.sections)) return [];
-      return state.workspace.sections.map((section) => ({
-        label: section.label === undefined ? null : section.label,
-        total: section.total,
-        nodes: Array.isArray(section.nodes) ? section.nodes : [],
-      }));
-    }
-    const active = activeViewEntry();
-    if (!active || !state.snapshot) return [];
-    return (active.sections || []).map((section) => ({
-      label: section.label === undefined ? null : section.label,
-      total: Array.isArray(section.items) ? section.items.length : 0,
-      nodes: (section.items || [])
-        .map((index) => state.snapshot.nodes[index])
-        .filter(Boolean),
-    }));
+    return state.source ? state.source.sections() : [];
   }
 
   function currentLayout() {
-    if (isPaged()) {
-      return state.workspace && state.workspace.layout ? state.workspace.layout : "list";
-    }
-    const active = activeViewEntry();
-    return active && active.layout ? active.layout : "list";
+    return state.source ? state.source.layout() : "list";
   }
 
   function selectedNode() {
@@ -2494,83 +2509,36 @@ function createApp(options) {
     );
   }
 
-  const PAGED_FIELD_METHODS = Object.freeze([
-    "node.set_priority",
-    "node.set_tags",
-    "node.set_scheduled",
-    "node.set_deadline",
-    "node.set_effort",
-    "node.set_energy",
-    "node.edit_body",
-    "node.toggle_checklist",
-  ]);
-
-  function pagedEditingScopeAvailable() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return caps.editing === true && methods.includes("mutations.retry_scope");
-  }
-
   function pagedBulkBaseEnabled() {
-    if (!pagedEditingScopeAvailable()) return false;
-    const methods = capabilityMethods();
-    return methods.includes("command.preview") && methods.includes("batch.apply");
+    return sourceCan("pagedBulk");
   }
 
   function pagedBulkMethodEnabled(method) {
-    return pagedBulkBaseEnabled() && typeof method === "string" && capabilityMethods().includes(method);
+    return sourceCan("bulkMethod", method);
   }
 
   function pagedTitleEditingEnabled() {
-    if (!pagedEditingScopeAvailable()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return methods.includes("node.edit_title");
+    return sourceCan("pagedTitleEditing");
   }
 
   function pagedFieldEditingEnabled() {
-    if (!pagedEditingScopeAvailable()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return PAGED_FIELD_METHODS.some((method) => methods.includes(method));
+    return sourceCan("pagedFieldEditing");
   }
 
   function pagedEditingCapabilityEnabled() {
-    return pagedTitleEditingEnabled() || pagedFieldEditingEnabled();
+    return sourceCan("pagedEditingCapability");
   }
 
   function pagedFieldCommandAvailable(method) {
-    if (!pagedEditingScopeAvailable()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return typeof method === "string" && methods.includes(method);
+    return sourceCan("pagedFieldCommand", method);
   }
 
   function pagedCompleteEnabled() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return (
-      caps.editing === true &&
-      methods.includes("node.complete") &&
-      methods.includes("node.reopen") &&
-      methods.includes("mutations.retry_scope")
-    );
+    return sourceCan("pagedComplete");
   }
 
   function vaultEditingAllowed() {
-    if (isPaged()) {
-      return (
-        pagedWritableService() ||
-        pagedEditingCapabilityEnabled() ||
-        pagedStructureEditingEnabled() ||
-        pagedTreeEditingEnabled() ||
-        pagedBulkBaseEnabled() ||
-        pagedBoardEditingEnabled()
-      );
-    }
-    return Boolean(state.snapshot && state.snapshot.editing);
+    return sourceCan("vaultEditingAllowed");
   }
 
   function capabilityMethods() {
@@ -2578,111 +2546,40 @@ function createApp(options) {
     return Array.isArray(caps.methods) ? caps.methods : [];
   }
 
-  function pagedStructureMethodsAvailable() {
-    const methods = capabilityMethods();
-    return [
-      "node.promote_subtree",
-      "node.demote_subtree",
-      "node.reorder_subtree",
-      "node.set_parent",
-    ].some((method) => methods.includes(method));
-  }
-
   function pagedStructureEditingEnabled() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    return (
-      caps.editing === true &&
-      capabilityMethods().includes("mutations.retry_scope") &&
-      pagedStructureMethodsAvailable()
-    );
+    return sourceCan("pagedStructure");
   }
 
   function fallbackStructureEditingEnabled() {
-    if (isConflictsRoute()) return false;
-    return Boolean(state.snapshot && state.snapshot.editing && state.retryScope);
-  }
-
-  const TREE_COMMAND_METHODS = Object.freeze([
-    "node.delete_subtree",
-    "node.duplicate_subtree",
-    "node.delete",
-  ]);
-
-  function pagedTreeMethodsAvailable() {
-    const methods = capabilityMethods();
-    return TREE_COMMAND_METHODS.some((method) => methods.includes(method));
+    return sourceCan("fallbackStructure");
   }
 
   function pagedTreeEditingEnabled() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    return (
-      caps.editing === true &&
-      capabilityMethods().includes("mutations.retry_scope") &&
-      pagedTreeMethodsAvailable()
-    );
+    return sourceCan("pagedTree");
   }
 
   function treeMethodEnabled(method) {
-    if (isConflictsRoute() || !isPaged() || !state.retryScope) return false;
-    const caps = state.capabilities || {};
-    if (caps.editing !== true) return false;
-    if (!capabilityMethods().includes("mutations.retry_scope")) return false;
-    return capabilityMethods().includes(method);
-  }
-
-  function pagedBoardMethodsAvailable() {
-    const methods = capabilityMethods();
-    return (
-      methods.includes("node.set_workflow_state") || methods.includes("node.set_rank")
-    );
+    return sourceCan("treeMethod", method);
   }
 
   function pagedBoardEditingEnabled() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    return (
-      caps.editing === true &&
-      capabilityMethods().includes("mutations.retry_scope") &&
-      pagedBoardMethodsAvailable()
-    );
+    return sourceCan("pagedBoard");
   }
 
   function fallbackBoardEditingEnabled() {
-    if (isConflictsRoute()) return false;
-    if (!state.snapshot || !state.snapshot.editing || !state.retryScope) return false;
-    const methods = capabilityMethods();
-    if (methods.length === 0) return false;
-    return (
-      methods.includes("node.set_workflow_state") || methods.includes("node.set_rank")
-    );
+    return sourceCan("fallbackBoard");
   }
 
   function boardEditingEnabled() {
-    return isPaged() ? pagedBoardEditingEnabled() : fallbackBoardEditingEnabled();
+    return sourceCan("board");
   }
 
   function boardMethodEnabled(method) {
-    if (isConflictsRoute() || !state.retryScope) return false;
-    const methods = capabilityMethods();
-    if (methods.length === 0) return false;
-    if (isPaged()) {
-      return pagedBoardEditingEnabled() && methods.includes(method);
-    }
-    return fallbackBoardEditingEnabled() && methods.includes(method);
+    return sourceCan("boardMethod", method);
   }
 
   function structureMethodEnabled(method) {
-    if (isConflictsRoute() || !state.retryScope) return false;
-    if (isPaged()) {
-      if (!pagedStructureEditingEnabled()) return false;
-      return capabilityMethods().includes(method);
-    }
-    if (!fallbackStructureEditingEnabled()) return false;
-    const methods = capabilityMethods();
-    if (methods.length === 0) return false;
-    return methods.includes(method);
+    return sourceCan("structureMethod", method);
   }
 
   function pagedEditingModeLabel() {
@@ -2719,22 +2616,11 @@ function createApp(options) {
   }
 
   function pagedCaptureServiceEnabled() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return (
-      caps.editing === true &&
-      methods.includes("mutations.retry_scope") &&
-      (methods.includes("inbox.capture") || methods.includes("node.create"))
-    );
+    return sourceCan("pagedCaptureService");
   }
 
   function pagedWritableService() {
-    return (
-      pagedTitleEditingEnabled() ||
-      pagedCaptureServiceEnabled() ||
-      pagedCompleteEnabled()
-    );
+    return sourceCan("pagedWritableService");
   }
 
   function composerMutationPending() {
@@ -2770,50 +2656,26 @@ function createApp(options) {
   }
 
   function pagedEditingAdvertised() {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return caps.editing === true && methods.includes("mutations.retry_scope");
+    return sourceCan("pagedEditingAdvertised");
   }
 
   function pagedCaptureMethodEnabled(method) {
-    if (!isPaged() || isConflictsRoute()) return false;
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    return (
-      caps.editing === true &&
-      methods.includes(method) &&
-      methods.includes("mutations.retry_scope") &&
-      Boolean(state.retryScope)
-    );
+    return sourceCan("pagedCaptureMethod", method);
   }
 
   function captureCreateAvailable(method) {
-    const command = method || "inbox.capture";
-    if (isPaged()) return pagedCaptureMethodEnabled(command);
-    if (!state.snapshot || !state.snapshot.editing || !state.retryScope) return false;
-    const caps = state.capabilities;
-    if (caps && Array.isArray(caps.methods)) {
-      return caps.methods.includes(command) && caps.methods.includes("mutations.retry_scope");
-    }
-    return true;
+    return sourceCan("captureCreate", method || "inbox.capture");
   }
 
   function captureCreateAnyAvailable() {
-    return captureCreateAvailable("inbox.capture") || captureCreateAvailable("node.create");
+    return sourceCan("captureAny");
   }
 
   function captureCreateDisabledReason() {
     if (isConflictsRoute()) {
       return "Read-only conflicts view: creating tasks is not available.";
     }
-    if (isPaged()) {
-      const caps = state.capabilities || {};
-      const methods = Array.isArray(caps.methods) ? caps.methods : [];
-      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
-        return "Vault is read-only; creating tasks is disabled.";
-      }
-    } else if (!(state.snapshot && state.snapshot.editing)) {
+    if (!sourceCan("editingAvailable")) {
       return "Vault is read-only; creating tasks is disabled.";
     }
     if (!state.connected) {
@@ -2843,13 +2705,7 @@ function createApp(options) {
     if (isConflictsRoute()) {
       return "Read-only conflicts view: creating tasks is not available.";
     }
-    if (isPaged()) {
-      const caps = state.capabilities || {};
-      const methods = Array.isArray(caps.methods) ? caps.methods : [];
-      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
-        return "Vault is read-only; creating tasks is disabled.";
-      }
-    } else if (!(state.snapshot && state.snapshot.editing)) {
+    if (!sourceCan("editingAvailable")) {
       return "Vault is read-only; creating tasks is disabled.";
     }
     if (!state.connected) {
@@ -2877,13 +2733,7 @@ function createApp(options) {
   }
 
   function historyCapability(direction) {
-    const caps = state.capabilities;
-    if (!caps || typeof caps !== "object") return true;
-    if (caps.undo === false) return false;
-    const methods = Array.isArray(caps.methods) ? caps.methods : null;
-    if (!methods) return caps.undo !== false;
-    const method = direction === "undo" ? HISTORY_UNDO_METHOD : HISTORY_REDO_METHOD;
-    return caps.undo === true && methods.includes(method);
+    return sourceCan("history", direction);
   }
 
   function historyShortcutLabel(direction) {
@@ -5911,6 +5761,7 @@ function createApp(options) {
         newTaskReason.textContent = reason || "Create a task";
       }
     }
+    updateSearchControls();
     updateExportControls();
   }
 
@@ -6278,11 +6129,11 @@ function createApp(options) {
   }
 
   function renderSection(section, layout, activeLabel) {
-    const nodes = [];
-    for (const index of section.items) {
-      const node = state.snapshot.nodes[index];
-      if (node) nodes.push(node);
-    }
+    const nodes = Array.isArray(section.nodes)
+      ? section.nodes.slice()
+      : (Array.isArray(section.items) ? section.items : [])
+          .map((index) => (state.snapshot && Array.isArray(state.snapshot.nodes) ? state.snapshot.nodes[index] : null))
+          .filter(Boolean);
     if (layout === "board") {
       const columnLabel =
         section.label === null || section.label === undefined
@@ -6373,6 +6224,47 @@ function createApp(options) {
       renderConflictsRoute();
       return;
     }
+    if (state.route && state.route.kind === "detail") {
+      renderDetailView();
+      return;
+    }
+    if (state.route && state.route.kind === "search") {
+      renderSearchView();
+      return;
+    }
+    if (state.viewError) {
+      const error = state.viewError;
+      view.replaceChildren();
+      setViewMeta(
+        error.title || "View error",
+        null,
+        error.raw ? `Query: ${error.raw}` : ""
+      );
+      view.setAttribute("role", "region");
+      view.append(
+        ExpDom.errorState(doc, {
+          title: error.title || "Could not load this view",
+          reason: error.reason || "Invalid view request",
+          details: error.detail || null,
+          onRetry: error.onRetry || (() => reloadCurrentRoute()),
+          retryLabel: error.retryLabel || "Reload",
+        })
+      );
+      if (error.kind) {
+        view.append(
+          element(
+            "p",
+            "exp-view-query",
+            `${error.kind}${error.code ? ` (${error.code})` : ""}`
+          )
+        );
+      }
+      if (error.raw) {
+        view.append(element("p", "exp-view-query", `Raw query: ${error.raw}`));
+      }
+      syncEngineState();
+      return;
+    }
     view.replaceChildren();
     if (!state.snapshot) {
       viewTitle.textContent = "";
@@ -6380,21 +6272,17 @@ function createApp(options) {
       syncEngineState();
       return;
     }
-    const active =
-      state.snapshot.views.find((entry) => entry.id === state.activeView) ||
-      state.snapshot.views[0];
+    const active = activeViewEntry();
     if (!active) {
       viewTitle.textContent = "No views";
       viewQuery.textContent = "";
       syncEngineState();
       return;
     }
-    state.activeView = active.id;
-    state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[`view:${active.id}`]);
-    const fallbackSections = active.sections.map((section) => ({
-      label: section.label,
-      nodes: (section.items || []).map((index) => state.snapshot.nodes[index]).filter(Boolean),
-    }));
+    state.activeView = active.id || state.activeView;
+    state.display = Modules.workspace.normalizeDisplay(state.displayOverrides[`view:${state.activeView}`]);
+    const layout = currentLayout();
+    const fallbackSections = currentSections();
     const prunedFallback = Modules.workspace.pruneCollapsed(state.display, fallbackSections);
     if (prunedFallback.changed) {
       state.display = prunedFallback.display;
@@ -6403,11 +6291,11 @@ function createApp(options) {
     updateExportControls();
     viewTitle.textContent = active.label;
     viewQuery.textContent = `Query: ${active.query}`;
-    const totalItems = active.sections.reduce(
-      (total, section) => total + (Array.isArray(section.items) ? section.items.length : 0),
+    const totalItems = fallbackSections.reduce(
+      (total, section) => total + (Array.isArray(section.nodes) ? section.nodes.length : 0),
       0
     );
-    if (active.sections.length === 0 || (active.layout !== "board" && totalItems === 0)) {
+    if (fallbackSections.length === 0 || (layout !== "board" && totalItems === 0)) {
       view.setAttribute("role", "region");
       view.append(
         ExpDom.emptyState(doc, {
@@ -6419,12 +6307,12 @@ function createApp(options) {
       syncEngineState();
       return;
     }
-    if (active.layout === "board") {
+    if (layout === "board") {
       view.setAttribute("role", "region");
       const board = element("div", "board exp-board");
       board.setAttribute("aria-label", active.label);
-      for (const section of active.sections) {
-        board.append(renderSection(section, active.layout, active.label));
+      for (const section of fallbackSections) {
+        board.append(renderSection(section, layout, active.label));
       }
       view.append(board);
       syncBoardPendingDom();
@@ -6432,8 +6320,8 @@ function createApp(options) {
       return;
     }
     view.setAttribute("role", "region");
-    for (const section of active.sections) {
-      view.append(renderSection(section, active.layout, active.label));
+    for (const section of fallbackSections) {
+      view.append(renderSection(section, layout, active.label));
     }
     syncEngineState();
   }
@@ -6492,20 +6380,20 @@ function createApp(options) {
     if (state.composer && state.composer.open !== false) {
       return "Finish or cancel the active capture before editing.";
     }
-    if (isPaged() && !pagedTitleEditingEnabled()) {
-      if (state.capabilities && state.capabilities.editing === true) {
-        const methods = Array.isArray(state.capabilities.methods)
-          ? state.capabilities.methods
-          : [];
-        if (methods.includes("node.edit_title")) {
-          return "Title editing is unavailable: the service does not provide mutations.retry_scope.";
-        }
-        return "Title editing is not available: this service does not provide node.edit_title.";
+    if (!sourceCan("editingAvailable")) {
+      if (!sourceCan("pagedEditing")) {
+        return "Vault is read-only; title editing is unavailable and no changes were written.";
       }
-      return "Vault is read-only; title editing is unavailable and no changes were written.";
+      if (sourceCan("method", "node.edit_title")) {
+        return "Title editing is unavailable: the service does not provide mutations.retry_scope.";
+      }
+      return "Title editing is not available: this service does not provide node.edit_title.";
     }
-    if (!isPaged() && !(state.snapshot && state.snapshot.editing)) {
-      return "Vault is read-only; title editing is unavailable and no changes were written.";
+    if (!sourceCan("editTitle")) {
+      if (!state.retryScope) {
+        return "Title editing is unavailable: the service did not provide a retry scope.";
+      }
+      return "Title editing is not available: this service does not provide node.edit_title.";
     }
     if (!node) return "No managed task is selected.";
     if (!managedNodeId(node)) {
@@ -6899,10 +6787,8 @@ function createApp(options) {
       const canEdit =
         Boolean(node) &&
         !isPaged() &&
-        Boolean(state.snapshot) &&
-        state.snapshot.editing &&
-        Boolean(node.id) &&
-        Boolean(state.retryScope);
+        sourceCan("editTitle") &&
+        Boolean(node.id);
       if (!canEdit) {
         editPanel.hidden = true;
         editTitle.disabled = true;
@@ -7066,6 +6952,15 @@ function createApp(options) {
   async function refreshSnapshot() {
     setTitleFeedback("");
     const snapshot = await rpc("vault.snapshot", { today: localIsoDate() });
+    if (
+      !snapshot ||
+      typeof snapshot !== "object" ||
+      Array.isArray(snapshot) ||
+      !Array.isArray(snapshot.nodes) ||
+      !Array.isArray(snapshot.views)
+    ) {
+      throw new RpcFailure(-32603, "Malformed vault.snapshot response");
+    }
     state.connected = true;
     if (isConflictsRoute()) {
       state.diagnostics.loading = true;
@@ -7098,18 +6993,38 @@ function createApp(options) {
         state.authRequired = false;
         if (connectionGateMessage) connectionGateMessage.hidden = true;
       }
-      const [commandReport, capabilities] = await Promise.all([
+      const capabilitiesOutcome = rpc("system.capabilities").then(
+        (value) => ({ ok: true, value }),
+        (error) => {
+          if (error instanceof RpcFailure && error.code === -32601) {
+            return { ok: true, value: null };
+          }
+          return { ok: false, error };
+        }
+      );
+      const [commandReport, capabilitiesResult] = await Promise.all([
         rpc("system.commands"),
-        rpc("system.capabilities").catch(() => null),
+        capabilitiesOutcome,
       ]);
+      if (!capabilitiesResult.ok) throw capabilitiesResult.error;
+      const capabilities = capabilitiesResult.value;
+      if (
+        capabilities !== null &&
+        (!capabilities ||
+          typeof capabilities !== "object" ||
+          Array.isArray(capabilities) ||
+          (capabilities.methods !== undefined && !Array.isArray(capabilities.methods)))
+      ) {
+        throw new RpcFailure(-32603, "Malformed system.capabilities response");
+      }
       const reportedCommands = Array.isArray(commandReport.commands) ? commandReport.commands : [];
       state.domainParity = Modules.commands.verifyDomainParity(reportedCommands);
       renderCommands(reportedCommands);
-      if (capabilities && Modules.workspace.capabilitiesSupportPaged(capabilities)) {
-        state.mode = "paged";
+      if (Modules.workspace.capabilitiesSupportPaged(capabilities)) {
         state.capabilities = capabilities;
         state.snapshot = null;
         state.connected = true;
+        installDataSource(capabilities);
         syncHistoryForVault();
         configureHistoryFromCapabilities();
         if (currentDraftStore()) {
@@ -7149,11 +7064,23 @@ function createApp(options) {
         }
         return;
       }
-      state.mode = "fallback";
       state.capabilities = capabilities;
-      state.fallbackNotice = capabilities
-        ? "Paged read methods are unavailable from this service; using the read-only snapshot fallback."
-        : "Paged read methods are unavailable from this service; using the read-only snapshot fallback.";
+      state.workspace = null;
+      state.detail = null;
+      state.detailError = null;
+      state.viewError = null;
+      state.search = {
+        ...state.search,
+        hits: [],
+        total: 0,
+        loading: false,
+        error: null,
+        timer: null,
+      };
+      state.fallbackNotice = "Paged read methods are unavailable from this service; using the read-only snapshot fallback.";
+      installDataSource(capabilities);
+      state.route = currentLocationRoute();
+      state.filterText = state.route.filter || "";
       const storedDisplayOverrides = loadDeviceData("display", {});
       state.displayOverrides =
         storedDisplayOverrides &&
@@ -7164,6 +7091,9 @@ function createApp(options) {
       syncHistoryForVault();
       configureHistoryFromCapabilities();
       await refreshSnapshot();
+      if (state.route && state.route.kind !== "root") {
+        await handleSnapshotRoute({ initial: true });
+      }
       commandDispatcher.reconcile();
       clearHistoryFeedback();
       syncEngineState();
@@ -7513,6 +7443,7 @@ function createApp(options) {
 
   async function checkPagedConnection() {
     if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
+    const sourceGuard = state.source;
     state.checking = true;
     try {
       if (!state.connected) {
@@ -7528,13 +7459,16 @@ function createApp(options) {
         return;
       }
       if (state.stale || !state.snapshotRevision) return;
-      const result = await rpc("view.query", {
+      const source = state.source;
+      if (!source || !source.can("paged")) return;
+      const result = await source.readView({
         query: "archived:false",
         limit: 1,
         today: localIsoDate(),
         known_revision: state.snapshotRevision,
       });
-      if (result && result.unchanged) {
+      if (source !== state.source || !result) return;
+      if (result.unchanged) {
         if (isConflictsRoute()) {
           await loadDiagnostics({ background: true });
           if (state.connected) setStatus("Connected");
@@ -7543,8 +7477,8 @@ function createApp(options) {
         }
         return;
       }
-      if (result && (result.snapshot_revision || result.known_revision)) {
-        const revision = result.snapshot_revision || result.known_revision;
+      if (result && (result.snapshotRevision || result.knownRevision)) {
+        const revision = result.snapshotRevision || result.knownRevision;
         if (revision && revision !== state.snapshotRevision) {
           state.editNotice = "";
           preserveEditorDraftOnExternalChange();
@@ -7555,6 +7489,7 @@ function createApp(options) {
       }
       setStatus("Connected");
     } catch (error) {
+      if (sourceGuard !== state.source) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       if (state.workspace || state.detail || state.snapshot) {
@@ -7622,7 +7557,17 @@ function createApp(options) {
 
   function commandCapabilities() {
     const conflictsRoute = isConflictsRoute();
+    const paged = sourceCan("paged");
+    const board = pagedBoardEditingEnabled();
+    const limitedWriting = paged && (
+      pagedTitleEditingEnabled() ||
+      pagedFieldEditingEnabled() ||
+      pagedStructureEditingEnabled() ||
+      board
+    );
     return {
+      exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
+      exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
       palette: true,
       help: true,
       commandLine: true,
@@ -7634,98 +7579,83 @@ function createApp(options) {
       visual: !conflictsRoute,
       undo: !conflictsRoute && historyCapability("undo"),
       redo: !conflictsRoute && historyCapability("redo"),
-      search: false,
-      filter: false,
-      display: false,
-      saveView: false,
+      search: !conflictsRoute && sourceCan("search"),
+      filter: paged && !conflictsRoute,
+      display: paged && !conflictsRoute,
+      saveView: paged && !conflictsRoute,
       quickOpen: false,
-      goRoutes: false,
-      create: !conflictsRoute && captureCreateAnyAvailable(),
-      createTask:
-        !conflictsRoute &&
-        (captureCreateAvailable("node.create") || !state.snapshot || !state.snapshot.editing),
+      goRoutes: paged,
+      create: !conflictsRoute && sourceCan("capture"),
+      createTask: !conflictsRoute && sourceCan("createTask"),
       template: false,
-      settings: false,
+      settings: paged,
       workflow: !conflictsRoute && workflowEditingEnabled(),
-      complete: false,
-      priority: false,
-      scheduled: false,
-      deadline: false,
-      reminders: false,
-      tags: false,
-      effort: false,
-      energy: false,
-      links: false,
-      relate: false,
+      complete: !conflictsRoute && sourceCan("completeCommand"),
+      priority: paged && !conflictsRoute && pagedFieldCommandAvailable("node.set_priority"),
+      scheduled: paged && !conflictsRoute && pagedFieldCommandAvailable("node.set_scheduled"),
+      deadline: paged && !conflictsRoute && pagedFieldCommandAvailable("node.set_deadline"),
+      reminders: paged && !limitedWriting,
+      tags: paged && !conflictsRoute && pagedFieldCommandAvailable("node.set_tags"),
+      effort: paged && !conflictsRoute && pagedFieldCommandAvailable("node.set_effort"),
+      energy: paged && !conflictsRoute && pagedFieldCommandAvailable("node.set_energy"),
+      links: paged && !limitedWriting,
+      relate: paged && !limitedWriting,
       move: structureMethodEnabled("node.set_parent"),
-      rank: fallbackBoardEditingEnabled() && boardMethodEnabled("node.set_rank"),
+      rank: paged
+        ? board
+          ? boardMethodEnabled("node.set_rank")
+          : !limitedWriting
+        : fallbackBoardEditingEnabled() && boardMethodEnabled("node.set_rank"),
       promote: structureMethodEnabled("node.promote_subtree"),
       demote: structureMethodEnabled("node.demote_subtree"),
       reorder: structureMethodEnabled("node.reorder_subtree"),
-      delete: !conflictsRoute && isPaged() && treeMethodEnabled("node.delete_subtree"),
-      duplicate: !conflictsRoute && isPaged() && treeMethodEnabled("node.duplicate_subtree"),
+      delete:
+        !conflictsRoute &&
+        paged &&
+        (treeMethodEnabled("node.delete_subtree") ||
+          (treeMethodEnabled("node.delete") && !capabilityMethods().includes("node.delete_subtree"))),
+      duplicate: !conflictsRoute && paged && treeMethodEnabled("node.duplicate_subtree"),
       copyText: !conflictsRoute,
-      archive: false,
-      triage: false,
-      inbox: false,
+      archive: paged && !limitedWriting,
+      triage: paged && !limitedWriting,
+      inbox: paged && !limitedWriting,
       fold: !conflictsRoute,
-      bodyEdit: false,
-      peek: false,
-      detail: false,
-      exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
-      exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
-      bulk: false,
+      bodyEdit: paged && !conflictsRoute && pagedFieldCommandAvailable("node.edit_body"),
+      bulk: paged && !conflictsRoute && pagedBulkBaseEnabled(),
+      peek: paged,
+      detail: sourceCan("detail"),
     };
   }
 
   function activeViewEntry() {
-    if (isPaged()) {
-      if (!state.workspace) return null;
-      const route = state.route;
-      return {
-        id: route && (route.viewId || route.name) ? route.viewId || route.name : "view",
-        label: state.workspace.label,
-        query: state.workspace.query,
-        layout: state.workspace.layout || "list",
-        sections: [],
-      };
-    }
-    if (!state.snapshot) return null;
-    return (
-      state.snapshot.views.find((entry) => entry.id === state.activeView) ||
-      state.snapshot.views[0] ||
-      null
-    );
+    const view = state.source ? state.source.currentView() : null;
+    if (!view) return null;
+    const route = state.route;
+    const routeId = route && (route.viewId || route.name) ? route.viewId || route.name : null;
+    return {
+      id: view.id || routeId || "view",
+      label: view.label,
+      query: view.query,
+      layout: view.layout || "list",
+      sections: Array.isArray(view.sections) ? view.sections : [],
+    };
   }
 
   function visibleEntries() {
     const result = [];
-    const addSection = (label, nodes, layout) => {
-      const group = label === undefined ? null : label;
+    const layout = currentLayout();
+    for (const section of currentSections()) {
+      const group = section.label === undefined ? null : section.label;
       if (layout !== "board" && group !== null && Modules.workspace.isCollapsed(state.display, Modules.workspace.groupCollapseKey(group))) {
-        return;
+        continue;
       }
+      const nodes = Array.isArray(section.nodes) ? section.nodes : [];
       const visible = layout === "board" ? nodes.map((node) => ({ node, key: nodeKey(node) })) : Modules.workspace.visibleSectionNodes(nodes, state.display);
       for (const entry of visible) {
         const node = entry.node;
         if (!node) continue;
         result.push({ key: entry.key, id: itemId(node), node, group });
       }
-    };
-    if (isPaged()) {
-      const layout = currentLayout();
-      for (const section of currentSections()) addSection(section.label, section.nodes, layout);
-      return result;
-    }
-    const active = activeViewEntry();
-    if (!active || !state.snapshot) return [];
-    for (const section of active.sections || []) {
-      const nodes = [];
-      for (const index of section.items || []) {
-        const node = state.snapshot.nodes[index];
-        if (node) nodes.push(node);
-      }
-      addSection(section.label, nodes, active.layout);
     }
     return result;
   }
@@ -7851,7 +7781,7 @@ function createApp(options) {
       stale: state.stale,
         readOnly: paged ? !vaultEditingAllowed() : state.snapshot ? !state.snapshot.editing : true,
       conflict: state.stale,
-      capabilities: paged ? pagedCapabilities() : commandCapabilities(),
+      capabilities: commandCapabilities(),
       hasView,
       undoAvailable: historyStore.canUndo(),
       redoAvailable: historyStore.canRedo(),
@@ -8610,18 +8540,8 @@ function createApp(options) {
   }
 
   function boardColumns() {
-    if (isPaged()) {
-      return currentSections().map((section) =>
-        (section.nodes || [])
-          .filter(Boolean)
-          .map((node) => ({ key: nodeKey(node), id: itemId(node), node }))
-      );
-    }
-    const active = activeViewEntry();
-    if (!active || !state.snapshot) return [];
-    return (active.sections || []).map((section) =>
-      (section.items || [])
-        .map((index) => state.snapshot.nodes[index])
+    return currentSections().map((section) =>
+      (section.nodes || [])
         .filter(Boolean)
         .map((node) => ({ key: nodeKey(node), id: itemId(node), node }))
     );
@@ -9072,10 +8992,13 @@ function createApp(options) {
       return;
     }
     if (isPaged()) setTitleFeedback("");
-    if (isPaged() && !pagedTitleEditingEnabled()) {
-      state.editNotice = titleEditorUnavailableReason(null);
-      announce(state.editNotice);
-      return;
+    if (!sourceCan("editTitle")) {
+      const reason = titleEditorUnavailableReason(null);
+      if (reason) {
+        state.editNotice = reason;
+        announce(reason);
+        return;
+      }
     }
     const resolved = resolveEditTarget(target);
     const node = resolved.node;
@@ -9774,7 +9697,7 @@ function createApp(options) {
   function treeUnavailableReason(method, info) {
     if (isConflictsRoute()) return "Read-only conflicts view: that action is not available.";
     if (!state.connected) return "Not connected to the local service.";
-    if (!isPaged()) {
+    if (!sourceCan("paged")) {
       return "Subtree delete and duplicate are available on paged task views.";
     }
     const caps = state.capabilities || {};
@@ -12809,12 +12732,10 @@ function createApp(options) {
     const verb = intent === "reopen" ? "reopen" : "complete";
     if (isConflictsRoute()) return "Read-only conflicts view: that action is not available.";
     if (!state.connected) return "Not connected to the local service.";
-    if (!isPaged()) {
-      return `${lifecycleCommandTitle(intent)} is not available from this service yet.`;
-    }
-    const caps = state.capabilities || {};
-    if (caps.editing !== true || !vaultEditingAllowed()) return "Vault is read-only.";
-    if (!pagedCompleteEnabled()) {
+    if (!sourceCan("complete")) {
+      if (isPaged() && (!state.capabilities || state.capabilities.editing !== true || !vaultEditingAllowed())) {
+        return "Vault is read-only.";
+      }
       return `${lifecycleCommandTitle(intent)} is not available from this service yet.`;
     }
     if (!state.retryScope) {
@@ -13005,7 +12926,10 @@ function createApp(options) {
       throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
     }
     const id = String(node.id);
-    const response = await rpc("node.detail", { id });
+    const source = state.source;
+    if (!source) throw new Error("The task detail could not be loaded for this target.");
+    const response = await source.readDetail({ id });
+    if (!response) throw new Error("The task detail could not be loaded for this target.");
     const model = Modules.workspace.detailToModel(response, localIsoDate());
     if (!model.node || String(model.node.id || "") !== id) {
       throw new Error("The task detail could not be loaded for this target.");
@@ -13495,13 +13419,7 @@ function createApp(options) {
 
   function workflowEditingEnabled() {
     if (isConflictsRoute()) return false;
-    const methods = capabilityMethods();
-    if (!methods.includes("node.set_workflow_state")) return false;
-    if (isPaged()) {
-      const caps = state.capabilities || {};
-      return caps.editing === true && methods.includes("mutations.retry_scope");
-    }
-    return Boolean(state.snapshot && state.snapshot.editing);
+    return sourceCan("editingAvailable") && sourceCan("method", "node.set_workflow_state");
   }
 
   function workflowSurfaceReturnTarget(node, surface) {
@@ -13616,7 +13534,7 @@ function createApp(options) {
   }
 
   function workflowModelForNode(node) {
-    if (!isPaged() || !node) return null;
+    if (!sourceCan("paged") || !node) return null;
     return fieldSurfaceModel("peek", node) || fieldSurfaceModel("detail", node);
   }
 
@@ -13703,22 +13621,11 @@ function createApp(options) {
       return "Read-only conflicts view: changing status is not available.";
     }
     if (!state.connected) return "Not connected to the local service.";
-    if (isPaged()) {
-      const caps = state.capabilities || {};
-      const methods = capabilityMethods();
-      if (caps.editing !== true || !methods.includes("mutations.retry_scope")) {
-        return "Vault is read-only; changing status is disabled.";
-      }
-      if (!methods.includes("node.set_workflow_state")) {
-        return "Status changes are not available: this service does not provide node.set_workflow_state.";
-      }
-    } else {
-      if (!(state.snapshot && state.snapshot.editing)) {
-        return "Vault is read-only; changing status is disabled.";
-      }
-      if (!capabilityMethods().includes("node.set_workflow_state")) {
-        return "Status changes are not available: this service does not provide node.set_workflow_state.";
-      }
+    if (!sourceCan("editingAvailable")) {
+      return "Vault is read-only; changing status is disabled.";
+    }
+    if (!sourceCan("method", "node.set_workflow_state")) {
+      return "Status changes are not available: this service does not provide node.set_workflow_state.";
     }
     if (!state.retryScope) {
       return "Status changes are unavailable: the service did not provide a retry scope.";
@@ -14045,11 +13952,9 @@ function createApp(options) {
   }
 
   function buildWorkflowControl(node, surface, model) {
-    const reason = isPaged()
+    const reason = sourceCan("editingAvailable")
       ? workflowStateUnavailableReason(node)
-      : state.snapshot && state.snapshot.editing
-        ? workflowStateUnavailableReason(node)
-        : "Vault is read-only; changing status is disabled.";
+      : "Vault is read-only; changing status is disabled.";
     const labelText = Modules.workspace.stateLabel(node);
     const label = "State";
     const id = `${surface}-state-trigger`;
@@ -14237,7 +14142,7 @@ function createApp(options) {
     };
     return [
       ["search.openHit", (target, config) => {
-        if (!isPaged()) return;
+        if (!state.source || !state.source.can("detail")) return;
         const hitId = config.args && config.args.id ? String(config.args.id) : "";
         if (!hitId) return;
         state.returnView = {
@@ -14247,12 +14152,8 @@ function createApp(options) {
         return navigate(Modules.workspace.idPath(hitId));
       }],
       ["search.open", (target, config) => {
-        if (!isPaged()) {
+        if (!state.source || !state.source.can("search")) {
           announce("Search is not available from this service yet.");
-          return;
-        }
-        if (!(state.capabilities && Array.isArray(state.capabilities.methods) && state.capabilities.methods.includes("search.query"))) {
-          announce("Search requires the search.query read method.");
           return;
         }
         return navigate("/search").then(() => {
@@ -14261,7 +14162,7 @@ function createApp(options) {
         });
       }],
       ["search.loadMore", (target, config) => {
-        if (isPaged()) return runSearch({ append: true });
+        if (state.source && state.source.can("search")) return runSearch({ append: true });
         return;
       }],
       ["filter.focus", focusOrOpenFilter("filter.focus")],
@@ -14342,7 +14243,7 @@ function createApp(options) {
         return;
       }],
       ["detail.open", (target, config) => {
-        if (isPaged()) {
+        if (state.source && state.source.can("detail")) {
           const explicitId = (config.args && config.args.id) || (target && target.ids && target.ids[0]);
           const node = selectedNode();
           if (node && (!explicitId || String(node.id || "") === String(explicitId))) {
@@ -14362,8 +14263,7 @@ function createApp(options) {
         return;
       }],
       ["detail.close", (target, config) => {
-        if (!isPaged()) return;
-        goBackFromDetail();
+        if (state.source && state.source.can("detail")) goBackFromDetail();
         return;
       }],
       ["view.goInbox", goRoute("view.goInbox")],
@@ -15045,82 +14945,6 @@ function createApp(options) {
     announce(`${title} is not available in this preview yet.`);
   }
 
-  function pagedCapabilities() {
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    const conflictsRoute = isConflictsRoute();
-    const board = pagedBoardEditingEnabled();
-    const limitedWriting =
-      pagedTitleEditingEnabled() ||
-      pagedFieldEditingEnabled() ||
-      pagedStructureEditingEnabled() ||
-      board;
-    const captureService = pagedCaptureServiceEnabled();
-    return {
-      exportCsv: !conflictsRoute && Boolean(Modules.exportModule),
-      exportMarkdown: !conflictsRoute && Boolean(Modules.exportModule),
-      palette: true,
-      help: true,
-      commandLine: true,
-      reload: true,
-      editing: !conflictsRoute,
-      navigation: true,
-      selection: !conflictsRoute,
-      layout: !conflictsRoute,
-      visual: !conflictsRoute,
-      undo: !conflictsRoute && historyCapability("undo"),
-      redo: !conflictsRoute && historyCapability("redo"),
-      search: !conflictsRoute && methods.includes("search.query"),
-      filter: !conflictsRoute,
-      display: !conflictsRoute,
-      saveView: !conflictsRoute,
-      quickOpen: false,
-      goRoutes: true,
-      create: !conflictsRoute && captureService,
-      createTask:
-        !conflictsRoute &&
-        (captureCreateAvailable("node.create") ||
-          !state.capabilities ||
-          state.capabilities.editing !== true),
-      template: false,
-      settings: true,
-      workflow: !conflictsRoute && workflowEditingEnabled(),
-      complete:
-        !conflictsRoute &&
-        (pagedCompleteEnabled() ||
-          !state.capabilities ||
-          state.capabilities.editing !== true),
-      priority: !conflictsRoute && pagedFieldCommandAvailable("node.set_priority"),
-      scheduled: !conflictsRoute && pagedFieldCommandAvailable("node.set_scheduled"),
-      deadline: !conflictsRoute && pagedFieldCommandAvailable("node.set_deadline"),
-      reminders: !limitedWriting,
-      tags: !conflictsRoute && pagedFieldCommandAvailable("node.set_tags"),
-      effort: !conflictsRoute && pagedFieldCommandAvailable("node.set_effort"),
-      energy: !conflictsRoute && pagedFieldCommandAvailable("node.set_energy"),
-      links: !limitedWriting,
-      relate: !limitedWriting,
-      move: structureMethodEnabled("node.set_parent"),
-      rank: board ? boardMethodEnabled("node.set_rank") : !limitedWriting,
-      promote: structureMethodEnabled("node.promote_subtree"),
-      demote: structureMethodEnabled("node.demote_subtree"),
-      reorder: structureMethodEnabled("node.reorder_subtree"),
-      delete:
-        !conflictsRoute &&
-        (treeMethodEnabled("node.delete_subtree") ||
-          (treeMethodEnabled("node.delete") && !capabilityMethods().includes("node.delete_subtree"))),
-      duplicate: !conflictsRoute && treeMethodEnabled("node.duplicate_subtree"),
-      copyText: !conflictsRoute,
-      archive: !limitedWriting,
-      triage: !limitedWriting,
-      inbox: !limitedWriting,
-      fold: !conflictsRoute,
-      bodyEdit: !conflictsRoute && pagedFieldCommandAvailable("node.edit_body"),
-      bulk: !conflictsRoute && pagedBulkBaseEnabled(),
-      peek: true,
-      detail: true,
-    };
-  }
-
   function vaultIdentity() {
     const caps = state.capabilities || {};
     return caps.vault_id || caps.vault || (state.snapshot && state.snapshot.vault) || "default";
@@ -15454,13 +15278,30 @@ function createApp(options) {
   }
 
   async function navigate(url, options) {
-    if (!isPaged()) return undefined;
     if (titleEditorActive()) {
       blockSelectionWhileEditing("Finish or cancel title editing before navigating.");
       return undefined;
     }
     const config = options || {};
     const target = typeof url === "string" ? url : "/my-work";
+    if (!isPaged()) {
+      const parsed = Modules.workspace.parseRoute(splitUrl(target).pathname, splitUrl(target).search);
+      if (
+        parsed.kind === "search" ||
+        parsed.kind === "detail" ||
+        parsed.kind === "key" ||
+        parsed.kind === "view" ||
+        parsed.kind === "query" ||
+        parsed.kind === "tag" ||
+        parsed.kind === "saved-view" ||
+        parsed.kind === "conflicts" ||
+        parsed.kind === "root"
+      ) {
+        writeLocation(target, Boolean(config.replace));
+        return handleRoute({ reason: config.reason || "navigate" });
+      }
+      return undefined;
+    }
     writeLocation(target, Boolean(config.replace));
     return handleRoute({ reason: config.reason || "navigate" });
   }
@@ -15503,6 +15344,24 @@ function createApp(options) {
     if (viewQuery) viewQuery.textContent = queryText || "";
   }
 
+  function updateSearchControls() {
+    const enabled = !isConflictsRoute() && state.connected && sourceCan("search");
+    if (searchTrigger) {
+      searchTrigger.disabled = !enabled;
+      searchTrigger.setAttribute(
+        "title",
+        enabled ? "Search vault (/)" : "Search is not available from this service yet."
+      );
+    }
+    if (viewSearchButton) {
+      viewSearchButton.disabled = !enabled;
+      viewSearchButton.setAttribute(
+        "title",
+        enabled ? "Search vault (/)" : "Search is not available from this service yet."
+      );
+    }
+  }
+
   function updatePagedControls() {
     const caps = state.capabilities || {};
     const methods = Array.isArray(caps.methods) ? caps.methods : [];
@@ -15529,11 +15388,7 @@ function createApp(options) {
       newTaskButton.setAttribute("title", reason || "Create a task (c)");
       if (newTaskReason) newTaskReason.textContent = reason || "Create a task";
     }
-    if (searchTrigger) {
-      const enabled = !conflictsRoute && state.connected && methods.includes("search.query");
-      searchTrigger.disabled = !enabled;
-      searchTrigger.setAttribute("title", enabled ? "Search vault (/)" : "Search requires the search.query read method.");
-    }
+    updateSearchControls();
     if (helpTrigger) {
       helpTrigger.disabled = false;
       helpTrigger.setAttribute("title", "Keyboard help (?)");
@@ -15566,11 +15421,7 @@ function createApp(options) {
       layoutBoardButton.setAttribute("aria-pressed", String(hasView && currentLayout() === "board"));
       layoutBoardButton.setAttribute("title", hasView ? "Board layout (Mod-B)" : "Layout requires a loaded view");
     }
-    if (viewSearchButton) {
-      const enabled = !conflictsRoute && state.connected && methods.includes("search.query");
-      viewSearchButton.disabled = !enabled;
-      viewSearchButton.setAttribute("title", enabled ? "Search vault (/)" : "Search requires the search.query read method.");
-    }
+
     if (peekToggleButton) {
       const enabled = state.connected && Boolean(hasView || state.detail || state.workspace);
       peekToggleButton.disabled = !enabled;
@@ -16192,13 +16043,14 @@ function createApp(options) {
     const existing = state.workspace;
     if (reconcile && state.peekOpen) saveCurrentPeekScroll();
     const beforeReload = reconcile ? captureReloadState(existing) : null;
-    const nodes = Modules.workspace.responseNodes(response);
+    const nodes = Array.isArray(response.nodes) ? response.nodes : Modules.workspace.responseNodes(response);
     const responseFiles = Array.isArray(response.files) ? response.files : [];
     const workflowFiles = mergeBoardWorkflowMetadata(responseFiles);
-    let sections = Modules.workspace.responseToSections(response);
+    let sections = Array.isArray(response.sections) ? response.sections : Modules.workspace.responseToSections(response);
+    const hasGroups = Array.isArray(response.groups) || Array.isArray(response.raw && response.raw.groups);
     if (
       (spec.layout === "board" || response.layout === "board") &&
-      !Array.isArray(response.groups)
+      !hasGroups
     ) {
       sections = Modules.workspace.boardSectionsForNodes(nodes, workflowFiles);
     }
@@ -16209,35 +16061,44 @@ function createApp(options) {
       const grouped = Modules.workspace.groupDueNodes(nodes, response.today || localIsoDate());
       sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
     }
+    const queryText = response.query || spec.baseQuery;
     const sameQuery =
       existing &&
-      existing.query === (response.query || spec.baseQuery) &&
+      existing.query === queryText &&
       config.append === true;
+    const totalValue = Number(response.total);
+    const returnedValue = Number(response.returned);
+    const hasMoreValue = response.hasMore !== undefined ? response.hasMore : response.has_more;
+    const nextCursorValue = response.nextCursor !== undefined ? response.nextCursor : response.next_cursor;
+    const snapshotRevisionValue =
+      response.snapshotRevision || response.snapshot_revision || response.known_revision || state.snapshotRevision;
+    const knownRevisionValue =
+      response.knownRevision || response.known_revision || response.snapshot_revision || state.snapshotRevision;
     const workspace = {
       spec,
       label: spec.label,
       layout: spec.layout || response.layout || "list",
-      query: response.query || spec.baseQuery,
+      query: queryText,
       sections: sameQuery ? existing.sections.map((section) => ({ ...section, nodes: section.nodes.slice() })) : sections,
       nodes: sameQuery ? existing.nodes.slice() : nodes,
-      total: Number(response.total) || (config.append && existing ? existing.total : nodes.length),
+      total: totalValue || (config.append && existing ? existing.total : nodes.length),
       returned:
         config.append && existing
-          ? existing.returned + (Number(response.returned) || nodes.length)
-          : Number(response.returned) || nodes.length,
-      hasMore: Boolean(response.has_more),
-      nextCursor: response.next_cursor || null,
+          ? existing.returned + (returnedValue || nodes.length)
+          : returnedValue || nodes.length,
+      hasMore: Boolean(hasMoreValue),
+      nextCursor: nextCursorValue || null,
       grouped: Boolean(response.grouped),
       today: response.today || localIsoDate(),
-      snapshotRevision: response.snapshot_revision || response.known_revision || state.snapshotRevision,
-      knownRevision: response.known_revision || response.snapshot_revision || state.snapshotRevision,
+      snapshotRevision: snapshotRevisionValue,
+      knownRevision: knownRevisionValue,
       files: Array.isArray(response.files) ? response.files : [],
-      notice: spec.notice || null,
-      derived: spec.derived || null,
+      notice: spec.notice || response.notice || null,
+      derived: spec.derived || response.derived || null,
       filter: state.filterText,
       truncated: Boolean(response.truncated),
       offset: Number(response.offset) || 0,
-      raw: response,
+      raw: response.raw || response,
     };
     if (sameQuery) {
       if (sections.length > 0 && workspace.nodes.length === 0) {
@@ -16368,7 +16229,59 @@ function createApp(options) {
   async function loadViewQuery(spec, options) {
     const config = options || {};
     const reload = Boolean(config.reload);
-    if (!isPaged() || !spec) return false;
+    const source = state.source;
+    if (!source || !source.can("view") || !spec) return false;
+    if (!source.can("paged")) {
+      try {
+        const result = await source.readView(spec, {
+          today: localIsoDate(),
+          filter: state.filterText,
+          limit: Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50),
+        });
+        if (source !== state.source) return false;
+        if (!result) return false;
+        if (result.id) state.activeView = result.id;
+        state.viewError = null;
+        renderTabs();
+        renderView();
+        updateEditPanel();
+        return true;
+      } catch (error) {
+        if (source !== state.source) return false;
+        if (Modules.workspace.isSnapshotUnsupported(error)) {
+          state.viewError = {
+            title: "Unsupported snapshot route",
+            reason: error.message,
+            detail: "The snapshot fallback can only project stored snapshot views.",
+            kind: (error.data && error.data.kind) || "snapshot_unsupported",
+            code: error.code,
+            raw: spec.baseQuery || null,
+            onRetry: () => reloadCurrentRoute(),
+            retryLabel: "Reload",
+          };
+          renderTabs();
+          renderView();
+          updateEditPanel();
+          return false;
+        }
+        if (error instanceof RpcFailure) {
+          state.viewError = {
+            title: "Could not load this view",
+            reason: error.message,
+            raw: spec.baseQuery || null,
+            onRetry: () => reloadCurrentRoute(),
+            retryLabel: "Reload",
+          };
+          renderTabs();
+          renderView();
+          updateEditPanel();
+          return false;
+        }
+        state.connected = false;
+        setStatus(`Disconnected: ${error.message}`);
+        return false;
+      }
+    }
     if (state.stale && !reload) {
       state.viewLoading = false;
       if (state.workspace) {
@@ -16410,9 +16323,17 @@ function createApp(options) {
     const seq = state.viewSeq + 1;
     state.viewSeq = seq;
     try {
-      const response = await rpc("view.query", params);
+      const response = await source.readView(spec, {
+        today,
+        filter: state.filterText,
+        display: state.display,
+        limit,
+        snapshotRevision: state.snapshotRevision,
+      });
+      if (source !== state.source) return false;
       if (seq !== state.viewSeq) return false;
-      if (!response || response.unchanged) {
+      if (!response) return false;
+      if (response.unchanged) {
         state.viewLoading = false;
         state.filterError = null;
         updatePagedControls();
@@ -16423,8 +16344,8 @@ function createApp(options) {
         !reload &&
         state.stale &&
         state.snapshotRevision &&
-        response.snapshot_revision &&
-        response.snapshot_revision !== state.snapshotRevision
+        response.snapshotRevision &&
+        response.snapshotRevision !== state.snapshotRevision
       ) {
         state.viewLoading = false;
         applyPagedChrome();
@@ -16440,14 +16361,15 @@ function createApp(options) {
       if (!state.stale) setStale(null);
       return true;
     } catch (error) {
+      if (source !== state.source) return false;
       if (seq !== state.viewSeq) return false;
       if (reload) state.lastRefreshFailure = error;
       state.viewLoading = false;
+      if (Modules.workspace.isMissingMethod(error)) {
+        await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+        return false;
+      }
       if (error instanceof RpcFailure) {
-        if (error.code === -32601) {
-          await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
-          return false;
-        }
         if (reload) {
           state.reloadError = `${error.message}${Modules.workspace.errorDetailText(error)}`;
           if (state.workspace) {
@@ -16510,8 +16432,10 @@ function createApp(options) {
   }
 
   async function loadMoreView() {
+    const source = state.source;
     if (
-      !isPaged() ||
+      !source ||
+      !source.can("paged") ||
       state.loadingMore ||
       !state.workspace ||
       !state.workspace.hasMore ||
@@ -16533,21 +16457,27 @@ function createApp(options) {
       state.loadMoreSeq === token &&
       state.workspace === workspace &&
       `${(state.route && state.route.path) || ""}${(state.route && state.route.search) || ""}` === routeKey;
-    const params = Modules.workspace.buildViewQueryParams(spec, {
-      today: workspace.today || localIsoDate(),
-      filter: state.filterText,
-      display: state.display,
-      limit: Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50),
-      cursor: workspace.nextCursor,
-    });
     try {
-      const response = await rpc("view.query", params);
+      const response = await source.readView(spec, {
+        today: workspace.today || localIsoDate(),
+        filter: state.filterText,
+        display: state.display,
+        limit: Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50),
+        cursor: workspace.nextCursor,
+        snapshotRevision: state.snapshotRevision,
+      });
+      if (source !== state.source) return;
       if (!stillCurrent()) return;
       if (!response || response.unchanged) return;
       applyViewResponse(spec, response, { append: true });
       announce(`Loaded ${response.returned || 0} more; ${state.workspace.returned} of ${state.workspace.total} shown.`);
     } catch (error) {
+      if (source !== state.source) return;
       if (!stillCurrent()) return;
+      if (Modules.workspace.isMissingMethod(error)) {
+        await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+        return;
+      }
       if (error instanceof RpcFailure) {
         state.viewError = {
           title: "Could not load more results",
@@ -17418,7 +17348,7 @@ function createApp(options) {
     }
     if (surface === "peek") {
       return Boolean(
-        isPaged() &&
+        sourceCan("paged") &&
           state.peekOpen &&
           currentPeekFrame() &&
           currentPeekFrame().model
@@ -17428,7 +17358,7 @@ function createApp(options) {
   }
 
   function fieldUnavailableReason(field, node, surface, model, ignorePending) {
-    if (!isPaged()) {
+    if (!sourceCan("paged")) {
       return "Field editing is available on paged task detail and Peek.";
     }
     if (isConflictsRoute()) {
@@ -17463,16 +17393,14 @@ function createApp(options) {
     if (!managedNodeId(node)) {
       return "This node has no Org ID; field editing is unsupported and no changes were written.";
     }
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    if (caps.editing !== true) {
+    if (!sourceCan("pagedEditing")) {
       return "Vault is read-only; field editing is unavailable and no changes were written.";
     }
     const method = Modules.fields ? Modules.fields.commandForField(field) : null;
-    if (!method || !methods.includes(method)) {
+    if (!method || !sourceCan("method", method)) {
       return `Unsupported: this service does not provide ${method || "this field command"}.`;
     }
-    if (!methods.includes("mutations.retry_scope")) {
+    if (!sourceCan("method", "mutations.retry_scope")) {
       return "Field editing is unavailable: the service does not provide mutations.retry_scope.";
     }
     if (!state.retryScope) {
@@ -18861,7 +18789,7 @@ function createApp(options) {
   }
 
   function checklistUnavailableReason(node, surface, model, options = {}) {
-    if (!isPaged()) return "Checklist toggling is available on paged task detail and Peek.";
+    if (!sourceCan("paged")) return "Checklist toggling is available on paged task detail and Peek.";
     if (isConflictsRoute()) return "Read-only conflicts view: checklist toggling is unavailable.";
     if (state.historyPending) return "Wait for the active undo/redo step to finish before editing.";
     if (state.boardPending) return "Wait for the active board move to finish before editing.";
@@ -18880,15 +18808,13 @@ function createApp(options) {
     if (!managedNodeId(node)) {
       return "This node has no Org ID; checklist toggling is unsupported and no changes were written.";
     }
-    const caps = state.capabilities || {};
-    const methods = Array.isArray(caps.methods) ? caps.methods : [];
-    if (caps.editing !== true) {
+    if (!sourceCan("pagedEditing")) {
       return "Vault is read-only; checklist toggling is unavailable and no changes were written.";
     }
-    if (!methods.includes("node.toggle_checklist")) {
+    if (!sourceCan("method", "node.toggle_checklist")) {
       return "Unsupported: this service does not provide node.toggle_checklist.";
     }
-    if (!methods.includes("mutations.retry_scope") || !state.retryScope) {
+    if (!sourceCan("method", "mutations.retry_scope") || !state.retryScope) {
       return "Checklist toggling is unavailable: the service did not provide a retry scope.";
     }
     if (!options.ignoreRefresh && state.stale) {
@@ -19155,7 +19081,8 @@ function createApp(options) {
   async function loadDetailTarget(target, options) {
     const config = options || {};
     const reload = Boolean(config.reload);
-    if (!isPaged()) return false;
+    const source = state.source;
+    if (!source || !source.can("detail")) return false;
     const seq = state.detailSeq + 1;
     state.detailSeq = seq;
     const requestRouteToken = detailRouteToken(state.route);
@@ -19182,9 +19109,10 @@ function createApp(options) {
       state.detail = null;
       renderDetailView();
     }
-    const params = target.key !== undefined ? { key: target.key } : { id: target.id };
     try {
-      const response = await rpc("node.detail", params);
+      const response = await source.readDetail(target);
+      if (source !== state.source) return false;
+      if (!response) return false;
       if (!detailStillCurrent()) return false;
       state.connected = true;
       const model = Modules.workspace.detailToModel(response, localIsoDate());
@@ -19212,7 +19140,7 @@ function createApp(options) {
       if (state.route && state.route.kind !== "detail" && !(state.route.kind === "key")) {
         state.route = { ...state.route, kind: "detail", name: "detail", orgId: target.id || (model.node && model.node.id) || target.key };
       }
-      applyPagedChrome();
+      if (isPaged()) applyPagedChrome();
       renderDetailView();
       rememberLastRoute(state.route ? state.route.url : "/tasks");
       setStatus(state.stale ? "Connected — reload required" : "Connected");
@@ -19228,9 +19156,14 @@ function createApp(options) {
       }
       return true;
     } catch (error) {
+      if (source !== state.source) return false;
       if (!detailStillCurrent()) return false;
       if (reload) state.lastRefreshFailure = error;
       state.detailLoading = false;
+      if (Modules.workspace.isMissingMethod(error)) {
+        await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+        return false;
+      }
       if (reload) {
         state.reloadError = error && error.message ? error.message : "detail reload failed";
         if (!(error instanceof RpcFailure)) {
@@ -19273,10 +19206,6 @@ function createApp(options) {
           renderDrafts();
           return false;
         }
-        if (error.code === -32601) {
-          await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
-          return false;
-        }
         state.detailError = {
           title: "Could not load task detail",
           reason: error.message,
@@ -19302,18 +19231,17 @@ function createApp(options) {
   }
 
   function goBackFromDetail() {
-    if (!isPaged()) return;
     if (blockSelectionWhileEditing("Finish or cancel title editing before leaving detail.")) return;
-    const target = state.returnView ? state.returnView.url : "/tasks";
+    const target = state.returnView ? state.returnView.url : isPaged() ? "/tasks" : "/";
     const selectedId = state.returnView ? state.returnView.selectedId : null;
     state.returnView = null;
     if (selectedId) state.pendingSelectId = selectedId;
     closePeekForRoute();
-    navigate(target);
+    return navigate(target);
   }
 
   function openDetailForNode(node) {
-    if (!isPaged() || !node) return;
+    if (!node) return;
     if (blockSelectionWhileEditing("Finish or cancel title editing before opening detail.")) return;
     const active = activeViewEntry();
     state.returnView = {
@@ -19690,6 +19618,8 @@ function createApp(options) {
 
   async function loadPeekDetailFrame(frame, options) {
     if (!frame) return false;
+    const source = state.source;
+    if (!source || !source.can("detail")) return false;
     const config = options || {};
     const reload = Boolean(config.reload);
     const token = (state.peekRequestSeq = (state.peekRequestSeq || 0) + 1);
@@ -19732,7 +19662,9 @@ function createApp(options) {
       return false;
     }
     try {
-      const response = await rpc("node.detail", params);
+      const response = await source.readDetail(params);
+      if (source !== state.source) return false;
+      if (!response) return false;
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
       }
@@ -19752,6 +19684,7 @@ function createApp(options) {
       renderPagedPeek();
       return true;
     } catch (error) {
+      if (source !== state.source) return false;
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
       }
@@ -20624,7 +20557,8 @@ function createApp(options) {
   async function runSearch(options) {
     const config = options || {};
     const reload = Boolean(config.reload);
-    if (!isPaged()) return false;
+    const source = state.source;
+    if (!source || !source.can("search")) return false;
     const queryText = state.search.q || "";
     const scope = state.search.scope || "vault";
     const seq = state.search.seq + 1;
@@ -20663,29 +20597,38 @@ function createApp(options) {
       cursor: config.append ? state.search.cursor || undefined : undefined,
     });
     try {
-      const response = await rpc("search.query", params);
+      const response = await source.search(params);
+      if (source !== state.source) return false;
+      if (!response) return false;
       if (seq !== state.search.seq) return false;
       state.connected = true;
+      if (response.unchanged) {
+        state.search.loading = false;
+        state.search.error = null;
+        renderSearchView();
+        setStatus(state.stale ? "Connected — reload required" : "Connected");
+        return true;
+      }
       if (
         !reload &&
         state.stale &&
         state.snapshotRevision &&
-        response.snapshot_revision &&
-        response.snapshot_revision !== state.snapshotRevision
+        response.snapshotRevision &&
+        response.snapshotRevision !== state.snapshotRevision
       ) {
         state.search.loading = false;
         state.search.error = "The vault changed since this stale snapshot. Reload before searching current data.";
         renderSearchView();
         return false;
       }
-      if (response.snapshot_revision) state.snapshotRevision = response.snapshot_revision;
+      if (response.snapshotRevision && isPaged()) state.snapshotRevision = response.snapshotRevision;
       const hits = (Array.isArray(response.hits) ? response.hits : []).map((hit) => Modules.workspace.hitModel(hit));
       state.search.hits = config.append && state.search.hits.length > 0 ? state.search.hits.concat(hits) : hits;
       state.search.total = Number(response.total) || 0;
       state.search.truncated = Boolean(response.truncated);
-      state.search.hasMore = Boolean(response.has_more);
-      state.search.nextCursor = response.next_cursor || null;
-      state.search.cursor = response.next_cursor || null;
+      state.search.hasMore = Boolean(response.hasMore);
+      state.search.nextCursor = response.nextCursor || null;
+      state.search.cursor = response.nextCursor || null;
       state.search.loading = false;
       state.search.error = null;
       storeRecentSearch(queryText);
@@ -20693,13 +20636,14 @@ function createApp(options) {
       setStatus(state.stale ? "Connected — reload required" : "Connected");
       return true;
     } catch (error) {
+      if (source !== state.source) return false;
       if (seq !== state.search.seq) return false;
       state.search.loading = false;
+      if (Modules.workspace.isMissingMethod(error)) {
+        await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
+        return false;
+      }
       if (error instanceof RpcFailure) {
-        if (error.code === -32601) {
-          await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
-          return false;
-        }
         if (reload) state.reloadError = `${error.message}${Modules.workspace.errorDetailText(error)}`;
         state.search.error = `${error.message}${Modules.workspace.errorDetailText(error)}`;
       } else {
@@ -25586,25 +25530,129 @@ function createApp(options) {
   }
 
   async function fetchRevisionProbe() {
+    const source = state.source;
+    if (!source || !source.can("paged")) return;
     try {
-      const response = await rpc("view.query", {
+      const response = await source.readView({
         query: "archived:false",
         limit: 1,
         today: localIsoDate(),
       });
-      if (response && (response.snapshot_revision || response.known_revision)) {
-        state.snapshotRevision = response.snapshot_revision || response.known_revision;
-      }
+      if (source !== state.source || !response) return;
+      const revision = response.snapshotRevision || response.knownRevision;
+      if (revision) state.snapshotRevision = revision;
     } catch (error) {
-      if (error instanceof RpcFailure && error.code === -32601) {
+      if (source !== state.source) return;
+      if (Modules.workspace.isMissingMethod(error)) {
         throw error;
       }
       if (!(error instanceof RpcFailure)) throw error;
     }
   }
 
+  async function handleSnapshotRoute(options) {
+    const config = options || {};
+    if (!state.source) return false;
+    const route = currentLocationRoute();
+    state.route = route;
+    state.filterText = route.filter || "";
+    state.viewError = null;
+    if (route.kind === "search") {
+      state.detail = null;
+      state.detailError = null;
+      state.search.q = route.q || "";
+      state.search.scope = route.scope || "vault";
+      if (!config.reload) {
+        state.search.hits = [];
+        state.search.total = 0;
+        state.search.error = null;
+        state.search.loading = false;
+        state.search.hasMore = false;
+        state.search.nextCursor = null;
+        state.search.truncated = false;
+      }
+      renderSearchView();
+      updateActiveNav();
+      if (state.search.q.trim()) {
+        const ok = await runSearch({ append: false, reload: Boolean(config.reload) });
+        if (!config.initial && route.url) rememberLastRoute(route.url);
+        return ok;
+      }
+      if (!config.initial && route.url) rememberLastRoute(route.url);
+      return true;
+    }
+    if (route.kind === "detail") {
+      const ok = await loadDetailTarget({ id: route.orgId }, { reload: Boolean(config.reload) });
+      updateActiveNav();
+      if (!config.initial && route.url) rememberLastRoute(route.url);
+      return ok;
+    }
+    if (route.kind === "key") {
+      const ok = await loadDetailTarget({ key: route.key }, { reload: Boolean(config.reload) });
+      updateActiveNav();
+      if (!config.initial && route.url) rememberLastRoute(route.url);
+      return ok;
+    }
+    if (
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      route.kind === "saved-view"
+    ) {
+      state.detail = null;
+      state.detailError = null;
+      const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
+      if (!spec) {
+        state.viewError = {
+          title: route.kind === "saved-view" ? "View not found" : "Could not load this view",
+          reason:
+            route.kind === "saved-view"
+              ? `View “${route.viewId || ""}” was not found on this device.`
+              : "This route is not available in the snapshot fallback.",
+          kind: route.kind === "saved-view" ? "view_not_found" : "snapshot_route_error",
+          raw: null,
+          onRetry: () => reloadCurrentRoute(),
+          retryLabel: "Reload",
+        };
+        renderTabs();
+        renderView();
+        updateEditPanel();
+        updateActiveNav();
+        return false;
+      }
+      const ok = await loadViewQuery(spec, { reload: Boolean(config.reload) });
+      renderTabs();
+      renderView();
+      updateEditPanel();
+      updateActiveNav();
+      if (!config.initial && route.url) rememberLastRoute(route.url);
+      return ok;
+    }
+    if (route.kind === "conflicts") {
+      state.route = "conflicts";
+      state.detail = null;
+      state.detailError = null;
+      renderTabs();
+      renderView();
+      updateEditPanel();
+      updateActiveNav();
+      if (!config.initial && route.url) rememberLastRoute(route.url);
+      return true;
+    }
+    if (route.kind === "root") {
+      state.detail = null;
+      state.detailError = null;
+      renderTabs();
+      renderView();
+      updateEditPanel();
+      updateActiveNav();
+      return true;
+    }
+    return false;
+  }
+
   async function handleRoute(options) {
-    if (!isPaged()) return false;
+    if (!isPaged()) return handleSnapshotRoute(options);
     const config = options || {};
     clearComposerFeedback();
     if (titleEditorActive() && !config.allowDuringEdit) {
@@ -25852,6 +25900,8 @@ function createApp(options) {
   }
 
   async function switchToFallback(message) {
+    if (state.source) state.source.dispose();
+    state.source = null;
     if (state.inlineEditor) {
       state.inlineEditor = null;
       restoreEditTitleHome();
@@ -25871,6 +25921,7 @@ function createApp(options) {
     state.stale = false;
     setStale(null);
     if (view) view.replaceChildren();
+    installDataSource(state.capabilities, { forceSnapshot: true });
     try {
       await rpc("system.ping");
       await refreshSnapshot();
@@ -26101,7 +26152,7 @@ function createApp(options) {
 
   if (searchTrigger && typeof searchTrigger.addEventListener === "function") {
     searchTrigger.addEventListener("click", () => {
-      if (isPaged()) pointerInvoke("search.open");
+      if (sourceCan("search")) pointerInvoke("search.open");
     });
   }
   if (helpTrigger && typeof helpTrigger.addEventListener === "function") {
@@ -26129,7 +26180,7 @@ function createApp(options) {
   }
   if (viewSearchButton && typeof viewSearchButton.addEventListener === "function") {
     viewSearchButton.addEventListener("click", () => {
-      if (isPaged()) pointerInvoke("search.open");
+      if (sourceCan("search")) pointerInvoke("search.open");
     });
   }
   if (peekToggleButton && typeof peekToggleButton.addEventListener === "function") {

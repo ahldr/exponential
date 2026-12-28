@@ -7,8 +7,8 @@ model. Example: `rg -n 'function (openPalette|renderPalette)\(' crates/daemon/we
 
 | Feature | Search in `app.js` | Smaller module first |
 |---|---|---|
-| Launch, reload, stale state | `consumeLaunchToken`, `connectPaged`, `checkConnection`, `refreshSnapshot` | `workspace.js` for `capabilitiesSupportPaged` |
-| Routes, views, search | `handleRoute`, `renderPagedView`, `runSearch` | `workspace.js` for `parseRoute`, `buildViewQueryParams`, `buildSearchParams` |
+| Launch, reload, stale state | `consumeLaunchToken`, `connectPaged`, `installDataSource`, `checkConnection`, `refreshSnapshot` | `workspace.js` for `capabilitiesSupportPaged`, `createDataSource`, `isMissingMethod` |
+| Routes, views, search | `handleRoute`, `renderPagedView`, `runSearch` | `workspace.js` for `createDataSource` (`readView`, `readDetail`, `search`, `can`, `dispose`), `parseRoute`, `buildViewQueryParams`, `buildSearchParams` |
 | Selection, board, structure | `refreshPagedSelectionDom`, `executeBoardMovePlan`, `executeStructureCommand`, `buildTreeInfo` | `views.js`, `workspace.js` |
 | Keys, help, palette | `setupKeyEngine`, `executeCommand`, `renderPalette` | `commands.js`, `keys.js`, `palette.js`, `help.js`, `remap.js` |
 | Detail and Peek | `renderDetailView`, `openPeekForNode`, `restorePeekReturn` | `surfaces.js`, `fields.js`, `dates.js` |
