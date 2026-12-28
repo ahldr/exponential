@@ -8,20 +8,24 @@ the SVG sprite and `#app-root`; it loads `/boot.js` synchronously before
 with `/pwa-policy.js` as its only `importScripts` dependency.
 
 `ui/shell.jsx` renders the Solid root, topbar, sidebar, connection gate,
-banners, toast, live regions and `TitleEditPanel`/`TitleInput` over
-`ui/model.js` signals (`ui/globals.js` preserves jsdom document/window globals
-around signal-driven DOM updates). `ui/inline-title.jsx` owns the shared
-single-input title control and its legacy mount (`createInlineTitleMount`);
-`app.mjs` moves that input between the panel slot and the inline wrapper while
-keeping one route and selection owner. Connection/PWA chrome is rendered from
-signals; `pwa.js` publishes `subscribe()` chrome snapshots while retaining
-`exp:pwa-service-state`. `legacy-hosts.js` builds the temporary route skeleton,
-drafts sidebar and palette/help overlay markup inside Solid-rendered
-`data-legacy-host` hosts for surfaces owned by later slices. `app.mjs` owns
-idempotent `dispose()`, listener/timer/channel cleanup, connection epochs and
-late-read rejection. Plain JavaScript modules remain the pure models and DOM
-helpers; new UI uses plain JavaScript JSX compiled by Vite and
-`vite-plugin-solid`.
+banners, toast, live regions, `TitleEditPanel`/`TitleInput`, and the overlay
+hosts `#palette-root` and `#modal-root`. `ui/overlays.jsx` owns the command
+palette and help dialog, and `ui/keymap.jsx` owns the keymap/import/export
+dialogs inside `#modal-root`; `app.mjs` drives them through `ui/model.js`
+signals (`palette`, `help`, `keymap`) while retaining the keyboard engine and
+command handlers. `ui/globals.js` preserves jsdom document/window globals around
+signal-driven DOM updates. `ui/inline-title.jsx` owns the shared single-input
+title control and its legacy mount (`createInlineTitleMount`); `app.mjs` moves
+that input between the panel slot and the inline wrapper while keeping one
+route and selection owner. Connection/PWA chrome is rendered from signals;
+`pwa.js` publishes `subscribe()` chrome snapshots while retaining
+`exp:pwa-service-state`. `legacy-hosts.js` builds the temporary route skeleton
+and drafts sidebar inside Solid-rendered `data-legacy-host` hosts; legacy
+modals remain in `#modal-root` alongside the Solid keymap host until their
+slice migrates them. `app.mjs` owns idempotent `dispose()`, listener/timer/
+channel cleanup, connection epochs and late-read rejection. Plain JavaScript
+modules remain the pure models and DOM helpers; new UI uses plain JavaScript
+JSX compiled by Vite and `vite-plugin-solid`.
 
 `build-web.mjs` builds `app.js` (minified IIFE), `client.cjs` (the CommonJS
 test build) and `visual.js` from `test-fixtures/visual.mjs` into the target
@@ -42,7 +46,7 @@ model. Example: `rg -n 'function (openPalette|renderPalette)\(' crates/daemon/we
 | Shell chrome, navigation, shared title control | `publishShell`, `publishBanners`, `publishTitleModels`, `bindUiActions`, `handleShellNavigation`, `handlePwaChrome`, `buildInlineTitleEditor` | `ui/shell.jsx`, `ui/model.js`, `ui/inline-title.jsx`, `ui/primitives.jsx`, `legacy-hosts.js`, `pwa.js` |
 | Routes, views, search | `handleRoute`, `handleSnapshotRoute`, `renderPagedView`, `runSearch` | `workspace.js` for `createDataSource` (`readView`, `readDetail`, `search`, `can`, `dispose`), `parseRoute`, `buildViewQueryParams`, `buildSearchParams` |
 | Selection, board, structure | `refreshPagedSelectionDom`, `executeBoardMovePlan`, `executeStructureCommand`, `buildTreeInfo` | `views.js`, `workspace.js` |
-| Keys, help, palette | `setupKeyEngine`, `executeCommand`, `renderPalette` | `commands.js`, `keys.js`, `palette.js`, `help.js`, `remap.js` |
+| Keys, help, palette | `setupKeyEngine`, `executeCommand`, `renderPalette`, `renderKeymapModal` | `commands.js`, `keys.js`, `palette.js`, `help.js`, `remap.js`, `ui/overlays.jsx`, `ui/keymap.jsx` |
 | Detail and Peek | `renderDetailView`, `openPeekForNode`, `restorePeekReturn` | `surfaces.js`, `fields.js`, `dates.js` |
 | Title, state, completion | `executeEditTitle`, `executeWorkflowStateChange`, `performLifecycle` | `dispatcher.js` for confirmation and retry |
 | Capture and drafts | `submitComposer`, `recoverDraft`, `handleDraftStorageEvent` | `composer.js`, `drafts.js` |
