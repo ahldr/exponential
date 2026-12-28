@@ -1144,34 +1144,45 @@ test("pointer controls dispatch the same named commands with explicit targets an
 
 test("command handler map rejects duplicate handlers and commands missing from the registry", () => {
   const registry = Commands.createRegistry();
-  const handler = () => undefined;
+  const first = () => "first";
+  const second = () => "second";
   assert.throws(
     () =>
       createCommandHandlerMap(registry, {
-        navigation: { "missing.command": handler },
+        navigation: [["missing.command", first]],
       }),
     /Command missing\.command is missing from the command registry/
   );
   assert.throws(
     () =>
       createCommandHandlerMap(registry, {
-        navigation: { "motion.next": handler },
-        edit: { "motion.next": handler },
+        edit: [
+          ["node.delete", first],
+          ["node.delete", second],
+        ],
+      }),
+    /Duplicate command handler for node\.delete/
+  );
+  assert.throws(
+    () =>
+      createCommandHandlerMap(registry, {
+        navigation: [["motion.next", first]],
+        edit: [["motion.next", second]],
       }),
     /Duplicate command handler for motion\.next/
   );
   assert.throws(
     () =>
       createCommandHandlerMap(registry, {
-        edit: { "node.delete": null },
+        edit: [["node.delete", null]],
       }),
     /Missing command handler for node\.delete in edit/
   );
   const handlers = createCommandHandlerMap(registry, {
-    navigation: { "motion.next": handler },
-    edit: {},
+    navigation: [["motion.next", first]],
+    edit: [],
   });
-  assert.equal(handlers.get("motion.next"), handler);
+  assert.equal(handlers.get("motion.next"), first);
   assert.equal(handlers.has("quickOpen.tasks"), false);
 });
 
