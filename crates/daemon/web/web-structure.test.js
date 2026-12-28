@@ -110,6 +110,14 @@ function countSent(client, method) {
   return client.sent.filter((entry) => entry.method === method).length;
 }
 
+async function rawRpc(client, method, params) {
+  const response = await client.fetch("http://127.0.0.1:4321/rpc", {
+    method: "POST",
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  return response.json();
+}
+
 function makeNodes() {
   const base = (overrides) => ({
     path: "work.org",
@@ -274,6 +282,7 @@ function createStructureServer(options = {}) {
     return true;
   }
   function structureCommand(request) {
+    if (!state.editing) return rpcError(-32011, "read-only vault");
     const params = request.params || {};
     if (params.retry_scope !== "scope-structure") {
       return rpcError(-32004, "retry scope does not match");
@@ -342,10 +351,30 @@ function createStructureServer(options = {}) {
     state.ledger.set(params.retry_key, { fingerprint, result });
     return rpcResponse(result);
   }
-  function historyStep(undo) {
+  function historyStep(undo, request) {
+    const params = request.params || {};
+    if (params.retry_scope !== "scope-structure") {
+      return rpcError(-32004, "retry scope does not match");
+    }
+    if (typeof params.retry_key !== "string" || !params.retry_key) {
+      return rpcError(-32602, "retry_key is required");
+    }
+    const fingerprint = JSON.stringify({ method: request.method, params });
+    const prior = state.ledger.get(params.retry_key);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) {
+        return rpcError(-32004, "retry key already used for a different request");
+      }
+      if (prior.error) return prior.error;
+      return rpcResponse(clone(prior.result));
+    }
     const stack = undo ? state.history : state.historyRedo;
     const entry = stack.pop();
-    if (!entry) return rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
+    if (!entry) {
+      const error = rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
+      state.ledger.set(params.retry_key, { fingerprint, error });
+      return error;
+    }
     state.nodes = clone(undo ? entry.beforeNodes : entry.afterNodes);
     state.revision = undo ? entry.beforeRevisionNumber : entry.afterRevisionNumber;
     state.snapshotRevision = undo ? entry.beforeSnapshot : entry.afterSnapshot;
@@ -363,6 +392,7 @@ function createStructureServer(options = {}) {
       actor: "shared-rpc-credential",
       actor_label: "browser-preview",
     };
+    state.ledger.set(params.retry_key, { fingerprint, result });
     return rpcResponse(result);
   }
   const server = createMockServer(snapshot, {
@@ -522,8 +552,8 @@ function createStructureServer(options = {}) {
       "node.demote_subtree": structureCommand,
       "node.reorder_subtree": structureCommand,
       "node.set_parent": structureCommand,
-      "history.undo": () => historyStep(true),
-      "history.redo": () => historyStep(false),
+      "history.undo": (request) => historyStep(true, request),
+      "history.redo": (request) => historyStep(false, request),
     },
   });
   state = server.state;
@@ -692,6 +722,16 @@ test("promote and demote keyboard and palette commands preview, apply with captu
   const demoteApply = harness.client.sent.find((entry) => entry.method === "node.demote_subtree");
   assert.equal(demoteApply.params.id, "child");
   assert.equal(server.state.nodes.find((node) => node.id === "child").level, 2);
+  const wrongScope = await rawRpc(harness.client, "history.undo", {
+    retry_scope: "wrong-scope",
+    retry_key: "retry-wrong-scope",
+  });
+  assert.equal(wrongScope.error.code, -32004);
+  const missingKey = await rawRpc(harness.client, "history.redo", {
+    retry_scope: "scope-structure",
+  });
+  assert.equal(missingKey.error.code, -32602);
+  assert.equal(server.state.nodes.find((node) => node.id === "child").level, 2);
 
   // Undo restores the previous level through history.undo and refreshes.
   await harness.app.executeCommand("edit.undo", { kind: "app", ids: [], count: 1 }, { source: "key", args: {} });
@@ -739,6 +779,14 @@ test("stale preview and read-only capabilities refuse structure edits with zero 
   assert.equal(roHarness.app.engine.getContext().capabilities.move, false);
   assert.equal(roHarness.client.sent.filter((entry) => entry.method === "command.preview" || entry.method.endsWith("_subtree")).length, 0);
   const roBefore = clone(readOnly.state.nodes);
+  const readOnlyRefusal = await rawRpc(roHarness.client, "node.promote_subtree", {
+    retry_scope: "scope-structure",
+    retry_key: "retry-read-only",
+    id: "two",
+    expected_revisions: { "work.org": "file-rev-paged-1" },
+  });
+  assert.equal(readOnlyRefusal.error.code, -32011);
+  assert.deepEqual(readOnly.state.nodes, roBefore);
   const roPalette = setup(createStructureServer({ editing: false }), { pathname: "/outline" });
   await openView(roPalette);
   const rpd = roPalette.doc;

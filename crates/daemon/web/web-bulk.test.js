@@ -118,6 +118,7 @@ function hashRevision(text) {
 
 function makeOrgServer(options = {}) {
   const settings = options || {};
+  const customHandlers = settings.handlers || {};
   const scope = "scope-bulk";
   const fixture = {
     scope,
@@ -171,14 +172,12 @@ function makeOrgServer(options = {}) {
     ledger: new Map(),
     undo: [],
     redo: [],
-    stopAtItemIndex: settings.stopAtItemIndex === undefined ? null : settings.stopAtItemIndex,
     pageRevisionMismatch: Boolean(settings.pageRevisionMismatch),
     failBatchOnce: Boolean(settings.failBatchOnce),
     failBatchCode: settings.failBatchCode || -32602,
     failBatchMessage: settings.failBatchMessage || "forced batch failure",
     failReloadAfterBatch: Boolean(settings.failReloadAfterBatch),
     failViewOnce: false,
-    previewFailure: settings.previewFailure || null,
     docs: new Map(),
     revisionCounter: 1,
   };
@@ -403,11 +402,20 @@ function makeOrgServer(options = {}) {
         break;
       }
       case "node.archive": {
-        changed = !item.tags.includes("ARCHIVE");
-        if (changed) item.tags = [...item.tags, "ARCHIVE"];
+        if (found.doc.items.some((candidate) => candidate.parent_id === item.id)) {
+          return { error: { code: -32602, message: "target has child nodes; archive or delete children first" } };
+        }
+        if (item.tags.includes("ARCHIVE")) {
+          return { error: { code: -32602, message: "node is already archived" } };
+        }
+        item.tags.push("ARCHIVE");
+        changed = true;
         break;
       }
       case "node.delete": {
+        if (found.doc.items.some((candidate) => candidate.parent_id === item.id)) {
+          return { error: { code: -32602, message: "target has child nodes; archive or delete children first" } };
+        }
         found.doc.items = found.doc.items.filter((candidate) => candidate.id !== item.id);
         changed = true;
         break;
@@ -475,107 +483,71 @@ function makeOrgServer(options = {}) {
     }
     return null;
   }
-  function batchApply(params) {
+  function editItems(patches) {
+    const beforeFiles = filesList();
+    const beforeSnapshot = docsSnapshot();
+    for (const [id, patch] of Object.entries(patches)) {
+      const found = findNode(id);
+      if (!found) throw new Error(`missing ${id}`);
+      if (patch.delete === true) {
+        found.doc.items = found.doc.items.filter((candidate) => candidate.id !== id);
+        continue;
+      }
+      Object.assign(found.item, patch);
+    }
+    const afterFiles = filesList();
+    const files = afterFiles
+      .map((after) => {
+        const before = beforeFiles.find((file) => file.path === after.path);
+        if (!before || before.revision === after.revision) return null;
+        return {
+          path: after.path,
+          before_revision: before.revision,
+          after_revision: after.revision,
+        };
+      })
+      .filter(Boolean);
+    let undoToken = null;
+    if (files.length > 0) {
+      state.revisionCounter += 1;
+      undoToken = `undo-${state.revisionCounter}`;
+      state.undo.push({
+        token: undoToken,
+        files,
+        beforeDocs: beforeSnapshot,
+        afterDocs: docsSnapshot(),
+      });
+      state.redo.length = 0;
+    }
+    return { undoToken, files };
+  }
+  function batchResponse(request, result) {
+    const params = request.params || {};
     const envelope = validateEnvelope(params);
-    if (envelope) return envelope;
-    state.batches.push(clone(params));
-    state.mutations.push({ method: "batch.apply", params: clone(params) });
+    if (envelope) return rpcError(envelope.error.code, envelope.error.message);
     const items = Array.isArray(params.items) ? params.items : [];
     if (items.length < 1 || items.length > 64) {
-      return { error: { code: -32602, message: "batch.apply requires 1 to 64 items" } };
+      return rpcError(-32602, "batch.apply requires 1 to 64 items");
     }
+    state.batches.push(clone(params));
+    state.mutations.push({ method: "batch.apply", params: clone(params) });
     const fingerprint = JSON.stringify(params.items);
     const prior = state.ledger.get(params.retry_key);
     if (prior) {
       if (prior.fingerprint !== fingerprint) {
-        return { error: { code: -32004, message: "retry key already used for a different request" } };
+        return rpcError(-32004, "retry key already used for a different request");
       }
-      if (prior.error) return { error: prior.error };
-      return { result: clone(prior.result) };
+      if (prior.error) {
+        return rpcError(prior.error.code, prior.error.message, prior.error.data);
+      }
+      return rpcResponse(clone(prior.result));
     }
-    const beforeSnapshot = docsSnapshot();
-    const baseMap = new Map(filesList().map((file) => [file.path, file.revision]));
-    const beforeFiles = new Map(filesList().map((file) => [file.path, file]));
-    const results = [];
-    let stopped = false;
-    let changed = false;
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (stopped) {
-        results.push({
-          index,
-          method: item.method,
-          status: "skipped",
-          reason: "stopped after revision conflict",
-        });
-        continue;
-      }
-      if (state.stopAtItemIndex !== null && index === state.stopAtItemIndex) {
-        stopped = true;
-        results.push({
-          index,
-          method: item.method,
-          status: "rejected",
-          error: { code: -32003, message: "stale file revision; reload and re-preview" },
-        });
-        continue;
-      }
-      const outcome = applyItemToDoc(item.method, item.params || {}, baseMap);
-      if (outcome.error) {
-        if (outcome.error.code === -32003) stopped = true;
-        results.push({
-          index,
-          method: item.method,
-          status: "rejected",
-          error: outcome.error,
-        });
-        continue;
-      }
-      if (outcome.changed) changed = true;
-      results.push({
-        index,
-        method: item.method,
-        status: "applied",
-        changed: outcome.changed,
-        result: outcome.result,
-      });
-    }
-    let undoToken = null;
-    if (changed) {
-      const after = filesList();
-      const files = after
-        .map((file) => {
-          const before = beforeFiles.get(file.path);
-          if (!before || before.revision === file.revision) return null;
-          return {
-            path: file.path,
-            before_revision: before.revision,
-            after_revision: file.revision,
-          };
-        })
-        .filter(Boolean);
-      if (files.length > 0) {
-        state.revisionCounter += 1;
-        undoToken = `undo-${state.revisionCounter}`;
-        state.undo.push({
-          token: undoToken,
-          files,
-          beforeDocs: beforeSnapshot,
-          afterDocs: docsSnapshot(),
-        });
-        state.redo.length = 0;
-      }
-    }
-    const result = {
-      changed,
-      stopped,
-      results,
-      actor: "shared-rpc-credential",
-      actor_label: params.actor_label || null,
-      undo_token: undoToken,
-    };
     state.ledger.set(params.retry_key, { fingerprint, result });
-    return { result };
+    if (state.failReloadAfterBatch && result.changed) {
+      state.failReloadAfterBatch = false;
+      state.failViewOnce = true;
+    }
+    return rpcResponse(result);
   }
   function historyStep(undo, params) {
     const envelope = validateEnvelope(params);
@@ -743,6 +715,7 @@ function makeOrgServer(options = {}) {
       },
     }),
     handlers: {
+      ...customHandlers,
       "diagnostics.list": () =>
         rpcResponse({ vault: "BulkVault", coordination_checked: true, count: 0, diagnostics: [] }),
       "changes.poll": () =>
@@ -769,25 +742,19 @@ function makeOrgServer(options = {}) {
           return rpcError(-32602, "preview must not contain a retry envelope");
         }
         state.previews.push(clone(params));
-        if (state.previewFailure && state.previewFailure.id === body.id) {
-          return rpcError(state.previewFailure.code, state.previewFailure.message);
-        }
         const outcome = previewCommand(params.command, body);
         if (outcome.error) return rpcError(outcome.error.code, outcome.error.message);
         return rpcResponse(outcome.preview);
       },
-      "batch.apply": (request) => {
+      "batch.apply": (request, state) => {
         if (state.failBatchOnce) {
           state.failBatchOnce = false;
           return rpcError(state.failBatchCode, state.failBatchMessage);
         }
-        const outcome = batchApply(request.params || {});
-        if (outcome.error) return rpcError(outcome.error.code, outcome.error.message, outcome.error.data);
-        if (state.failReloadAfterBatch && outcome.result && outcome.result.changed) {
-          state.failReloadAfterBatch = false;
-          state.failViewOnce = true;
+        if (typeof customHandlers["batch.apply"] !== "function") {
+          return rpcError(-32602, "batch.apply handler is not scripted");
         }
-        return rpcResponse(outcome.result);
+        return customHandlers["batch.apply"](request, state);
       },
       "history.undo": (request) => {
         if (!state.methods.includes("history.undo")) return rpcError(-32601, "method not found");
@@ -805,6 +772,8 @@ function makeOrgServer(options = {}) {
   });
   state = server.state;
   Object.assign(state, fixture);
+  state.editItems = editItems;
+  state.batchResponse = batchResponse;
   server.files = filesList;
   server.revision = revisionForPath;
   server.text = (path) => {
@@ -824,7 +793,10 @@ function makeOrgServer(options = {}) {
 async function setup(options = {}) {
   const doc = createDocument();
   const win = makeWindow(options);
-  const server = makeOrgServer(options.server || {});
+  const server = makeOrgServer({
+    ...(options.server || {}),
+    ...(options.handlers ? { handlers: options.handlers } : {}),
+  });
   const client = createGatedClient(server, {
     gates: options.gates || [],
     failures: options.failures || [],
@@ -987,7 +959,122 @@ test("selection toolbar, palette and context menu share bulk commands and separa
 });
 
 test("priority and state bulk action preview entire selection read-only before batch.apply with receipts and undo", async () => {
-  const { doc, server, app } = await setup();
+  const { doc, server, app } = await setup({
+    handlers: {
+      "batch.apply": (request, state) => {
+        if (request.params.items[0].method === "node.set_priority") {
+          const applied = state.editItems({
+            "task-one": { priority: "C" },
+            "task-two": { priority: "C" },
+          });
+          const file = applied.files[0];
+          return state.batchResponse(request, {
+            changed: true,
+            stopped: false,
+            results: [
+              {
+                index: 0,
+                method: "node.set_priority",
+                status: "applied",
+                changed: true,
+                result: {
+                  changed: true,
+                  id: "task-one",
+                  path: "work.org",
+                  revision: file.after_revision,
+                  files: [
+                    {
+                      path: "work.org",
+                      before_revision: file.before_revision,
+                      after_revision: file.after_revision,
+                      changed: true,
+                    },
+                  ],
+                },
+              },
+              {
+                index: 1,
+                method: "node.set_priority",
+                status: "applied",
+                changed: true,
+                result: {
+                  changed: true,
+                  id: "task-two",
+                  path: "work.org",
+                  revision: file.after_revision,
+                  files: [
+                    {
+                      path: "work.org",
+                      before_revision: file.before_revision,
+                      after_revision: file.after_revision,
+                      changed: true,
+                    },
+                  ],
+                },
+              },
+            ],
+            actor: "shared-rpc-credential",
+            actor_label: request.params.actor_label,
+            undo_token: applied.undoToken,
+          });
+        }
+        const applied = state.editItems({
+          "task-two": { keyword: "DONE" },
+          "task-three": { keyword: "DONE" },
+        });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_workflow_state",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-two",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+            {
+              index: 1,
+              method: "node.set_workflow_state",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-three",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
   const beforeFile = server.text("work.org");
@@ -1096,7 +1183,76 @@ test("priority and state bulk action preview entire selection read-only before b
 });
 
 test("archive and delete previews list targets, receipts and undo; oversized delete warns", async () => {
-  const { doc, server, app } = await setup();
+  const { doc, server, app } = await setup({
+    handlers: {
+      "batch.apply": (request, state) => {
+        if (request.params.items[0].method === "node.archive") {
+          const applied = state.editItems({ "task-one": { tags: ["ops", "ARCHIVE"] } });
+          const file = applied.files[0];
+          return state.batchResponse(request, {
+            changed: true,
+            stopped: false,
+            results: [
+              {
+                index: 0,
+                method: "node.archive",
+                status: "applied",
+                changed: true,
+                result: {
+                  changed: true,
+                  id: "task-one",
+                  path: "work.org",
+                  revision: file.after_revision,
+                  files: [
+                    {
+                      path: "work.org",
+                      before_revision: file.before_revision,
+                      after_revision: file.after_revision,
+                      changed: true,
+                    },
+                  ],
+                },
+              },
+            ],
+            actor: "shared-rpc-credential",
+            actor_label: request.params.actor_label,
+            undo_token: applied.undoToken,
+          });
+        }
+        const applied = state.editItems({ "task-two": { delete: true } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.delete",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-two",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   const before = server.text("work.org");
   await selectRow(doc, "task-one");
   await selectionAction(doc, "bulk.archive").click();
@@ -1132,7 +1288,44 @@ test("archive and delete previews list targets, receipts and undo; oversized del
   assert.equal(server.text("work.org"), before);
 
   // A delete too large to record warns visibly and is non-undoable.
-  const evict = await setup({ server: { historyBytes: 80 } });
+  const evict = await setup({
+    server: { historyBytes: 80 },
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-two": { delete: true } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.delete",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-two",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   await selectRow(evict.doc, "task-two");
   await selectionAction(evict.doc, "bulk.delete").click();
   await settle();
@@ -1177,15 +1370,7 @@ test("bulk actions keep unsupported combinations disabled with a reason and read
   assert.equal(readOnly.server.state.batches.length, 0);
 
   // Parent with child is refused by preview, so apply stays disabled with a reason.
-  const withChild = await setup({
-    server: {
-      previewFailure: {
-        id: "task-one",
-        code: -32602,
-        message: "archive refused: target has child nodes; archive or delete children first",
-      },
-    },
-  });
+  const withChild = await setup();
   withChild.server.state.docs.get("work.org").items.push({
     id: "task-child",
     title: "Child task",
@@ -1336,7 +1521,35 @@ function orderedIds(app) {
 }
 
 test("external change stale refusal preserves selection and preview, and Reload latest re-previews fresh bytes", async () => {
-  const { doc, server, app } = await setup();
+  const { doc, server, app } = await setup({
+    handlers: {
+      "batch.apply": (request, state) =>
+        state.batchResponse(request, {
+          changed: false,
+          stopped: true,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "rejected",
+              error: {
+                code: -32003,
+                message: "files changed; reload and re-preview against fresh bytes",
+              },
+            },
+            {
+              index: 1,
+              method: "node.set_priority",
+              status: "skipped",
+              reason: "stopped after revision conflict",
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: null,
+        }),
+    },
+  });
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
   const originalRevision = server.revision("work.org");
@@ -1397,7 +1610,58 @@ test("external change stale refusal preserves selection and preview, and Reload 
 });
 
 test("stopped batch reports per-item receipts, retains unresolved selection, never replays the prefix and undoes applied items", async () => {
-  const { doc, server, app } = await setup({ server: { stopAtItemIndex: 1 } });
+  const { doc, server, app } = await setup({
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-one": { priority: "C" } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: true,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+            {
+              index: 1,
+              method: "node.set_priority",
+              status: "rejected",
+              error: {
+                code: -32003,
+                message: "stale file revision; reload and re-preview",
+              },
+            },
+            {
+              index: 2,
+              method: "node.set_priority",
+              status: "skipped",
+              reason: "stopped after revision conflict",
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   const before = server.text("work.org");
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
@@ -1562,7 +1826,44 @@ test("destructive batch above 20 requires identity confirmation with count, samp
 
 test("held batch.apply marks pending rows without optimistic writes, blocks duplicate apply and Esc until settled", async () => {
   const gates = [];
-  const harness = await setup({ gates });
+  const harness = await setup({
+    gates,
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-one": { priority: "C" } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   const { doc, server, app, client } = harness;
   const gate = createGate("batch.apply", "before");
   gates.push(gate);
@@ -1616,7 +1917,44 @@ test("held batch.apply marks pending rows without optimistic writes, blocks dupl
 
 test("uncertain batch outcome keeps unknown receipts, selection and preview, never auto-retries and reconciles only after Reload", async () => {
   const gates = [];
-  const harness = await setup({ gates });
+  const harness = await setup({
+    gates,
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-one": { priority: "C" } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   const { doc, server, app, client } = harness;
   const batchRequests = () => client.sent.filter((entry) => entry.method === "batch.apply").length;
   await selectRow(doc, "task-one");
@@ -1845,7 +2183,44 @@ test("terminal failure paths clear pending row attributes and keep live modal fo
   assert.equal(failed.server.state.batches.length, 0);
   assert.ok(failed.doc.activeElement && failed.doc.activeElement !== failed.doc.body);
 
-  const refreshFailed = await setup({ server: { failReloadAfterBatch: true } });
+  const refreshFailed = await setup({
+    server: { failReloadAfterBatch: true },
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-one": { priority: "C" } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   await selectRow(refreshFailed.doc, "task-one");
   await selectionAction(refreshFailed.doc, "bulk.setPriority").click();
   await settle();
@@ -1890,7 +2265,30 @@ test("selection dialog resolving focus stays on cancel, not body", async () => {
 });
 
 test("cross-page selection survives stale Reload and updates expected revisions for re-preview", async () => {
-  const run = await setup({ server: { count: 30, pageSize: 25 } });
+  const run = await setup({
+    server: { count: 30, pageSize: 25 },
+    handlers: {
+      "batch.apply": (request, state) =>
+        state.batchResponse(request, {
+          changed: false,
+          stopped: true,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "rejected",
+              error: {
+                code: -32003,
+                message: "files changed; reload and re-preview against fresh bytes",
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: null,
+        }),
+    },
+  });
   run.doc.byId("view").focus();
   keydown(run.doc, run.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
@@ -2052,6 +2450,65 @@ test("multi-file batch apply combines per-file history and undo restores exact b
         ],
       },
     },
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({
+          "task-one": { priority: "C" },
+          "other-one": { priority: "C" },
+        });
+        const work = applied.files.find((file) => file.path === "work.org");
+        const other = applied.files.find((file) => file.path === "other.org");
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: work.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: work.before_revision,
+                    after_revision: work.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+            {
+              index: 1,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "other-one",
+                path: "other.org",
+                revision: other.after_revision,
+                files: [
+                  {
+                    path: "other.org",
+                    before_revision: other.before_revision,
+                    after_revision: other.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
   });
   const beforeWork = server.text("work.org");
   const beforeOther = server.text("other.org");
@@ -2124,7 +2581,77 @@ test("scheduled, deadline, effort and energy previews use shared command shapes 
 });
 
 test("delete history eviction warning triggers after a later applied batch evicts the delete entry", async () => {
-  const { doc, server, app } = await setup({ server: { historyEntries: 1 } });
+  const { doc, server, app } = await setup({
+    server: { historyEntries: 1 },
+    handlers: {
+      "batch.apply": (request, state) => {
+        if (request.params.items[0].method === "node.delete") {
+          const applied = state.editItems({ "task-two": { delete: true } });
+          const file = applied.files[0];
+          return state.batchResponse(request, {
+            changed: true,
+            stopped: false,
+            results: [
+              {
+                index: 0,
+                method: "node.delete",
+                status: "applied",
+                changed: true,
+                result: {
+                  changed: true,
+                  id: "task-two",
+                  path: "work.org",
+                  revision: file.after_revision,
+                  files: [
+                    {
+                      path: "work.org",
+                      before_revision: file.before_revision,
+                      after_revision: file.after_revision,
+                      changed: true,
+                    },
+                  ],
+                },
+              },
+            ],
+            actor: "shared-rpc-credential",
+            actor_label: request.params.actor_label,
+            undo_token: applied.undoToken,
+          });
+        }
+        const applied = state.editItems({ "task-three": { tags: ["ARCHIVE"] } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.archive",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-three",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
   await selectRow(doc, "task-two");
   await selectionAction(doc, "bulk.delete").click();
   await settle();
