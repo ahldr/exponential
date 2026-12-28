@@ -1,7 +1,9 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(target_os = "macos")]
+use std::io::{BufRead, BufReader};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
@@ -12,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
 use serde_json::{Value, json};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -234,6 +237,7 @@ fn ping(base: &str, token: &str) {
     assert!(response.contains("\"ok\""), "{response}");
 }
 
+#[cfg(target_os = "macos")]
 fn http_rpc(base: &str, token: &str, method: &str, params: Value) -> Value {
     let addr = base.strip_prefix("http://").expect("http base URL");
     let body = format!(
@@ -260,6 +264,7 @@ fn http_rpc(base: &str, token: &str, method: &str, params: Value) -> Value {
     serde_json::from_str(body).unwrap()
 }
 
+#[cfg(target_os = "macos")]
 fn assert_editing_change_feed(base: &str, token: &str, file: &Path, before: &str) {
     use exponential_org::FileRevision;
 
