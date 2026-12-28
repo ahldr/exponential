@@ -1,67 +1,37 @@
-use std::{
-    fs,
-    os::unix::fs::DirBuilderExt,
-    path::PathBuf,
-    process::Command,
-    sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, process::Output};
 
 use exponential_org::FileRevision;
 use serde_json::Value;
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+mod support;
 
-struct Fixture {
-    root: PathBuf,
-}
+use support::Fixture;
 
-impl Fixture {
-    fn new() -> Self {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let sequence = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "exp-create-task-{}-{nonce}-{sequence}",
-            std::process::id()
-        ));
-        fs::create_dir_all(root.join("vault")).unwrap();
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .create(root.join("locks"))
-            .unwrap();
-        Self { root }
-    }
-
-    fn run_create_json(&self, revision: &str, state: &str, title: &str) -> std::process::Output {
-        Command::new(env!("CARGO_BIN_EXE_exp"))
-            .arg("create-task")
-            .arg("--json")
-            .arg(self.root.join("vault"))
-            .arg(self.root.join("locks"))
-            .args(["tasks.org", revision, state, title])
-            .output()
-            .unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+fn run_create_json(
+    fixture: &Fixture,
+    file: &str,
+    revision: &str,
+    state: &str,
+    title: &str,
+) -> Output {
+    fixture.run(|command| {
+        command
+            .args(["create-task", "--json"])
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args([file, revision, state, title]);
+    })
 }
 
 #[test]
 fn create_task_rejects_local_variables_footer_without_writing() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Existing\n# Local Variables:\n# eval: (message \"hi\")\n# End:\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
 
-    let result = fixture.run_create_json(&revision, "TODO", "New task");
+    let result = run_create_json(&fixture, "tasks.org", &revision, "TODO", "New task");
     assert_eq!(result.status.code(), Some(3));
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     let message = report["error"]["message"].as_str().unwrap();
@@ -75,13 +45,13 @@ fn create_task_rejects_local_variables_footer_without_writing() {
 #[test]
 fn create_task_rejects_comment_and_priority_prefix_titles_without_writing() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Existing\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
 
     for title in ["COMMENT", "COMMENT\tHidden", "COMMENT Hidden", "[#D] foo"] {
-        let result = fixture.run_create_json(&revision, "TODO", title);
+        let result = run_create_json(&fixture, "tasks.org", &revision, "TODO", title);
         assert_eq!(
             result.status.code(),
             Some(3),
@@ -100,11 +70,11 @@ fn create_task_rejects_bom_and_lone_cr_without_writing() {
         ("* TODO Existing\r", "lone CR"),
     ] {
         let fixture = Fixture::new();
-        let path = fixture.root.join("vault/tasks.org");
+        let path = fixture.root().join("vault/tasks.org");
         fs::write(&path, before).unwrap();
         let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
 
-        let result = fixture.run_create_json(&revision, "TODO", "New task");
+        let result = run_create_json(&fixture, "tasks.org", &revision, "TODO", "New task");
         assert_eq!(result.status.code(), Some(3));
         let report: Value = serde_json::from_slice(&result.stdout).unwrap();
         let message = report["error"]["message"].as_str().unwrap();
@@ -119,12 +89,12 @@ fn create_task_rejects_bom_and_lone_cr_without_writing() {
 #[test]
 fn create_task_reports_stale_revision_before_diagnostics() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let conflicted = "* TODO Existing\n<<<<<<< HEAD\n";
     fs::write(&path, conflicted).unwrap();
     let stale = FileRevision::from_bytes(b"* TODO Existing\n").to_string();
 
-    let result = fixture.run_create_json(&stale, "TODO", "New task");
+    let result = run_create_json(&fixture, "tasks.org", &stale, "TODO", "New task");
     assert_eq!(result.status.code(), Some(5));
     assert_eq!(fs::read(&path).unwrap(), conflicted.as_bytes());
 }
@@ -133,18 +103,18 @@ fn create_task_reports_stale_revision_before_diagnostics() {
 #[cfg(target_os = "macos")]
 fn create_task_accepts_literal_json_flag_as_title() {
     let fixture = Fixture::new();
-    let path = fixture.root.join("vault/tasks.org");
+    let path = fixture.root().join("vault/tasks.org");
     let before = "* TODO Existing\n";
     fs::write(&path, before).unwrap();
     let revision = FileRevision::from_bytes(before.as_bytes()).to_string();
 
-    let result = Command::new(env!("CARGO_BIN_EXE_exp"))
-        .arg("create-task")
-        .arg(fixture.root.join("vault"))
-        .arg(fixture.root.join("locks"))
-        .args(["tasks.org", &revision, "TODO", "--json"])
-        .output()
-        .unwrap();
+    let result = fixture.run(|command| {
+        command
+            .arg("create-task")
+            .arg(fixture.vault())
+            .arg(fixture.locks())
+            .args(["tasks.org", &revision, "TODO", "--json"]);
+    });
     assert!(
         result.status.success(),
         "stdout={} stderr={}",
