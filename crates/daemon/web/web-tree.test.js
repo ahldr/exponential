@@ -1,390 +1,36 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
-const Surfaces = require("./surfaces.js");
-
-class FakeElement {
-  constructor(tagName, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this._disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.ownerDocument = null;
-    this.parentNode = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
-
-  get disabled() {
-    return Boolean(this._disabled);
-  }
-
-  set disabled(value) {
-    const next = Boolean(value);
-    const becameDisabled = next && !this._disabled;
-    this._disabled = next;
-    if (
-      becameDisabled &&
-      this.ownerDocument &&
-      this.ownerDocument.activeElement === this
-    ) {
-      this.ownerDocument.activeElement = this.ownerDocument.body;
-    }
-  }
-
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    }
-    if (name === "class") this.className = text;
-    if (name === "disabled") this.disabled = true;
-    if (name === "hidden") this.hidden = true;
-    if (name === "value") this.value = text;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-    if (name === "hidden") this.hidden = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      listeners.filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of (this.listeners.get("click") || []).slice()) await listener(event);
-    return event;
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body");
-    this.body.ownerDocument = this;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["view", "div", {}],
-      ["main-content", "main", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["history-feedback", "p", { hidden: true }],
-      ["history-undo", "button", {}],
-      ["history-redo", "button", {}],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["peek-toggle", "button", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["announcer", "p", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-    ]) {
-      const element = new FakeElement(tag, id);
-      Object.assign(element, initial);
-      element.ownerDocument = this;
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    const element = new FakeElement(tagName);
-    element.ownerDocument = this;
-    return element;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event) {
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-
 const Commands = require("./commands.js");
 const Keys = require("./keys.js");
 const Palette = require("./palette.js");
 const Help = require("./help.js");
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function rpcResponse(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result: clone(result), id: 1 };
-    },
-  };
-}
-
-function rpcError(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return {
-        jsonrpc: "2.0",
-        error: { code, message, ...(data ? { data } : {}) },
-        id: 1,
-      };
-    },
-  };
-}
+const {
+  allElements,
+  allText,
+  byClass,
+  createClock,
+  createDocument,
+  domEvent,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
 function fullRevision(counter, bytes = 128) {
   return `${String(counter).padStart(64, "0")} (${bytes} bytes)`;
 }
-
-function makeNode(overrides = {}) {
-  const workflow = overrides.workflow || {
-    supported: true,
-    declaration: "#+TODO: TODO | DONE",
-    active: ["TODO"],
-    terminal: ["DONE"],
-  };
-  const keyword = overrides.keyword || "TODO";
-  return {
-    path: "tasks.org",
-    line: 2,
-    byte_start: 10,
-    byte_end: 40,
-    level: 1,
-    id: "task-1",
-    parent_id: null,
-    parent_is_external: false,
-    title: "Task one",
-    kind: "task",
-    keyword,
-    is_terminal: workflow.terminal.includes(keyword),
-    priority: null,
-    exp_key: "T-1",
-    rank: null,
-    energy: null,
-    scheduled: null,
-    deadline: null,
-    closed: null,
-    tags: [],
-    archived: false,
-    epic: "Work",
-    workflow,
-    lifecycle: { habit: false, repeating: false },
-    children: [],
-    open_subtasks: 0,
-    activity: [],
-    properties: [],
-    ...overrides,
-  };
-}
-
 
 function allCapabilities(overrides = {}) {
   return {
@@ -435,216 +81,8 @@ function baseContext(overrides = {}) {
   };
 }
 
-function createGate(method, mode) {
-  let enter;
-  let release;
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise((resolve) => {
-    release = resolve;
-  });
-  return { method, mode, used: false, entered, released, enter, release };
-}
-
-function createClient(server, options = {}) {
-  const gates = options.gates || [];
-  const failures = options.failures || [];
-  const sent = [];
-  return {
-    sent,
-    failures,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      sent.push({ method: request.method, params: request.params ? clone(request.params) : null });
-      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
-      if (failure) {
-        failure.used = true;
-        if (failure.status) {
-          return {
-            ok: false,
-            status: failure.status,
-            async json() {
-              return {};
-            },
-          };
-        }
-        if (failure.transport) throw new Error(failure.message || "network error");
-        return rpcError(failure.code, failure.message, failure.data);
-      }
-      const gate = gates.find((entry) => entry.method === request.method && !entry.used);
-      if (gate) gate.used = true;
-      if (gate && gate.mode === "before") {
-        gate.enter();
-        await gate.released;
-      }
-      if (gate && gate.mode === "after") {
-        const response = await server.handle(request);
-        gate.enter();
-        await gate.released;
-        return response;
-      }
-      return server.handle(request);
-    },
-  };
-}
-
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
-}
-
-async function settle() {
-  for (let index = 0; index < 24; index += 1) await Promise.resolve();
-}
-
-function setup(server, options = {}) {
-  const doc = new FakeDocument();
-  const clock = createClock();
-  const client = createClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        writes: [],
-        async writeText(value) {
-          win.navigator.clipboard.writes.push(value);
-        },
-      },
-    },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `retry-${retryCounter}`;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
-  if (options.storage) win.localStorage = options.storage;
-  const app = createApp({
-    document: doc,
-    window: win,
-    fetch: client.fetch,
-    schedule: () => ({ callback: () => {} }),
-    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
-    clearTimeout: (id) => clock.clearTimeout(id),
-    now: () => new Date(2026, 11, 27, 12, 0, 0),
-  });
-  return { doc, app, client, clock, win, server };
-}
-
-async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
-  await settle();
-  await settle();
-}
-
-function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
-  doc.emit("keydown", event);
-  return event;
-}
-
-function countSent(client, method) {
-  return client.sent.filter((entry) => entry.method === method).length;
-}
-
-function findById(root, id) {
-  return allElements(root, (element) => element && element.id === id)[0] || null;
-}
-
-function sentOf(client, method) {
-  return client.sent.filter((entry) => entry.method === method);
-}
-
-function lifecycleFeedback(doc) {
-  return doc.byId("lifecycle-feedback") || allElements(
-    doc.byId("banner-region"),
-    (element) => element.getAttribute && element.getAttribute("id") === "lifecycle-feedback"
-  )[0];
-}
-
-
 function makeTreeNodes(options = {}) {
-  const base = {
+  const base = (overrides) => makeNode({
     path: "tasks.org",
     line: 2,
     byte_start: 10,
@@ -674,16 +112,16 @@ function makeTreeNodes(options = {}) {
     open_subtasks: 0,
     activity: [],
     properties: [],
-  };
+    ...overrides,
+  });
   const nodes = [
-    { ...base, id: "parent", parent_id: null, parent_is_external: false, title: "Parent task", exp_key: "P-1", line: 2, byte_start: 10, byte_end: 90 },
-    { ...base, id: "child", parent_id: "parent", parent_is_external: false, title: "Child task", level: 2, line: 6, byte_start: 40, byte_end: 60 },
-    { ...base, id: "sibling", parent_id: null, parent_is_external: false, title: "Sibling task", exp_key: "S-1", line: 10, byte_start: 100, byte_end: 140 },
+    base({ id: "parent", parent_id: null, parent_is_external: false, title: "Parent task", exp_key: "P-1", line: 2, byte_start: 10, byte_end: 90 }),
+    base({ id: "child", parent_id: "parent", parent_is_external: false, title: "Child task", level: 2, line: 6, byte_start: 40, byte_end: 60 }),
+    base({ id: "sibling", parent_id: null, parent_is_external: false, title: "Sibling task", exp_key: "S-1", line: 10, byte_start: 100, byte_end: 140 }),
   ];
   if (options.large) {
     for (let index = 0; index < 21; index += 1) {
-      nodes.splice(1 + index, 0, {
-        ...base,
+      nodes.splice(1 + index, 0, base({
         id: `child-${index}`,
         parent_id: "parent",
         parent_is_external: false,
@@ -692,12 +130,11 @@ function makeTreeNodes(options = {}) {
         line: 6 + index,
         byte_start: 40 + index * 20,
         byte_end: 55 + index * 20,
-      });
+      }));
     }
   }
   if (options.unmanaged) {
-    nodes.push({
-      ...base,
+    nodes.push(base({
       id: null,
       parent_id: null,
       parent_is_external: false,
@@ -707,30 +144,24 @@ function makeTreeNodes(options = {}) {
       line: 20,
       byte_start: 300,
       byte_end: 330,
-    });
+    }));
   }
   return nodes.map((node) => clone(node));
 }
 
 function createTreeServer(options = {}) {
-  const nodes = makeTreeNodes(options);
-  const state = {
-    nodes,
+  const initialNodes = makeTreeNodes(options);
+  let state = {
+    nodes: clone(initialNodes),
     fileRevisions: new Map([["tasks.org", fullRevision(1, 240)]]),
     revisionCounter: 1,
     snapshotCounter: 1,
     writes: 0,
-    calls: [],
-    previews: [],
-    mutations: [],
-    undo: [],
-    redo: [],
     scope: options.scope || "scope-1",
     editing: options.editing !== false,
     methods: options.methods || null,
     previewError: options.previewError || null,
     nextIdCounter: 0,
-    draft: options.draft || null,
   };
   function fileRevision() {
     return state.fileRevisions.get("tasks.org");
@@ -774,7 +205,7 @@ function createTreeServer(options = {}) {
     return {
       vault: "TestVault",
       node: clone(node),
-      file: { path: "tasks.org", revision },
+      file: makeFileRecord("tasks.org", revision),
       location: { path: "tasks.org", line: node.line, byte_start: node.byte_start, byte_end: node.byte_end, level: node.level },
       span: { byte_start: node.byte_start, byte_end: node.byte_end, subtree_byte_start: node.byte_start, subtree_byte_end: node.byte_end },
       body: { byte_start: node.byte_end, byte_end: node.byte_end, line_start: node.line, line_end: node.line, length_bytes: 0 },
@@ -974,60 +405,54 @@ function createTreeServer(options = {}) {
       actor_label: params.actor_label || null,
     });
   }
-  async function handle(request) {
-    state.calls.push({ method: request.method, params: request.params ? clone(request.params) : null });
-    const params = request.params || {};
-    switch (request.method) {
-      case "system.ping":
-        return rpcResponse({ status: "ok" });
-      case "system.commands":
-        return rpcResponse({
-          commands: [
-            "node.create",
-            "node.set_workflow_state",
-            "node.set_parent",
-            "node.set_rank",
-            "relationship.add",
-            "node.edit_title",
-            "node.archive",
-            "node.delete",
-          ],
-        });
-      case "system.capabilities": {
-        const methods = [
-          "system.capabilities",
-          "system.commands",
-          "system.ping",
-          "view.query",
-          "node.detail",
-          "search.query",
-          "diagnostics.list",
-          "changes.poll",
-        ];
-        if (state.editing) {
-          methods.push("mutations.retry_scope", "command.preview", "history.undo", "history.redo", "node.edit_title");
-          const treeMethods = state.methods || ["node.delete_subtree", "node.duplicate_subtree", "node.delete"];
-          for (const method of treeMethods) if (!methods.includes(method)) methods.push(method);
-        }
-        return rpcResponse({
-          protocol_version: 1,
-          vault: "TestVault",
-          vault_id: "vault-tree",
-          editing: state.editing,
-          previews: state.editing,
-          undo: state.editing,
-          methods,
-          limits: { view_page_default: 50, history_entries: 200, history_bytes: 20971520 },
-        });
-      }
-      case "mutations.retry_scope":
-        if (!state.editing) return rpcError(-32601, "method not found");
-        return rpcResponse({ retry_scope: state.scope });
-      case "diagnostics.list":
-        return rpcResponse({ vault: "TestVault", coordination_checked: true, count: 0, diagnostics: [] });
-      case "changes.poll":
-        return rpcResponse({ events: [], cursor: "cursor-1", resync_required: false });
-      case "view.query": {
+  state.undo = [];
+  state.redo = [];
+  const methods = [
+    "system.capabilities",
+    "system.commands",
+    "system.ping",
+    "view.query",
+    "node.detail",
+    "search.query",
+    "diagnostics.list",
+    "changes.poll",
+  ];
+  if (state.editing) {
+    methods.push("mutations.retry_scope", "command.preview", "history.undo", "history.redo", "node.edit_title");
+    const treeMethods = state.methods || ["node.delete_subtree", "node.duplicate_subtree", "node.delete"];
+    for (const method of treeMethods) if (!methods.includes(method)) methods.push(method);
+  }
+  const snapshot = makeSnapshot({
+    vault: "TestVault",
+    snapshotRevision: "snap-1",
+    today: "2026-12-27",
+    path: "tasks.org",
+    revision: fullRevision(1, 240),
+    nodes: initialNodes,
+    views: [],
+  });
+  const server = createMockServer(snapshot, {
+    commands: [
+      "node.create",
+      "node.set_workflow_state",
+      "node.set_parent",
+      "node.set_rank",
+      "relationship.add",
+      "node.edit_title",
+      "node.archive",
+      "node.delete",
+    ],
+    retryScope: state.scope,
+    capabilities: {
+      vault: "TestVault",
+      vault_id: "vault-tree",
+      editing: state.editing,
+      methods,
+      limits: { view_page_default: 50, history_entries: 200, history_bytes: 20971520 },
+    },
+    handlers: {
+      "view.query": (request, sharedState) => {
+        const params = request.params || {};
         const isBoard = params.view === "board";
         return rpcResponse({
           view: params.view,
@@ -1035,31 +460,33 @@ function createTreeServer(options = {}) {
           layout: isBoard ? "board" : "list",
           query: "kind:task archived:false",
           today: "2026-12-27",
-          known_revision: `snap-${state.snapshotCounter}`,
-          snapshot_revision: `snap-${state.snapshotCounter}`,
-          files: [{ path: "tasks.org", revision: fileRevision() }],
-          total: state.nodes.length,
+          known_revision: `snap-${sharedState.snapshotCounter}`,
+          snapshot_revision: `snap-${sharedState.snapshotCounter}`,
+          files: [makeFileRecord("tasks.org", fileRevision())],
+          total: sharedState.nodes.length,
           offset: 0,
           limit: 50,
-          returned: state.nodes.length,
+          returned: sharedState.nodes.length,
           has_more: false,
           next_cursor: null,
           grouped: true,
-          groups: [{ label: isBoard ? "TO DO" : "Tasks", total: state.nodes.length, nodes: state.nodes.map((node) => clone(node)) }],
+          groups: [{ label: isBoard ? "TO DO" : "Tasks", total: sharedState.nodes.length, nodes: sharedState.nodes.map((node) => clone(node)) }],
         });
-      }
-      case "node.detail": {
-        const node = state.nodes.find((candidate) => candidate.id === params.id);
+      },
+      "node.detail": (request, sharedState) => {
+        const params = request.params || {};
+        const node = sharedState.nodes.find((candidate) => candidate.id === params.id);
         if (!node) return rpcError(-32009, `node not found: ${params.id}`, { kind: "id", selector: params.id });
         return rpcResponse(detailForNode(node));
-      }
-      case "command.preview": {
-        if (!state.editing) return rpcError(-32601, "method not found");
-        if (request.method === "command.preview" && state.previewError) {
-          const error = state.previewError;
-          state.previewError = null;
+      },
+      "command.preview": (request, sharedState) => {
+        if (!sharedState.editing) return rpcError(-32601, "method not found");
+        if (sharedState.previewError) {
+          const error = sharedState.previewError;
+          sharedState.previewError = null;
           return rpcError(error.code, error.message, error.data);
         }
+        const params = request.params || {};
         const body = params.params || {};
         if (!["node.delete_subtree", "node.duplicate_subtree", "node.delete"].includes(params.command)) {
           return rpcError(-32602, "unregistered command method");
@@ -1067,37 +494,128 @@ function createTreeServer(options = {}) {
         if (Object.prototype.hasOwnProperty.call(body, "retry_key") || Object.prototype.hasOwnProperty.call(body, "retry_scope")) {
           return rpcError(-32602, "preview must not contain a retry envelope");
         }
-        state.previews.push(clone(params));
         const preview = previewFor(params.command, body);
         if (preview.error) return preview.error;
         return rpcResponse(preview.result);
-      }
-      case "node.delete_subtree":
-      case "node.duplicate_subtree":
-      case "node.delete": {
-        if (!state.editing) return rpcError(-32601, "method not found");
-        if (typeof params.retry_scope !== "string" || typeof params.retry_key !== "string") {
-          return rpcError(-32602, "missing retry envelope");
-        }
-        if (params.retry_scope !== state.scope) return rpcError(-32004, "retry scope does not match");
-        state.mutations.push({ method: request.method, params: clone(params) });
-        const applied = applyTree(request.method, params);
-        if (applied.error) return applied.error;
-        return rpcResponse(applied.result);
-      }
-      case "history.undo":
-        return historyStep(true, params);
-      case "history.redo":
-        return historyStep(false, params);
-      default:
-        return rpcError(-32601, "method not found");
+      },
+      "node.delete_subtree": (request, sharedState) => applyTreeMutation(request, sharedState),
+      "node.duplicate_subtree": (request, sharedState) => applyTreeMutation(request, sharedState),
+      "node.delete": (request, sharedState) => applyTreeMutation(request, sharedState),
+      "history.undo": (request) => historyStep(true, request.params),
+      "history.redo": (request) => historyStep(false, request.params),
+      "vault.snapshot": () => rpcError(-32601, "method not found"),
+      "node.edit_title": () => rpcError(-32601, "method not found"),
+    },
+  });
+
+  function applyTreeMutation(request, sharedState) {
+    if (!sharedState.editing) return rpcError(-32601, "method not found");
+    const params = request.params || {};
+    if (typeof params.retry_scope !== "string" || typeof params.retry_key !== "string") {
+      return rpcError(-32602, "missing retry envelope");
     }
+    if (params.retry_scope !== sharedState.scope) return rpcError(-32004, "retry scope does not match");
+    const applied = applyTree(request.method, params);
+    if (applied.error) return applied.error;
+    return rpcResponse(applied.result);
   }
-  return { state, handle };
+
+  Object.assign(server.state, state);
+  state = server.state;
+  return server;
 }
 
-function makeHarness(server, options = {}) {
-  return setup(server, options);
+function setup(server, options = {}) {
+  const doc = createDocument();
+  const clock = createClock();
+  const client = createGatedClient(server, options);
+  let retryCounter = 0;
+  const listeners = new Map();
+  const historyCalls = [];
+  const pathname = options.pathname || "/";
+  const location = {
+    origin: "http://127.0.0.1:4321",
+    pathname,
+    search: "",
+    href: `http://127.0.0.1:4321${pathname}`,
+  };
+  const updateLocation = (url) => {
+    const text = String(url);
+    const index = text.indexOf("?");
+    location.pathname = index < 0 ? text : text.slice(0, index);
+    location.search = index < 0 ? "" : text.slice(index);
+    location.href = `${location.origin}${text}`;
+  };
+  const win = {
+    navigator: {
+      platform: "MacIntel",
+      clipboard: {
+        writes: [],
+        async writeText(value) {
+          win.navigator.clipboard.writes.push(value);
+        },
+      },
+    },
+    crypto: {
+      randomUUID: () => {
+        retryCounter += 1;
+        return `retry-${retryCounter}`;
+      },
+    },
+    location,
+    historyCalls,
+    history: {
+      pushState(state, title, url) {
+        historyCalls.push({ type: "pushState", url });
+        updateLocation(url);
+      },
+      replaceState(state, title, url) {
+        historyCalls.push({ type: "replaceState", url });
+        updateLocation(url);
+      },
+    },
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    emit(type, event) {
+      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
+    },
+  };
+  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
+  if (options.storage) win.localStorage = options.storage;
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: client.fetch,
+    schedule: () => ({ callback: () => {} }),
+    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
+    clearTimeout: (id) => clock.clearTimeout(id),
+    now: () => new Date(2026, 11, 27, 12, 0, 0),
+  });
+  return { doc, app, client, clock, win, server };
+}
+
+async function connect(harness) {
+  harness.doc.byId("token").value = "secret-token";
+  await harness.doc.byId("connect").click();
+  await settle();
+  await settle();
+}
+
+function keydown(doc, target, code, extras = {}) {
+  const event = domEvent(target, code, { repeat: Boolean(extras.repeat), ...extras });
+  doc.emit("keydown", event);
+  return event;
+}
+
+function countSent(client, method) {
+  return client.sent.filter((entry) => entry.method === method).length;
+}
+
+function sentOf(client, method) {
+  return client.sent.filter((entry) => entry.method === method);
 }
 
 function selectedNodeId(app) {

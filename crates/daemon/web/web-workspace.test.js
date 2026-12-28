@@ -6,484 +6,34 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  createClock,
+  createDocument,
+  domEvent,
+  memoryStorage,
+} = require("./test-helpers/dom.js");
+const {
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode,
+  makeSnapshot: makeBaseSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
-class FakeElement {
-  constructor(tagName, doc, id) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-    this.parentNode = null;
-    this.id = id || "";
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.type = "";
-    this.selected = false;
-    this.maxLength = 0;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    this.scrollTop = 0;
-    this.scrollLeft = 0;
-    this.scrollHeight = 0;
-    this.scrollWidth = 0;
-    this.clientHeight = 0;
-    this.clientWidth = 0;
-    this.inert = false;
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
+const response = rpcResponse;
+const errorResponse = rpcError;
 
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-  set style(value) {
-    throw new Error(`inline style is forbidden: ${value}`);
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "class") this.className = text;
-    if (name === "id") this.id = text;
-    if (name === "value") this.value = text;
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this.disabled = true;
-    if (name === "selected") this.selected = true;
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this.disabled = false;
-    if (name === "selected") this.selected = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node === null || node === undefined || node === false) continue;
-      if (typeof node === "string") {
-        const text = new FakeElement("#text", this.ownerDocument, "");
-        text.textContent = node;
-        text.parentNode = this;
-        this.children.push(text);
-      } else {
-        node.parentNode = this;
-        this.children.push(node);
-      }
-    }
-  }
-  replaceChildren(...nodes) {
-    for (const child of this.children) child.parentNode = null;
-    this.children = [];
-    this.append(...nodes);
-  }
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type, listener) {
-    const list = (this.listeners.get(type) || []).filter((entry) => entry !== listener);
-    this.listeners.set(type, list);
-  }
-  emit(type, event) {
-    const payload = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...event,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(payload);
-    return payload;
-  }
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    let node = this;
-    while (node) {
-      for (const listener of (node.listeners.get("click") || []).slice()) {
-        await listener(event);
-      }
-      if (node.parentNode) {
-        node = node.parentNode;
-      } else if (node.ownerDocument && node !== node.ownerDocument.body) {
-        const docListeners = node.ownerDocument.listeners.get("click") || [];
-        for (const listener of docListeners.slice()) await listener(event);
-        node = null;
-      } else {
-        node = null;
-      }
-    }
-    return event;
-  }
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-  contains(node) {
-    if (node === this) return true;
-    for (const child of this.children) {
-      if (child.contains && child.contains(node)) return true;
-    }
-    return false;
-  }
-  matchesSimple(selector) {
-    const tag = selector.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
-    if (tag && this.tagName !== tag[0].toUpperCase()) return false;
-    for (const match of selector.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
-      if (!this.classList.contains(match[1])) return false;
-    }
-    for (const match of selector.matchAll(/#([a-zA-Z0-9_-]+)/g)) {
-      if (this.id !== match[1]) return false;
-    }
-    for (const match of selector.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
-      const name = match[1];
-      if (!this.attributes.has(name) && !(name === "disabled" && this.disabled) && !(name === "hidden" && this.hidden)) return false;
-      if (match[2] !== undefined && this.attributes.get(name) !== match[2]) return false;
-    }
-    if (selector.includes(":not([disabled])") && this.disabled) return false;
-    if (selector.includes(":not([tabindex=\"-1\"])")) {
-      if (this.getAttribute("tabindex") === "-1") return false;
-    }
-    if (selector === "[tabindex]") return this.attributes.has("tabindex");
-    if (selector === "[tabindex]:not([tabindex=\"-1\"])") {
-      return this.attributes.has("tabindex") && this.getAttribute("tabindex") !== "-1";
-    }
-    return true;
-  }
-  allDescendants(found = []) {
-    for (const child of this.children) {
-      if (child.tagName !== "#text") {
-        found.push(child);
-        child.allDescendants(found);
-      }
-    }
-    return found;
-  }
-  querySelectorAll(selector) {
-    const parts = selector.split(",").map((part) => part.trim()).filter(Boolean);
-    const found = [];
-    for (const part of parts) {
-      const tokens = part.split(/\s+/).filter(Boolean);
-      const targetSelector = tokens[tokens.length - 1];
-      const ancestors = tokens.slice(0, -1);
-      for (const node of this.allDescendants()) {
-        if (!node.matchesSimple(targetSelector)) continue;
-        if (ancestors.length > 0) {
-          let parent = node.parentNode;
-          let matched = false;
-          while (parent) {
-            if (ancestors.every((ancestor) => parent.matchesSimple(ancestor))) {
-              matched = true;
-              break;
-            }
-            parent = parent.parentNode;
-          }
-          if (!matched) continue;
-        }
-        if (!found.includes(node)) found.push(node);
-      }
-    }
-    return found;
-  }
-  querySelector(selector) {
-    return this.querySelectorAll(selector)[0] || null;
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body", this, "");
-    this.documentElement = new FakeElement("html", this, "");
-    this.documentElement.setAttribute("data-theme", "dark");
-    this.documentElement.setAttribute("data-density", "comfortable");
-    const entries = [
-      ["token", "input", { type: "password", value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-count", "span", { hidden: true }],
-      ["view-query", "p", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-      ["main-content", "main", { tabindex: "-1" }],
-      ["view", "div", { tabindex: "-1" }],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["connection-gate", "section", {}],
-      ["connection-gate-message", "p", { hidden: true }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["announcer", "p", {}],
-      ["filter-bar", "div", { hidden: true }],
-      ["filter-toggle", "button", { disabled: true }],
-      ["display-toggle", "button", { disabled: true }],
-      ["layout-list", "button", { disabled: true }],
-      ["layout-board", "button", { disabled: true }],
-      ["view-search", "button", { disabled: true }],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["export-warning", "p", {}],
-      ["view-menu", "div", { hidden: true }],
-      ["view-menu-export", "button", {}],
-      ["view-export-menu", "div", { hidden: true }],
-      ["peek-toggle", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["search-trigger", "button", { disabled: true }],
-      ["help-trigger", "button", { disabled: true }],
-      ["favorite-view", "button", { disabled: true }],
-      ["view-overflow", "button", {}],
-      ["banner-region", "div", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-    ];
-    for (const [id, tag, initial] of entries) {
-      const element = new FakeElement(tag, this, id);
-      element.setAttribute("id", id);
-      Object.assign(element, initial);
-      if (initial.disabled) element.setAttribute("disabled", "");
-      if (initial.hidden) element.setAttribute("hidden", "");
-      if (initial.tabindex !== undefined) element.setAttribute("tabindex", initial.tabindex);
-      this.elements.set(id, element);
-    }
-    const sidebar = this.elements.get("sidebar");
-    const navLink = new FakeElement("a", this, "");
-    navLink.setAttribute("href", "/triage");
-    navLink.setAttribute("class", "exp-nav-item");
-    navLink.textContent = "Triage";
-    sidebar.append(navLink);
-    const viewMenu = this.elements.get("view-menu");
-    const viewMenuExport = this.elements.get("view-menu-export");
-    const viewExportMenu = this.elements.get("view-export-menu");
-    const exportCsv = this.elements.get("export-csv");
-    const exportMarkdown = this.elements.get("export-markdown");
-    const exportAnchor = new FakeElement("div", this, "");
-    exportAnchor.setAttribute("class", "exp-menu-anchor");
-    exportAnchor.append(viewMenuExport, viewExportMenu);
-    viewExportMenu.append(exportCsv, exportMarkdown);
-    viewMenu.append(exportAnchor);
-    const overflowAnchor = new FakeElement("div", this, "");
-    overflowAnchor.setAttribute("class", "exp-menu-anchor");
-    overflowAnchor.append(this.elements.get("view-overflow"), viewMenu);
-    viewMenuExport.setAttribute("role", "menuitem");
-    viewMenuExport.setAttribute("aria-haspopup", "menu");
-    viewMenuExport.setAttribute("aria-expanded", "false");
-    viewMenuExport.setAttribute("aria-controls", "view-export-menu");
-    exportCsv.setAttribute("role", "menuitem");
-    exportMarkdown.setAttribute("role", "menuitem");
-    viewExportMenu.setAttribute("role", "menu");
-    viewExportMenu.setAttribute("tabindex", "-1");
-    viewMenu.setAttribute("role", "menu");
-    viewMenu.setAttribute("tabindex", "-1");
-  }
-  createElement(tag) {
-    return new FakeElement(tag, this, "");
-  }
-  createElementNS(namespace, tag) {
-    const element = new FakeElement(tag, this, "");
-    element.namespace = namespace;
-    return element;
-  }
-  querySelector(selector) {
-    if (selector.startsWith("#") && !selector.includes(" ")) {
-      return this.elements.get(selector.slice(1)) || null;
-    }
-    for (const element of this.elements.values()) {
-      const found = element.querySelector(selector);
-      if (found) return found;
-    }
-    return null;
-  }
-  querySelectorAll(selector) {
-    const found = [];
-    for (const element of this.elements.values()) {
-      if (element.matchesSimple && element.matchesSimple(selector) && !found.includes(element)) found.push(element);
-      for (const child of element.querySelectorAll(selector)) {
-        if (!found.includes(child)) found.push(child);
-      }
-    }
-    return found;
-  }
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type, listener) {
-    this.listeners.set(type, (this.listeners.get(type) || []).filter((entry) => entry !== listener));
-  }
-  emit(type, event) {
-    const payload = event || {};
-    payload.type = type;
-    if (!payload.target) payload.target = this.elements.get("view");
-    if (payload.defaultPrevented === undefined) payload.defaultPrevented = false;
-    if (payload.stopped === undefined) payload.stopped = false;
-    if (typeof payload.preventDefault !== "function") {
-      payload.preventDefault = function preventDefault() {
-        this.defaultPrevented = true;
-      };
-    }
-    if (typeof payload.stopPropagation !== "function") {
-      payload.stopPropagation = function stopPropagation() {
-        this.stopped = true;
-      };
-    }
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(payload);
-    return payload;
-  }
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
 function byTag(node, tagName) {
   return allElements(node, (element) => element.tagName === tagName.toUpperCase());
 }
-function allText(node) {
-  if (typeof node === "string") return node;
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function response(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result, id: 1 };
-    },
-  };
-}
-function errorResponse(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      const error = { code, message };
-      if (data !== undefined) error.data = data;
-      return { jsonrpc: "2.0", error, id: 1 };
-    },
-  };
-}
 
 function fixtureNodes() {
-  const base = (overrides) => ({
+  const base = (overrides) => makeNode({
     path: "work.org",
     line: 1,
     byte_start: 0,
@@ -592,7 +142,7 @@ function detailFor(node, overrides = {}) {
   return {
     vault: "TestVault",
     node,
-    file: { path: node.path, revision: "file-rev-1" },
+    file: makeFileRecord(node.path, "file-rev-1"),
     location: { path: node.path, line: node.line, byte_start: node.byte_start, byte_end: node.byte_end, level: node.level },
     span: { byte_start: node.byte_start, byte_end: node.byte_end, subtree_byte_start: node.byte_start, subtree_byte_end: node.byte_end },
     body: { byte_start: node.byte_start + 30, byte_end: node.byte_end + 80, line_start: node.line + 1, line_end: node.line + 3, length_bytes: 50 },
@@ -626,8 +176,57 @@ function detailFor(node, overrides = {}) {
   };
 }
 
-function createPagedServer(options = {}) {
-  const settings = options || {};
+function makeSnapshot(overrides = {}) {
+  const fixtures = fixtureNodes();
+  return makeBaseSnapshot({
+    vault: "TestVault",
+    snapshotRevision: "snap-1",
+    today: "2026-12-23",
+    editing: false,
+    path: "work.org",
+    revision: "file-rev-1",
+    files: [makeFileRecord("work.org", "file-rev-1")],
+    nodes: [fixtures.mail, fixtures.plan, fixtures.done],
+    views: [
+      { id: "inbox", label: "Inbox", query: "kind:task state:INBOX", layout: "list", sections: [{ label: null, items: [0] }] },
+      { id: "outline", label: "Outline", query: "archived:false", layout: "outline", sections: [{ label: "work.org", items: [0, 1, 2] }] },
+      { id: "board", label: "Board", query: "kind:task archived:false", layout: "board", sections: [{ label: "TO DO", items: [0, 1] }, { label: "COMPLETE", items: [2] }] },
+    ],
+    ...overrides,
+  });
+}
+
+function pagedCapabilities() {
+  return {
+    vault: "TestVault",
+    vault_id: "vault-test-1",
+    asset_version: "asset-1",
+    editing: false,
+    methods: [
+      "changes.poll",
+      "diagnostics.list",
+      "node.detail",
+      "search.query",
+      "system.capabilities",
+      "system.commands",
+      "system.ping",
+      "view.query",
+      "vault.snapshot",
+    ],
+    limits: {
+      view_page_default: 50,
+      view_page_max: 200,
+      search_page_default: 50,
+      search_page_max: 50,
+      search_total_max: 500,
+      query_bytes: 8192,
+      detail_items_max: 200,
+      detail_text_chars: 4096,
+    },
+  };
+}
+
+function createPagedServer(settings = {}) {
   const fixtures = fixtureNodes();
   const detailFixtures = {
     "task-mail": detailFor(fixtures.mail, {
@@ -653,52 +252,16 @@ function createPagedServer(options = {}) {
     }),
     "note-1": detailFor(fixtures.note, { node: { ...fixtures.note, keyword: null, kind: "note" } }),
   };
-  const state = {
+  let state = {
     revision: settings.revision || "rev-1",
-    capabilities:
-      settings.capabilities ||
-      {
-        protocol_version: 1,
-        asset_version: "asset-1",
-        vault_id: "vault-test-1",
-        vault: "TestVault",
-        editing: false,
-        search: true,
-        methods: [
-          "changes.poll",
-          "diagnostics.list",
-          "node.detail",
-          "search.query",
-          "system.capabilities",
-          "system.commands",
-          "system.ping",
-          "view.query",
-          "vault.snapshot",
-        ],
-        limits: {
-          request_bytes: 65536,
-          response_bytes: 1048576,
-          view_page_default: 50,
-          view_page_max: 200,
-          search_page_default: 50,
-          search_page_max: 50,
-          search_total_max: 500,
-          query_bytes: 8192,
-          detail_items_max: 200,
-          detail_text_chars: 4096,
-        },
-      },
-    capabilitiesError: settings.capabilitiesError || null,
     capabilitiesRejected: Boolean(settings.capabilitiesRejected),
     viewRejected: Boolean(settings.viewRejected),
-    detailFixtures,
+    details: settings.details || detailFixtures,
     keys: { "IN-1": "task-mail", "PLAN-1": "task-plan", DUP: null, BROKEN: null },
     duplicateMatches: [
       { path: "work.org", line: 2, byte_start: 10, byte_end: 20, title: "Duplicate first", id: "dup-1", exp_key: "DUP" },
       { path: "other.org", line: 4, byte_start: 30, byte_end: 40, title: "Duplicate second", id: "dup-1", exp_key: "DUP" },
     ],
-    details: settings.details || detailFixtures,
-    searchHits: null,
     diagnostics:
       settings.diagnostics || {
         vault: "TestVault",
@@ -718,15 +281,11 @@ function createPagedServer(options = {}) {
         ],
       },
     viewOverride: settings.viewOverride || null,
-    searchOverride: settings.searchOverride || null,
     detailError: settings.detailError || null,
-    searchError: settings.searchError || null,
-    diagnosticsError: settings.diagnosticsError || null,
-    calls: [],
-    failures: [],
+    snapshotEnabled: Boolean(settings.snapshot),
     previews: [],
     mutations: [],
-    snapshot: settings.snapshot || null,
+    failures: [],
   };
 
   function viewResponseOf(params) {
@@ -829,7 +388,7 @@ function createPagedServer(options = {}) {
         today,
         known_revision: state.revision,
         snapshot_revision: state.revision,
-        files: [{ path: "work.org", revision: "file-rev-1" }],
+        files: [makeFileRecord("work.org", "file-rev-1")],
         total,
         offset: 0,
         limit,
@@ -850,7 +409,7 @@ function createPagedServer(options = {}) {
       today,
       known_revision: state.revision,
       snapshot_revision: state.revision,
-      files: [{ path: "work.org", revision: "file-rev-1" }],
+      files: [makeFileRecord("work.org", "file-rev-1")],
       total,
       offset,
       limit,
@@ -865,10 +424,6 @@ function createPagedServer(options = {}) {
   function searchResponseOf(params) {
     const today = params.today || "2026-12-23";
     const q = params.query || "";
-    if (state.searchOverride) {
-      const overridden = state.searchOverride(params, state);
-      if (overridden) return overridden;
-    }
     if (q === "error" || q === "broken") {
       return errorResponse(-32602, "invalid query: unclosed quote", { start: 0, end: 3 });
     }
@@ -884,7 +439,7 @@ function createPagedServer(options = {}) {
       today,
       known_revision: state.revision,
       snapshot_revision: state.revision,
-      files: [{ path: "work.org", revision: "file-rev-1" }],
+      files: [makeFileRecord("work.org", "file-rev-1")],
       total: 0,
       truncated: false,
       offset: 0,
@@ -1005,120 +560,85 @@ function createPagedServer(options = {}) {
     });
   }
 
-  async function fetchRpc(url, init) {
-    const request = JSON.parse(init.body);
-    state.calls.push({ url, method: request.method, params: request.params || null, init });
-    const failureIndex = state.failures.findIndex((failure) => failure.method === undefined || failure.method === request.method);
-    if (failureIndex >= 0) {
-      const [failure] = state.failures.splice(failureIndex, 1);
-      if (typeof failure.code === "number") {
-        return errorResponse(failure.code, failure.message || "rpc failure", failure.data);
+  const handlers = {
+    "view.query": (request, serverState) => {
+      if (serverState.viewRejected) return errorResponse(-32601, "method not found");
+      return viewResponseOf(request.params || {});
+    },
+    "search.query": (request) => searchResponseOf(request.params || {}),
+    "node.detail": (request, serverState) => {
+      if (serverState.detailError) {
+        return errorResponse(serverState.detailError.code, serverState.detailError.message, serverState.detailError.data);
       }
-      throw new TypeError(failure.message);
-    }
-    switch (request.method) {
-      case "system.ping":
-        return response({ status: "ok" });
-      case "system.commands":
-        return response({
-          commands: [
-            "node.create",
-            "node.set_workflow_state",
-            "node.set_parent",
-            "node.set_rank",
-            "relationship.add",
-            "node.edit_title",
-            "node.archive",
-            "node.delete",
-          ],
-        });
-      case "system.capabilities":
-        if (state.capabilitiesError) return errorResponse(state.capabilitiesError.code, state.capabilitiesError.message);
-        if (state.capabilitiesRejected) return errorResponse(-32601, "method not found");
-        return response(state.capabilities);
-      case "view.query":
-        if (state.viewRejected) return errorResponse(-32601, "method not found");
-        return viewResponseOf(request.params || {});
-      case "node.detail": {
-        if (state.detailError) return errorResponse(state.detailError.code, state.detailError.message, state.detailError.data);
-        const params = request.params || {};
-        if (params.id) {
-          if (params.id === "dup-1") {
-            return errorResponse(-32010, "ambiguous node id dup-1 matches 2 locations", {
-              kind: "id",
-              selector: params.id,
-              matches: state.duplicateMatches,
-            });
-          }
-          const detail = state.details[params.id];
-          if (detail) return response(detail);
-          return errorResponse(-32009, `node id not found: ${params.id}`, { kind: "id", selector: params.id });
-        }
-        if (params.key) {
-          if (params.key === "DUP") {
-            return errorResponse(-32010, "ambiguous node key DUP matches 2 locations", {
-              kind: "key",
-              selector: params.key,
-              matches: state.duplicateMatches,
-            });
-          }
-          if (params.key === "BROKEN") {
-            return errorResponse(-32010, "ambiguous node key BROKEN matches 2 locations", {
-              kind: "key",
-              selector: params.key,
-              matches: state.duplicateMatches,
-            });
-          }
-          const id = state.keys[params.key];
-          if (id && state.details[id]) return response(state.details[id]);
-          return errorResponse(-32009, `node key not found: ${params.key}`, { kind: "key", selector: params.key });
-        }
-        return errorResponse(-32602, "id or key is required");
-      }
-      case "search.query":
-        return searchResponseOf(request.params || {});
-      case "diagnostics.list":
-        if (state.diagnosticsError) return errorResponse(state.diagnosticsError.code, state.diagnosticsError.message);
-        return response(state.diagnostics);
-      case "vault.snapshot":
-        if (!state.snapshot) return errorResponse(-32601, "snapshot unavailable");
-        if (request.params && request.params.known_revision === state.snapshot.snapshot_revision) {
-          return response({
-            unchanged: true,
-            snapshot_revision: state.snapshot.snapshot_revision,
-            today: state.snapshot.today,
+      const params = request.params || {};
+      if (params.id) {
+        if (params.id === "dup-1") {
+          return errorResponse(-32010, "ambiguous node id dup-1 matches 2 locations", {
+            kind: "id",
+            selector: params.id,
+            matches: serverState.duplicateMatches,
           });
         }
-        return response(state.snapshot);
-      case "command.preview":
-        state.previews.push(request.params);
-        return errorResponse(-32601, "method not found");
-      case "node.edit_title":
-        state.mutations.push(request.params);
-        return response({ changed: true, revision: "file-rev-2" });
-      default:
-        return errorResponse(-32601, "method not found");
-    }
+        const detail = serverState.details[params.id];
+        if (detail) return response(detail);
+        return errorResponse(-32009, `node id not found: ${params.id}`, { kind: "id", selector: params.id });
+      }
+      if (params.key) {
+        if (params.key === "DUP" || params.key === "BROKEN") {
+          return errorResponse(-32010, `ambiguous node key ${params.key} matches 2 locations`, {
+            kind: "key",
+            selector: params.key,
+            matches: serverState.duplicateMatches,
+          });
+        }
+        const id = serverState.keys[params.key];
+        if (id && serverState.details[id]) return response(serverState.details[id]);
+        return errorResponse(-32009, `node key not found: ${params.key}`, { kind: "key", selector: params.key });
+      }
+      return errorResponse(-32602, "id or key is required");
+    },
+    "diagnostics.list": (request, serverState) => response(serverState.diagnostics),
+    "vault.snapshot": (request, serverState) => {
+      if (!serverState.snapshotEnabled) return errorResponse(-32601, "snapshot unavailable");
+      if (request.params && request.params.known_revision === serverState.snapshot.snapshot_revision) {
+        return response({
+          unchanged: true,
+          snapshot_revision: serverState.snapshot.snapshot_revision,
+          today: serverState.snapshot.today,
+        });
+      }
+      return response(serverState.snapshot);
+    },
+    "command.preview": (request, serverState) => {
+      serverState.previews.push(request.params);
+      return errorResponse(-32601, "method not found");
+    },
+    "node.edit_title": (request, serverState) => {
+      serverState.mutations.push(request.params);
+      return response({ changed: true, revision: "file-rev-2" });
+    },
+  };
+  if (settings.capabilitiesRejected) {
+    handlers["system.capabilities"] = () => errorResponse(-32601, "method not found");
   }
 
-  return { state, fetch: fetchRpc };
-}
-
-function makeSnapshot() {
-  const fixtures = fixtureNodes();
-  return {
-    vault: "TestVault",
-    snapshot_revision: "snap-1",
-    today: "2026-12-23",
-    editing: false,
-    files: [{ path: "work.org", revision: "file-rev-1" }],
-    nodes: [fixtures.mail, fixtures.plan, fixtures.done],
-    views: [
-      { id: "inbox", label: "Inbox", query: "kind:task state:INBOX", layout: "list", sections: [{ label: null, items: [0] }] },
-      { id: "outline", label: "Outline", query: "archived:false", layout: "outline", sections: [{ label: "work.org", items: [0, 1, 2] }] },
-      { id: "board", label: "Board", query: "kind:task archived:false", layout: "board", sections: [{ label: "TO DO", items: [0, 1] }, { label: "COMPLETE", items: [2] }] },
+  const server = createMockServer(settings.snapshot || makeSnapshot(), {
+    commands: [
+      "node.create",
+      "node.set_workflow_state",
+      "node.set_parent",
+      "node.set_rank",
+      "relationship.add",
+      "node.edit_title",
+      "node.archive",
+      "node.delete",
     ],
-  };
+    capabilities: settings.capabilities || pagedCapabilities(),
+    handlers,
+  });
+  Object.assign(server.state, state);
+  state = server.state;
+  return server;
 }
 
 function makeWindow(options = {}) {
@@ -1215,28 +735,33 @@ async function flush() {
   }
 }
 
-async function delay(milliseconds) {
-  await new Promise((resolve) => setTimeout(resolve, milliseconds));
-}
-
 async function setup(options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
+  const clock = options.clock || createClock();
   const win = makeWindow(options);
   const server = createPagedServer(options.server || {});
-  if (options.snapshot) server.state.snapshot = options.snapshot;
+  const client = createGatedClient(server, {
+    failures: server.state.failures,
+    gates: options.gates || [],
+  });
+  const requests = [];
+  const recordedFetch = async (url, init) => {
+    const request = JSON.parse(init.body);
+    requests.push({ url, method: request.method, params: request.params || null, init });
+    return client.fetch(url, init);
+  };
   const fetchImpl =
     typeof options.wrapFetch === "function"
-      ? options.wrapFetch(server.fetch, server)
-      : server.fetch;
+      ? options.wrapFetch(recordedFetch, server)
+      : recordedFetch;
   const app = createApp({
     document: doc,
     window: win,
     fetch: fetchImpl,
     schedule: () => ({ cancel() {} }),
+    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
+    clearTimeout: (id) => clock.clearTimeout(id),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
-    ...(options.setTimeout
-      ? { setTimeout: options.setTimeout, clearTimeout: options.clearTimeout }
-      : {}),
     ...(options.confirm ? { confirm: options.confirm } : {}),
     ...(options.download ? { download: options.download } : {}),
   });
@@ -1245,33 +770,45 @@ async function setup(options = {}) {
     await doc.byId("connect").click();
   }
   await flush();
-  return { doc, win, server, app };
+  return { doc, win, server, app, client, clock, requests };
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
+  const event = domEvent(target, code, extras);
   doc.emit("keydown", event);
   return event;
 }
 
 function callsOf(server, method) {
   return server.state.calls.filter((call) => call.method === method);
+}
+
+function peekTestNode(overrides) {
+  return makeNode({
+    path: "peek.org",
+    line: 1,
+    byte_start: 0,
+    byte_end: 10,
+    level: 1,
+    id: null,
+    parent_id: null,
+    parent_is_external: false,
+    title: "Untitled",
+    kind: "task",
+    keyword: "TODO",
+    is_terminal: false,
+    priority: null,
+    exp_key: null,
+    rank: null,
+    energy: null,
+    scheduled: null,
+    deadline: null,
+    closed: null,
+    tags: [],
+    archived: false,
+    epic: "Field notes",
+    ...overrides,
+  });
 }
 
 test("paged connect uses capabilities, view.query and diagnostics.list without vault.snapshot or writes", async () => {
@@ -1308,12 +845,17 @@ test("paged connect uses capabilities, view.query and diagnostics.list without v
   assert.equal(doc.byId("view-title").textContent, "Triage");
   assert.equal(doc.byId("view-count").textContent, "1");
   assert.match(doc.byId("view-query").textContent, /kind:task state:INBOX/);
-  assert.equal(doc.byId("sidebar").querySelector(".exp-nav-item").getAttribute("aria-current"), "page");
+  const currentNav = allElements(
+    doc.byId("sidebar"),
+    (element) => element.tagName === "A" && element.getAttribute("href") === "/triage"
+  )[0];
+  assert.ok(currentNav);
+  assert.equal(currentNav.getAttribute("aria-current"), "page");
 });
 
 test("launch token on the root auto-connects, fills the token property and leaves no URL or storage trace", async () => {
   const storage = memoryStorage();
-  const { doc, win, server, app } = await setup({
+  const { doc, win, server, app, requests } = await setup({
     path: "/?token=secret-token",
     storage,
     skipConnect: true,
@@ -1340,7 +882,7 @@ test("launch token on the root auto-connects, fills the token property and leave
     }
   }
   assert.ok(callsOf(server, "system.ping").length >= 1);
-  for (const call of server.state.calls) {
+  for (const call of requests) {
     assert.equal(call.url, "/api");
     assert.equal(call.url.includes("secret-token"), false);
     assert.equal(JSON.stringify(call.params || {}).includes("secret-token"), false);
@@ -1495,7 +1037,7 @@ test("root redirect strips token from a previously stored last route", async () 
 });
 
 test("launch token percent-decodes without turning plus into space", async () => {
-  const { doc, win, server, app } = await setup({
+  const { doc, win, server, app, requests } = await setup({
     path: "/?token=a%2Bb%2Fc%3Dd%20e&x=1",
     skipConnect: true,
   });
@@ -1504,7 +1046,7 @@ test("launch token percent-decodes without turning plus into space", async () =>
   assert.equal(doc.byId("token").getAttribute("value"), null);
   assert.equal(win.location.search, "?x=1");
   assert.equal(
-    callsOf(server, "system.ping")[0].init.headers.Authorization,
+    requests.find((call) => call.method === "system.ping").init.headers.Authorization,
     "Bearer a+b/c=d e"
   );
 });
@@ -1810,7 +1352,12 @@ test("route navigation commands and History API cover g routes, search, views, s
   keydown(doc, doc.byId("view"), "KeyA", { key: "a" });
   await flush();
   assert.equal(app.state.route.path, "/tasks");
-  await doc.byId("sidebar").querySelector(".exp-nav-item").click();
+  const triageNav = allElements(
+    doc.byId("sidebar"),
+    (element) => element.tagName === "A" && element.getAttribute("href") === "/triage"
+  )[0];
+  assert.ok(triageNav);
+  await triageNav.click();
   await flush();
   assert.equal(app.state.route.path, "/triage");
   assert.ok(win.historyCalls.some((call) => call.type === "pushState" && call.url === "/triage"));
@@ -1959,7 +1506,7 @@ test("display dialog submits grouping/sort parameters, toggles properties, persi
 });
 
 test("global search route opens from slash, queries search.query with debounce, renders safe snippets and exact hits", async () => {
-  const { doc, server, app, win } = await setup({ path: "/tasks" });
+  const { doc, server, app, win, clock } = await setup({ path: "/tasks" });
   await doc.byId("view").focus();
   const slash = keydown(doc, doc.byId("view"), "Slash", { key: "/" });
   assert.equal(slash.defaultPrevented, true);
@@ -1971,7 +1518,7 @@ test("global search route opens from slash, queries search.query with debounce, 
   assert.equal(doc.activeElement, input);
   input.value = "solar";
   input.emit("input", { target: input });
-  await delay(190);
+  clock.advance(190);
   await flush();
   const searchCalls = callsOf(server, "search.query");
   assert.equal(searchCalls.length, 1);
@@ -1992,7 +1539,7 @@ test("global search route opens from slash, queries search.query with debounce, 
 
   currentInput.value = "xss";
   currentInput.emit("input", { target: currentInput });
-  await delay(190);
+  clock.advance(190);
   await flush();
   assert.equal(byTag(doc.byId("view"), "IMG").length, 0);
   assert.equal(byTag(doc.byId("view"), "SCRIPT").length, 0);
@@ -2158,7 +1705,7 @@ test("stale poll preserves data, blocks reads until explicit reload, and disconn
   assert.equal(server.state.revision, "rev-2");
 
   server.state.revision = "rev-3";
-  server.state.failures.push({ method: "view.query", message: "offline" });
+  server.state.failures.push({ method: "view.query", transport: true, message: "offline" });
   await app.checkConnection();
   assert.equal(app.state.connected, false);
   assert.match(doc.byId("status").textContent, /^Disconnected:/);
@@ -2175,7 +1722,7 @@ test("stale poll preserves data, blocks reads until explicit reload, and disconn
   assert.equal(doc.byId("status").textContent, "Connected — reload required");
   assert.ok(allText(doc.byId("view")).includes("Triage mail"));
 
-  server.state.failures.push({ method: "view.query", message: "still offline" });
+  server.state.failures.push({ method: "view.query", transport: true, message: "still offline" });
   await doc.byId("reload").click();
   await flush();
   assert.equal(doc.byId("stale").hidden, false);
@@ -2266,21 +1813,20 @@ test("empty views, placeholder routes, view not found and initial connection fai
   await flush();
   assert.ok(allText(emptyServer.doc.byId("view")).includes("Page not found"));
 
-  const failing = await setup({
-    path: "/tasks",
-    server: { failuresInitial: true },
-  });
-  assert.equal(failing.app.state.connected, true);
   // Connection failure test with a failing ping during connect.
-  const doc = new FakeDocument();
+  const doc = createDocument();
+  const clock = createClock();
   const win = makeWindow({ path: "/tasks" });
   const server = createPagedServer();
-  server.state.failures.push({ method: "system.ping", message: "service offline" });
+  server.state.failures.push({ method: "system.ping", transport: true, message: "service offline" });
+  const client = createGatedClient(server, { failures: server.state.failures });
   const app = createApp({
     document: doc,
     window: win,
-    fetch: server.fetch,
+    fetch: client.fetch,
     schedule: () => ({ cancel() {} }),
+    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
+    clearTimeout: (id) => clock.clearTimeout(id),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
   });
   doc.byId("token").value = "secret-token";
@@ -2375,7 +1921,7 @@ test("keyboard selection, counts, palette and help operate on paged rows with re
   assert.equal(app.state.selectedKey.includes("work.org"), true);
   const first = doc.activeElement;
   assert.ok(first && first.classList.contains("node"));
-  await delay(0);
+  await flush();
   keydown(doc, doc.byId("view"), "KeyJ", { key: "j" });
   assert.notEqual(doc.activeElement, first);
   keydown(doc, doc.byId("view"), "Digit2", { key: "2" });
@@ -2538,7 +2084,7 @@ test("failed reload on JSON-RPC errors retains data and stale until retry succee
   assert.match(detail.doc.byId("stale").textContent, /Reload failed/);
   assert.ok(allText(detail.doc.byId("view")).includes("Triage mail"));
   assert.ok(allText(detail.doc.byId("view")).includes("IN-1"));
-  assert.equal(callsOf(detail.server, "node.detail").length, detailCalls + 1);
+  assert.equal(detail.requests.filter((call) => call.method === "node.detail").length, detailCalls + 1);
   await detail.doc.byId("reload").click();
   await flush();
   assert.equal(detail.app.state.stale, false);
@@ -2738,7 +2284,7 @@ test("vault preferences migrate legacy storage and stay isolated per vault", asy
 test("paged workspace exports displayed or selected rows locally without RPC writes", async () => {
   const downloads = [];
   const confirmations = [];
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const win = makeWindow({ path: "/tasks" });
   const server = createPagedServer({});
   const app = createApp({
@@ -2784,7 +2330,7 @@ test("paged workspace exports displayed or selected rows locally without RPC wri
 test("view overflow menu is keyboard accessible, returns focus and keeps export parity", async () => {
   const downloads = [];
   const confirmations = [];
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const win = makeWindow({ path: "/tasks" });
   const server = createPagedServer({});
   const app = createApp({
@@ -3089,35 +2635,6 @@ test("paged /conflicts route preserves the read-only conflict centre, navigation
 });
 
 
-function peekTestNode(overrides) {
-  const base = {
-    path: "peek.org",
-    line: 1,
-    byte_start: 0,
-    byte_end: 10,
-    level: 1,
-    id: null,
-    parent_id: null,
-    parent_is_external: false,
-    title: "Untitled",
-    kind: "task",
-    keyword: "TODO",
-    is_terminal: false,
-    priority: null,
-    exp_key: null,
-    rank: null,
-    energy: null,
-    scheduled: null,
-    deadline: null,
-    closed: null,
-    tags: [],
-    archived: false,
-    epic: "Field notes",
-    ...overrides,
-  };
-  return base;
-}
-
 function makePeekFixture(options = {}) {
   const nodes = options.nodes || [
     peekTestNode({
@@ -3207,7 +2724,7 @@ function makePeekFixture(options = {}) {
         today: "2026-12-23",
         known_revision: fixture.revision,
         snapshot_revision: fixture.revision,
-        files: paths.map((path) => ({ path, revision: fixture.fileRevision })),
+        files: paths.map((path) => makeFileRecord(path, fixture.fileRevision)),
         total: visible.length,
         offset: 0,
         limit: 50,
@@ -3769,7 +3286,7 @@ test("reload reconciles every nested peek frame and folds detail reload failures
   const disconnectRun = await setup({ path: "/tasks", server: disconnected.serverOptions });
   await rowPeekButton(disconnectRun.doc, "task-a").click();
   await flush();
-  disconnectRun.server.state.failures.push({ method: "node.detail", message: "network down" });
+  disconnectRun.server.state.failures.push({ method: "node.detail", transport: true, message: "network down" });
   await disconnectRun.app.reloadCurrentRoute();
   await flush();
   assert.equal(disconnectRun.app.state.connected, false);
@@ -4107,36 +3624,8 @@ test("reload pruning a non-current nested peek frame keeps the current frame scr
   assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-c");
 });
 
-function manualTimers() {
-  let now = 0;
-  let next = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = next;
-      next += 1;
-      tasks.set(id, { at: now + Math.max(0, Number(milliseconds) || 0), callback });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += Number(milliseconds) || 0;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
-}
-
 function pagedOverviewNode(id, title, byteStart) {
-  return {
+  return makeNode({
     path: "work.org",
     line: Math.max(1, byteStart / 10),
     byte_start: byteStart,
@@ -4159,17 +3648,16 @@ function pagedOverviewNode(id, title, byteStart) {
     tags: [],
     archived: false,
     epic: "Work",
-  };
+  });
 }
 
 test("in-view filter debounces input and preserves raw focused text while a reply is in flight", async () => {
-  const timers = manualTimers();
+  const timers = createClock();
   let release = null;
   let held = false;
   const { doc, server, app } = await setup({
     path: "/tasks",
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
+    clock: timers,
     wrapFetch: (baseFetch) => (url, init) => {
       const request = JSON.parse(init.body);
       if (
@@ -4273,12 +3761,7 @@ test("in-view filter keeps the workspace and shows an inline validation error fo
 });
 
 test("filter IME compositionend triggers the debounced query and Enter is ignored while composing", async () => {
-  const timers = manualTimers();
-  const { doc, server, app } = await setup({
-    path: "/tasks",
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
-  });
+  const { doc, server, app, clock: timers } = await setup({ path: "/tasks" });
   const input = doc.byId("filter-bar").querySelector("#view-filter-input");
   input.focus();
   const initial = callsOf(server, "view.query").length;
@@ -4302,12 +3785,7 @@ test("filter IME compositionend triggers the debounced query and Enter is ignore
 });
 
 test("search compositionend triggers a debounced search.query", async () => {
-  const timers = manualTimers();
-  const { doc, server } = await setup({
-    path: "/search",
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
-  });
+  const { doc, server, clock: timers } = await setup({ path: "/search" });
   const input = doc.byId("view").querySelector("#search-input");
   assert.ok(input);
   input.focus();
@@ -4343,7 +3821,7 @@ test("load more guards duplicate clicks and seeds seen from existing workspace n
           today: "2026-12-23",
           known_revision: "rev-1",
           snapshot_revision: "rev-1",
-          files: [{ path: "work.org", revision: "file-rev-1" }],
+          files: [makeFileRecord("work.org", "file-rev-1")],
           total: 3,
           offset: second ? 2 : 0,
           limit: 2,
@@ -4401,7 +3879,7 @@ test("load more ignores replies after navigating to another route", async () => 
           today: "2026-12-23",
           known_revision: "rev-1",
           snapshot_revision: "rev-1",
-          files: [{ path: "work.org", revision: "file-rev-1" }],
+          files: [makeFileRecord("work.org", "file-rev-1")],
           total: 3,
           offset: second ? 2 : 0,
           limit: 2,
@@ -4439,6 +3917,70 @@ test("load more ignores replies after navigating to another route", async () => 
   assert.deepEqual(app.state.workspace.nodes.map((node) => node.id), ["task-mail"]);
   assert.equal(allText(doc.byId("view")).includes("Gamma"), false);
   assert.equal(callsOf(server, "view.query").some((call) => call.params.cursor === "cursor-2"), true);
+});
+
+test("an older load-more page resolving after a new query cannot replace the new rows", async () => {
+  const alpha = pagedOverviewNode("task-a", "Alpha", 10);
+  const beta = pagedOverviewNode("task-b", "Beta", 20);
+  const gamma = pagedOverviewNode("task-g", "Gamma", 30);
+  let release = null;
+  const { doc, server, app } = await setup({
+    path: "/tasks",
+    server: {
+      viewOverride(params) {
+        if (params.view !== "list" || params.query) return null;
+        const second = params.cursor === "cursor-2";
+        return response({
+          view: "list",
+          label: "List",
+          layout: "list",
+          query: "kind:task archived:false",
+          today: "2026-12-23",
+          known_revision: "rev-1",
+          snapshot_revision: "rev-1",
+          files: [makeFileRecord("work.org", "file-rev-1")],
+          total: 3,
+          offset: second ? 2 : 0,
+          limit: 2,
+          returned: 2,
+          has_more: !second,
+          next_cursor: second ? null : "cursor-2",
+          grouped: false,
+          nodes: second ? [alpha, gamma] : [alpha, beta],
+        });
+      },
+    },
+    wrapFetch: (baseFetch) => (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "view.query" && request.params && request.params.cursor === "cursor-2") {
+        return new Promise((resolve) => {
+          release = () => resolve(baseFetch(url, init));
+        });
+      }
+      return baseFetch(url, init);
+    },
+  });
+  const more = byClass(doc.byId("view"), "exp-btn").find((button) => allText(button).startsWith("Load more"));
+  assert.ok(more);
+  await more.click();
+  await flush();
+  assert.equal(typeof release, "function", "next page request is in flight");
+  const input = doc.byId("filter-bar").querySelector("#view-filter-input");
+  input.value = "priority:B";
+  input.emit("keydown", { key: "Enter" });
+  await flush();
+  assert.deepEqual(app.state.workspace.nodes.map((node) => node.id), ["task-plan"]);
+  assert.ok(allText(doc.byId("view")).includes("Plan launch"));
+  assert.equal(allText(doc.byId("view")).includes("Gamma"), false);
+  release();
+  await flush();
+  assert.deepEqual(app.state.workspace.nodes.map((node) => node.id), ["task-plan"]);
+  assert.equal(allText(doc.byId("view")).includes("Plan launch"), true);
+  assert.equal(allText(doc.byId("view")).includes("Gamma"), false);
+  assert.equal(
+    callsOf(server, "view.query").some((call) => call.params.cursor === "cursor-2"),
+    true
+  );
 });
 
 test("detail navigation ignores out-of-order replies and never rewrites the route back", async () => {
@@ -4621,7 +4163,7 @@ test("paged conflicts route polls diagnostics in the background when the revisio
 
 test("HTTP 401 reveals token re-authentication, pauses polling and trims the submitted token", async () => {
   let reject = false;
-  const { doc, server, app } = await setup({
+  const { doc, server, app, requests } = await setup({
     path: "/tasks",
     skipConnect: true,
     wrapFetch: (baseFetch) => (url, init) => {
@@ -4642,7 +4184,7 @@ test("HTTP 401 reveals token re-authentication, pauses polling and trims the sub
   await doc.byId("connect").click();
   await flush();
   assert.equal(app.state.connected, true);
-  const ping = server.state.calls.find((call) => call.method === "system.ping");
+  const ping = requests.find((call) => call.method === "system.ping");
   assert.equal(ping.init.headers.Authorization, "Bearer spaced-token");
 
   reject = true;
@@ -4670,7 +4212,7 @@ test("HTTP 401 reveals token re-authentication, pauses polling and trims the sub
   assert.equal(doc.byId("connection-gate").hidden, true);
   assert.equal(doc.byId("connection-gate-message").hidden, true);
   assert.equal(doc.byId("status").textContent, "Connected");
-  const newPing = server.state.calls.filter((call) => call.method === "system.ping").at(-1);
+  const newPing = requests.filter((call) => call.method === "system.ping").at(-1);
   assert.equal(newPing.init.headers.Authorization, "Bearer new-token");
 
   const callsAfterReconnect = server.state.calls.length;
@@ -4764,11 +4306,10 @@ test("compact drawer Escape ignores defaultPrevented events consumed by overlays
 });
 
 test("same-path filter route changes clear inline errors and cancel pending debounce on popstate", async () => {
-  const timers = manualTimers();
+  const timers = createClock();
   const { doc, server, win, app } = await setup({
     path: "/tasks?filter=priority:B",
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
+    clock: timers,
     wrapFetch: (baseFetch) => (url, init) => {
       const request = JSON.parse(init.body);
       if (
