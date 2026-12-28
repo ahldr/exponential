@@ -100,7 +100,7 @@ fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
 
     let shell = server.raw("GET", "/", &format!("Host: {}\r\n", server.addr), "");
     assert!(shell.starts_with("HTTP/1.1 200"));
-    assert!(shell.contains("/workspace.js"));
+    assert!(shell.contains("/app.js"));
     assert!(shell.contains("/favicon.ico"));
     assert!(shell.contains("frame-ancestors 'none'"));
     for route in [
@@ -133,8 +133,8 @@ fn s1_shell_assets_routes_and_paged_reads_serve_temp_vault_without_writes() {
         assert!(response.contains("id=\"main-content\""), "route {route}");
     }
     for (path, expected, needle) in [
-        ("/workspace.js", "text/javascript", "routeQuerySpec"),
-        ("/workspace.js", "text/javascript", "parseRoute"),
+        ("/app.js", "text/javascript", "view.query"),
+        ("/app.js", "text/javascript", "snapshot fallback"),
     ] {
         let response = server.raw("GET", path, &format!("Host: {}\r\n", server.addr), "");
         assert!(response.starts_with("HTTP/1.1 200"), "{path}");

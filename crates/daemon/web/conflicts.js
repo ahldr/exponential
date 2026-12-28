@@ -1,22 +1,10 @@
 "use strict";
 
-(function attachExpConflicts(globalScope) {
-  const safe =
-    typeof module !== "undefined" && module.exports
-      ? require("./safe-dom.js")
-      : globalScope.ExpSafeDom;
-  const controls =
-    typeof module !== "undefined" && module.exports
-      ? require("./controls.js")
-      : globalScope.ExpControls;
-  const signals =
-    typeof module !== "undefined" && module.exports
-      ? require("./signals.js")
-      : globalScope.ExpSignals;
-  const surfaces =
-    typeof module !== "undefined" && module.exports
-      ? require("./surfaces.js")
-      : globalScope.ExpSurfaces;
+module.exports = (() => {
+  const safe = require("./safe-dom.js");
+  const controls = require("./controls.js");
+  const signals = require("./signals.js");
+  const surfaces = require("./surfaces.js");
   const { h, icon } = safe;
   const { button } = controls;
   const { countBadge } = signals;
@@ -733,6 +721,5 @@
     syncSelection,
   };
 
-  if (globalScope) globalScope.ExponentialConflicts = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

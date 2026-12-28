@@ -1,15 +1,20 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
+  byClass,
+  click,
+  configureWindow,
   createDocument,
-  domEvent,
+  fire,
+  press,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+
 const {
   createMockServer,
   makeNode,
@@ -95,38 +100,27 @@ function createServer() {
 async function setup(options = {}) {
   const doc = createDocument();
   const server = createServer();
-  let retry = 0;
   const app = createApp({
     document: doc,
-    window: {
-      navigator: { platform: options.platform || "MacIntel" },
-      crypto: {
-        randomUUID: () => {
-          retry += 1;
-          return `retry-${retry}`;
-        },
-      },
-    },
+    window: configureWindow(doc, { platform: options.platform, retryPrefix: options.retryPrefix || "retry", storageAccessThrows: true }),
     fetch: server.fetch,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
   });
-  doc.byId("token").value = "secret-token";
-  await doc.byId("connect").click();
-  doc.activeElement = doc.byId("view");
+  doc.getElementById("token").value = "secret-token";
+  await click(doc.getElementById("connect"));
+  doc.getElementById("view").focus();
   return { doc, server, app };
 }
 
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function tabByName(doc, label) {
   return allElements(
-    doc.byId("tabs"),
+    doc.getElementById("tabs"),
     (node) => node.tagName === "BUTTON" && node.textContent === label
   )[0];
 }
@@ -141,15 +135,14 @@ test("app wires the key engine, palette, help and pointer commands to named comm
   const { doc, server, app } = await setup();
   assert.equal(app.domAdapter.attached, true);
   assert.equal(app.state.domainParity.ok, true);
-  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL");
+  assert.equal(doc.getElementById("mode-indicator").textContent, "NORMAL");
   assert.equal(app.engine.getIndicator(), "NORMAL");
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.equal(doc.byId("help-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("help-layer").hidden, true);
 
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const keydown = (code, extras = {}, target = view) => {
-    const event = domEvent(target, code, extras);
-    doc.emit("keydown", event);
+    const event = press(target, code, extras);
     return event;
   };
 
@@ -162,85 +155,84 @@ test("app wires the key engine, palette, help and pointer commands to named comm
   assert.equal(command.target.viewId, "inbox");
   const selected = app.state.selectedKey;
   assert.ok(selected && selected.startsWith("TODO.org"));
-  assert.equal(doc.byId("edit-panel").hidden, false);
+  assert.equal(doc.getElementById("edit-panel").hidden, false);
 
   const createEvent = keydown("KeyC");
   assert.equal(createEvent.defaultPrevented, true);
   assert.equal(app.engine.topLayer().kind, "composer");
   assert.equal(doc.activeElement.getAttribute("id"), "composer-title");
-  assert.match(doc.byId("announcer").textContent, /Title focused/);
-  const escapeComposer = domEvent(doc.activeElement, "Escape", {});
-  doc.emit("keydown", escapeComposer);
+  assert.match(doc.getElementById("announcer").textContent, /Title focused/);
+  const escapeComposer = press(doc.activeElement, "Escape", {});
   assert.equal(app.engine.topLayer(), null);
-  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL");
+  assert.equal(doc.getElementById("mode-indicator").textContent, "NORMAL");
 
   const paletteEvent = keydown("KeyK", { metaKey: true });
   assert.equal(paletteEvent.defaultPrevented, true);
-  assert.equal(doc.byId("palette-layer").hidden, false);
-  assert.equal(doc.byId("palette-input").getAttribute("aria-expanded"), "true");
-  assert.equal(doc.activeElement, doc.byId("palette-input"));
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
+  assert.equal(doc.getElementById("palette-input").getAttribute("aria-expanded"), "true");
+  assert.equal(doc.activeElement, doc.getElementById("palette-input"));
   assert.equal(app.engine.topLayer().kind, "palette");
   const options = allElements(
-    doc.byId("palette-listbox"),
+    doc.getElementById("palette-listbox"),
     (node) => node.getAttribute("role") === "option"
   );
   assert.ok(options.length > 0);
-  assert.ok(doc.byId("palette-input").getAttribute("aria-activedescendant"));
+  assert.ok(doc.getElementById("palette-input").getAttribute("aria-activedescendant"));
   const beforeDown = app.state.commandLog.length;
-  const downEvent = keydown("ArrowDown", {}, doc.byId("palette-input"));
+  const downEvent = keydown("ArrowDown", {}, doc.getElementById("palette-input"));
   assert.equal(downEvent.defaultPrevented, true);
   assert.equal(app.state.commandLog[beforeDown].commandId, "palette.moveNext");
-  const typedInPalette = keydown("KeyJ", {}, doc.byId("palette-input"));
+  const typedInPalette = keydown("KeyJ", {}, doc.getElementById("palette-input"));
   assert.equal(typedInPalette.defaultPrevented, false);
   assert.equal(app.state.commandLog.length, beforeDown + 1);
 
-  doc.byId("palette-input").value = "status";
-  doc.byId("palette-input").emit("input", { target: doc.byId("palette-input") });
+  doc.getElementById("palette-input").value = "status";
+  fire(doc.getElementById("palette-input"), "input");
   const disabledOptions = allElements(
-    doc.byId("palette-listbox"),
+    doc.getElementById("palette-listbox"),
     (node) => node.getAttribute("role") === "option" && node.getAttribute("aria-disabled") === "true"
   );
   assert.ok(disabledOptions.length > 0);
   const beforeDisabled = app.state.commandLog.length;
-  keydown("Enter", {}, doc.byId("palette-input"));
+  keydown("Enter", {}, doc.getElementById("palette-input"));
   assert.ok(app.state.commandLog.slice(beforeDisabled).some((entry) => entry.commandId === "palette.accept"));
-  assert.match(doc.byId("announcer").textContent, /not available/);
+  assert.match(doc.getElementById("announcer").textContent, /not available/);
   assert.equal(app.engine.topLayer().kind, "palette");
 
-  const escapePalette = keydown("Escape", {}, doc.byId("palette-input"));
+  const escapePalette = keydown("Escape", {}, doc.getElementById("palette-input"));
   assert.equal(escapePalette.defaultPrevented, true);
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
   assert.equal(app.engine.getLayers().length, 0);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 
   const helpEvent = keydown("Slash", { shiftKey: true });
   assert.equal(helpEvent.defaultPrevented, true);
-  assert.equal(doc.byId("help-layer").hidden, false);
-  assert.equal(doc.activeElement, doc.byId("help-search"));
-  const helpText = allText(doc.byId("help-content"));
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  assert.equal(doc.activeElement, doc.getElementById("help-search"));
+  const helpText = allText(doc.getElementById("help-content"));
   assert.match(helpText, /Remap shortcuts/);
   assert.match(helpText, /Context differences/);
   assert.match(helpText, /Browser-reserved conflicts/);
   assert.match(helpText, /Mod\+W|⌘W/);
   const beforeHelpType = app.state.commandLog.length;
-  doc.byId("help-search").value = "status";
-  doc.byId("help-search").emit("input", { target: doc.byId("help-search") });
-  const filteredHelp = allText(doc.byId("help-content"));
+  doc.getElementById("help-search").value = "status";
+  fire(doc.getElementById("help-search"), "input");
+  const filteredHelp = allText(doc.getElementById("help-content"));
   assert.match(filteredHelp, /Set status/);
   assert.ok(app.state.commandLog.length === beforeHelpType);
-  const escapeHelp = keydown("Escape", {}, doc.byId("help-search"));
+  const escapeHelp = keydown("Escape", {}, doc.getElementById("help-search"));
   assert.equal(escapeHelp.defaultPrevented, true);
-  assert.equal(doc.byId("help-layer").hidden, true);
+  assert.equal(doc.getElementById("help-layer").hidden, true);
   assert.equal(app.engine.getLayers().length, 0);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 
   const editEvent = keydown("KeyE");
   assert.equal(editEvent.defaultPrevented, true);
   assert.equal(app.engine.topLayer().kind, "editor");
-  assert.equal(doc.byId("mode-indicator").textContent, "EDIT");
-  assert.equal(doc.activeElement, doc.byId("edit-title"));
-  doc.byId("edit-title").value = "Gamma";
-  const commitEvent = keydown("Enter", {}, doc.byId("edit-title"));
+  assert.equal(doc.getElementById("mode-indicator").textContent, "EDIT");
+  assert.equal(doc.activeElement, doc.getElementById("edit-title"));
+  doc.getElementById("edit-title").value = "Gamma";
+  const commitEvent = keydown("Enter", {}, doc.getElementById("edit-title"));
   assert.equal(commitEvent.defaultPrevented, true);
   await new Promise((resolve) => setImmediate(resolve));
   await new Promise((resolve) => setImmediate(resolve));
@@ -255,8 +247,8 @@ test("app wires the key engine, palette, help and pointer commands to named comm
   const keyTitle = app.state.commandLog.find((entry) => entry.commandId === "node.edit_title");
   assert.deepEqual(keyTitle.target.ids, ["task-1"]);
 
-  doc.activeElement = doc.byId("view");
-  await doc.byId("save-title").click();
+  doc.getElementById("view").focus();
+  await click(doc.getElementById("save-title"));
   await new Promise((resolve) => setImmediate(resolve));
   const pointerTitle = app.state.commandLog
     .filter((entry) => entry.commandId === "node.edit_title")
@@ -266,34 +258,33 @@ test("app wires the key engine, palette, help and pointer commands to named comm
   assert.equal(server.state.calls.filter((call) => call.method === "node.edit_title").length, 2);
 
   const tab = allElements(
-    doc.byId("tabs"),
+    doc.getElementById("tabs"),
     (node) => node.tagName === "BUTTON" && node.textContent === "Outline"
   )[0];
-  await tab.click();
+  await click(tab);
   const viewCommand = app.state.commandLog[app.state.commandLog.length - 1];
   assert.equal(viewCommand.commandId, "view.select");
   assert.equal(viewCommand.source, "pointer");
   assert.equal(viewCommand.target.viewId, "outline");
 
   const beforeIme = app.state.commandLog.length;
-  doc.emit("compositionstart", {});
+  fire(doc, "compositionstart");
   for (const event of [
-    domEvent(doc.byId("view"), "Enter", { isComposing: true }),
-    domEvent(doc.byId("view"), "Escape", { isComposing: true }),
-    domEvent(doc.byId("view"), "KeyJ", { isComposing: true }),
-    domEvent(doc.byId("view"), "KeyK", { metaKey: true, isComposing: true }),
+    press(doc.getElementById("view"), "Enter", { isComposing: true }),
+    press(doc.getElementById("view"), "Escape", { isComposing: true }),
+    press(doc.getElementById("view"), "KeyJ", { isComposing: true }),
+    press(doc.getElementById("view"), "KeyK", { metaKey: true, isComposing: true }),
   ]) {
-    doc.emit("keydown", event);
     assert.equal(event.defaultPrevented, false);
   }
-  doc.emit("compositionend", {});
+  fire(doc, "compositionend");
   assert.equal(app.state.commandLog.length, beforeIme);
   assert.equal(app.engine.getLayers().length, 0);
 });
 
 test("single-key preference and composed input suppress app shortcuts end to end", async () => {
   const { doc, server, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const logLength = () => app.state.commandLog.length;
   app.keymap.setSingleKeyNavigation(false);
   const before = logLength();
@@ -312,19 +303,19 @@ test("single-key preference and composed input suppress app shortcuts end to end
 
   const paletteEvent = keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
   assert.equal(paletteEvent.defaultPrevented, true);
-  assert.equal(doc.byId("palette-layer").hidden, false);
-  assert.equal(doc.activeElement, doc.byId("palette-input"));
-  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
+  assert.equal(doc.activeElement, doc.getElementById("palette-input"));
+  keydown(doc, doc.getElementById("palette-input"), "Escape", { key: "Escape" });
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
 
   const commandLine = keydown(doc, view, "Semicolon", { shiftKey: true, key: ":" });
   assert.equal(commandLine.defaultPrevented, true);
   assert.equal(app.paletteModel.getState().commandLine, true);
-  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("palette-input"), "Escape", { key: "Escape" });
 
   const undo = keydown(doc, view, "KeyZ", { metaKey: true, key: "z" });
   assert.equal(undo.defaultPrevented, true);
-  assert.match(doc.byId("announcer").textContent, /Nothing to undo/);
+  assert.match(doc.getElementById("announcer").textContent, /Nothing to undo/);
   assert.equal(app.state.commandLog.some((entry) => entry.commandId === "motion.next"), false);
   app.keymap.setSingleKeyNavigation(true);
 
@@ -348,7 +339,7 @@ test("single-key preference and composed input suppress app shortcuts end to end
 
 test("context wiring reports Triage task-Inbox, Backlog counts, outline h/l and board task focus", async () => {
   const { doc, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   assert.equal(app.engine.getContext().targetKind, "triage");
 
   const inboxU = keydown(doc, view, "KeyU", { key: "u" });
@@ -357,13 +348,13 @@ test("context wiring reports Triage task-Inbox, Backlog counts, outline h/l and 
   const inboxBackspace = keydown(doc, view, "Backspace", { key: "Backspace" });
   assert.equal(inboxBackspace.defaultPrevented, true);
   assert.equal(app.engine.getLastResult().commandId, "node.delete");
-  assert.doesNotMatch(doc.byId("announcer").textContent, /Dismiss notification/);
+  assert.doesNotMatch(doc.getElementById("announcer").textContent, /Dismiss notification/);
 
   let event = keydown(doc, view, "KeyS", { key: "s" });
   assert.equal(event.defaultPrevented, true);
   let result = app.engine.getLastResult();
   assert.equal(result.commandId, "triage.schedule");
-  assert.match(doc.byId("announcer").textContent, /Schedule in Triage/);
+  assert.match(doc.getElementById("announcer").textContent, /Schedule in Triage/);
   keydown(doc, view, "KeyH", { key: "h" });
   result = app.engine.getLastResult();
   assert.equal(result.commandId, "triage.snooze");
@@ -371,48 +362,48 @@ test("context wiring reports Triage task-Inbox, Backlog counts, outline h/l and 
   result = app.engine.getLastResult();
   assert.equal(result.commandId, "triage.accept");
   assert.equal(app.engine.getPending().count, 0);
-  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL");
+  assert.equal(doc.getElementById("mode-indicator").textContent, "NORMAL");
 
-  await tabByName(doc, "Backlog").click();
+  await click(tabByName(doc, "Backlog"));
   assert.equal(app.state.activeView, "backlog");
   assert.equal(app.engine.getContext().layout, "list");
   keydown(doc, view, "Digit3", { key: "3" });
-  assert.equal(doc.byId("mode-indicator").textContent, "NORMAL 3");
+  assert.equal(doc.getElementById("mode-indicator").textContent, "NORMAL 3");
   keydown(doc, view, "KeyG", { key: "g" });
   keydown(doc, view, "KeyG", { key: "g" });
   assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "motion.first");
-  assert.equal(doc.byId("edit-title").value, "Gamma");
+  assert.equal(doc.getElementById("edit-title").value, "Gamma");
 
   keydown(doc, view, "Digit2", { key: "2" });
   keydown(doc, view, "KeyG", { key: "G", shiftKey: true });
   assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "motion.last");
-  assert.equal(doc.byId("edit-title").value, "Beta");
+  assert.equal(doc.getElementById("edit-title").value, "Beta");
   keydown(doc, view, "KeyG", { key: "G", shiftKey: true });
-  assert.equal(doc.byId("edit-title").value, "Gamma");
+  assert.equal(doc.getElementById("edit-title").value, "Gamma");
 
-  await tabByName(doc, "Outline").click();
+  await click(tabByName(doc, "Outline"));
   keydown(doc, view, "KeyG", { key: "g" });
   keydown(doc, view, "KeyG", { key: "g" });
-  assert.equal(doc.byId("edit-title").value, "Alpha");
+  assert.equal(doc.getElementById("edit-title").value, "Alpha");
   keydown(doc, view, "KeyL", { key: "l" });
-  assert.equal(doc.byId("edit-title").value, "Beta");
+  assert.equal(doc.getElementById("edit-title").value, "Beta");
   keydown(doc, view, "KeyH", { key: "h" });
-  assert.equal(doc.byId("edit-title").value, "Alpha");
+  assert.equal(doc.getElementById("edit-title").value, "Alpha");
 
-  await tabByName(doc, "Board").click();
+  await click(tabByName(doc, "Board"));
   assert.equal(app.state.activeView, "board");
   assert.equal(app.engine.getContext().taskFocused, true);
   const boardH = keydown(doc, view, "KeyH", { key: "h" });
   assert.equal(boardH.defaultPrevented, true);
   assert.equal(app.engine.getLastResult().commandId, "task.reminder");
   assert.equal(app.engine.getLastResult().disabled, true);
-  assert.match(doc.byId("announcer").textContent, /Set reminder/);
+  assert.match(doc.getElementById("announcer").textContent, /Set reminder/);
   keydown(doc, view, "KeyL", { key: "l" });
   assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "motion.right");
-  assert.equal(doc.byId("edit-title").value, "Beta");
+  assert.equal(doc.getElementById("edit-title").value, "Beta");
   keydown(doc, view, "ArrowLeft", { key: "ArrowLeft" });
   assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "motion.left");
-  assert.equal(doc.byId("edit-title").value, "Alpha");
+  assert.equal(doc.getElementById("edit-title").value, "Alpha");
   keydown(doc, view, "KeyX", { key: "x" });
   assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "selection.toggle");
   assert.equal(app.state.selectedKeys.length, 1);
@@ -445,12 +436,12 @@ test("focused board cards dispatch shortcuts while list rows and native controls
   ];
   for (const [code, extras, commandId] of boardCases) {
     const { doc, app } = await setup();
-    await tabByName(doc, "Board").click();
-    const card = byClass(doc.byId("view"), "exp-board-card");
+    await click(tabByName(doc, "Board"));
+    const card = byClass(doc.getElementById("view"), "exp-board-card");
     assert.ok(card, `board card missing for ${code}`);
-    await card.click();
+    await click(card);
     await flush();
-    const focusedCard = byClass(doc.byId("view"), "exp-board-card");
+    const focusedCard = byClass(doc.getElementById("view"), "exp-board-card");
     focusedCard.focus();
     assert.equal(doc.activeElement, focusedCard);
     const event = keydown(doc, focusedCard, code, extras);
@@ -461,8 +452,8 @@ test("focused board cards dispatch shortcuts while list rows and native controls
   }
 
   const list = await setup();
-  await tabByName(list.doc, "Outline").click();
-  const row = byClass(list.doc.byId("view"), "node");
+  await click(tabByName(list.doc, "Outline"));
+  const row = byClass(list.doc.getElementById("view"), "node");
   assert.ok(row);
   row.focus();
   const rowNext = keydown(list.doc, row, "KeyJ", { key: "j" });
@@ -470,10 +461,10 @@ test("focused board cards dispatch shortcuts while list rows and native controls
   assert.equal(list.app.engine.getLastResult().commandId, "motion.next");
 
   const controls = await setup();
-  await tabByName(controls.doc, "Board").click();
+  await click(tabByName(controls.doc, "Board"));
   for (const control of [
-    byClass(controls.doc.byId("view"), "exp-card-checkbox"),
-    controls.doc.byId("reload"),
+    byClass(controls.doc.getElementById("view"), "exp-card-checkbox"),
+    controls.doc.getElementById("reload"),
   ]) {
     assert.ok(control);
     control.focus();
@@ -485,57 +476,57 @@ test("focused board cards dispatch shortcuts while list rows and native controls
 
 test("palette and help trap focus, make the background inert and restore focus after commands and selections", async () => {
   const { doc, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyJ", { key: "j" });
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   const firstNode = doc.activeElement;
 
   keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
-  assert.equal(doc.byId("palette-layer").hidden, false);
-  assert.equal(doc.activeElement, doc.byId("palette-input"));
-  assert.equal(doc.byId("view").getAttribute("inert"), "");
-  assert.equal(doc.byId("token").getAttribute("inert"), "");
-  assert.equal(doc.byId("palette-input").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
+  assert.equal(doc.activeElement, doc.getElementById("palette-input"));
+  assert.equal(doc.getElementById("view").getAttribute("inert"), "");
+  assert.equal(doc.getElementById("token").getAttribute("inert"), "");
+  assert.equal(doc.getElementById("palette-input").getAttribute("inert"), null);
 
   const footerBefore = app.state.commandLog.length;
-  doc.byId("palette-footer").focus();
-  const footerEnter = keydown(doc, doc.byId("palette-footer"), "Enter", { key: "Enter" });
+  doc.getElementById("palette-footer").focus();
+  const footerEnter = keydown(doc, doc.getElementById("palette-footer"), "Enter", { key: "Enter" });
   assert.equal(footerEnter.defaultPrevented, false);
   assert.equal(app.state.commandLog.length, footerBefore);
-  assert.equal(doc.byId("palette-layer").hidden, false);
-  assert.equal(doc.activeElement, doc.byId("palette-footer"));
-  doc.byId("palette-input").focus();
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
+  assert.equal(doc.activeElement, doc.getElementById("palette-footer"));
+  doc.getElementById("palette-input").focus();
 
-  let tab = keydown(doc, doc.byId("palette-input"), "Tab", { key: "Tab" });
+  let tab = keydown(doc, doc.getElementById("palette-input"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("palette-footer"));
-  tab = keydown(doc, doc.byId("palette-footer"), "Tab", { key: "Tab" });
+  assert.equal(doc.activeElement, doc.getElementById("palette-footer"));
+  tab = keydown(doc, doc.getElementById("palette-footer"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("palette-close"));
-  tab = keydown(doc, doc.byId("palette-close"), "Tab", { key: "Tab" });
+  assert.equal(doc.activeElement, doc.getElementById("palette-close"));
+  tab = keydown(doc, doc.getElementById("palette-close"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("palette-input"));
-  tab = keydown(doc, doc.byId("palette-input"), "Tab", { key: "Tab", shiftKey: true });
+  assert.equal(doc.activeElement, doc.getElementById("palette-input"));
+  tab = keydown(doc, doc.getElementById("palette-input"), "Tab", { key: "Tab", shiftKey: true });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("palette-close"));
-  tab = keydown(doc, doc.byId("palette-close"), "Tab", { key: "Tab" });
+  assert.equal(doc.activeElement, doc.getElementById("palette-close"));
+  tab = keydown(doc, doc.getElementById("palette-close"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("palette-input"));
+  assert.equal(doc.activeElement, doc.getElementById("palette-input"));
 
-  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  keydown(doc, doc.getElementById("palette-input"), "Escape", { key: "Escape" });
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   assert.notEqual(doc.activeElement, firstNode);
 
   keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
-  const input = doc.byId("palette-input");
+  const input = doc.getElementById("palette-input");
   input.value = "select all visible";
-  input.emit("input", { target: input });
+  fire(input, "input");
   const enter = keydown(doc, input, "Enter", { key: "Enter" });
   assert.equal(enter.defaultPrevented, true);
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   const selectAll = app.state.commandLog.find(
     (entry) => entry.commandId === "selection.selectAll" && entry.source === "palette"
   );
@@ -551,71 +542,71 @@ test("palette and help trap focus, make the background inert and restore focus a
   assert.notEqual(doc.activeElement, oldActive);
 
   const oldTab = tabByName(doc, "Outline");
-  await oldTab.click();
+  await click(oldTab);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   assert.notEqual(doc.activeElement, oldTab);
 
   keydown(doc, view, "Slash", { shiftKey: true, key: "?" });
-  assert.equal(doc.byId("help-layer").hidden, false);
-  assert.equal(doc.activeElement, doc.byId("help-search"));
-  assert.equal(doc.byId("view").getAttribute("inert"), "");
-  tab = keydown(doc, doc.byId("help-search"), "Tab", { key: "Tab" });
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  assert.equal(doc.activeElement, doc.getElementById("help-search"));
+  assert.equal(doc.getElementById("view").getAttribute("inert"), "");
+  tab = keydown(doc, doc.getElementById("help-search"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
   const helpRemap = allElements(
-    doc.byId("help-content"),
+    doc.getElementById("help-content"),
     (node) => node.id === "help-remap-open"
   )[0];
   assert.ok(helpRemap);
   assert.equal(doc.activeElement, helpRemap);
   tab = keydown(doc, helpRemap, "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("help-close"));
-  tab = keydown(doc, doc.byId("help-close"), "Tab", { key: "Tab" });
+  assert.equal(doc.activeElement, doc.getElementById("help-close"));
+  tab = keydown(doc, doc.getElementById("help-close"), "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("help-search"));
-  doc.byId("help-close").focus();
-  const helpSlash = keydown(doc, doc.byId("help-close"), "Slash", { key: "/" });
+  assert.equal(doc.activeElement, doc.getElementById("help-search"));
+  doc.getElementById("help-close").focus();
+  const helpSlash = keydown(doc, doc.getElementById("help-close"), "Slash", { key: "/" });
   assert.equal(helpSlash.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("help-search"));
-  tab = keydown(doc, doc.byId("help-search"), "Tab", { key: "Tab", shiftKey: true });
+  assert.equal(doc.activeElement, doc.getElementById("help-search"));
+  tab = keydown(doc, doc.getElementById("help-search"), "Tab", { key: "Tab", shiftKey: true });
   assert.equal(tab.defaultPrevented, true);
-  assert.equal(doc.activeElement, doc.byId("help-close"));
-  doc.byId("help-search").value = "status";
-  doc.byId("help-search").emit("input", { target: doc.byId("help-search") });
-  assert.match(allText(doc.byId("help-content")), /Set status/);
-  await doc.byId("help-close").click();
-  assert.equal(doc.byId("help-layer").hidden, true);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  assert.equal(doc.activeElement, doc.getElementById("help-close"));
+  doc.getElementById("help-search").value = "status";
+  fire(doc.getElementById("help-search"), "input");
+  assert.match(allText(doc.getElementById("help-content")), /Set status/);
+  await click(doc.getElementById("help-close"));
+  assert.equal(doc.getElementById("help-layer").hidden, true);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 
   keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
-  await doc.byId("palette-close").click();
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  await click(doc.getElementById("palette-close"));
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 });
 
 test("command line routes named commands, map/unmap and reports errors without palette fallback", async () => {
   const { doc, server, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const openColon = () => {
-    doc.activeElement = view;
+    view.focus();
     const event = keydown(doc, view, "Semicolon", { shiftKey: true, key: ":" });
     assert.equal(event.defaultPrevented, true);
     assert.equal(app.paletteModel.getState().commandLine, true);
-    assert.equal(doc.byId("palette-layer").hidden, false);
-    return doc.byId("palette-input");
+    assert.equal(doc.getElementById("palette-layer").hidden, false);
+    return doc.getElementById("palette-input");
   };
   const typeAndEnter = (input, text) => {
     input.value = text;
-    input.emit("input", { target: input });
+    fire(input, "input");
     return keydown(doc, input, "Enter", { key: "Enter" });
   };
 
   let input = openColon();
   assert.match(input.value, /^:/);
   typeAndEnter(input, ":view outline");
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
   assert.equal(app.state.activeView, "outline");
   const viewCall = app.state.commandLog.find(
     (entry) => entry.commandId === "view.select" && entry.source === "command-line"
@@ -628,7 +619,7 @@ test("command line routes named commands, map/unmap and reports errors without p
   input = openColon();
   typeAndEnter(input, ":reload");
   await flush();
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
   assert.equal(
     server.state.calls.filter((call) => call.method === "system.ping").length,
     pingBefore + 1
@@ -637,7 +628,7 @@ test("command line routes named commands, map/unmap and reports errors without p
 
   input = openColon();
   typeAndEnter(input, ":map Mod+Shift+G task.moveGoal @global");
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
   assert.ok(
     app.keymap
       .bindingsForCommand("task.moveGoal")
@@ -647,7 +638,7 @@ test("command line routes named commands, map/unmap and reports errors without p
 
   input = openColon();
   typeAndEnter(input, ":unmap Mod+Shift+G @global");
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
   assert.equal(
     app.keymap.bindingsForCommand("task.moveGoal").some((binding) => binding.chord === "Mod+Shift+G"),
     false
@@ -656,52 +647,52 @@ test("command line routes named commands, map/unmap and reports errors without p
   input = openColon();
   const beforeInvalid = app.state.commandLog.length;
   typeAndEnter(input, ":bogus");
-  assert.equal(doc.byId("palette-layer").hidden, false);
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
   assert.equal(app.paletteModel.getState().commandLine, true);
-  assert.equal(doc.activeElement, doc.byId("palette-input"));
-  assert.match(doc.byId("announcer").textContent, /Unknown command :bogus/);
+  assert.equal(doc.activeElement, doc.getElementById("palette-input"));
+  assert.match(doc.getElementById("announcer").textContent, /Unknown command :bogus/);
   assert.equal(app.state.commandLog.length, beforeInvalid + 1);
   assert.equal(app.state.commandLog[app.state.commandLog.length - 1].commandId, "palette.accept");
-  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  keydown(doc, doc.getElementById("palette-input"), "Escape", { key: "Escape" });
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
 
   input = openColon();
   typeAndEnter(input, ":query state:INBOX");
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.match(doc.byId("announcer").textContent, /Query view is not available/);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.match(doc.getElementById("announcer").textContent, /Query view is not available/);
 
   input = openColon();
   typeAndEnter(input, ":undo");
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.match(doc.byId("announcer").textContent, /Nothing to undo/);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.match(doc.getElementById("announcer").textContent, /Nothing to undo/);
 });
 
 test("editor tracks dirty drafts in session memory and gates stale commits with a reason", async () => {
   const { doc, server, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyJ", { key: "j" });
   keydown(doc, view, "KeyE", { key: "e" });
   assert.equal(app.engine.topLayer().kind, "editor");
-  assert.equal(doc.activeElement, doc.byId("edit-title"));
-  assert.equal(doc.byId("edit-title").value, "Alpha");
+  assert.equal(doc.activeElement, doc.getElementById("edit-title"));
+  assert.equal(doc.getElementById("edit-title").value, "Alpha");
 
-  doc.byId("edit-title").value = "Draft";
-  doc.byId("edit-title").emit("input", { target: doc.byId("edit-title") });
+  doc.getElementById("edit-title").value = "Draft";
+  fire(doc.getElementById("edit-title"), "input");
   assert.equal(app.engine.topLayer().data.dirty, true);
   assert.equal(app.engine.topLayer().data.draft, "Draft");
   assert.equal(app.state.localDrafts.get("task-1"), "Draft");
 
-  keydown(doc, doc.byId("edit-title"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("edit-title"), "Escape", { key: "Escape" });
   assert.equal(app.engine.getLayers().length, 0);
-  assert.equal(doc.byId("edit-title").value, "Alpha");
-  assert.match(doc.byId("edit-status").textContent, /Draft kept in this session/);
-  assert.match(doc.byId("announcer").textContent, /Edit cancelled; draft kept in this session/);
+  assert.equal(doc.getElementById("edit-title").value, "Alpha");
+  assert.match(doc.getElementById("edit-status").textContent, /Draft kept in this session/);
+  assert.match(doc.getElementById("announcer").textContent, /Edit cancelled; draft kept in this session/);
   assert.equal(app.state.localDrafts.get("task-1"), "Draft");
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 
   keydown(doc, view, "KeyE", { key: "e" });
-  assert.equal(doc.byId("edit-title").value, "Draft");
-  assert.match(doc.byId("edit-status").textContent, /Recovered local draft/);
+  assert.equal(doc.getElementById("edit-title").value, "Draft");
+  assert.match(doc.getElementById("edit-status").textContent, /Recovered local draft/);
   assert.equal(app.engine.topLayer().data.dirty, true);
 
   server.state.snapshot = snapshot("Remote", "snap-remote");
@@ -711,24 +702,24 @@ test("editor tracks dirty drafts in session memory and gates stale commits with 
   const editCallsBefore = server.state.calls.filter(
     (call) => call.method === "node.edit_title"
   ).length;
-  const staleCommit = keydown(doc, doc.byId("edit-title"), "Enter", { metaKey: true, key: "Enter" });
+  const staleCommit = keydown(doc, doc.getElementById("edit-title"), "Enter", { metaKey: true, key: "Enter" });
   assert.equal(staleCommit.defaultPrevented, true);
-  assert.match(doc.byId("announcer").textContent, /stale/i);
+  assert.match(doc.getElementById("announcer").textContent, /stale/i);
   assert.equal(
     server.state.calls.filter((call) => call.method === "node.edit_title").length,
     editCallsBefore
   );
-  assert.equal(doc.byId("edit-title").value, "Draft");
+  assert.equal(doc.getElementById("edit-title").value, "Draft");
   assert.equal(app.engine.topLayer().kind, "editor");
   assert.equal(app.state.localDrafts.get("task-1"), "Draft");
 
   const { doc: doc2, server: server2, app: app2 } = await setup();
-  keydown(doc2, doc2.byId("view"), "KeyJ", { key: "j" });
-  keydown(doc2, doc2.byId("view"), "KeyE", { key: "e" });
-  doc2.byId("edit-title").value = "Committed draft";
-  doc2.byId("edit-title").emit("input", { target: doc2.byId("edit-title") });
+  keydown(doc2, doc2.getElementById("view"), "KeyJ", { key: "j" });
+  keydown(doc2, doc2.getElementById("view"), "KeyE", { key: "e" });
+  doc2.getElementById("edit-title").value = "Committed draft";
+  fire(doc2.getElementById("edit-title"), "input");
   assert.equal(app2.state.localDrafts.get("task-1"), "Committed draft");
-  keydown(doc2, doc2.byId("edit-title"), "Enter", { metaKey: true, key: "Enter" });
+  keydown(doc2, doc2.getElementById("edit-title"), "Enter", { metaKey: true, key: "Enter" });
   await flush();
   assert.equal(
     server2.state.calls.filter((call) => call.method === "node.edit_title")[0].params.title,
@@ -741,40 +732,40 @@ test("editor tracks dirty drafts in session memory and gates stale commits with 
 
 test("pointer clicks, focus changes, input events and editable keys cancel pending prefixes and counts", async () => {
   const { doc, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyG", { key: "g" });
   assert.equal(app.engine.getIndicator(), "NORMAL g…");
   const nodes = allElements(
-    doc.byId("view"),
+    doc.getElementById("view"),
     (node) => node.tagName === "BUTTON" && node.classList.contains("node")
   );
-  await nodes[1].click();
+  await click(nodes[1]);
   assert.equal(app.engine.getPending().tokens.length, 0);
   assert.equal(app.engine.getIndicator(), "NORMAL");
   assert.equal(app.state.commandLog.some((entry) => entry.commandId === "view.goTriage"), false);
 
-  await tabByName(doc, "List").click();
+  await click(tabByName(doc, "List"));
   keydown(doc, view, "Digit2", { key: "2" });
   assert.equal(app.engine.getIndicator(), "NORMAL 2");
-  await tabByName(doc, "Outline").click();
+  await click(tabByName(doc, "Outline"));
   assert.equal(app.engine.getPending().count, 0);
   assert.equal(app.engine.getIndicator(), "NORMAL");
 
   keydown(doc, view, "KeyM", { key: "m" });
   assert.equal(app.engine.getIndicator(), "NORMAL m…");
-  doc.emit("focusin", { target: doc.byId("token") });
+  doc.getElementById("reload").focus();
   assert.equal(app.engine.getPending().tokens.length, 0);
   assert.equal(app.engine.getIndicator(), "NORMAL");
 
   keydown(doc, view, "Digit4", { key: "4" });
   assert.equal(app.engine.getIndicator(), "NORMAL 4");
-  doc.emit("input", { target: doc.byId("edit-title") });
+  fire(doc.getElementById("edit-title"), "input");
   assert.equal(app.engine.getPending().count, 0);
   assert.equal(app.engine.getIndicator(), "NORMAL");
 
   keydown(doc, view, "KeyG", { key: "g" });
   const before = app.state.commandLog.length;
-  keydown(doc, doc.byId("edit-title"), "KeyX", { key: "x" });
+  keydown(doc, doc.getElementById("edit-title"), "KeyX", { key: "x" });
   assert.equal(app.engine.getPending().tokens.length, 0);
   assert.equal(app.engine.getIndicator(), "NORMAL");
   assert.equal(app.state.commandLog.length, before);
@@ -785,37 +776,37 @@ test("keyboard, palette and pointer dispatch the same command once", async () =>
   const helpDispatches = () =>
     app.state.commandLog.filter((entry) => entry.commandId === "help.open");
   const closeHelp = () => {
-    keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
-    assert.equal(doc.byId("help-layer").hidden, true);
+    keydown(doc, doc.getElementById("help-search"), "Escape", { key: "Escape" });
+    assert.equal(doc.getElementById("help-layer").hidden, true);
   };
 
-  keydown(doc, doc.byId("view"), "Slash", { shiftKey: true, key: "?" });
+  keydown(doc, doc.getElementById("view"), "Slash", { shiftKey: true, key: "?" });
   assert.equal(helpDispatches().length, 1);
   assert.equal(helpDispatches()[0].source, "key");
-  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
   closeHelp();
 
-  keydown(doc, doc.byId("view"), "KeyK", { metaKey: true, key: "k" });
-  const input = doc.byId("palette-input");
+  keydown(doc, doc.getElementById("view"), "KeyK", { metaKey: true, key: "k" });
+  const input = doc.getElementById("palette-input");
   input.value = "keyboard help";
-  input.emit("input", { target: input });
+  fire(input, "input");
   keydown(doc, input, "Enter", { key: "Enter" });
   assert.equal(helpDispatches().length, 2);
   assert.equal(helpDispatches()[1].source, "palette");
-  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
   closeHelp();
 
-  await doc.byId("help-trigger").click();
+  await click(doc.getElementById("help-trigger"));
   assert.equal(helpDispatches().length, 3);
   assert.equal(helpDispatches()[2].source, "pointer");
-  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
 });
 
 test("macOS Option resolution ignores non-macOS platforms and AltGraph events", async () => {
   const nonMac = await setup({ platform: "Linux x86_64" });
   const nonMacOption = keydown(
     nonMac.doc,
-    nonMac.doc.byId("view"),
+    nonMac.doc.getElementById("view"),
     "KeyV",
     { altKey: true, key: "√" }
   );
@@ -825,12 +816,12 @@ test("macOS Option resolution ignores non-macOS platforms and AltGraph events", 
   const mac = await setup();
   const altGraphOption = keydown(
     mac.doc,
-    mac.doc.byId("view"),
+    mac.doc.getElementById("view"),
     "KeyV",
     {
       altKey: true,
       key: "√",
-      getModifierState: (name) => name === "AltGraph",
+      modifierAltGraph: true,
     }
   );
   assert.equal(altGraphOption.defaultPrevented, false);

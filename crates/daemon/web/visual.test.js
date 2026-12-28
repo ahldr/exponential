@@ -13,33 +13,11 @@ const WEB_DIR = __dirname;
 const CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const STATIC_TYPES = {
+  "/SOLID-LICENSE.txt": ["SOLID-LICENSE.txt", "text/plain; charset=utf-8"],
   "/app.css": ["app.css", "text/css; charset=utf-8"],
   "/boot.js": ["boot.js", "text/javascript; charset=utf-8"],
-  "/safe-dom.js": ["safe-dom.js", "text/javascript; charset=utf-8"],
-  "/dates.js": ["dates.js", "text/javascript; charset=utf-8"],
-  "/fields.js": ["fields.js", "text/javascript; charset=utf-8"],
-  "/bulk.js": ["bulk.js", "text/javascript; charset=utf-8"],
-  "/signals.js": ["signals.js", "text/javascript; charset=utf-8"],
-  "/controls.js": ["controls.js", "text/javascript; charset=utf-8"],
-  "/views.js": ["views.js", "text/javascript; charset=utf-8"],
-  "/surfaces.js": ["surfaces.js", "text/javascript; charset=utf-8"],
-  "/conflicts.js": ["conflicts.js", "text/javascript; charset=utf-8"],
-  "/dom.js": ["dom.js", "text/javascript; charset=utf-8"],
-  "/export.js": ["export.js", "text/javascript; charset=utf-8"],
-  "/workspace.js": ["workspace.js", "text/javascript; charset=utf-8"],
-  "/dispatcher.js": ["dispatcher.js", "text/javascript; charset=utf-8"],
-  "/drafts.js": ["drafts.js", "text/javascript; charset=utf-8"],
-  "/history.js": ["history.js", "text/javascript; charset=utf-8"],
-  "/composer.js": ["composer.js", "text/javascript; charset=utf-8"],
   "/favicon.ico": ["favicon.ico", "image/x-icon"],
-  "/commands.js": ["commands.js", "text/javascript; charset=utf-8"],
-  "/keys.js": ["keys.js", "text/javascript; charset=utf-8"],
-  "/palette.js": ["palette.js", "text/javascript; charset=utf-8"],
-  "/help.js": ["help.js", "text/javascript; charset=utf-8"],
-  "/remap.js": ["remap.js", "text/javascript; charset=utf-8"],
-  "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/pwa-policy.js": ["pwa-policy.js", "text/javascript; charset=utf-8"],
-  "/pwa.js": ["pwa.js", "text/javascript; charset=utf-8"],
   "/sw.js": ["sw.js", "text/javascript; charset=utf-8"],
   "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json; charset=utf-8"],
   "/icons/icon.svg": ["icons/icon.svg", "image/svg+xml; charset=utf-8"],
@@ -159,7 +137,7 @@ const server = http.createServer((request, response) => {
       "Cache-Control": "no-store",
       "Content-Security-Policy": CSP,
     });
-    response.end(fs.readFileSync(path.join(WEB_DIR, "test-fixtures", "visual.js")));
+    response.end(fs.readFileSync(path.join(process.env.EXP_WEB_BUILD, "visual.js")));
     return;
   }
   const entry = STATIC_TYPES[url.pathname];
@@ -985,18 +963,7 @@ test("visual fixture requested only local assets and rendered every script witho
   ]) {
     assert.ok(requests.includes(font), `font ${font} was not requested`);
   }
-  for (const script of [
-    "/safe-dom.js",
-    "/dates.js",
-    "/fields.js",
-    "/bulk.js",
-    "/signals.js",
-    "/controls.js",
-    "/views.js",
-    "/surfaces.js",
-    "/conflicts.js",
-    "/dom.js",
-  ]) {
+  for (const script of ["/boot.js", "/__fixture/visual.js"]) {
     assert.ok(requests.includes(script), `script ${script} was not requested`);
   }
 });

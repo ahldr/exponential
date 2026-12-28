@@ -470,7 +470,12 @@ const STATIC_ASSETS: &[StaticAsset] = &[
     StaticAsset {
         path: "/app.js",
         content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/app.js"),
+        body: include_bytes!(concat!(env!("OUT_DIR"), "/app.js")),
+    },
+    StaticAsset {
+        path: "/SOLID-LICENSE.txt",
+        content_type: "text/plain; charset=utf-8",
+        body: include_bytes!("../web/SOLID-LICENSE.txt"),
     },
     StaticAsset {
         path: "/pwa-policy.js",
@@ -478,119 +483,9 @@ const STATIC_ASSETS: &[StaticAsset] = &[
         body: include_bytes!("../web/pwa-policy.js"),
     },
     StaticAsset {
-        path: "/pwa.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/pwa.js"),
-    },
-    StaticAsset {
-        path: "/commands.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/commands.js"),
-    },
-    StaticAsset {
-        path: "/keys.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/keys.js"),
-    },
-    StaticAsset {
-        path: "/palette.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/palette.js"),
-    },
-    StaticAsset {
-        path: "/help.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/help.js"),
-    },
-    StaticAsset {
-        path: "/remap.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/remap.js"),
-    },
-    StaticAsset {
         path: "/boot.js",
         content_type: "text/javascript; charset=utf-8",
         body: include_bytes!("../web/boot.js"),
-    },
-    StaticAsset {
-        path: "/safe-dom.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/safe-dom.js"),
-    },
-    StaticAsset {
-        path: "/dates.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/dates.js"),
-    },
-    StaticAsset {
-        path: "/fields.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/fields.js"),
-    },
-    StaticAsset {
-        path: "/bulk.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/bulk.js"),
-    },
-    StaticAsset {
-        path: "/signals.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/signals.js"),
-    },
-    StaticAsset {
-        path: "/controls.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/controls.js"),
-    },
-    StaticAsset {
-        path: "/views.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/views.js"),
-    },
-    StaticAsset {
-        path: "/surfaces.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/surfaces.js"),
-    },
-    StaticAsset {
-        path: "/conflicts.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/conflicts.js"),
-    },
-    StaticAsset {
-        path: "/dom.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/dom.js"),
-    },
-    StaticAsset {
-        path: "/export.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/export.js"),
-    },
-    StaticAsset {
-        path: "/workspace.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/workspace.js"),
-    },
-    StaticAsset {
-        path: "/dispatcher.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/dispatcher.js"),
-    },
-    StaticAsset {
-        path: "/drafts.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/drafts.js"),
-    },
-    StaticAsset {
-        path: "/history.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/history.js"),
-    },
-    StaticAsset {
-        path: "/composer.js",
-        content_type: "text/javascript; charset=utf-8",
-        body: include_bytes!("../web/composer.js"),
     },
     StaticAsset {
         path: "/favicon.ico",

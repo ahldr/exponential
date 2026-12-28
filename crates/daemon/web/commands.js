@@ -1,12 +1,6 @@
 "use strict";
 
-(function (root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory();
-  } else {
-    root.ExponentialCommands = factory();
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+module.exports = (() => {
   const SHARED_DOMAIN_COMMANDS = Object.freeze([
     "node.create",
     "node.set_workflow_state",
@@ -1800,4 +1794,4 @@
     parseMapCommand,
     parseUnmapCommand,
   });
-});
+})();

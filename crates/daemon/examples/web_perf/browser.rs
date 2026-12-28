@@ -78,6 +78,15 @@ pub struct ScrollProbe {
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]
+pub struct PaletteProbe {
+    pub open_p95_ms: Option<f64>,
+    pub filter_p95_ms: Option<f64>,
+    #[serde(default)]
+    pub samples: usize,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
 pub struct ConnectedState {
     #[serde(default)]
     pub tabs: usize,
@@ -91,6 +100,8 @@ pub struct ConnectedState {
     pub keyboard_selection: KeyboardSelectionProbe,
     #[serde(default)]
     pub click_selection: ClickSelectionProbe,
+    #[serde(default)]
+    pub palette: PaletteProbe,
     #[serde(default)]
     pub scroll: ScrollProbe,
     #[serde(default)]

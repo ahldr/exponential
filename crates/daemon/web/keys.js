@@ -1,12 +1,8 @@
 "use strict";
 
-(function (root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory(require("./commands.js"));
-  } else {
-    root.ExponentialKeys = factory(root.ExponentialCommands);
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Commands) {
+module.exports = (() => {
+  const Commands = require("./commands.js");
+
   const ALL_LAYOUTS = Object.freeze(["list", "board", "outline"]);
   const KNOWN_SCOPES = new Set(Object.keys(Commands.SCOPE_ORDER));
   const BOARD_TASK_COMMANDS = new Set(["task.reminder", "task.moveMilestone"]);
@@ -2612,4 +2608,4 @@
     contextsOverlap,
     sequencePrefix,
   });
-});
+})();

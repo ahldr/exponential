@@ -3,158 +3,24 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
+const { test } = require("./test-helpers/test.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  byTag,
+  click,
+  createDocument,
+} = require("./test-helpers/dom.js");
 
 const dom = require("./dom.js");
 
-class FakeElement {
-  constructor(tagName) {
-    this.tagName = tagName.toUpperCase();
-    this.id = "";
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-  set style(value) {
-    throw new Error(`inline style is forbidden: ${value}`);
-  }
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "class") this.className = text;
-    if (name === "id") this.id = text;
-    if (name === "value") this.value = text;
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this.disabled = true;
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this.disabled = false;
-  }
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node === null || node === undefined) continue;
-      this.children.push(typeof node === "string" ? node : node);
-    }
-  }
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-  async click(event) {
-    const payload = event || {
-      type: "click",
-      target: this,
-      stopped: false,
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of this.listeners.get("click") || []) await listener(payload);
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    for (const id of ["live-polite", "live-assertive"]) {
-      const element = new FakeElement("div");
-      element.id = id;
-      this.elements.set(id, element);
-    }
-  }
-  createElement(tag) {
-    return new FakeElement(tag);
-  }
-  createElementNS(namespace, tag) {
-    const element = new FakeElement(tag);
-    element.namespace = namespace;
-    return element;
-  }
-  querySelector(selector) {
-    if (!selector.startsWith("#")) return null;
-    return this.elements.get(selector.slice(1)) || null;
-  }
-}
-
-function makeDoc() {
-  return new FakeDocument();
-}
-
-function walk(node, predicate, found = []) {
-  if (!node || typeof node !== "object") return found;
-  if (predicate(node)) found.push(node);
-  for (const child of node.children || []) walk(child, predicate, found);
-  return found;
-}
-
-function byClass(node, className) {
-  return walk(node, (element) => (element.className || "").split(/\s+/).includes(className));
-}
-
-function byTag(node, tagName) {
-  return walk(node, (element) => element.tagName === tagName.toUpperCase());
-}
-
-function text(node) {
-  if (typeof node === "string") return node;
-  let result = node.textContent || "";
-  for (const child of node.children || []) result += text(child);
-  return result;
-}
-
 function attr(node, name) {
-  return node.attributes.has(name) ? node.attributes.get(name) : null;
+  return node.getAttribute(name);
 }
 
 function attrNames(node) {
-  return walk(node, () => true).flatMap((element) => Array.from(element.attributes.keys()));
+  return allElements(node, () => true).flatMap((element) => element.getAttributeNames());
 }
 
 /* Static shell, DOM safety and asset boundary */
@@ -190,9 +56,6 @@ test("static shell exposes landmarks, regions, local assets and no inline script
     "id=\"save-title\"",
     "href=\"/app.css\"",
     "src=\"/boot.js\"",
-    "src=\"/dom.js\"",
-    "src=\"/export.js\"",
-    "src=\"/conflicts.js\"",
     "src=\"/app.js\"",
     "id=\"view-overflow\"",
     "id=\"view-menu\"",
@@ -268,7 +131,7 @@ test("static shell exposes landmarks, regions, local assets and no inline script
 });
 
 test("DOM helpers render vault text as text and reject unsafe markup, links and inline styles", async () => {
-  const doc = makeDoc();
+  const doc = createDocument();
   const hostile = `<img src=x onerror="boom()"><script>alert(1)</script>`;
   const row = dom.taskRow(doc, {
     id: "task-1",
@@ -282,7 +145,7 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   }, { rowId: "row-1" });
   assert.equal(byTag(row, "img").length, 0);
   assert.equal(byTag(row, "script").length, 0);
-  assert.ok(text(row).includes(hostile));
+  assert.ok(allText(row).includes(hostile));
   assert.ok(byClass(row, "exp-row-title")[0].textContent === hostile);
   for (const name of attrNames(row)) {
     assert.equal(/^on/i.test(name), false, `event handler attribute leaked: ${name}`);
@@ -292,7 +155,7 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   const card = dom.boardCard(doc, { id: "task-2", title: hostile, keyword: "TODO", priority: "B", tags: ["a", "b", "c"] });
   assert.equal(byTag(card, "img").length, 0);
   assert.equal(byTag(card, "script").length, 0);
-  assert.ok(text(card).includes(hostile));
+  assert.ok(allText(card).includes(hostile));
 
   const peek = dom.peekPanel(doc, {
     id: "peek-1",
@@ -306,7 +169,7 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   });
   assert.equal(byTag(peek, "img").length, 0);
   assert.equal(byTag(peek, "script").length, 0);
-  assert.ok(text(peek).includes(hostile));
+  assert.ok(allText(peek).includes(hostile));
 
   const detail = dom.detailPage(doc, {
     title: hostile,
@@ -316,8 +179,8 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   });
   assert.equal(byTag(detail, "img").length, 0);
   assert.equal(byTag(detail, "script").length, 0);
-  assert.ok(text(detail).includes(hostile));
-  assert.ok(text(detail).includes("Unsupported Org block shown as source"));
+  assert.ok(allText(detail).includes(hostile));
+  assert.ok(allText(detail).includes("Unsupported Org block shown as source"));
 
   assert.equal(dom.safeHref("javascript:alert(1)"), null);
   assert.equal(dom.safeHref("JaVaScRiPt:alert(1)"), null);
@@ -371,13 +234,13 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   assert.equal(attr(localImage, "src"), "/images/logo.png");
   let clicked = 0;
   const mapped = dom.h(doc, "button", { type: "button", on: { click: () => (clicked += 1) } });
-  await mapped.click();
+  await click(mapped);
   assert.equal(clicked, 1);
 });
 
 test("all bundled scripts and styles avoid forbidden DOM sinks and remote references", () => {
   const files = [
-    "app.js",
+    "app.mjs",
     "boot.js",
     "safe-dom.js",
     "dates.js",
@@ -422,14 +285,14 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     ]) {
       assert.equal(source.includes(forbidden), false, `${file} contains ${forbidden}`);
     }
-    if (file !== "app.js") {
+    if (file !== "app.mjs") {
       assert.equal(source.includes("history."), false, `${file} contains history.`);
     }
-    if (file !== "app.js" && file !== "boot.js") {
+    if (file !== "app.mjs" && file !== "boot.js") {
       assert.equal(source.includes("localStorage"), false, `${file} uses persistent storage`);
     }
   }
-  const app = fs.readFileSync(path.join(__dirname, "app.js"), "utf8");
+  const app = fs.readFileSync(path.join(__dirname, "app.mjs"), "utf8");
   assert.ok(app.includes("exponential.web.sidebar."));
   assert.equal(app.includes("window.history"), false);
   const appHistorySource = app.replace(/\.\/history\.js/g, "");
@@ -452,7 +315,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
 /* Component primitives */
 
 test("task row uses native focusable buttons with selection states and overflow", async () => {
-  const doc = makeDoc();
+  const doc = createDocument();
   let opened = 0;
   let toggled = null;
   let peeked = 0;
@@ -513,27 +376,27 @@ test("task row uses native focusable buttons with selection states and overflow"
   assert.ok(row.classList.contains("exp-row-has-two-actions"));
   const tags = byClass(open, "exp-label");
   assert.equal(tags.length, 2);
-  assert.ok(text(open).includes("+1"));
-  assert.ok(text(open).includes("Blocked"));
+  assert.ok(allText(open).includes("+1"));
+  assert.ok(allText(open).includes("Blocked"));
   const progress = byClass(open, "exp-progress-ring")[0];
   assert.equal(attr(progress, "role"), "progressbar");
   assert.equal(attr(progress, "aria-valuenow"), "2");
   assert.equal(attr(progress, "aria-valuemax"), "4");
-  const hideAttrs = walk(open, (element) => attr(element, "data-hide") !== null).map((element) => attr(element, "data-hide"));
+  const hideAttrs = allElements(open, (element) => attr(element, "data-hide") !== null).map((element) => attr(element, "data-hide"));
   for (const hide of ["labels", "project", "date", "subtasks"]) assert.ok(hideAttrs.includes(hide));
   const checkbox = byClass(row, "exp-row-checkbox")[0];
   assert.equal(checkbox.tagName, "BUTTON");
   assert.equal(attr(checkbox, "role"), "checkbox");
   assert.equal(attr(checkbox, "aria-checked"), "true");
   assert.equal(attr(checkbox, "aria-label"), "Select Draft launch note");
-  await checkbox.click();
+  await click(checkbox);
   assert.equal(toggled.id, "task-1");
   assert.equal(opened, 0);
-  await open.click();
+  await click(open);
   assert.equal(opened, 1);
   const peekButton = byClass(row, "exp-row-peek")[0];
   assert.equal(peekButton.tagName, "BUTTON");
-  await peekButton.click();
+  await click(peekButton);
   assert.equal(peeked, 1);
   assert.equal(opened, 1);
 
@@ -562,7 +425,7 @@ test("task row uses native focusable buttons with selection states and overflow"
 
   let folded = false;
   const branch = dom.taskRow(
-    makeDoc(),
+    createDocument(),
     { id: "branch", title: "Branch with child", keyword: "TODO", selected: false },
     { fold: { collapsed: true, onToggle: () => (folded = true) } }
   );
@@ -571,20 +434,13 @@ test("task row uses native focusable buttons with selection states and overflow"
   assert.equal(foldButton.tagName, "BUTTON");
   assert.equal(attr(foldButton, "aria-expanded"), "false");
   assert.match(attr(foldButton, "aria-label"), /Expand Branch with child/);
-  assert.ok(byClass(branch, "exp-row-gutter")[0].children.includes(foldButton));
-  await foldButton.click({
-    type: "click",
-    target: foldButton,
-    stopped: false,
-    stopPropagation() {
-      this.stopped = true;
-    },
-  });
+  assert.ok(Array.from(byClass(branch, "exp-row-gutter")[0].children).includes(foldButton));
+  await click(foldButton);
   assert.equal(folded, true);
 });
 
 test("board column and card primitives expose labels, drop states and empty placeholders", async () => {
-  const doc = makeDoc();
+  const doc = createDocument();
   let opened = null;
   const card = dom.boardCard(
     doc,
@@ -613,11 +469,11 @@ test("board column and card primitives expose labels, drop states and empty plac
   assert.equal(attr(button, "type"), "button");
   assert.equal(attr(button, "data-dragging"), "true");
   assert.match(attr(button, "aria-label"), /High priority/);
-  assert.ok(text(card).includes("Blocked"));
-  assert.ok(text(card).includes("1/3"));
-  assert.ok(text(card).includes("+1"));
+  assert.ok(allText(card).includes("Blocked"));
+  assert.ok(allText(card).includes("1/3"));
+  assert.ok(allText(card).includes("+1"));
   assert.equal(byTag(card, "img").length, 0);
-  await button.click();
+  await click(button);
   assert.equal(opened.id, "card-1");
 
   const column = dom.boardColumn(doc, {
@@ -632,17 +488,17 @@ test("board column and card primitives expose labels, drop states and empty plac
   assert.equal(attr(column, "role"), "region");
   assert.equal(attr(column, "aria-label"), "ACTIVE · 1 task");
   assert.equal(attr(column, "data-drop-target"), "true");
-  assert.ok(text(column).includes("ACTIVE"));
+  assert.ok(allText(column).includes("ACTIVE"));
   assert.ok(byClass(column, "exp-drop-indicator")[0].hidden);
 
   const empty = dom.boardColumn(doc, { label: "DONE", count: 0, items: [] });
-  assert.ok(text(empty).includes("No tasks"));
+  assert.ok(allText(empty).includes("No tasks"));
   assert.equal(byClass(empty, "exp-board-empty").length, 1);
   assert.equal(attr(empty, "aria-label"), "DONE · 0 tasks");
 });
 
 test("peek and detail expose modal semantics, clamp controls, links and fixed property order", () => {
-  const doc = makeDoc();
+  const doc = createDocument();
   const props = [{ label: "Priority", value: "High", trigger: dom.button(doc, { label: "High" }) }];
   const peek = dom.peekPanel(doc, {
     id: "peek-a",
@@ -668,9 +524,9 @@ test("peek and detail expose modal semantics, clamp controls, links and fixed pr
   assert.equal(attr(byClass(peek, "exp-peek-close")[0], "aria-label"), "Close peek");
   assert.ok(byClass(peek, "exp-peek-open").length === 1);
   assert.ok(byClass(peek, "exp-peek-description").length === 1);
-  assert.ok(text(peek).includes("2 more"));
-  assert.ok(text(peek).includes("Event 3"));
-  assert.equal(text(peek).includes("Event 1"), false);
+  assert.ok(allText(peek).includes("2 more"));
+  assert.ok(allText(peek).includes("Event 3"));
+  assert.equal(allText(peek).includes("Event 1"), false);
 
   const modal = dom.peekPanel(doc, {
     id: "peek-b",
@@ -702,20 +558,20 @@ test("peek and detail expose modal semantics, clamp controls, links and fixed pr
   assert.deepEqual(labels, dom.DETAIL_PROPERTY_ORDER);
   assert.equal(labels[0], "State");
   assert.equal(labels.at(-1), "Source & timestamps");
-  assert.ok(text(detail).includes("Unsupported Org block shown as source"));
-  assert.ok(text(detail).includes("Cycle not configured"));
-  assert.ok(text(detail).includes("No deadline"));
-  assert.ok(text(detail).includes("not recorded"));
+  assert.ok(allText(detail).includes("Unsupported Org block shown as source"));
+  assert.ok(allText(detail).includes("Cycle not configured"));
+  assert.ok(allText(detail).includes("No deadline"));
+  assert.ok(allText(detail).includes("not recorded"));
   assert.ok(byClass(detail, "exp-property-trigger").some((element) => element.disabled));
-  assert.equal(text(detail).toLowerCase().includes("assignee"), false);
-  assert.equal(text(detail).toLowerCase().includes("reaction"), false);
-  assert.equal(text(detail).toLowerCase().includes("comment"), false);
+  assert.equal(allText(detail).toLowerCase().includes("assignee"), false);
+  assert.equal(allText(detail).toLowerCase().includes("reaction"), false);
+  assert.equal(allText(detail).toLowerCase().includes("comment"), false);
   const emptyDescription = dom.detailPage(doc, { title: "Empty" });
-  assert.ok(text(emptyDescription).includes("Add a description…"));
+  assert.ok(allText(emptyDescription).includes("Add a description…"));
 });
 
 test("pickers, date picker and command palette provide combobox/listbox semantics", () => {
-  const doc = makeDoc();
+  const doc = createDocument();
   const picker = dom.picker(doc, {
     id: "status-picker",
     label: "Status",
@@ -742,10 +598,10 @@ test("pickers, date picker and command palette provide combobox/listbox semantic
   assert.equal(attr(options[1], "aria-selected"), "true");
   assert.equal(attr(options[1], "data-active"), "true");
   assert.equal(attr(options[2], "aria-disabled"), "true");
-  assert.ok(text(options[2]).includes("Unsupported workflow"));
-  assert.ok(text(options[3]).includes("Cycle not configured"));
+  assert.ok(allText(options[2]).includes("Unsupported workflow"));
+  assert.ok(allText(options[3]).includes("Cycle not configured"));
   assert.equal(byClass(picker, "exp-picker-option-check").length, 1);
-  assert.ok(text(picker).includes("↑↓ move · ↵ select · Esc close"));
+  assert.ok(allText(picker).includes("↑↓ move · ↵ select · Esc close"));
 
   assert.deepEqual(dom.parseDateQuickValue("today", "2026-12-23"), { ok: true, value: "2026-12-23" });
   assert.deepEqual(dom.parseDateQuickValue("tomorrow", "2026-12-23"), { ok: true, value: "2026-12-24" });
@@ -767,7 +623,7 @@ test("pickers, date picker and command palette provide combobox/listbox semantic
   assert.equal(attr(byClass(date, "exp-input")[0], "aria-invalid"), "true");
   assert.ok(byClass(date, "exp-calendar-day").some((cell) => attr(cell, "data-today") === "true"));
   assert.ok(byClass(date, "exp-calendar-day").some((cell) => attr(cell, "aria-selected") === "true"));
-  assert.ok(text(date).includes("Today") && text(date).includes("Tomorrow") && text(date).includes("Clear"));
+  assert.ok(allText(date).includes("Today") && allText(date).includes("Tomorrow") && allText(date).includes("Clear"));
 
   const palette = dom.commandPalette(doc, {
     id: "palette",
@@ -797,16 +653,16 @@ test("pickers, date picker and command palette provide combobox/listbox semantic
   assert.equal(rows.length, 2);
   assert.equal(attr(rows[0], "data-active"), "true");
   assert.equal(attr(rows[1], "aria-disabled"), "true");
-  assert.ok(text(rows[1]).includes("Vault is read-only"));
+  assert.ok(allText(rows[1]).includes("Vault is read-only"));
   assert.ok(byClass(palette, "exp-kbd").length >= 6);
-  assert.ok(text(palette).includes("Navigate") && text(palette).includes("Close") && text(palette).includes("Tab"));
+  assert.ok(allText(palette).includes("Navigate") && allText(palette).includes("Close") && allText(palette).includes("Tab"));
 
   const emptyPalette = dom.commandPalette(doc, {
     id: "empty-palette",
     query: "zzz",
     sections: [{ label: "Actions", items: [] }],
   });
-  assert.ok(text(emptyPalette).includes("No commands match “zzz”"));
+  assert.ok(allText(emptyPalette).includes("No commands match “zzz”"));
   const longQuery = dom.commandPalette(doc, {
     id: "long-palette",
     query: "x".repeat(200),
@@ -816,7 +672,7 @@ test("pickers, date picker and command palette provide combobox/listbox semantic
 });
 
 test("toasts, banners, states, progress and live regions keep documented semantics", () => {
-  const doc = makeDoc();
+  const doc = createDocument();
   const success = dom.toast(doc, { id: "t1", kind: "success", title: "Saved", body: "Title updated", actionLabel: "Undo" });
   assert.equal(attr(success, "role"), "status");
   assert.equal(attr(success, "aria-live"), "polite");
@@ -830,26 +686,26 @@ test("toasts, banners, states, progress and live regions keep documented semanti
   assert.equal(attr(stale, "role"), "alert");
   assert.equal(attr(stale, "tabindex"), "-1");
   assert.equal(attr(stale, "data-kind"), "stale");
-  assert.ok(text(stale).includes("Reload before editing."));
+  assert.ok(allText(stale).includes("Reload before editing."));
   const info = dom.banner(doc, { kind: "info", body: "Vault is read-only. Browsing and search work; edits are disabled." });
   assert.equal(attr(info, "role"), "status");
 
   const empty = dom.emptyState(doc, { onAction: () => {} });
   assert.equal(attr(empty, "role"), "status");
-  assert.ok(text(empty).includes("No tasks yet"));
-  assert.ok(text(empty).includes("Capture a task with c or create one here."));
-  assert.ok(text(empty).includes("New task"));
+  assert.ok(allText(empty).includes("No tasks yet"));
+  assert.ok(allText(empty).includes("Capture a task with c or create one here."));
+  assert.ok(allText(empty).includes("New task"));
   const filtered = dom.emptyState(doc, { kind: "filtered" });
-  assert.ok(text(filtered).includes("No tasks match these filters"));
-  assert.ok(text(filtered).includes("Remove a filter or clear the search to see more work."));
-  assert.ok(text(filtered).includes("Clear filters"));
+  assert.ok(allText(filtered).includes("No tasks match these filters"));
+  assert.ok(allText(filtered).includes("Remove a filter or clear the search to see more work."));
+  assert.ok(allText(filtered).includes("Clear filters"));
 
   const loading = dom.loadingState(doc, { rows: 3 });
   assert.equal(attr(loading, "role"), "status");
   assert.equal(attr(loading, "aria-live"), "polite");
   assert.equal(byClass(loading, "exp-skeleton-row").length, 3);
-  assert.ok(text(loading).includes("Loading vault…"));
-  assert.equal(byClass(loading, "exp-skeleton-list")[0].attributes.get("aria-hidden"), "true");
+  assert.ok(allText(loading).includes("Loading vault…"));
+  assert.equal(byClass(loading, "exp-skeleton-list")[0].getAttribute("aria-hidden"), "true");
 
   const error = dom.errorState(doc, {
     reason: "The index is stale",
@@ -857,11 +713,11 @@ test("toasts, banners, states, progress and live regions keep documented semanti
     onRetry: () => {},
   });
   assert.equal(attr(error, "role"), "alert");
-  assert.ok(text(error).includes("Could not load this view"));
-  assert.ok(text(error).includes("The index is stale. The vault files were not changed."));
-  assert.ok(text(error).includes("Retry"));
-  assert.ok(text(error).includes("Details"));
-  assert.ok(text(error).includes("index-error: rebuild required"));
+  assert.ok(allText(error).includes("Could not load this view"));
+  assert.ok(allText(error).includes("The index is stale. The vault files were not changed."));
+  assert.ok(allText(error).includes("Retry"));
+  assert.ok(allText(error).includes("Details"));
+  assert.ok(allText(error).includes("index-error: rebuild required"));
 
   const bar = dom.progressBar(doc, { completed: 2, total: 4, label: "Sub-tasks" });
   assert.equal(attr(bar, "role"), "progressbar");
@@ -869,18 +725,18 @@ test("toasts, banners, states, progress and live regions keep documented semanti
   assert.equal(attr(bar, "aria-valuemax"), "4");
   assert.equal(attr(bar, "aria-valuenow"), "2");
   assert.equal(attr(bar, "aria-label"), "Sub-tasks");
-  assert.ok(text(bar).includes("2/4"));
+  assert.ok(allText(bar).includes("2/4"));
   const ring = dom.progressRing(doc, { completed: 4, total: 4 });
   assert.equal(attr(ring, "role"), "progressbar");
   assert.equal(attr(ring, "data-complete"), "true");
-  assert.ok(text(ring).includes("4/4"));
+  assert.ok(allText(ring).includes("4/4"));
 
   assert.equal(dom.countBadge(doc, 1200).textContent, "999+");
-  assert.ok(text(dom.urgencyBadge(doc, "overdue")).includes("Overdue"));
-  assert.ok(text(dom.urgencyBadge(doc, "due-today")).includes("Due today"));
-  assert.ok(text(dom.urgencyBadge(doc, "blocked")).includes("Blocked"));
-  assert.ok(text(dom.urgencyBadge(doc, "waiting")).includes("Waiting"));
-  assert.ok(text(dom.urgencyBadge(doc, "due-soon")).includes("Due soon"));
+  assert.ok(allText(dom.urgencyBadge(doc, "overdue")).includes("Overdue"));
+  assert.ok(allText(dom.urgencyBadge(doc, "due-today")).includes("Due today"));
+  assert.ok(allText(dom.urgencyBadge(doc, "blocked")).includes("Blocked"));
+  assert.ok(allText(dom.urgencyBadge(doc, "waiting")).includes("Waiting"));
+  assert.ok(allText(dom.urgencyBadge(doc, "due-soon")).includes("Due soon"));
   assert.equal(dom.tagColor("ops"), dom.tagColor("ops"));
   for (const tag of ["ops", "docs", "bug", "writing", "home", "health", "rose", "violet"]) {
     assert.ok(dom.LABEL_COLORS.includes(dom.tagColor(tag)));

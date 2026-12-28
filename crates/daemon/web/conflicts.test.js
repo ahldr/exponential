@@ -3,123 +3,20 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
+const { test } = require("./test-helpers/test.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  byTag,
+  click,
+  createDocument,
+} = require("./test-helpers/dom.js");
 
 const conflicts = require("./conflicts.js");
 
-class FakeElement {
-  constructor(tagName) {
-    this.tagName = tagName.toUpperCase();
-    this.id = "";
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this.disabled = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "class") this.className = text;
-    if (name === "id") this.id = text;
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this.disabled = true;
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this.disabled = false;
-  }
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node === null || node === undefined) continue;
-      this.children.push(node);
-    }
-  }
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-  async click() {
-    for (const listener of this.listeners.get("click") || []) {
-      await listener({ type: "click", target: this });
-    }
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    for (const id of ["live-polite", "live-assertive"]) {
-      const element = new FakeElement("div");
-      element.id = id;
-      this.elements.set(id, element);
-    }
-  }
-  createElement(tag) {
-    return new FakeElement(tag);
-  }
-  createElementNS(namespace, tag) {
-    const element = new FakeElement(tag);
-    element.namespace = namespace;
-    return element;
-  }
-  querySelector(selector) {
-    if (!selector.startsWith("#")) return null;
-    return this.elements.get(selector.slice(1)) || null;
-  }
-}
-
-function walk(node, predicate, found = []) {
-  if (!node || typeof node !== "object") return found;
-  if (predicate(node)) found.push(node);
-  for (const child of node.children || []) walk(child, predicate, found);
-  return found;
-}
-
-function byClass(node, className) {
-  return walk(node, (element) => String(element.className || "").split(/\s+/).includes(className));
-}
-
-function byTag(node, tagName) {
-  return walk(node, (element) => element.tagName === tagName.toUpperCase());
-}
-
-function text(node) {
-  if (typeof node === "string") return node;
-  let result = node.textContent || "";
-  for (const child of node.children || []) result += text(child);
-  return result;
-}
-
 function attr(node, name) {
-  return node.attributes.has(name) ? node.attributes.get(name) : null;
+  return node.getAttribute(name);
 }
 
 function fixture() {
@@ -338,7 +235,7 @@ test("normalization accepts empty, missing and malformed reports without throwin
 });
 
 test("rendering shows read-only guidance, locations, byte ranges and live status for every category", () => {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   let selected = null;
   let refreshes = 0;
   const report = conflicts.normalizeReport(fixture());
@@ -354,12 +251,12 @@ test("rendering shows read-only guidance, locations, byte ranges and live status
   assert.equal(attr(root, "aria-busy"), "false");
   assert.equal(attr(root, "id"), "conflict-centre");
   assert.equal(byTag(root, "h1")[0].id, "conflict-centre-title");
-  assert.ok(text(root).includes("Conflicts & diagnostics"));
-  assert.ok(text(root).includes(conflicts.READ_ONLY_NOTE));
-  assert.ok(text(root).includes("11 findings in 7 categories"));
-  assert.ok(text(root).includes("13 reported before deduplication"));
-  assert.ok(text(root).includes("1 malformed record(s) ignored"));
-  assert.ok(text(root).includes("Coordination directory checked."));
+  assert.ok(allText(root).includes("Conflicts & diagnostics"));
+  assert.ok(allText(root).includes(conflicts.READ_ONLY_NOTE));
+  assert.ok(allText(root).includes("11 findings in 7 categories"));
+  assert.ok(allText(root).includes("13 reported before deduplication"));
+  assert.ok(allText(root).includes("1 malformed record(s) ignored"));
+  assert.ok(allText(root).includes("Coordination directory checked."));
   assert.equal(byClass(root, "exp-conflicts-state")[0].getAttribute("data-state"), "ready");
   assert.equal(byClass(root, "exp-conflicts-summary")[0].getAttribute("role"), "status");
   assert.equal(byClass(root, "exp-conflicts-summary")[0].getAttribute("aria-live"), "polite");
@@ -373,15 +270,15 @@ test("rendering shows read-only guidance, locations, byte ranges and live status
     "Encoding & unreadable paths",
     "Move journals & coordination",
   ]) {
-    assert.ok(text(root).includes(label), `missing category ${label}`);
+    assert.ok(allText(root).includes(label), `missing category ${label}`);
   }
-  assert.ok(text(root).includes("a.org:7"));
-  assert.ok(text(root).includes("bytes 12\u201319"));
-  assert.ok(text(root).includes("notes.sync-conflict-20261219-120001-ABC123.jpg"));
-  assert.ok(text(root).includes("move.journal"));
-  assert.ok(text(root).includes("move-inspect"));
+  assert.ok(allText(root).includes("a.org:7"));
+  assert.ok(allText(root).includes("bytes 12\u201319"));
+  assert.ok(allText(root).includes("notes.sync-conflict-20261219-120001-ABC123.jpg"));
+  assert.ok(allText(root).includes("move.journal"));
+  assert.ok(allText(root).includes("move-inspect"));
   assert.equal(byClass(root, "exp-conflicts-row-guidance")[0].getAttribute("aria-label"), "Read-only guidance");
-  assert.ok(text(root).includes("Unhandled") === false);
+  assert.ok(allText(root).includes("Unhandled") === false);
 
   const rows = byClass(root, "exp-conflicts-row");
   assert.equal(rows.length, 11);
@@ -399,19 +296,16 @@ test("rendering shows read-only guidance, locations, byte ranges and live status
   }
   assert.equal(byTag(root, "button").length, 1, "only the read-only refresh button is present");
 
-  rows[0].dispatchEvent ? null : null;
   const focusRow = rows[4];
-  // Simulate focus through the row's focus handler registered via safe-dom h.
-  const listeners = focusRow.listeners.get("focus") || [];
-  assert.ok(listeners.length > 0);
-  listeners[0]({ type: "focus" });
+  doc.body.append(root);
+  focusRow.focus();
   assert.equal(selected, attr(focusRow, "data-conflict-key"));
-  byClass(root, "exp-conflicts-refresh")[0].listeners.get("click")[0]({ type: "click" });
+  byClass(root, "exp-conflicts-refresh")[0].click();
   assert.equal(refreshes, 1);
 });
 
 test("rendering covers idle, loading, empty, error, stale and disconnected states", () => {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   let retries = 0;
   const options = { onRefresh: () => (retries += 1), connected: true };
 
@@ -431,12 +325,12 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
   const idle = conflicts.render(doc, { ...options, report: null, loading: false, requested: false });
   assert.equal(attr(idle, "data-state"), "idle");
   assert.equal(byClass(idle, "exp-conflicts-state")[0].textContent, "Not loaded");
-  assert.ok(text(idle).includes("Diagnostics not loaded yet"));
-  assert.ok(text(idle).includes("no files were changed"));
-  assert.equal(text(idle).includes("Could not load diagnostics"), false);
-  assert.equal(text(idle).includes("Disconnected"), false);
-  assert.equal(text(idle).includes("No conflicts or diagnostics found"), false);
-  byClass(idle, "exp-btn-secondary")[0].listeners.get("click")[0]({ type: "click" });
+  assert.ok(allText(idle).includes("Diagnostics not loaded yet"));
+  assert.ok(allText(idle).includes("no files were changed"));
+  assert.equal(allText(idle).includes("Could not load diagnostics"), false);
+  assert.equal(allText(idle).includes("Disconnected"), false);
+  assert.equal(allText(idle).includes("No conflicts or diagnostics found"), false);
+  byClass(idle, "exp-btn-secondary")[0].click();
   assert.equal(retries, 1);
 
   const idleOffline = conflicts.render(doc, { ...options, report: null, connected: false });
@@ -447,8 +341,8 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
   const loading = conflicts.render(doc, { ...options, loading: true, requested: true, report: null });
   assert.equal(attr(loading, "data-state"), "loading");
   assert.equal(attr(loading, "aria-busy"), "true");
-  assert.ok(text(loading).includes("Loading diagnostics"));
-  assert.ok(text(loading).includes(conflicts.READ_ONLY_NOTE));
+  assert.ok(allText(loading).includes("Loading diagnostics"));
+  assert.ok(allText(loading).includes(conflicts.READ_ONLY_NOTE));
 
   const emptyChecked = conflicts.normalizeReport({
     vault: "V",
@@ -458,10 +352,10 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
   });
   const empty = conflicts.render(doc, { ...options, report: emptyChecked });
   assert.equal(attr(empty, "data-state"), "ready");
-  assert.ok(text(empty).includes("No conflicts or diagnostics found"));
-  assert.ok(text(empty).includes("Coordination directory checked."));
+  assert.ok(allText(empty).includes("No conflicts or diagnostics found"));
+  assert.ok(allText(empty).includes("Coordination directory checked."));
   assert.equal(byTag(empty, "button").length, 2, "refresh header and empty state refresh");
-  byTag(empty, "button")[1].listeners.get("click")[0]({ type: "click" });
+  byTag(empty, "button")[1].click();
   assert.equal(retries, 2);
 
   const emptyUnchecked = conflicts.normalizeReport({
@@ -471,8 +365,8 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
     diagnostics: [],
   });
   const uncheckedEmpty = conflicts.render(doc, { ...options, report: emptyUnchecked });
-  assert.ok(text(uncheckedEmpty).includes("Coordination directory was not checked"));
-  assert.ok(text(uncheckedEmpty).includes("pending move journals were not checked"));
+  assert.ok(allText(uncheckedEmpty).includes("Coordination directory was not checked"));
+  assert.ok(allText(uncheckedEmpty).includes("pending move journals were not checked"));
 
   for (const [error, expected] of [
     [{ kind: "rpc", code: -32601, message: "method not found" }, "Diagnostics are not available from this service"],
@@ -483,11 +377,11 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
   ]) {
     const rendered = conflicts.render(doc, { ...options, report: null, error, requested: true });
     assert.equal(attr(rendered, "data-state"), "error", JSON.stringify(error));
-    assert.ok(text(rendered).includes(expected), expected);
-    assert.ok(text(rendered).includes("The vault files were not changed."));
-    assert.ok(text(rendered).includes(conflicts.READ_ONLY_NOTE));
+    assert.ok(allText(rendered).includes(expected), expected);
+    assert.ok(allText(rendered).includes("The vault files were not changed."));
+    assert.ok(allText(rendered).includes(conflicts.READ_ONLY_NOTE));
     const retryButton = byClass(rendered, "exp-btn-primary")[0];
-    retryButton.listeners.get("click")[0]({ type: "click" });
+    retryButton.click();
   }
   assert.equal(retries, 7);
 
@@ -499,14 +393,14 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
     fetchStale: true,
   });
   assert.equal(attr(unavailable, "data-state"), "stale");
-  assert.ok(text(unavailable).includes("Diagnostics may be stale."));
-  assert.ok(text(unavailable).includes("Showing last loaded findings"));
+  assert.ok(allText(unavailable).includes("Diagnostics may be stale."));
+  assert.ok(allText(unavailable).includes("Showing last loaded findings"));
   assert.equal(byClass(unavailable, "exp-conflicts-row").length, 11);
   assert.equal(byTag(unavailable, "a").length, 0);
 
   const vaultStale = conflicts.render(doc, { ...options, report, vaultStale: true });
   assert.equal(attr(vaultStale, "data-state"), "stale");
-  assert.ok(text(vaultStale).includes("Findings are stale; reload to refresh."));
+  assert.ok(allText(vaultStale).includes("Findings are stale; reload to refresh."));
   assert.equal(byClass(vaultStale, "exp-banner").length, 0, "vault stale uses the shared shell banner once");
 
   const disconnectedWithReport = conflicts.render(doc, {
@@ -515,7 +409,7 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
     connected: false,
   });
   assert.equal(attr(disconnectedWithReport, "data-state"), "disconnected");
-  assert.ok(text(disconnectedWithReport).includes("Disconnected; showing last loaded findings"));
+  assert.ok(allText(disconnectedWithReport).includes("Disconnected; showing last loaded findings"));
   assert.equal(byClass(disconnectedWithReport, "exp-conflicts-row").length, 11);
   assert.equal(byClass(disconnectedWithReport, "exp-conflicts-refresh")[0].disabled, true);
   assert.match(attr(byClass(disconnectedWithReport, "exp-conflicts-refresh")[0], "title"), /Reconnect/);
@@ -527,11 +421,11 @@ test("rendering covers idle, loading, empty, error, stale and disconnected state
     requested: true,
   });
   assert.equal(attr(disconnectedEmpty, "data-state"), "disconnected");
-  assert.ok(text(disconnectedEmpty).includes("Diagnostics unavailable while disconnected"));
+  assert.ok(allText(disconnectedEmpty).includes("Diagnostics unavailable while disconnected"));
 });
 
 test("updateStatus and syncSelection update state and roving focus without rebuilding rows", () => {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const report = conflicts.normalizeReport(fixture());
   const root = conflicts.render(doc, { report, connected: true, selectedKey: report.items[0].key });
   const rowsBefore = byClass(root, "exp-conflicts-row");
@@ -554,7 +448,7 @@ test("updateStatus and syncSelection update state and roving focus without rebui
   });
   assert.equal(byClass(root, "exp-conflicts-notices")[0].children.length, 1);
   assert.equal(byClass(root, "exp-conflicts-notices")[0].hidden, false);
-  assert.ok(text(root).includes("Diagnostics may be stale."));
+  assert.ok(allText(root).includes("Diagnostics may be stale."));
   assert.equal(byClass(root, "exp-conflicts-refresh")[0].disabled, false);
 
   const target = report.items[5].key;
@@ -568,7 +462,7 @@ test("updateStatus and syncSelection update state and roving focus without rebui
 });
 
 test("conflicts module renders text only and contains no RPC, storage or write behavior", () => {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const hostile = '<img src=x onerror="boom()"><script>alert(1)</script>';
   const report = conflicts.normalizeReport({
     vault: hostile,
@@ -591,14 +485,14 @@ test("conflicts module renders text only and contains no RPC, storage or write b
   for (const tag of ["img", "script", "iframe", "a", "input", "form"]) {
     assert.equal(byTag(root, tag).length, 0, `unexpected ${tag}`);
   }
-  assert.ok(text(root).includes(hostile));
-  assert.ok(text(root).includes("Unknown kind"));
-  for (const element of walk(root, () => true)) {
-    for (const name of element.attributes.keys()) {
+  assert.ok(allText(root).includes(hostile));
+  assert.ok(allText(root).includes("Unknown kind"));
+  for (const element of allElements(root, () => true)) {
+    for (const name of element.getAttributeNames()) {
       assert.equal(/^on/i.test(name), false, `event attribute leaked: ${name}`);
       assert.notEqual(name, "style");
       if (name === "href") {
-        assert.equal(String(element.attributes.get(name)).startsWith("#i-"), true, "only internal icon references are allowed");
+        assert.equal(String(element.getAttribute(name)).startsWith("#i-"), true, "only internal icon references are allowed");
       }
     }
   }

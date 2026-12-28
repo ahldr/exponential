@@ -1,10 +1,7 @@
 "use strict";
 
-(function attachExpBulk(globalScope) {
-  const fields =
-    typeof module !== "undefined" && module.exports
-      ? require("./fields.js")
-      : globalScope.ExpFields;
+module.exports = (() => {
+  const fields = require("./fields.js");
 
   const ACTIONS = Object.freeze([
     Object.freeze({
@@ -593,6 +590,5 @@
     countReceipts,
     isStoppedBatch,
   };
-  if (globalScope) globalScope.ExponentialBulk = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

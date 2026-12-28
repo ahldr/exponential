@@ -2,20 +2,23 @@
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
-const Bulk = require("./bulk.js");
-const Commands = require("./commands.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
   byClass,
+  click,
+  configureWindow,
   createDocument,
-  domEvent,
-  memoryStorage,
+  fire,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+const Bulk = require("./bulk.js");
+const Commands = require("./commands.js");
+
 const {
   clone,
   createGate,
@@ -28,87 +31,8 @@ const {
   rpcResponse,
 } = require("./test-helpers/rpc.js");
 
-function makeWindow(options = {}) {
-  const raw = options.path || "/tasks";
-  const queryIndex = raw.indexOf("?");
-  const pathname = queryIndex < 0 ? raw : raw.slice(0, queryIndex);
-  const search = queryIndex < 0 ? "" : raw.slice(queryIndex);
-  const location = {
-    origin: "http://127.0.0.1:1234",
-    pathname,
-    search,
-    hash: "",
-    href: `http://127.0.0.1:1234${pathname}${search}`,
-  };
-  function applyUrl(url) {
-    const idx = url.indexOf("?");
-    location.pathname = idx < 0 ? url : url.slice(0, idx);
-    location.search = idx < 0 ? "" : url.slice(idx);
-    location.href = `${location.origin}${location.pathname}${location.search}`;
-  }
-  location.replace = function (url) {
-    applyUrl(url);
-  };
-  const history = {
-    pushState(stateValue, title, url) {
-      applyUrl(url);
-    },
-    replaceState(stateValue, title, url) {
-      applyUrl(url);
-    },
-  };
-  const listeners = new Map();
-  let id = 0;
-  return {
-    location,
-    history,
-    innerWidth: options.innerWidth || 1280,
-    innerHeight: options.innerHeight || 800,
-    localStorage: options.storage || memoryStorage(),
-    navigator: { platform: "MacIntel" },
-    crypto: {
-      randomUUID() {
-        id += 1;
-        return `uuid-${id}`;
-      },
-    },
-    matchMedia() {
-      return { matches: false, addEventListener() {} };
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-}
-
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  let node = target;
-  while (node) {
-    const entries = (node.listeners && node.listeners.get("keydown")) || [];
-    for (const entry of entries.slice()) {
-      const listener = typeof entry === "function" ? entry : entry.listener;
-      listener(event);
-      if (event.immediateStopped) break;
-    }
-    if (event.stopped || event.immediateStopped) break;
-    if (node.parentNode) node = node.parentNode;
-    else if (node !== doc && node.ownerDocument) {
-      const docEntries = doc.listeners.get("keydown") || [];
-      for (const entry of docEntries.slice()) {
-        const listener = typeof entry === "function" ? entry : entry.listener;
-        listener(event);
-        if (event.immediateStopped) break;
-      }
-      node = null;
-    } else node = null;
-  }
-  return event;
+  return press(target, code, extras);
 }
 
 // Fixture vault with line-oriented Org blocks for exact preview/receipts tests.
@@ -792,8 +716,8 @@ function makeOrgServer(options = {}) {
 }
 
 async function setup(options = {}) {
-  const doc = createDocument();
-  const win = makeWindow(options);
+  const doc = createDocument(options.path || "/tasks");
+  const win = configureWindow(doc, { ...options, retryPrefix: "uuid" });
   const server = makeOrgServer({
     ...(options.server || {}),
     ...(options.handlers ? { handlers: options.handlers } : {}),
@@ -811,8 +735,8 @@ async function setup(options = {}) {
     setTimeout: options.setTimeout || (() => 0),
     clearTimeout: options.clearTimeout || (() => {}),
   });
-  doc.byId("token").value = "secret-token";
-  await doc.byId("connect").click();
+  doc.getElementById("token").value = "secret-token";
+  await click(doc.getElementById("connect"));
   await settle();
   return { doc, win, server, app, client };
 }
@@ -821,7 +745,7 @@ function callsOf(server, method) {
   return server.state.calls.filter((call) => call.method === method);
 }
 function selectionToolbar(doc) {
-  return doc.byId("selection-toolbar") || null;
+  return doc.getElementById("selection-toolbar") || null;
 }
 function selectionAction(doc, actionId) {
   const toolbar = selectionToolbar(doc);
@@ -832,7 +756,7 @@ function selectionAction(doc, actionId) {
   )[0] || null;
 }
 function modal(doc) {
-  return doc.byId("modal-root");
+  return doc.getElementById("modal-root");
 }
 function modalButton(doc, id) {
   const root = modal(doc);
@@ -840,7 +764,7 @@ function modalButton(doc, id) {
 }
 function rowFor(doc, id) {
   const rows = allElements(
-    doc.byId("view"),
+    doc.getElementById("view"),
     (node) => node.getAttribute && node.getAttribute("data-id") === id
   );
   return rows[0] || null;
@@ -853,7 +777,7 @@ function checkboxFor(doc, id) {
 function selectRow(doc, id, event = {}) {
   const box = checkboxFor(doc, id);
   assert.ok(box, `missing checkbox for ${id}`);
-  return box.click().then(() => settle());
+  return click(box, Object.keys(event).length ? event : undefined);
 }
 
 test("selection toolbar, palette and context menu share bulk commands and separate checked and result counts", async () => {
@@ -871,13 +795,13 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   const priorityAction = selectionAction(doc, "bulk.setPriority");
   assert.ok(priorityAction);
   assert.equal(priorityAction.disabled, false);
-  await priorityAction.click();
+  await click(priorityAction);
   await settle();
   assert.ok(modal(doc).children.length > 0);
   assert.equal(app.state.bulkDialog.phase, "pick");
   assert.match(allText(modal(doc)), /Set priority for 2 tasks/);
   assert.match(allText(modal(doc)), /Mixed/);
-  await modalButton(doc, "bulk-cancel").click();
+  await click(modalButton(doc, "bulk-cancel"));
   await settle();
   assert.equal(app.state.bulkDialog, null);
   assert.deepEqual(app.state.selectedKeys, ["task-one", "task-two"]);
@@ -901,10 +825,10 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   }
   app.executeCommand("palette.open", { kind: "app" }, { source: "key" });
   await settle();
-  const input = doc.byId("palette-input");
+  const input = doc.getElementById("palette-input");
   input.value = "Set priority for selection";
-  input.emit("input", { target: input });
-  const paletteText = allText(doc.byId("palette-listbox"));
+  fire(input, "input");
+  const paletteText = allText(doc.getElementById("palette-listbox"));
   assert.match(paletteText, /Set priority for selection/);
   assert.equal(
     server.state.mutations.some((entry) => entry.method === "batch.apply"),
@@ -916,7 +840,7 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   // Context menu on unselected item replaces selection with that item.
   const rowThree = rowFor(doc, "task-three");
   assert.ok(rowThree);
-  const context = doc.byId("view").emit("contextmenu", { target: rowThree });
+  const context = fire(rowThree.querySelector(".node"), "contextmenu", { button: 2 });
   assert.equal(context.defaultPrevented, true);
   assert.deepEqual(app.state.selectedKeys, ["task-three"]);
   const host = doc.body.querySelector("#context-menu");
@@ -930,8 +854,7 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   await settle();
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
-  const rowOne = rowFor(doc, "task-one");
-  doc.byId("view").emit("contextmenu", { target: rowOne });
+  fire(rowFor(doc, "task-one").querySelector(".node"), "contextmenu", { button: 2 });
   await settle();
   assert.deepEqual(app.state.selectedKeys, ["task-one", "task-two"]);
   assert.match(allText(host), /2 selected tasks/);
@@ -942,7 +865,7 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   assert.equal(host.hidden, true);
 
   // Shift+F10 opens the same menu from keyboard focus.
-  const first = rowOne.querySelector(".node");
+  const first = rowFor(doc, "task-one").querySelector(".node");
   first.focus();
   const chord = keydown(doc, first, "F10", { key: "F10", shiftKey: true });
   assert.equal(chord.defaultPrevented, true);
@@ -1081,7 +1004,7 @@ test("priority and state bulk action preview entire selection read-only before b
   const beforeFile = server.text("work.org");
   const beforeRevision = server.revision("work.org");
 
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
@@ -1089,8 +1012,8 @@ test("priority and state bulk action preview entire selection read-only before b
   )[0];
   assert.ok(select);
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   const previews = callsOf(server, "command.preview");
   assert.equal(previews.length, 2);
@@ -1116,7 +1039,7 @@ test("priority and state bulk action preview entire selection read-only before b
   assert.equal(app.state.bulkDialog.preview.files[0].hunkCount, 2);
   assert.doesNotMatch(previewText, /→ predicted [0-9a-f]{64}/);
 
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.equal(server.state.batches.length, 1);
   const batch = server.state.batches[0];
@@ -1137,16 +1060,16 @@ test("priority and state bulk action preview entire selection read-only before b
   assert.match(resultText, /Alpha task \(task-one\).*Applied/);
   assert.match(resultText, /Beta task \(task-two\).*Applied/);
   assert.equal(app.state.selectedKeys.length, 0);
-  assert.ok(doc.byId("toast-viewport").children.length > 0);
-  assert.match(allText(doc.byId("toast-viewport")), /Set priority for 2 tasks/);
+  assert.ok(doc.getElementById("toast-viewport").children.length > 0);
+  assert.match(allText(doc.getElementById("toast-viewport")), /Set priority for 2 tasks/);
   const undoButton = modalButton(doc, "bulk-undo");
   assert.ok(undoButton);
-  await undoButton.click();
+  await click(undoButton);
   await settle();
   assert.equal(callsOf(server, "history.undo").length, 1);
   assert.equal(server.text("work.org"), beforeFile);
   assert.equal(server.revision("work.org"), beforeRevision);
-  assert.ok(allText(doc.byId("history-feedback")).includes("Undid Set priority for 2 tasks."));
+  assert.ok(allText(doc.getElementById("history-feedback")).includes("Undid Set priority for 2 tasks."));
   const firstTarget = server.nodes().find((node) => node.id === "task-one");
   assert.equal(app.state.selectedKey, `${firstTarget.path}\u0000${firstTarget.byte_start}`);
   const restoredRow = rowFor(doc, "task-one");
@@ -1157,7 +1080,7 @@ test("priority and state bulk action preview entire selection read-only before b
   // State preview and apply.
   await selectRow(doc, "task-two");
   await selectRow(doc, "task-three");
-  await selectionAction(doc, "bulk.setStatus").click();
+  await click(selectionAction(doc, "bulk.setStatus"));
   await settle();
   const stateSelect = allElements(
     modal(doc),
@@ -1165,20 +1088,20 @@ test("priority and state bulk action preview entire selection read-only before b
   )[0];
   assert.ok(stateSelect);
   stateSelect.value = "DONE";
-  stateSelect.emit("change", { target: stateSelect });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(stateSelect, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   const statePreviewText = allText(modal(doc));
   assert.match(statePreviewText, /-\* NEXT \[#B\] Beta task/);
   assert.match(statePreviewText, /\+\* DONE \[#B\] Beta task/);
   assert.equal(callsOf(server, "batch.apply").length, 1);
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.equal(callsOf(server, "batch.apply").length, 2);
   assert.match(server.text("work.org"), /\* DONE \[#B\] Beta task/);
   assert.match(server.text("work.org"), /\* DONE \[#C\] Gamma task/);
   assert.match(allText(modal(doc)), /2 applied/);
-  await modalButton(doc, "bulk-close").click();
+  await click(modalButton(doc, "bulk-close"));
   await settle();
   assert.equal(app.state.selectedKeys.length, 0);
 });
@@ -1256,7 +1179,7 @@ test("archive and delete previews list targets, receipts and undo; oversized del
   });
   const before = server.text("work.org");
   await selectRow(doc, "task-one");
-  await selectionAction(doc, "bulk.archive").click();
+  await click(selectionAction(doc, "bulk.archive"));
   await settle();
   assert.equal(app.state.bulkDialog.phase, "preview");
   const archiveText = allText(modal(doc));
@@ -1264,27 +1187,27 @@ test("archive and delete previews list targets, receipts and undo; oversized del
   assert.match(archiveText, /Alpha task/);
   assert.match(archiveText, /\+\* TODO \[#A\] Alpha task :ops:ARCHIVE:/);
   assert.equal(server.state.batches.length, 0);
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.match(server.text("work.org"), /:ops:ARCHIVE:/);
   assert.match(allText(modal(doc)), /1 applied/);
-  await modalButton(doc, "bulk-undo").click();
+  await click(modalButton(doc, "bulk-undo"));
   await settle();
   assert.equal(server.text("work.org"), before);
 
   // Delete preview shows exact removal and undo restores exact bytes.
   await selectRow(doc, "task-two");
-  await selectionAction(doc, "bulk.delete").click();
+  await click(selectionAction(doc, "bulk.delete"));
   await settle();
   const deleteText = allText(modal(doc));
   assert.match(deleteText, /Beta task/);
   assert.match(deleteText, /-\* NEXT \[#B\] Beta task/);
   assert.equal(server.state.batches.length, 1);
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.equal(server.text("work.org").includes("Beta task"), false);
   assert.match(allText(modal(doc)), /1 applied/);
-  await modalButton(doc, "bulk-undo").click();
+  await click(modalButton(doc, "bulk-undo"));
   await settle();
   assert.equal(server.text("work.org"), before);
 
@@ -1328,18 +1251,18 @@ test("archive and delete previews list targets, receipts and undo; oversized del
     },
   });
   await selectRow(evict.doc, "task-two");
-  await selectionAction(evict.doc, "bulk.delete").click();
+  await click(selectionAction(evict.doc, "bulk.delete"));
   await settle();
-  await modalButton(evict.doc, "bulk-apply").click();
+  await click(modalButton(evict.doc, "bulk-apply"));
   await settle();
   assert.equal(evict.server.text("work.org").includes("Beta task"), false);
   assert.match(allText(modal(evict.doc)), /1 applied/);
   assert.match(
-    allText(evict.doc.byId("history-feedback")),
+    allText(evict.doc.getElementById("history-feedback")),
     /deleted item can no longer be undone/
   );
   assert.equal(modalButton(evict.doc, "bulk-undo"), null);
-  await modalButton(evict.doc, "bulk-close").click();
+  await click(modalButton(evict.doc, "bulk-close"));
   await settle();
   assert.equal(evict.app.state.selectedKeys.length, 0);
   assert.equal(app.state.selectedKeys.length, 0);
@@ -1363,7 +1286,7 @@ test("delete parent with children and archive already-archived node refuse with 
   await settle();
   await selectRow(deleteParent.doc, "task-one");
   const beforeDelete = deleteParent.server.text("work.org");
-  await selectionAction(deleteParent.doc, "bulk.delete").click();
+  await click(selectionAction(deleteParent.doc, "bulk.delete"));
   await settle();
   const deletePreview = allText(modal(deleteParent.doc));
   assert.match(deletePreview, /refused/i);
@@ -1381,7 +1304,7 @@ test("delete parent with children and archive already-archived node refuse with 
   await settle();
   await selectRow(archived.doc, "task-one");
   const beforeArchive = archived.server.text("work.org");
-  await selectionAction(archived.doc, "bulk.archive").click();
+  await click(selectionAction(archived.doc, "bulk.archive"));
   await settle();
   const archivePreview = allText(modal(archived.doc));
   assert.match(archivePreview, /refused/i);
@@ -1405,7 +1328,7 @@ test("bulk actions keep unsupported combinations disabled with a reason and read
   assert.match(allText(toolbar), /read-only|Vault is read-only/i);
   assert.equal(readOnly.app.state.selectedKeys.length, 1);
   const row = rowFor(readOnly.doc, "task-one");
-  readOnly.doc.byId("view").emit("contextmenu", { target: row });
+  fire(readOnly.doc.getElementById("view"), "contextmenu");
   await settle();
   const host = readOnly.doc.body.querySelector("#context-menu");
   assert.ok(host);
@@ -1436,7 +1359,7 @@ test("bulk actions keep unsupported combinations disabled with a reason and read
   await withChild.app.reloadCurrentRoute();
   await settle();
   await selectRow(withChild.doc, "task-one");
-  await selectionAction(withChild.doc, "bulk.archive").click();
+  await click(selectionAction(withChild.doc, "bulk.archive"));
   await settle();
   const previewText = allText(modal(withChild.doc));
   assert.match(previewText, /refused/i);
@@ -1449,7 +1372,7 @@ test("bulk actions keep unsupported combinations disabled with a reason and read
 
 test("Mod-A confirms above 200, resolves all pages at one revision and disables batch.apply above 64 items", async () => {
   const { doc, server, app } = await setup({ server: { count: 201, pageSize: 50 } });
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   view.focus();
   keydown(doc, view, "KeyA", { key: "a", metaKey: true });
   await settle();
@@ -1465,7 +1388,7 @@ test("Mod-A confirms above 200, resolves all pages at one revision and disables 
   assert.equal(app.state.selectedKeys.length, 0);
   assert.equal(doc.activeElement && doc.activeElement.id, "selection-scope-cancel");
   const beforeViewCalls = callsOf(server, "view.query").length;
-  await modalButton(doc, "selection-scope-confirm").click();
+  await click(modalButton(doc, "selection-scope-confirm"));
   await settle();
   assert.equal(app.state.selectionDialog, null);
   assert.equal(app.state.selectedKeys.length, 201);
@@ -1484,17 +1407,17 @@ test("Mod-A confirms above 200, resolves all pages at one revision and disables 
   const mismatch = await setup({
     server: { count: 201, pageSize: 50, pageRevisionMismatch: true },
   });
-  mismatch.doc.byId("view").focus();
-  keydown(mismatch.doc, mismatch.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
+  mismatch.doc.getElementById("view").focus();
+  keydown(mismatch.doc, mismatch.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
-  await modalButton(mismatch.doc, "selection-scope-confirm").click();
+  await click(modalButton(mismatch.doc, "selection-scope-confirm"));
   await settle();
   assert.ok(mismatch.app.state.selectionDialog);
   assert.equal(mismatch.app.state.selectionDialog.kind, "loaded-subset");
   const subsetText = allText(modal(mismatch.doc));
   assert.match(subsetText, /Select only the 50 loaded results/);
   assert.match(subsetText, /50 loaded results/);
-  await modalButton(mismatch.doc, "selection-loaded-confirm").click();
+  await click(modalButton(mismatch.doc, "selection-loaded-confirm"));
   await settle();
   assert.equal(mismatch.app.state.selectionDialog, null);
   assert.equal(mismatch.app.state.selectedKeys.length, 50);
@@ -1504,10 +1427,10 @@ test("Mod-A confirms above 200, resolves all pages at one revision and disables 
   // Cancelling keeps the selection unchanged and makes no writes.
   const cancelRun = await setup({ server: { count: 201, pageSize: 50 } });
   await selectRow(cancelRun.doc, "task-001");
-  cancelRun.doc.byId("view").focus();
-  keydown(cancelRun.doc, cancelRun.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
+  cancelRun.doc.getElementById("view").focus();
+  keydown(cancelRun.doc, cancelRun.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
-  await modalButton(cancelRun.doc, "selection-scope-cancel").click();
+  await click(modalButton(cancelRun.doc, "selection-scope-cancel"));
   await settle();
   assert.equal(cancelRun.app.state.selectionDialog, null);
   assert.deepEqual(cancelRun.app.state.selectedKeys, ["task-001"]);
@@ -1520,12 +1443,12 @@ test("selection spans loaded pages, survives collapsed groups and previews all s
   });
   await selectRow(doc, "task-001");
   const more = allElements(
-    doc.byId("view"),
+    doc.getElementById("view"),
     (node) => node.classList && node.classList.contains("exp-more-button")
   )[0];
   assert.ok(more);
   const beforeMore = callsOf(server, "view.query").length;
-  await more.click();
+  await click(more);
   await settle();
   assert.equal(callsOf(server, "view.query").length, beforeMore + 1);
   assert.ok(rowFor(doc, "task-060"));
@@ -1535,11 +1458,11 @@ test("selection spans loaded pages, survives collapsed groups and previews all s
 
   // Collapse the group: selected IDs remain checked and toolbar still counts them.
   const header = allElements(
-    doc.byId("view"),
+    doc.getElementById("view"),
     (node) => node.classList && node.classList.contains("exp-group-header-title")
   )[0];
   assert.ok(header);
-  await header.click();
+  await click(header);
   await settle();
   assert.equal(rowFor(doc, "task-001"), null);
   assert.equal(app.state.selectedKeys.length, 2);
@@ -1547,15 +1470,15 @@ test("selection spans loaded pages, survives collapsed groups and previews all s
   assert.match(allText(selectionToolbar(doc)), /80 results/);
 
   // Preview includes both selected rows, including the collapsed group member.
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   assert.equal(callsOf(server, "command.preview").length, 2);
   assert.ok(callsOf(server, "command.preview").every((call) =>
@@ -1603,15 +1526,15 @@ test("external change stale refusal preserves selection and preview, and Reload 
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
   const originalRevision = server.revision("work.org");
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   assert.equal(app.state.bulkDialog.phase, "preview");
   const oldPreview = app.state.bulkDialog.preview;
@@ -1620,7 +1543,7 @@ test("external change stale refusal preserves selection and preview, and Reload 
   server.externalSetTitle("task-one", "Alpha changed externally");
   const changedRevision = server.revision("work.org");
   assert.notEqual(changedRevision, originalRevision);
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.equal(server.state.batches.length, 1);
   assert.equal(app.state.bulkDialog.phase, "stale");
@@ -1629,8 +1552,8 @@ test("external change stale refusal preserves selection and preview, and Reload 
   assert.match(staleText, /Nothing was written/i);
   assert.match(staleText, /Reload latest/);
   assert.match(staleText, /-\* TODO \[#A\] Alpha task/);
-  assert.equal(doc.byId("stale").hidden, false);
-  assert.match(allText(doc.byId("live-assertive")), /Nothing was written/i);
+  assert.equal(doc.getElementById("stale").hidden, false);
+  assert.match(allText(doc.getElementById("live-assertive")), /Nothing was written/i);
   assert.equal(rowFor(doc, "task-one").getAttribute("data-pending"), "false");
   assert.equal(rowFor(doc, "task-one").getAttribute("aria-busy"), "false");
   const staleIds = allElements(modal(doc), (node) => node.id).map((node) => node.id);
@@ -1641,7 +1564,7 @@ test("external change stale refusal preserves selection and preview, and Reload 
   assert.match(server.text("work.org"), /Alpha changed externally[^\n]*\n:PROPERTIES:/);
   assert.equal(/\[\#C\].*Alpha changed/.test(server.text("work.org")), false);
 
-  await modalButton(doc, "bulk-reload").click();
+  await click(modalButton(doc, "bulk-reload"));
   await settle();
   assert.equal(app.state.bulkDialog.phase, "preview");
   assert.deepEqual(app.state.selectedKeys, ["task-one", "task-two"]);
@@ -1652,7 +1575,7 @@ test("external change stale refusal preserves selection and preview, and Reload 
     changedRevision
   );
   assert.match(allText(modal(doc)), /Alpha changed externally/);
-  await modalButton(doc, "bulk-cancel").click();
+  await click(modalButton(doc, "bulk-cancel"));
   await settle();
   assert.equal(app.state.bulkDialog, null);
   assert.deepEqual(app.state.selectedKeys, ["task-one", "task-two"]);
@@ -1716,17 +1639,17 @@ test("stopped batch reports per-item receipts, retains unresolved selection, nev
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
   await selectRow(doc, "task-three");
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.equal(server.state.batches.length, 1);
   const receipts = app.state.bulkDialog.receipts;
@@ -1747,7 +1670,7 @@ test("stopped batch reports per-item receipts, retains unresolved selection, nev
   assert.match(text, /Gamma task \(task-three\).*Not attempted/);
   assert.match(text, /Applied items were not replayed/);
   assert.match(text, /Alpha task.*replace bytes/);
-  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.getElementById("stale").hidden, false);
   const resultIds = allElements(modal(doc), (node) => node.id).map((node) => node.id);
   assert.equal(new Set(resultIds).size, resultIds.length);
   assert.equal(
@@ -1763,7 +1686,7 @@ test("stopped batch reports per-item receipts, retains unresolved selection, nev
   // Stale refusal blocks further mutations until explicit Reload; kept undo token then restores the applied prefix.
   assert.equal(app.state.stale, true);
   assert.ok(modalButton(doc, "bulk-reload"));
-  await modalButton(doc, "bulk-reload").click();
+  await click(modalButton(doc, "bulk-reload"));
   await settle();
   assert.equal(app.state.stale, false);
   assert.equal(app.state.bulkDialog, null);
@@ -1771,13 +1694,13 @@ test("stopped batch reports per-item receipts, retains unresolved selection, nev
   await settle();
   assert.equal(server.state.batches.length, 1);
   assert.equal(server.text("work.org"), before);
-  assert.match(allText(doc.byId("history-feedback")), /Undid Set priority for 1 task/);
+  assert.match(allText(doc.getElementById("history-feedback")), /Undid Set priority for 1 task/);
 });
 
 test("bulk dialog keyboard, IME, focus, Modal accessibility and query invalidation", async () => {
   const { doc, server, app } = await setup();
   await selectRow(doc, "task-one");
-  await selectionAction(doc, "bulk.setTags").click();
+  await click(selectionAction(doc, "bulk.setTags"));
   await settle();
   const dialog = modal(doc).querySelector(".exp-bulk-dialog");
   assert.ok(dialog);
@@ -1787,8 +1710,8 @@ test("bulk dialog keyboard, IME, focus, Modal accessibility and query invalidati
   assert.equal(doc.activeElement && doc.activeElement.id, "bulk-input");
   const input = modalButton(doc, "bulk-input") || doc.activeElement;
   input.value = "ops, urgent";
-  input.emit("input", { target: input });
-  input.emit("compositionstart", {});
+  fire(input, "input");
+  fire(input, "compositionstart");
   keydown(doc, input, "Enter", {
     key: "Enter",
     isComposing: true,
@@ -1797,7 +1720,7 @@ test("bulk dialog keyboard, IME, focus, Modal accessibility and query invalidati
   await settle();
   assert.equal(callsOf(server, "command.preview").length, 0);
   assert.equal(app.state.bulkDialog.phase, "pick");
-  input.emit("compositionend", {});
+  fire(input, "compositionend");
   const enter = keydown(doc, input, "Enter", { key: "Enter" });
   assert.equal(enter.defaultPrevented, true);
   await settle();
@@ -1816,22 +1739,22 @@ test("bulk dialog keyboard, IME, focus, Modal accessibility and query invalidati
   assert.equal(server.text("work.org").includes("urgent"), false);
 
   // Filter/query changes invalidate preview and clear selection.
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   assert.equal(app.state.bulkDialog.phase, "preview");
   await app.applyViewFilter("Alpha");
   await settle();
   assert.equal(app.state.bulkDialog, null);
   assert.equal(app.state.selectedKeys.length, 0);
-  assert.match(allText(doc.byId("announcer")), /filter changed|Selection cleared/i);
+  assert.match(allText(doc.getElementById("announcer")), /filter changed|Selection cleared/i);
 });
 
 test("destructive batch above 20 requires identity confirmation with count, samples and files", async () => {
@@ -1850,11 +1773,11 @@ test("destructive batch above 20 requires identity confirmation with count, samp
     hasView: true,
   });
   // Re-enter through normal selection command: select all loaded 25 results.
-  doc.byId("view").focus();
-  keydown(doc, doc.byId("view"), "KeyA", { key: "a", metaKey: true });
+  doc.getElementById("view").focus();
+  keydown(doc, doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
   assert.equal(app.state.selectedKeys.length, 25);
-  await selectionAction(doc, "bulk.delete").click();
+  await click(selectionAction(doc, "bulk.delete"));
   await settle();
   assert.equal(app.state.bulkDialog.phase, "preview");
   const text = allText(modal(doc));
@@ -1867,7 +1790,7 @@ test("destructive batch above 20 requires identity confirmation with count, samp
   const checkbox = modalButton(doc, "bulk-confirm-identity");
   assert.ok(checkbox);
   checkbox.checked = true;
-  checkbox.emit("change", { target: checkbox });
+  fire(checkbox, "change");
   await settle();
   const after = modalButton(doc, "bulk-apply");
   assert.equal(after.disabled, false);
@@ -1920,18 +1843,18 @@ test("held batch.apply marks pending rows without optimistic writes, blocks dupl
   const batchCalls = () => client.sent.filter((entry) => entry.method === "batch.apply").length;
   const before = server.text("work.org");
   await selectRow(doc, "task-one");
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   const apply = modalButton(doc, "bulk-apply");
-  await apply.click();
+  await click(apply);
   await settle();
   await gate.entered;
   assert.equal(app.state.bulkDialog.phase, "applying");
@@ -1947,7 +1870,7 @@ test("held batch.apply marks pending rows without optimistic writes, blocks dupl
   assert.equal(rowFor(doc, "task-one").getAttribute("data-pending"), "true");
   assert.deepEqual(app.state.selectedKeys, ["task-one"]);
   // A second click cannot dispatch another batch while pending.
-  await pendingApply.click();
+  await click(pendingApply);
   await settle();
   assert.equal(batchCalls(), 1);
   const escape = keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
@@ -2008,19 +1931,19 @@ test("uncertain batch outcome keeps unknown receipts, selection and preview, nev
   const { doc, server, app, client } = harness;
   const batchRequests = () => client.sent.filter((entry) => entry.method === "batch.apply").length;
   await selectRow(doc, "task-one");
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   const gate = createGate("batch.apply", "lose-after");
   gates.push(gate);
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await gate.entered;
   await settle();
   assert.equal(gate.used, true);
@@ -2034,7 +1957,7 @@ test("uncertain batch outcome keeps unknown receipts, selection and preview, nev
   assert.match(text, /We couldn’t confirm the batch/);
   assert.match(text, /Unknown outcome/);
   assert.match(text, /Alpha task.*replace bytes/);
-  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.getElementById("stale").hidden, false);
   assert.equal(rowFor(doc, "task-one").getAttribute("data-pending"), "false");
   assert.equal(rowFor(doc, "task-one").getAttribute("aria-busy"), "false");
   assert.match(server.text("work.org"), /TODO \[#C\] Alpha task/);
@@ -2043,13 +1966,13 @@ test("uncertain batch outcome keeps unknown receipts, selection and preview, nev
   // Reconnect checks must not replay the uncertain batch.
   await app.checkConnection();
   await settle();
-  await doc.byId("connect").click();
+  await click(doc.getElementById("connect"));
   await settle();
   assert.equal(server.state.batches.length, 1);
   assert.equal(batchRequests(), 1);
   assert.equal(callsOf(server, "batch.apply").length, 1);
   assert.ok(modalButton(doc, "bulk-reload"));
-  await modalButton(doc, "bulk-reload").click();
+  await click(modalButton(doc, "bulk-reload"));
   await settle();
   assert.equal(app.state.bulkDialog, null);
   assert.equal(app.state.stale, false);
@@ -2061,35 +1984,35 @@ test("context-menu action closes the picker layer before opening and cancelling 
   const { doc, server, app } = await setup();
   await selectRow(doc, "task-one");
   const row = rowFor(doc, "task-one");
-  doc.byId("view").emit("contextmenu", { target: row });
+  fire(doc.getElementById("view"), "contextmenu");
   await settle();
   assert.equal(app.engine.topLayer().kind, "picker");
   const host = doc.body.querySelector("#context-menu");
   const menuItems = allElements(host, (node) => node.getAttribute && node.getAttribute("role") === "menuitem");
   const priorityItem = menuItems.find((node) => node.getAttribute("data-command-id") === "bulk.setPriority");
   assert.ok(priorityItem);
-  await priorityItem.click();
+  await click(priorityItem);
   await settle();
   assert.equal(app.state.bulkDialog.phase, "pick");
   assert.equal(app.engine.topLayer().kind, "modal");
-  await modalButton(doc, "bulk-cancel").click();
+  await click(modalButton(doc, "bulk-cancel"));
   await settle();
   assert.equal(app.state.bulkDialog, null);
   assert.equal(app.engine.topLayer(), null);
   assert.deepEqual(app.state.selectedKeys, ["task-one"]);
 
   // Delete context action opens an immediate preview modal and closes cleanly.
-  doc.byId("view").emit("contextmenu", { target: row });
+  fire(doc.getElementById("view"), "contextmenu");
   await settle();
   const deleteItem = allElements(
     doc.body.querySelector("#context-menu"),
     (node) => node.getAttribute && node.getAttribute("data-command-id") === "bulk.delete"
   )[0];
-  await deleteItem.click();
+  await click(deleteItem);
   await settle();
   assert.equal(app.state.bulkDialog.actionId, "bulk.delete");
   assert.equal(app.engine.topLayer().kind, "modal");
-  await modalButton(doc, "bulk-cancel").click();
+  await click(modalButton(doc, "bulk-cancel"));
   await settle();
   assert.equal(app.engine.topLayer(), null);
   assert.equal(callsOf(server, "batch.apply").length, 0);
@@ -2098,12 +2021,12 @@ test("context-menu action closes the picker layer before opening and cancelling 
 test("modal scrim cancel pops bulk and selection layers cleanly", async () => {
   const bulkRun = await setup();
   await selectRow(bulkRun.doc, "task-one");
-  await selectionAction(bulkRun.doc, "bulk.archive").click();
+  await click(selectionAction(bulkRun.doc, "bulk.archive"));
   await settle();
   assert.equal(bulkRun.app.engine.topLayer().kind, "modal");
   const scrim = byClass(modal(bulkRun.doc), "exp-scrim")[0];
   assert.ok(scrim);
-  await scrim.click();
+  await click(scrim);
   await settle();
   assert.equal(bulkRun.app.state.bulkDialog, null);
   assert.equal(bulkRun.app.engine.topLayer(), null);
@@ -2111,13 +2034,13 @@ test("modal scrim cancel pops bulk and selection layers cleanly", async () => {
   assert.equal(bulkRun.server.state.batches.length, 0);
 
   const selectionRun = await setup({ server: { count: 201, pageSize: 50 } });
-  selectionRun.doc.byId("view").focus();
-  keydown(selectionRun.doc, selectionRun.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
+  selectionRun.doc.getElementById("view").focus();
+  keydown(selectionRun.doc, selectionRun.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
   assert.equal(selectionRun.app.engine.topLayer().kind, "modal");
   const selectionScrim = byClass(modal(selectionRun.doc), "exp-scrim")[0];
   assert.ok(selectionScrim);
-  await selectionScrim.click();
+  await click(selectionScrim);
   await settle();
   assert.equal(selectionRun.app.state.selectionDialog, null);
   assert.equal(selectionRun.app.engine.topLayer(), null);
@@ -2126,15 +2049,15 @@ test("modal scrim cancel pops bulk and selection layers cleanly", async () => {
 test("query, filter, display and popstate changes clear selection and close preview layers", async () => {
   const run = await setup();
   await selectRow(run.doc, "task-one");
-  await selectionAction(run.doc, "bulk.setPriority").click();
+  await click(selectionAction(run.doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(run.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(run.doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(run.doc, "bulk-preview-submit"));
   await settle();
   assert.equal(run.app.engine.topLayer().kind, "modal");
   await run.app.executeCommand("view.query", { kind: "view" }, { source: "command", args: { query: "Alpha" } });
@@ -2142,19 +2065,19 @@ test("query, filter, display and popstate changes clear selection and close prev
   assert.equal(run.app.state.bulkDialog, null);
   assert.equal(run.app.engine.topLayer(), null);
   assert.deepEqual(run.app.state.selectedKeys, []);
-  assert.match(allText(run.doc.byId("announcer")), /Preview invalidated and selection cleared because the view query changed/);
+  assert.match(allText(run.doc.getElementById("announcer")), /Preview invalidated and selection cleared because the view query changed/);
 
   const displayRun = await setup();
   await selectRow(displayRun.doc, "task-one");
-  await selectionAction(displayRun.doc, "bulk.setPriority").click();
+  await click(selectionAction(displayRun.doc, "bulk.setPriority"));
   await settle();
   const displaySelect = allElements(
     modal(displayRun.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   displaySelect.value = "low";
-  displaySelect.emit("change", { target: displaySelect });
-  await modalButton(displayRun.doc, "bulk-preview-submit").click();
+  fire(displaySelect, "change");
+  await click(modalButton(displayRun.doc, "bulk-preview-submit"));
   await settle();
   await displayRun.app.applyDisplayChange({
     ...displayRun.app.state.display,
@@ -2165,43 +2088,43 @@ test("query, filter, display and popstate changes clear selection and close prev
   assert.equal(displayRun.app.state.bulkDialog, null);
   assert.equal(displayRun.app.engine.topLayer(), null);
   assert.deepEqual(displayRun.app.state.selectedKeys, []);
-  assert.match(allText(displayRun.doc.byId("announcer")), /Preview invalidated and selection cleared because grouping or sort changed/);
+  assert.match(allText(displayRun.doc.getElementById("announcer")), /Preview invalidated and selection cleared because grouping or sort changed/);
 
   const popRun = await setup();
   await selectRow(popRun.doc, "task-one");
-  await selectionAction(popRun.doc, "bulk.setPriority").click();
+  await click(selectionAction(popRun.doc, "bulk.setPriority"));
   await settle();
   const popSelect = allElements(
     modal(popRun.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   popSelect.value = "low";
-  popSelect.emit("change", { target: popSelect });
-  await modalButton(popRun.doc, "bulk-preview-submit").click();
+  fire(popSelect, "change");
+  await click(modalButton(popRun.doc, "bulk-preview-submit"));
   await settle();
-  popRun.win.location.search = "?filter=Alpha";
+  popRun.win.history.replaceState(null, "", "?filter=Alpha");
   await popRun.app.handleRoute({ reason: "popstate" });
   await settle();
   assert.equal(popRun.app.state.bulkDialog, null);
   assert.equal(popRun.app.engine.topLayer(), null);
   assert.deepEqual(popRun.app.state.selectedKeys, []);
-  assert.match(allText(popRun.doc.byId("announcer")), /Preview invalidated and selection cleared because the view query or filter changed/);
-  assert.match(allText(popRun.doc.byId("view")), /Alpha task/);
-  assert.equal(allText(popRun.doc.byId("view")).includes("Beta task"), false);
+  assert.match(allText(popRun.doc.getElementById("announcer")), /Preview invalidated and selection cleared because the view query or filter changed/);
+  assert.match(allText(popRun.doc.getElementById("view")), /Alpha task/);
+  assert.equal(allText(popRun.doc.getElementById("view")).includes("Beta task"), false);
 
   const pathRun = await setup();
   await selectRow(pathRun.doc, "task-one");
-  await selectionAction(pathRun.doc, "bulk.setPriority").click();
+  await click(selectionAction(pathRun.doc, "bulk.setPriority"));
   await settle();
   const pathSelect = allElements(
     modal(pathRun.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   pathSelect.value = "low";
-  pathSelect.emit("change", { target: pathSelect });
-  await modalButton(pathRun.doc, "bulk-preview-submit").click();
+  fire(pathSelect, "change");
+  await click(modalButton(pathRun.doc, "bulk-preview-submit"));
   await settle();
-  pathRun.win.location.pathname = "/board";
+  pathRun.win.history.replaceState(null, "", "/board");
   await pathRun.app.handleRoute({ reason: "popstate" });
   await settle();
   assert.equal(pathRun.app.state.bulkDialog, null);
@@ -2212,17 +2135,17 @@ test("query, filter, display and popstate changes clear selection and close prev
 test("terminal failure paths clear pending row attributes and keep live modal focus", async () => {
   const failed = await setup({ server: { failBatchOnce: true, failBatchCode: -32602 } });
   await selectRow(failed.doc, "task-one");
-  await selectionAction(failed.doc, "bulk.setPriority").click();
+  await click(selectionAction(failed.doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(failed.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(failed.doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(failed.doc, "bulk-preview-submit"));
   await settle();
-  await modalButton(failed.doc, "bulk-apply").click();
+  await click(modalButton(failed.doc, "bulk-apply"));
   await settle();
   assert.equal(failed.app.state.bulkPending, null);
   assert.equal(failed.app.state.bulkDialog.phase, "preview");
@@ -2272,17 +2195,17 @@ test("terminal failure paths clear pending row attributes and keep live modal fo
     },
   });
   await selectRow(refreshFailed.doc, "task-one");
-  await selectionAction(refreshFailed.doc, "bulk.setPriority").click();
+  await click(selectionAction(refreshFailed.doc, "bulk.setPriority"));
   await settle();
   const refreshSelect = allElements(
     modal(refreshFailed.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   refreshSelect.value = "low";
-  refreshSelect.emit("change", { target: refreshSelect });
-  await modalButton(refreshFailed.doc, "bulk-preview-submit").click();
+  fire(refreshSelect, "change");
+  await click(modalButton(refreshFailed.doc, "bulk-preview-submit"));
   await settle();
-  await modalButton(refreshFailed.doc, "bulk-apply").click();
+  await click(modalButton(refreshFailed.doc, "bulk-apply"));
   await settle();
   assert.equal(refreshFailed.app.state.bulkPending, null);
   assert.equal(refreshFailed.app.state.bulkDialog.phase, "result");
@@ -2296,13 +2219,13 @@ test("terminal failure paths clear pending row attributes and keep live modal fo
 test("selection dialog resolving focus stays on cancel, not body", async () => {
   const gates = [];
   const run = await setup({ server: { count: 201, pageSize: 50 }, gates });
-  run.doc.byId("view").focus();
-  keydown(run.doc, run.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
+  run.doc.getElementById("view").focus();
+  keydown(run.doc, run.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
   const gate = createGate("view.query", "before");
   gates.push(gate);
   const confirm = modalButton(run.doc, "selection-scope-confirm");
-  const clickPromise = confirm.click();
+  const clickPromise = click(confirm);
   await gate.entered;
   assert.equal(run.app.state.selectionDialog && run.app.state.selectionDialog.busy, true);
   assert.ok(run.doc.activeElement && run.doc.activeElement !== run.doc.body);
@@ -2339,32 +2262,32 @@ test("cross-page selection survives stale Reload and updates expected revisions 
         }),
     },
   });
-  run.doc.byId("view").focus();
-  keydown(run.doc, run.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
+  run.doc.getElementById("view").focus();
+  keydown(run.doc, run.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
   assert.equal(run.app.state.selectedKeys.length, 30);
-  await selectionAction(run.doc, "bulk.setPriority").click();
+  await click(selectionAction(run.doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(run.doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(run.doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(run.doc, "bulk-preview-submit"));
   await settle();
   assert.equal(callsOf(run.server, "command.preview").length, 30);
   const oldRevision = run.server.revision("generated.org");
   run.server.externalSetTitle("task-030", "Changed external 30");
   const newRevision = run.server.revision("generated.org");
   assert.notEqual(newRevision, oldRevision);
-  await modalButton(run.doc, "bulk-apply").click();
+  await click(modalButton(run.doc, "bulk-apply"));
   await settle();
   assert.equal(run.app.state.bulkDialog.phase, "stale");
   assert.equal(run.app.state.selectedKeys.length, 30);
   assert.equal(run.server.text("generated.org").includes("Changed external 30"), true);
   // Reload latest re-previews all 30 with the fresh revision, not just the first reloaded page.
-  await modalButton(run.doc, "bulk-reload").click();
+  await click(modalButton(run.doc, "bulk-reload"));
   await settle();
   assert.equal(run.app.state.selectedKeys.length, 30);
   assert.equal(run.app.state.bulkDialog.phase, "preview");
@@ -2463,7 +2386,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
   await selectRow(doc, "task-one");
   const row = rowFor(doc, "task-one");
   row.getBoundingClientRect = () => ({ left: 10, right: 210, top: 40, bottom: 70, width: 200, height: 30 });
-  doc.byId("view").emit("contextmenu", { target: row });
+  fire(doc.getElementById("view"), "contextmenu");
   await settle();
   const host = doc.body.querySelector("#context-menu");
   assert.ok(host);
@@ -2471,7 +2394,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
   assert.equal(row.getAttribute("data-context-anchor"), "true");
   host.getBoundingClientRect = () => ({ left: 0, right: 240, top: 0, bottom: 300, width: 240, height: 300 });
   // Re-open after installing host geometry.
-  doc.byId("view").emit("contextmenu", { target: row });
+  fire(doc.getElementById("view"), "contextmenu");
   await settle();
   assert.equal(host.getAttribute("data-placement"), "below");
   assert.equal(host.getAttribute("data-align"), "start");
@@ -2481,7 +2404,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
 
   const rowEdge = rowFor(doc, "task-one");
   rowEdge.getBoundingClientRect = () => ({ left: 700, right: 900, top: 560, bottom: 590, width: 200, height: 30 });
-  doc.byId("view").emit("contextmenu", { target: rowEdge });
+  fire(doc.getElementById("view"), "contextmenu");
   await settle();
   assert.equal(host.getAttribute("data-placement"), "above");
   assert.equal(host.getAttribute("data-align"), "end");
@@ -2565,27 +2488,27 @@ test("multi-file batch apply combines per-file history and undo restores exact b
   await selectRow(doc, "task-one");
   await selectRow(doc, "other-one");
   assert.deepEqual(app.state.selectedKeys, ["task-one", "other-one"]);
-  await selectionAction(doc, "bulk.setPriority").click();
+  await click(selectionAction(doc, "bulk.setPriority"));
   await settle();
   const select = allElements(
     modal(doc),
     (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
   )[0];
   select.value = "low";
-  select.emit("change", { target: select });
-  await modalButton(doc, "bulk-preview-submit").click();
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
   await settle();
   assert.equal(app.state.bulkDialog.preview.files.length, 2);
   assert.ok(app.state.bulkDialog.preview.files.some((file) => file.path === "work.org"));
   assert.ok(app.state.bulkDialog.preview.files.some((file) => file.path === "other.org"));
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.match(server.text("work.org"), /TODO \[#C\] Alpha task/);
   assert.match(server.text("other.org"), /TODO \[#C\] Other task/);
   const entry = app.state.history.peekUndo();
   assert.ok(entry);
   assert.deepEqual(entry.files.map((file) => file.path).sort(), ["other.org", "work.org"]);
-  await modalButton(doc, "bulk-undo").click();
+  await click(modalButton(doc, "bulk-undo"));
   await settle();
   assert.equal(server.text("work.org"), beforeWork);
   assert.equal(server.text("other.org"), beforeOther);
@@ -2602,7 +2525,7 @@ test("scheduled, deadline, effort and energy previews use shared command shapes 
   ];
   for (const item of cases) {
     const beforeCalls = callsOf(server, "command.preview").length;
-    await selectionAction(doc, item.actionId).click();
+    await click(selectionAction(doc, item.actionId));
     await settle();
     const input = allElements(
       modal(doc),
@@ -2610,8 +2533,8 @@ test("scheduled, deadline, effort and energy previews use shared command shapes 
     )[0];
     assert.ok(input, item.actionId);
     input.value = item.value;
-    input.emit(item.select ? "change" : "input", { target: input });
-    await modalButton(doc, "bulk-preview-submit").click();
+    fire(input, item.select ? "change" : "input");
+    await click(modalButton(doc, "bulk-preview-submit"));
     await settle();
     const previews = callsOf(server, "command.preview");
     assert.equal(previews.length, beforeCalls + 1, item.actionId);
@@ -2622,7 +2545,7 @@ test("scheduled, deadline, effort and energy previews use shared command shapes 
     assert.equal(call.params.params.expected_revisions["work.org"], server.revision("work.org"));
     assert.ok(app.state.bulkDialog.preview.files[0].hunks[0].after.includes(item.expected), item.actionId);
     assert.match(allText(modal(doc)), new RegExp(`\\+${item.expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-    await modalButton(doc, "bulk-cancel").click();
+    await click(modalButton(doc, "bulk-cancel"));
     await settle();
     assert.deepEqual(app.state.selectedKeys, ["task-two"]);
   }
@@ -2703,20 +2626,20 @@ test("delete history eviction warning triggers after a later applied batch evict
     },
   });
   await selectRow(doc, "task-two");
-  await selectionAction(doc, "bulk.delete").click();
+  await click(selectionAction(doc, "bulk.delete"));
   await settle();
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
   assert.equal(server.text("work.org").includes("Beta task"), false);
-  assert.equal(allText(doc.byId("history-feedback")).includes("evicted"), false);
-  await modalButton(doc, "bulk-close").click();
+  assert.equal(allText(doc.getElementById("history-feedback")).includes("evicted"), false);
+  await click(modalButton(doc, "bulk-close"));
   await settle();
   await selectRow(doc, "task-three");
-  await selectionAction(doc, "bulk.archive").click();
+  await click(selectionAction(doc, "bulk.archive"));
   await settle();
-  await modalButton(doc, "bulk-apply").click();
+  await click(modalButton(doc, "bulk-apply"));
   await settle();
-  assert.match(allText(doc.byId("history-feedback")), /deleted item can no longer be undone because history was evicted/);
+  assert.match(allText(doc.getElementById("history-feedback")), /deleted item can no longer be undone because history was evicted/);
   assert.equal(modalButton(doc, "bulk-undo") !== null, true);
 });
 
@@ -2724,16 +2647,16 @@ test("Display dialog grouping, ordering and direction UI changes clear selection
   const run = await setup();
   await selectRow(run.doc, "task-one");
   assert.deepEqual(run.app.state.selectedKeys, ["task-one"]);
-  await run.doc.byId("display-toggle").click();
+  await click(run.doc.getElementById("display-toggle"));
   await settle();
   const displayDialog = () => byClass(modal(run.doc), "exp-display-dialog")[0];
   assert.ok(displayDialog());
   const displayOption = (label) =>
     byClass(modal(run.doc), "exp-display-option").find((button) => allText(button) === label);
-  await displayOption("Title").click();
+  await click(displayOption("Title"));
   await settle();
   assert.deepEqual(run.app.state.selectedKeys, []);
-  assert.match(allText(run.doc.byId("announcer")), /Selection cleared because grouping or sort changed/);
+  assert.match(allText(run.doc.getElementById("announcer")), /Selection cleared because grouping or sort changed/);
   assert.equal(run.app.state.display.sort, "title");
   // Reselect and change grouping through the actual dialog controls.
   await selectRow(run.doc, "task-one");
@@ -2745,7 +2668,7 @@ test("Display dialog grouping, ordering and direction UI changes clear selection
   );
   const groupingButton = groupingButtons[0] || groupButton;
   assert.ok(groupingButton);
-  await groupingButton.click();
+  await click(groupingButton);
   await settle();
   assert.deepEqual(run.app.state.selectedKeys, []);
   assert.equal(run.app.state.display.group, "state");
@@ -2756,15 +2679,15 @@ test("Display dialog grouping, ordering and direction UI changes clear selection
     node.getAttribute && node.getAttribute("data-focus-key") === "display:direction:desc"
   )[0];
   assert.ok(directionButton);
-  await directionButton.click();
+  await click(directionButton);
   await settle();
   assert.deepEqual(run.app.state.selectedKeys, []);
   assert.equal(run.app.state.display.direction, "desc");
-  assert.match(allText(run.doc.byId("announcer")), /Selection cleared because grouping or sort changed/);
+  assert.match(allText(run.doc.getElementById("announcer")), /Selection cleared because grouping or sort changed/);
   // Closing the display dialog leaves no stale layer.
   const close = byClass(modal(run.doc), "exp-modal-close")[0];
   assert.ok(close);
-  await close.click();
+  await click(close);
   await settle();
   assert.equal(run.app.engine.topLayer(), null);
   assert.equal(run.server.state.batches.length, 0);

@@ -5,487 +5,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { createApp } = require("./app.js");
+const { createApp } = require("./test-helpers/client.js");
+const { allElements, allText, byClass, click, closeDocuments, configureWindow,
+  createClock, createDocument, fire, memoryStorage, press } = require("./test-helpers/dom.js");
 
-class FakeElement {
-  constructor(tagName, doc, id) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-    this.parentNode = null;
-    this.id = id || "";
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.checked = false;
-    this.hidden = false;
-    this.disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.selected = false;
-    this.maxLength = 0;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    this.scrollTop = 0;
-    this.scrollLeft = 0;
-    this.scrollHeight = 0;
-    this.scrollWidth = 0;
-    this.clientHeight = 0;
-    this.clientWidth = 0;
-    this.inert = false;
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-      toggle(name, force) {
-        const present = element.classList.contains(name);
-        const next = force === undefined ? !present : Boolean(force);
-        if (next) element.classList.add(name);
-        else element.classList.remove(name);
-        return next;
-      },
-    };
-  }
-
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-  set style(value) {
-    throw new Error(`inline style is forbidden: ${value}`);
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "class") this.className = text;
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(text, this);
-      }
-    }
-    if (name === "value") this.value = text;
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this.disabled = true;
-    if (name === "selected") this.selected = true;
-    if (name === "checked") this.checked = true;
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this.disabled = false;
-    if (name === "selected") this.selected = false;
-  }
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node === null || node === undefined || node === false) continue;
-      if (typeof node === "string") {
-        const text = new FakeElement("#text", this.ownerDocument, "");
-        text.textContent = node;
-        text.parentNode = this;
-        this.children.push(text);
-      } else {
-        node.parentNode = this;
-        this.children.push(node);
-      }
-    }
-  }
-  replaceChildren(...nodes) {
-    for (const child of this.children) child.parentNode = null;
-    this.children = [];
-    this.append(...nodes);
-  }
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    if (!list.includes(listener)) list.push(listener);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    let node = this;
-    while (node) {
-      for (const listener of (node.listeners.get("click") || []).slice()) await listener(event);
-      if (node.parentNode) {
-        node = node.parentNode;
-      } else if (node.ownerDocument && node !== node.ownerDocument.body) {
-        for (const listener of (node.ownerDocument.listeners.get("click") || []).slice()) {
-          await listener(event);
-        }
-        node = null;
-      } else {
-        node = null;
-      }
-    }
-    return event;
-  }
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-  contains(node) {
-    if (node === this) return true;
-    for (const child of this.children) {
-      if (child.contains && child.contains(node)) return true;
-    }
-    return false;
-  }
-  matchesSimple(selector) {
-    const parts = selector.trim();
-    if (!parts) return false;
-    const tag = parts.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
-    if (tag && this.tagName !== tag[0].toUpperCase()) return false;
-    for (const match of parts.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
-      if (!this.classList.contains(match[1])) return false;
-    }
-    for (const match of parts.matchAll(/#([a-zA-Z0-9_-]+)/g)) {
-      if (this.id !== match[1]) return false;
-    }
-    for (const match of parts.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
-      const name = match[1];
-      if (!this.attributes.has(name) && !(name === "disabled" && this.disabled) && !(name === "hidden" && this.hidden)) return false;
-      if (match[2] !== undefined && this.attributes.get(name) !== match[2]) return false;
-    }
-    if (parts.includes(":not([disabled])") && this.disabled) return false;
-    if (parts.includes(":not([tabindex=\"-1\"])") && this.getAttribute("tabindex") === "-1") return false;
-    if (parts === "[tabindex]") return this.attributes.has("tabindex");
-    if (parts === "[tabindex]:not([tabindex=\"-1\"])") {
-      return this.attributes.has("tabindex") && this.getAttribute("tabindex") !== "-1";
-    }
-    return true;
-  }
-  allDescendants(found = []) {
-    for (const child of this.children) {
-      if (child.tagName !== "#text") {
-        found.push(child);
-        child.allDescendants(found);
-      }
-    }
-    return found;
-  }
-  querySelectorAll(selector) {
-    const parts = selector.split(",").map((part) => part.trim()).filter(Boolean);
-    const found = [];
-    for (const part of parts) {
-      const tokens = part.split(/\s+/).filter(Boolean);
-      const targetSelector = tokens[tokens.length - 1];
-      const ancestors = tokens.slice(0, -1);
-      for (const node of this.allDescendants()) {
-        if (!node.matchesSimple(targetSelector)) continue;
-        if (ancestors.length > 0) {
-          let parent = node.parentNode;
-          let matched = false;
-          while (parent) {
-            if (ancestors.every((ancestor) => parent.matchesSimple(ancestor))) {
-              matched = true;
-              break;
-            }
-            parent = parent.parentNode;
-          }
-          if (!matched) continue;
-        }
-        if (!found.includes(node)) found.push(node);
-      }
-    }
-    return found;
-  }
-  querySelector(selector) {
-    return this.querySelectorAll(selector)[0] || null;
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body", this, "");
-    this.documentElement = new FakeElement("html", this, "");
-    this.documentElement.setAttribute("data-theme", "dark");
-    this.documentElement.setAttribute("data-density", "comfortable");
-    const entries = [
-      ["token", "input", { type: "password", value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-count", "span", { hidden: true }],
-      ["view-query", "p", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-      ["main-content", "main", { tabindex: "-1" }],
-      ["view", "div", { tabindex: "-1" }],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["connection-gate", "section", {}],
-      ["connection-gate-message", "p", { hidden: true }],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["composer-feedback", "div", { hidden: true }],
-      ["history-feedback", "p", { hidden: true }],
-      ["history-undo", "button", { disabled: false }],
-      ["history-redo", "button", { disabled: false }],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["announcer", "p", {}],
-      ["filter-bar", "div", { hidden: true }],
-      ["filter-toggle", "button", { disabled: true }],
-      ["display-toggle", "button", { disabled: true }],
-      ["layout-list", "button", { disabled: true }],
-      ["layout-board", "button", { disabled: true }],
-      ["view-search", "button", { disabled: true }],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["export-warning", "p", {}],
-      ["view-menu", "div", { hidden: true }],
-      ["view-menu-export", "button", {}],
-      ["view-export-menu", "div", { hidden: true }],
-      ["peek-toggle", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["search-trigger", "button", { disabled: true }],
-      ["help-trigger", "button", { disabled: true }],
-      ["favorite-view", "button", { disabled: true }],
-      ["view-overflow", "button", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-    ];
-    for (const [id, tag, initial] of entries) {
-      const element = new FakeElement(tag, this, id);
-      element.setAttribute("id", id);
-      Object.assign(element, initial);
-      if (initial.disabled) element.setAttribute("disabled", "");
-      if (initial.hidden) element.setAttribute("hidden", "");
-      if (initial.tabindex !== undefined) element.setAttribute("tabindex", initial.tabindex);
-      this.elements.set(id, element);
-    }
-    const sidebar = this.elements.get("sidebar");
-    const navLink = new FakeElement("a", this, "");
-    navLink.setAttribute("href", "/triage");
-    navLink.setAttribute("class", "exp-nav-item");
-    navLink.textContent = "Triage";
-    sidebar.append(navLink);
-    const viewMenu = this.elements.get("view-menu");
-    const viewMenuExport = this.elements.get("view-menu-export");
-    const viewExportMenu = this.elements.get("view-export-menu");
-    const exportCsv = this.elements.get("export-csv");
-    const exportMarkdown = this.elements.get("export-markdown");
-    const exportAnchor = new FakeElement("div", this, "");
-    exportAnchor.setAttribute("class", "exp-menu-anchor");
-    exportAnchor.append(viewMenuExport, viewExportMenu);
-    viewExportMenu.append(exportCsv, exportMarkdown);
-    viewMenu.append(exportAnchor);
-    const overflowAnchor = new FakeElement("div", this, "");
-    overflowAnchor.setAttribute("class", "exp-menu-anchor");
-    overflowAnchor.append(this.elements.get("view-overflow"), viewMenu);
-    viewMenuExport.setAttribute("role", "menuitem");
-    viewMenuExport.setAttribute("aria-haspopup", "menu");
-    viewMenuExport.setAttribute("aria-expanded", "false");
-    viewMenuExport.setAttribute("aria-controls", "view-export-menu");
-    exportCsv.setAttribute("role", "menuitem");
-    exportMarkdown.setAttribute("role", "menuitem");
-    viewExportMenu.setAttribute("role", "menu");
-    viewExportMenu.setAttribute("tabindex", "-1");
-    viewMenu.setAttribute("role", "menu");
-    viewMenu.setAttribute("tabindex", "-1");
-  }
-  createElement(tag) {
-    return new FakeElement(tag, this, "");
-  }
-  createElementNS(namespace, tag) {
-    const element = new FakeElement(tag, this, "");
-    element.namespace = namespace;
-    return element;
-  }
-  querySelector(selector) {
-    if (selector.startsWith("#") && !selector.includes(" ")) {
-      return this.elements.get(selector.slice(1)) || null;
-    }
-    for (const element of this.elements.values()) {
-      const found = element.querySelector(selector);
-      if (found) return found;
-    }
-    return null;
-  }
-  querySelectorAll(selector) {
-    const found = [];
-    for (const element of this.elements.values()) {
-      if (element.matchesSimple && element.matchesSimple(selector) && !found.includes(element)) found.push(element);
-      for (const child of element.querySelectorAll(selector)) {
-        if (!found.includes(child)) found.push(child);
-      }
-    }
-    return found;
-  }
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type, listener) {
-    this.listeners.set(type, (this.listeners.get(type) || []).filter((entry) => entry !== listener));
-  }
-  emit(type, event) {
-    const payload = event || {};
-    payload.type = type;
-    if (!payload.target) payload.target = this.elements.get("view");
-    if (payload.defaultPrevented === undefined) payload.defaultPrevented = false;
-    if (payload.stopped === undefined) payload.stopped = false;
-    if (typeof payload.preventDefault !== "function") {
-      payload.preventDefault = function preventDefault() {
-        this.defaultPrevented = true;
-      };
-    }
-    if (typeof payload.stopPropagation !== "function") {
-      payload.stopPropagation = function stopPropagation() {
-        this.stopped = true;
-      };
-    }
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(payload);
-    return payload;
-  }
-  byId(id) {
-    return this.elements.get(id) || null;
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
 function findById(root, id) {
-  return allElements(root, (element) => element && element.id === id)[0] || null;
-}
-
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
+  return allElements(root, (element) => element.id === id)[0] || null;
 }
 
 class ChannelBus {
@@ -508,11 +33,11 @@ class ChannelBus {
         const serialized = JSON.stringify(message);
         for (const other of bus.channels) {
           if (other === entry || other.muted) continue;
-          setTimeout(() => {
+          queueMicrotask(() => {
             for (const listener of other.listeners.slice()) {
               listener({ data: JSON.parse(serialized) });
             }
-          }, 0);
+          });
         }
       },
       close() {
@@ -521,118 +46,6 @@ class ChannelBus {
       _entry: entry,
     };
   }
-}
-
-function makeWindow(options) {
-  const rawInput = options.path || "/outline";
-  const hashIndex = rawInput.indexOf("#");
-  const rawPath = hashIndex < 0 ? rawInput : rawInput.slice(0, hashIndex);
-  const initialHash = hashIndex < 0 ? "" : rawInput.slice(hashIndex);
-  const queryIndex = rawPath.indexOf("?");
-  const location = {
-    origin: options.origin,
-    pathname: queryIndex < 0 ? rawPath : rawPath.slice(0, queryIndex),
-    search: queryIndex < 0 ? "" : rawPath.slice(queryIndex),
-    hash: initialHash,
-    href: "",
-  };
-  function applyUrl(url) {
-    const nextHashIndex = url.indexOf("#");
-    const beforeHash = nextHashIndex < 0 ? url : url.slice(0, nextHashIndex);
-    const nextHash = nextHashIndex < 0 ? "" : url.slice(nextHashIndex);
-    const index = beforeHash.indexOf("?");
-    location.pathname = index < 0 ? beforeHash : beforeHash.slice(0, index);
-    location.search = index < 0 ? "" : beforeHash.slice(index);
-    location.hash = nextHash;
-    location.href = `${location.origin}${location.pathname}${location.search}${location.hash}`;
-  }
-  location.replace = function (url) {
-    applyUrl(url);
-  };
-  const historyCalls = [];
-  const history = {
-    pushState(stateValue, title, url) {
-      historyCalls.push({ type: "pushState", url });
-      applyUrl(url);
-    },
-    replaceState(stateValue, title, url) {
-      historyCalls.push({ type: "replaceState", url });
-      applyUrl(url);
-    },
-  };
-  const storage = options.storage;
-  const listeners = new Map();
-  let retryCounter = 0;
-  let randomCounter = 0;
-  const win = {
-    location,
-    history,
-    historyCalls,
-    localStorage: storage,
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        text: "",
-        async writeText(value) {
-          this.text = String(value);
-        },
-      },
-    },
-    crypto: {
-      randomUUID() {
-        retryCounter += 1;
-        return `${options.retryPrefix || "retry"}-${retryCounter}`;
-      },
-      getRandomValues(bytes) {
-        for (let index = 0; index < bytes.length; index += 1) {
-          randomCounter += 1;
-          bytes[index] = (randomCounter * 17 + 3) % 256;
-        }
-        return bytes;
-      },
-    },
-    matchMedia() {
-      return { matches: false, addEventListener() {} };
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (options.bus) win.BroadcastChannel = options.bus.Channel;
-  return win;
-}
-
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
 }
 
 async function flush(turns = 8) {
@@ -654,18 +67,17 @@ async function waitFor(label, predicate, timeoutMs = 8000) {
     if (Date.now() - started > timeoutMs) {
       throw new Error(`timed out waiting for ${label}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setImmediate(resolve));
   }
 }
 
 function createTab(env, options) {
-  const doc = new FakeDocument();
-  const win = makeWindow({
-    origin: env.baseUrl,
+  const doc = createDocument(new URL(options.path || "/outline", env.baseUrl).href);
+  const win = configureWindow(doc, {
     storage: env.storage,
-    bus: options.bus === false ? null : env.bus,
-    path: options.path || "/outline",
+    BroadcastChannel: options.bus === false ? undefined : env.bus.Channel,
     retryPrefix: options.retryPrefix || "retry",
+    clipboard: { text: "", async writeText(value) { this.text = String(value); } },
   });
   const clock = createClock();
   const tab = { doc, win, clock, requests: [], label: options.label || "tab" };
@@ -710,58 +122,19 @@ function createTab(env, options) {
   return tab;
 }
 
-function keydownEvent(tab, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    which: extras.which || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    stopped: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    stopPropagation() {
-      this.stopped = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
-  let node = target && target.emit ? target : tab.doc.byId("view");
-  while (node && node !== tab.doc) {
-    for (const listener of (node.listeners.get("keydown") || []).slice()) listener(event);
-    if (event.stopped) return event;
-    if (node.parentNode) node = node.parentNode;
-    else if (node !== tab.doc.body) node = tab.doc;
-    else node = tab.doc;
-  }
-  if (!event.stopped) {
-    for (const listener of (tab.doc.listeners.get("keydown") || []).slice()) listener(event);
-  }
-  return event;
-}
-
 function keydown(tab, target, code, extras = {}) {
-  return keydownEvent(tab, target, code, extras);
+  return press(target || tab.doc.getElementById("view"), code, extras);
 }
 
 function input(tab, element, value) {
   element.value = value;
-  element.selectionStart = value.length;
-  element.selectionEnd = value.length;
-  element.emit("input", { target: element });
+  if (element.selectionStart !== null) element.setSelectionRange(value.length, value.length);
+  fire(element, "input");
 }
 
 function change(tab, element, value) {
   element.value = value;
-  element.emit("change", { target: element });
+  fire(element, "change");
 }
 
 async function pressEnterOnFocused(tab) {
@@ -769,7 +142,7 @@ async function pressEnterOnFocused(tab) {
   if (!active) return;
   const event = keydown(tab, active, "Enter", { key: "Enter" });
   if (!event.defaultPrevented && active.tagName === "BUTTON" && !active.disabled) {
-    await active.click();
+    await click(active);
   }
 }
 
@@ -811,8 +184,8 @@ async function rawRpc(env, method, params) {
 }
 
 async function connectTab(tab, env, expectedMode = "paged") {
-  tab.doc.byId("token").value = env.token;
-  await tab.doc.byId("connect").click();
+  tab.doc.getElementById("token").value = env.token;
+  await click(tab.doc.getElementById("connect"));
   await waitFor(
     `${tab.label} connected`,
     () =>
@@ -842,7 +215,7 @@ function nodeKey(node) {
 }
 
 async function selectRowByKeyboard(tab, id) {
-  const view = tab.doc.byId("view");
+  const view = tab.doc.getElementById("view");
   view.focus();
   keydown(tab, view, "KeyG", { key: "g" });
   keydown(tab, view, "KeyG", { key: "g" });
@@ -875,36 +248,36 @@ async function fallbackCheck(env, stages) {
   recordStage(stages, env.vaultPath, "initial");
   await connectTab(tab, env, "fallback");
   assert.equal(tab.app.state.mode, "fallback");
-  assert.match(tab.doc.byId("vault-label").textContent, /read-only/i);
+  assert.match(tab.doc.getElementById("vault-label").textContent, /read-only/i);
   const doc = tab.doc;
-  const view = doc.byId("view");
-  assert.equal(doc.byId("new-task").disabled, true);
-  assert.match(doc.byId("new-task").getAttribute("title") || "", /read-only/i);
-  assert.equal(doc.byId("edit-panel").hidden, true);
+  const view = doc.getElementById("view");
+  assert.equal(doc.getElementById("new-task").disabled, true);
+  assert.match(doc.getElementById("new-task").getAttribute("title") || "", /read-only/i);
+  assert.equal(doc.getElementById("edit-panel").hidden, true);
   const firstRow = allElements(view, (element) => element.classList && element.classList.contains("node"))[0];
   assert.ok(firstRow, "fallback snapshot should render a row");
-  await firstRow.click();
+  await click(firstRow);
   await flush();
   view.focus();
   keydown(tab, view, "KeyC", { key: "c" });
   await flush();
-  assert.match(doc.byId("announcer").textContent, /read-only|not available/i);
+  assert.match(doc.getElementById("announcer").textContent, /read-only|not available/i);
   keydown(tab, view, "KeyE", { key: "e" });
   await flush();
-  assert.match(doc.byId("announcer").textContent, /read-only/i);
+  assert.match(doc.getElementById("announcer").textContent, /read-only/i);
   keydown(tab, view, "KeyS", { key: "s" });
   await flush();
-  assert.match(doc.byId("announcer").textContent, /read-only|not available/i);
+  assert.match(doc.getElementById("announcer").textContent, /read-only|not available/i);
   keydown(tab, view, "KeyP", { key: "p" });
   await flush();
-  assert.match(doc.byId("announcer").textContent, /detail|Peek|not available/i);
+  assert.match(doc.getElementById("announcer").textContent, /detail|Peek|not available/i);
   keydown(tab, view, "KeyD", { key: "d" });
   keydown(tab, view, "KeyD", { key: "d" });
   await flush();
-  assert.match(doc.byId("announcer").textContent, /available|read-only|paged/i);
+  assert.match(doc.getElementById("announcer").textContent, /available|read-only|paged/i);
   keydown(tab, view, "KeyZ", { key: "z", metaKey: true });
   await flush();
-  assert.match(doc.byId("announcer").textContent, /read-only|not available/i);
+  assert.match(doc.getElementById("announcer").textContent, /read-only|not available/i);
   await flush();
   recordStage(stages, env.vaultPath, "afterAttempts");
   const mutationRequests = tab.requests.filter(
@@ -928,7 +301,7 @@ async function fallbackCheck(env, stages) {
   return {
     mode: "fallback",
     mutationRequests,
-    newTaskDisabled: doc.byId("new-task").disabled,
+    newTaskDisabled: doc.getElementById("new-task").disabled,
     stages,
   };
 }
@@ -956,12 +329,12 @@ async function main() {
   recordStage(stages, vaultPath, "initial");
   await connectTab(tab, env);
   assert.equal(tab.app.state.mode, "paged");
-  assert.equal(tab.doc.byId("status").textContent, "Connected");
-  assert.match(tab.doc.byId("vault-label").textContent, /title editing/);
+  assert.equal(tab.doc.getElementById("status").textContent, "Connected");
+  assert.match(tab.doc.getElementById("vault-label").textContent, /title editing/);
   assert.equal(tab.app.state.capabilities.editing, true);
 
-  const view = tab.doc.byId("view");
-  const main = tab.doc.byId("main-content");
+  const view = tab.doc.getElementById("view");
+  const main = tab.doc.getElementById("main-content");
 
   // 1. Quick capture parity (unmanaged append, no ID/drawer), then undo to initial bytes.
   view.focus();
@@ -971,9 +344,9 @@ async function main() {
     () => tab.app.state.composer && tab.app.state.composer.ui && tab.app.state.composer.loading === false && tab.app.state.captureFiles.length > 0
   );
   await flush();
-  assert.equal(tab.doc.activeElement, tab.doc.byId("composer-title"));
-  input(tab, tab.doc.byId("composer-title"), "Quick parity note");
-  keydown(tab, tab.doc.byId("composer-title"), "Enter", { key: "Enter", metaKey: true });
+  assert.equal(tab.doc.activeElement, tab.doc.getElementById("composer-title"));
+  input(tab, tab.doc.getElementById("composer-title"), "Quick parity note");
+  keydown(tab, tab.doc.getElementById("composer-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor("quick capture confirmed", () => !tab.app.state.composer);
   await flush();
   recordStage(stages, vaultPath, "quickCapture");
@@ -1000,14 +373,14 @@ async function main() {
     () => tab.app.state.composer && tab.app.state.composer.ui && tab.app.state.composer.loading === false && tab.app.state.captureFiles.length > 0
   );
   await flush();
-  input(tab, tab.doc.byId("composer-title"), "Captured journey task");
-  await tab.doc.byId("composer-properties-toggle").click();
+  input(tab, tab.doc.getElementById("composer-title"), "Captured journey task");
+  await click(tab.doc.getElementById("composer-properties-toggle"));
   await flush();
-  change(tab, tab.doc.byId("composer-priority"), "high");
-  change(tab, tab.doc.byId("composer-state"), "INBOX");
-  assert.match(allText(tab.doc.byId("modal-root")), /Managed task/);
-  assert.match(allText(tab.doc.byId("modal-root")), /Goes to INBOX/);
-  keydown(tab, tab.doc.byId("composer-title"), "Enter", { key: "Enter", metaKey: true });
+  change(tab, tab.doc.getElementById("composer-priority"), "high");
+  change(tab, tab.doc.getElementById("composer-state"), "INBOX");
+  assert.match(allText(tab.doc.getElementById("modal-root")), /Managed task/);
+  assert.match(allText(tab.doc.getElementById("modal-root")), /Goes to INBOX/);
+  keydown(tab, tab.doc.getElementById("composer-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor("managed capture confirmed", () => !tab.app.state.composer && Boolean(workspaceNodeByTitle(tab, "Captured journey task")));
   await flush();
   const captured = workspaceNodeByTitle(tab, "Captured journey task");
@@ -1021,9 +394,9 @@ async function main() {
   // 3. Select the captured row by keyboard, edit title with e, verify focus/selection/status.
   await selectRowByKeyboard(tab, capturedId);
   keydown(tab, view, "KeyE", { key: "e" });
-  await waitFor("title editor open", () => tab.app.state.inlineEditor && tab.doc.byId("edit-title").value === "Captured journey task");
-  input(tab, tab.doc.byId("edit-title"), "Renamed journey task");
-  keydown(tab, tab.doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  await waitFor("title editor open", () => tab.app.state.inlineEditor && tab.doc.getElementById("edit-title").value === "Captured journey task");
+  input(tab, tab.doc.getElementById("edit-title"), "Renamed journey task");
+  keydown(tab, tab.doc.getElementById("edit-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor(
     "title edit confirmed",
     () =>
@@ -1033,8 +406,8 @@ async function main() {
   );
   await flush();
   recordStage(stages, vaultPath, "titleEdit");
-  assert.equal(tab.doc.byId("title-feedback").hidden, false);
-  assert.match(tab.doc.byId("title-feedback").textContent, /file revision|File revision/i);
+  assert.equal(tab.doc.getElementById("title-feedback").hidden, false);
+  assert.match(tab.doc.getElementById("title-feedback").textContent, /file revision|File revision/i);
   assert.equal(tab.app.state.selectedKey, nodeKey(workspaceNodeById(tab, capturedId)));
   assert.ok(tab.doc.activeElement && tab.doc.activeElement !== tab.doc.body);
   const selectedAfterTitle = workspaceNodeById(tab, capturedId);
@@ -1046,9 +419,9 @@ async function main() {
   await waitFor("detail loaded", () => tab.app.state.route.kind === "detail" && tab.app.state.detail && tab.app.state.detail.model);
   await flush();
   assert.equal(tab.app.state.detail.model.node.id, capturedId);
-  const detailStateTrigger = tab.doc.byId("detail-state-trigger");
+  const detailStateTrigger = tab.doc.getElementById("detail-state-trigger");
   assert.equal(detailStateTrigger.disabled, false);
-  await detailStateTrigger.click();
+  await click(detailStateTrigger);
   await waitFor(
     "detail state trigger picker",
     () => tab.app.state.structurePicker && tab.app.state.structurePicker.commandId === "node.set_workflow_state"
@@ -1084,8 +457,8 @@ async function main() {
   main.scrollLeft = 3;
   keydown(tab, view, "KeyP", { key: "p" });
   await waitFor("priority field editor", () => tab.app.state.fieldEditor && tab.app.state.fieldEditor.field === "priority");
-  change(tab, tab.doc.byId("detail-priority-editor"), "medium");
-  keydown(tab, tab.doc.byId("detail-priority-editor"), "Enter", { key: "Enter" });
+  change(tab, tab.doc.getElementById("detail-priority-editor"), "medium");
+  keydown(tab, tab.doc.getElementById("detail-priority-editor"), "Enter", { key: "Enter" });
   await waitFor(
     "priority confirmed",
     () => !tab.app.state.fieldEditor && tab.app.state.detail && tab.app.state.detail.model.node.priority === "B"
@@ -1098,8 +471,8 @@ async function main() {
 
   keydown(tab, view, "KeyS", { key: "S", shiftKey: true });
   await waitFor("scheduled field editor", () => tab.app.state.fieldEditor && tab.app.state.fieldEditor.field === "scheduled");
-  input(tab, tab.doc.byId("detail-scheduled-editor"), "tomorrow");
-  keydown(tab, tab.doc.byId("detail-scheduled-editor"), "Enter", { key: "Enter" });
+  input(tab, tab.doc.getElementById("detail-scheduled-editor"), "tomorrow");
+  keydown(tab, tab.doc.getElementById("detail-scheduled-editor"), "Enter", { key: "Enter" });
   await waitFor(
     "scheduled confirmed",
     () => !tab.app.state.fieldEditor && tab.app.state.detail && tab.app.state.detail.model.node.scheduled
@@ -1110,8 +483,8 @@ async function main() {
 
   keydown(tab, view, "KeyD", { key: "D", shiftKey: true });
   await waitFor("deadline field editor", () => tab.app.state.fieldEditor && tab.app.state.fieldEditor.field === "deadline");
-  input(tab, tab.doc.byId("detail-deadline-editor"), "2026-12-31");
-  keydown(tab, tab.doc.byId("detail-deadline-editor"), "Enter", { key: "Enter" });
+  input(tab, tab.doc.getElementById("detail-deadline-editor"), "2026-12-31");
+  keydown(tab, tab.doc.getElementById("detail-deadline-editor"), "Enter", { key: "Enter" });
   await waitFor(
     "deadline confirmed",
     () => !tab.app.state.fieldEditor && tab.app.state.detail && tab.app.state.detail.model.node.deadline
@@ -1125,7 +498,7 @@ async function main() {
   keydown(tab, view, "KeyP", { key: "p" });
   await waitFor("move picker open", () => tab.app.state.structurePicker && tab.app.state.structurePicker.commandId === "node.set_parent");
   const moveOption = allElements(
-    tab.doc.byId("modal-root"),
+    tab.doc.getElementById("modal-root"),
     (element) => element.classList && element.classList.contains("exp-structure-option") && /Project launch/.test(allText(element))
   )[0];
   assert.ok(moveOption, "missing project move option");
@@ -1143,16 +516,16 @@ async function main() {
   recordStage(stages, vaultPath, "moveToProject");
   assert.equal(tab.app.state.route.kind, "detail");
   assert.ok(
-    tab.doc.activeElement === tab.doc.byId("detail-state-trigger") ||
+    tab.doc.activeElement === tab.doc.getElementById("detail-state-trigger") ||
       tab.doc.activeElement.classList.contains("exp-detail-title") ||
-      allElements(tab.doc.byId("view"), (node) => node === tab.doc.activeElement).length > 0,
+      allElements(tab.doc.getElementById("view"), (node) => node === tab.doc.activeElement).length > 0,
     `focus lost after structure edit: ${JSON.stringify(activeElementInfo(tab))}`
   );
 
   keydown(tab, view, "KeyE", { key: "E", shiftKey: true });
   await waitFor("effort field editor", () => tab.app.state.fieldEditor && tab.app.state.fieldEditor.field === "effort");
-  input(tab, tab.doc.byId("detail-effort-editor"), "0:45");
-  keydown(tab, tab.doc.byId("detail-effort-editor"), "Enter", { key: "Enter" });
+  input(tab, tab.doc.getElementById("detail-effort-editor"), "0:45");
+  keydown(tab, tab.doc.getElementById("detail-effort-editor"), "Enter", { key: "Enter" });
   await waitFor(
     "effort confirmed",
     () => !tab.app.state.fieldEditor && tab.app.state.detail && tab.app.state.detail.model.effort === "0:45"
@@ -1172,7 +545,7 @@ async function main() {
   );
   await flush();
   recordStage(stages, vaultPath, "completed");
-  assert.equal(tab.doc.byId("lifecycle-feedback") ? tab.doc.byId("lifecycle-feedback").hidden : false, false);
+  assert.equal(tab.doc.getElementById("lifecycle-feedback") ? tab.doc.getElementById("lifecycle-feedback").hidden : false, false);
   assert.equal(tab.doc.activeElement.classList.contains("exp-detail-title"), true);
 
   keydown(tab, view, "KeyX", { key: "x" });
@@ -1212,7 +585,7 @@ async function main() {
   keydown(tab, view, "KeyD", { key: "d" });
   await waitFor("delete confirm dialog", () => Boolean(tab.app.state.deleteConfirm));
   await flush();
-  assert.match(allText(tab.doc.byId("modal-root")), /Delete task\?/);
+  assert.match(allText(tab.doc.getElementById("modal-root")), /Delete task\?/);
   assert.equal(tab.doc.activeElement.id, "delete-confirm-cancel");
   keydown(tab, tab.doc.activeElement, "Tab", { key: "Tab" });
   await flush();
@@ -1314,18 +687,18 @@ async function main() {
   const tabB = createTab(env, { label: "B", path: "/outline", retryPrefix: "B" });
   await connectTab(tabB, env);
   assert.ok(workspaceNodeById(tabB, duplicateId));
-  const viewB = tabB.doc.byId("view");
+  const viewB = tabB.doc.getElementById("view");
   await selectRowByKeyboard(tabB, duplicateId);
   keydown(tabB, viewB, "KeyE", { key: "e" });
-  await waitFor("B title editor open", () => tabB.app.state.inlineEditor && tabB.doc.byId("edit-title").value === "Renamed journey task");
-  input(tabB, tabB.doc.byId("edit-title"), "Tab B draft");
+  await waitFor("B title editor open", () => tabB.app.state.inlineEditor && tabB.doc.getElementById("edit-title").value === "Renamed journey task");
+  input(tabB, tabB.doc.getElementById("edit-title"), "Tab B draft");
 
   // A edits and saves the same node.
   await selectRowByKeyboard(tab, duplicateId);
   keydown(tab, view, "KeyE", { key: "e" });
-  await waitFor("A title editor open", () => tab.app.state.inlineEditor && tab.doc.byId("edit-title").value === "Renamed journey task");
-  input(tab, tab.doc.byId("edit-title"), "Tab A title");
-  keydown(tab, tab.doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  await waitFor("A title editor open", () => tab.app.state.inlineEditor && tab.doc.getElementById("edit-title").value === "Renamed journey task");
+  input(tab, tab.doc.getElementById("edit-title"), "Tab A title");
+  keydown(tab, tab.doc.getElementById("edit-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor("A title saved", () => stages && !tab.app.state.inlineEditor && readStage(vaultPath)["inbox.org"].text.includes("Tab A title"));
   await flush();
   recordStage(stages, vaultPath, "tabATitle");
@@ -1333,15 +706,15 @@ async function main() {
   // B receives the vault-changed broadcast and marks stale without clearing its dirty draft.
   await waitFor("B marked stale by BroadcastChannel", () => tabB.app.state.stale === true);
   assert.equal(tabB.app.state.inlineEditor.draft, "Tab B draft");
-  assert.equal(tabB.doc.byId("edit-title").value, "Tab B draft");
-  assert.match(tabB.doc.byId("stale").textContent, /changed in another tab/i);
+  assert.equal(tabB.doc.getElementById("edit-title").value, "Tab B draft");
+  assert.match(tabB.doc.getElementById("stale").textContent, /changed in another tab/i);
   const storedDraftKey = Array.from(env.storage.data.keys()).find((key) => key.startsWith("exponential.web.drafts."));
   assert.ok(storedDraftKey);
   const storedDraft = env.storage.data.get(storedDraftKey);
   assert.ok(storedDraft.includes("Tab B draft"));
   assert.equal(storedDraft.includes(token), false);
   const beforeStaleAttempt = tabB.requests.filter((entry) => entry.method === "node.edit_title").length;
-  keydown(tabB, tabB.doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  keydown(tabB, tabB.doc.getElementById("edit-title"), "Enter", { key: "Enter", metaKey: true });
   await flush();
   assert.equal(tabB.requests.filter((entry) => entry.method === "node.edit_title").length, beforeStaleAttempt);
   assert.ok(readStage(vaultPath)["inbox.org"].text.includes("Tab A title"));
@@ -1355,15 +728,15 @@ async function main() {
   await pressEnterOnFocused(tabB);
   await waitFor("B explicit reload completed", () => tabB.app.state.stale === false && !tabB.app.state.reloading);
   await flush();
-  assert.equal(tabB.doc.byId("edit-title").value, "Tab B draft");
+  assert.equal(tabB.doc.getElementById("edit-title").value, "Tab B draft");
   assert.ok(allText(viewB).includes("Tab A title"));
   recordStage(stages, vaultPath, "secondTabReloaded");
   assert.equal(stages.secondTabReloaded["inbox.org"].text, stages.tabATitle["inbox.org"].text);
-  keydown(tabB, tabB.doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  keydown(tabB, tabB.doc.getElementById("edit-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor("B reapply confirmed", () => !tabB.app.state.inlineEditor && readStage(vaultPath)["inbox.org"].text.includes("Tab B draft"));
   await flush();
   recordStage(stages, vaultPath, "secondTabReapplied");
-  assert.equal(await tabB.doc.byId("stale").hidden, true);
+  assert.equal(await tabB.doc.getElementById("stale").hidden, true);
 
   // Raw external writer (no BroadcastChannel) causes stale preview refusal in B; draft stays.
   const currentInbox = readStage(vaultPath);
@@ -1378,14 +751,14 @@ async function main() {
   });
   recordStage(stages, vaultPath, "rawExternalTitle");
   keydown(tabB, viewB, "KeyE", { key: "e" });
-  await waitFor("B editor reopened", () => tabB.app.state.inlineEditor && tabB.doc.byId("edit-title").value === "Tab B draft");
-  input(tabB, tabB.doc.byId("edit-title"), "B stale conflict draft");
+  await waitFor("B editor reopened", () => tabB.app.state.inlineEditor && tabB.doc.getElementById("edit-title").value === "Tab B draft");
+  input(tabB, tabB.doc.getElementById("edit-title"), "B stale conflict draft");
   const editsBefore = tabB.requests.filter((entry) => entry.method === "node.edit_title").length;
-  keydown(tabB, tabB.doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  keydown(tabB, tabB.doc.getElementById("edit-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor("B stale preview refused", () => tabB.app.state.stale === true && tabB.app.state.commandFeedback && tabB.app.state.commandFeedback.phase === "stale");
   await flush();
   assert.equal(tabB.requests.filter((entry) => entry.method === "node.edit_title").length, editsBefore);
-  assert.equal(tabB.doc.byId("edit-title").value, "B stale conflict draft");
+  assert.equal(tabB.doc.getElementById("edit-title").value, "B stale conflict draft");
   assert.match(tabB.app.state.editNotice, /This file changed/);
   assert.equal(readStage(vaultPath)["inbox.org"].text.includes("B stale conflict draft"), false);
   recordStage(stages, vaultPath, "stalePreviewRefused");
@@ -1398,15 +771,15 @@ async function main() {
   await pressEnterOnFocused(tabB);
   await waitFor("B reload after stale preview", () => tabB.app.state.stale === false && !tabB.app.state.reloading);
   await flush();
-  assert.equal(tabB.doc.byId("edit-title").value, "B stale conflict draft");
-  keydown(tabB, tabB.doc.byId("edit-title"), "Enter", { key: "Enter", metaKey: true });
+  assert.equal(tabB.doc.getElementById("edit-title").value, "B stale conflict draft");
+  keydown(tabB, tabB.doc.getElementById("edit-title"), "Enter", { key: "Enter", metaKey: true });
   await waitFor("B stale resubmit confirmed", () => !tabB.app.state.inlineEditor && readStage(vaultPath)["inbox.org"].text.includes("B stale conflict draft"));
   await flush();
   recordStage(stages, vaultPath, "staleResubmitted");
   assert.equal(tabB.app.state.history.canUndo(), true);
 
   // Undo in B restores the raw external title exactly.
-  keydown(tabB, tabB.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(tabB, tabB.doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await waitFor("B undo restores external title", () => readStage(vaultPath)["inbox.org"].text.includes("Raw external title"));
   await flush();
   recordStage(stages, vaultPath, "staleUndone");
@@ -1421,7 +794,7 @@ async function main() {
   process.stdout.write(`${JSON.stringify(result)}\n`);
 }
 
-main().catch((error) => {
+main().finally(closeDocuments).catch((error) => {
   process.stderr.write(`${error && error.stack ? error.stack : String(error)}\n`);
   process.exitCode = 1;
 });

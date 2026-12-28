@@ -2,6 +2,7 @@
 /.direnv/
 /result
 /result-*
+/crates/daemon/web/node_modules
 .DS_Store
 
 *~

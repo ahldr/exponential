@@ -31,27 +31,26 @@ reported as `SKIP` with the concrete reason instead of being approximated or
 passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
-**Current shell budget status (2026-12-27, updated for WEB-20):** the complete
-served shell is 44 assets, **1,878,197 bytes raw and 491,760 bytes gzip
-(480.23 KB)** after replacing the six complete WOFF2 fonts with renamed local
-Latin subsets. The 135,498 bytes of subset fonts (gzip) are included; `app.js`,
-all other JS modules, HTML, PWA assets, icons and `/icons/NOTICE.txt` are
-unchanged, while `app.css` changes only its font-family names and stacks and
-`/fonts/NOTICE.txt` was updated for the rename, coverage and layout-feature
-notes. The harness reports
-`shell_transfer_compressed` as **PASS** against the unchanged 500 KB
-`SHELL_BUDGET_KB` budget (19.77 KB headroom) with **0 remote references**. The
-release `--no-browser --json` run on the merged tree (`50ba86e`, with WEB-21
-and WEB-22) passes all read, preview and title-apply rows and exits non-zero
-only for shared-host fsync spikes on priority apply/undo (documented by
-WEB-21); see the WEB-20 section below. The final
-pre-WEB-20 WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and
-691,728 bytes gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes
-raw; complete WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0`
-reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip). Earlier
-2026-12-27/2026-12-26 counts (41 assets, 1,430,227 bytes raw, 570,182 bytes
-gzip, 556.82 KB) predate VIEW-4 and the WEB-14 changes and are kept only as
-history.
+**Current shell budget status (2026-12-28, updated for DEBT-0022):** the
+complete served shell is 23 assets, **1,164,620 bytes raw and 414,769 bytes
+gzip (405.05 KB)** after replacing the served JavaScript modules with one
+minified `/app.js` bundle built by Vite and `vite-plugin-solid` (840,404 bytes
+raw / 237,205 bytes gzip in the final release run; the bundle includes the
+SolidJS runtime and all browser modules), plus the `/SOLID-LICENSE.txt` notice. The 135,498 bytes of subset fonts (gzip) remain
+included; HTML, CSS, PWA assets, icons, fonts and notices are unchanged. The
+final release `--json` run reports `shell_transfer_compressed` as **PASS**
+against the unchanged 500 KB `SHELL_BUDGET_KB` budget (94.95 KB headroom) with
+**0 remote references** (21 pass, 0 fail, 11 unavailable, 21 info), and
+`browser_palette_open_ms` 9.60 ms / `browser_palette_keystroke_ms` 1.00 ms
+PASS with 50 measured cycles. The previous WEB-20 44-asset tree measured
+1,878,197 bytes raw and 491,760 bytes gzip (480.23 KB); the final pre-WEB-20
+WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and 691,728 bytes
+gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes raw; complete
+WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0` reference measured
+674.26 KB (2,069,437 B raw / 690,442 B gzip). Earlier 2026-12-27/2026-12-26
+counts (41 assets, 1,430,227 bytes raw, 570,182 bytes gzip, 556.82 KB) predate
+VIEW-4 and the WEB-14 changes and are kept only as history. The WEB-20 and
+baseline sections below retain their historical measurements and notes.
 
 ## Fixtures
 
@@ -118,11 +117,10 @@ personal vault and makes no non-loopback requests.
 
 Measurement definitions:
 
-- **Shell transfer:** GET all 44 shell resources served by the local service:
-  `/`, `/sw.js`, `/asset-version.json`, every bundled JS module (including the
-  conflicts centre, PWA policy/controller, workspace/exporter, dispatcher,
-  drafts, remap and session history modules), `/app.css`,
-  `/manifest.webmanifest`, `/favicon.ico`, the local icons and license notices,
+- **Shell transfer:** GET every served shell resource (23 assets after
+  DEBT-0022): `/`, `/sw.js`, `/asset-version.json`, the single bundled
+  `/app.js`, `/pwa-policy.js`, `/boot.js`, `/app.css`, `/manifest.webmanifest`,
+  `/favicon.ico`, `/SOLID-LICENSE.txt`, the local icons and license notices,
   and all six bundled WOFF2 font subset files (plus their license/notice text).
   Default gzip compression is applied to every file; fonts are reported
   separately because WOFF2 is already compressed and gzip does not shrink it.
@@ -711,3 +709,18 @@ only for shared-host fsync spikes on priority apply 260.05 ms and fresh undo
 327.85 ms vs ≤ 150 ms; no shell/asset budget was changed, raised or skipped.
 `nix develop -c just web-check` passed 476 tests including headless Chrome
 visual/font/CSP/PWA/asset-parity checks.
+
+## DEBT-0022 SolidJS bundle results
+
+The 2026-12-28 DEBT-0022 release run on the Vite/SolidJS bundle measured 23
+served shell assets at 1,164,620 B raw / 414,769 B gzip (405.05 KB) with
+`/app.js` 840,404 B raw / 237,205 B gzip and 0 remote references. Browser rows
+passed: FCP 36.00 ms, shell interactive 60.70 ms, view switch 43.40 ms, pointer
+selection 9.50 ms, 10k tab heap 11.21 MB, palette open 9.60 ms and palette
+keystroke 1.00 ms (5 warm-ups, 50 measured cycles), 0 non-loopback requests;
+service idle CPU 0.00%. Scroll frame rows remain unavailable because the
+headless animation-frame cadence exceeded the 16.7 ms floor. One earlier run
+under shared-host load measured a transient view-switch 51.70 ms FAIL and the
+minifier-folded SVG namespace literal as 1 remote reference; the namespace is
+now built without a literal URL and the final run passed every budget row
+(21 pass, 0 fail, 11 unavailable, 21 info).

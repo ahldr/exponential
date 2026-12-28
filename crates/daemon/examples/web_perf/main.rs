@@ -32,35 +32,14 @@ const IDLE_SECONDS: u64 = 3;
 const KB: f64 = 1024.0;
 const MB: f64 = 1024.0 * 1024.0;
 const SHELL_BUDGET_KB: f64 = 500.0;
-const SHELL_ASSET_PATHS: [&str; 44] = [
+const SHELL_ASSET_PATHS: [&str; 23] = [
     "/",
     "/sw.js",
     "/asset-version.json",
     "/app.js",
+    "/SOLID-LICENSE.txt",
     "/pwa-policy.js",
-    "/pwa.js",
-    "/commands.js",
-    "/keys.js",
-    "/palette.js",
-    "/help.js",
-    "/remap.js",
     "/boot.js",
-    "/safe-dom.js",
-    "/dates.js",
-    "/fields.js",
-    "/bulk.js",
-    "/signals.js",
-    "/controls.js",
-    "/views.js",
-    "/surfaces.js",
-    "/conflicts.js",
-    "/dom.js",
-    "/export.js",
-    "/workspace.js",
-    "/dispatcher.js",
-    "/drafts.js",
-    "/history.js",
-    "/composer.js",
     "/favicon.ico",
     "/app.css",
     "/manifest.webmanifest",
@@ -1163,16 +1142,34 @@ fn measure_browser_main(report: &mut Report, probe: &BrowserProbe) {
     if connection.connected {
         if let Some(state) = &probe.connected_state {
             measure_connected_browser_state(report, state);
-            report.unavailable(
-                "browser_palette_open_ms",
-                "ms",
-                "browser probe does not time the S1 command palette surface yet; DOM palette tests cover behavior",
-            );
-            report.unavailable(
-                "browser_palette_keystroke_ms",
-                "ms",
-                "browser probe does not time S1 palette filtering yet; DOM palette tests cover behavior",
-            );
+            for (name, value, limit) in [
+                ("browser_palette_open_ms", state.palette.open_p95_ms, 50.0),
+                (
+                    "browser_palette_keystroke_ms",
+                    state.palette.filter_p95_ms,
+                    30.0,
+                ),
+            ] {
+                if let Some(value) = value.filter(|_| state.palette.samples == 50) {
+                    report.at_most(
+                        name,
+                        value,
+                        limit,
+                        "ms",
+                        "p95 from input to visible results; 5 warm-ups, 50 measured cycles",
+                    );
+                } else {
+                    report.unavailable(
+                        name,
+                        "ms",
+                        state
+                            .palette
+                            .reason
+                            .as_deref()
+                            .unwrap_or("browser probe did not complete 50 measured palette cycles"),
+                    );
+                }
+            }
             report.unavailable(
                 "browser_in_view_filter_keystroke_ms",
                 "ms",
@@ -1630,6 +1627,7 @@ mod tests {
                 elapsed_ms: None,
             },
             click_selection: browser::ClickSelectionProbe::default(),
+            palette: browser::PaletteProbe::default(),
             scroll: browser::ScrollProbe {
                 available: true,
                 reason: None,
@@ -1674,6 +1672,12 @@ mod tests {
                 elapsed_ms: Some(4.0),
             },
             click_selection: browser::ClickSelectionProbe::default(),
+            palette: browser::PaletteProbe {
+                open_p95_ms: Some(50.0),
+                filter_p95_ms: Some(30.1),
+                samples: 50,
+                reason: None,
+            },
             scroll: browser::ScrollProbe {
                 available: true,
                 reason: None,
@@ -1696,9 +1700,12 @@ mod tests {
         ] {
             assert_eq!(status_of(&report, name), &Status::Pass, "{name}");
         }
+        assert_eq!(status_of(&report, "browser_palette_open_ms"), &Status::Pass);
+        assert_eq!(
+            status_of(&report, "browser_palette_keystroke_ms"),
+            &Status::Fail
+        );
         for name in [
-            "browser_palette_open_ms",
-            "browser_palette_keystroke_ms",
             "browser_in_view_filter_keystroke_ms",
             "browser_global_search_first_ms",
             "browser_global_search_complete_ms",

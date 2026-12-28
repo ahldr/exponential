@@ -3,18 +3,22 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
   byClass,
+  click,
+  configureWindow,
   createClock,
   createDocument,
-  domEvent,
+  fire,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+
 const {
   clone,
   createGate,
@@ -600,65 +604,19 @@ function createBoardServer(options = {}) {
 }
 
 function setup(server, options = {}) {
-  const doc = createDocument();
+  const doc = createDocument(options.pathname || "/");
   const clock = createClock();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        writes: [],
-        async writeText(value) {
-          win.navigator.clipboard.writes.push(value);
-        },
-      },
+  const win = configureWindow(doc, {
+    platform: options.platform,
+    storage: options.storage,
+    retryPrefix: options.retryPrefix || "retry",
+    innerWidth: options.innerWidth,
+    clipboard: {
+      writes: [],
+      async writeText(value) { this.writes.push(String(value)); },
     },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `retry-${retryCounter}`;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
-  if (options.storage) win.localStorage = options.storage;
+  });
   const app = createApp({
     document: doc,
     window: win,
@@ -672,26 +630,24 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle();
 }
 
 async function selectBoardTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
+  const tab = Array.from(harness.doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Board");
   assert.ok(tab, "missing Board tab");
-  await tab.click();
-  const card = byClass(harness.doc.byId("view"), "exp-board-card")[0];
+  await click(tab);
+  const card = byClass(harness.doc.getElementById("view"), "exp-board-card")[0];
   assert.ok(card, "missing board card");
-  await card.click();
+  await click(card);
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, { repeat: Boolean(extras.repeat), ...extras });
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function countSent(client, method) {
@@ -699,7 +655,7 @@ function countSent(client, method) {
 }
 
 function boardCards(doc) {
-  return byClass(doc.byId("view"), "exp-card-wrap");
+  return byClass(doc.getElementById("view"), "exp-card-wrap");
 }
 
 function boardCardFor(doc, id) {
@@ -713,7 +669,7 @@ function boardCardButton(doc, id) {
 
 function boardColumn(doc, label) {
   return allElements(
-    doc.byId("view"),
+    doc.getElementById("view"),
     (node) =>
       node.classList &&
       node.classList.contains("exp-board-column") &&
@@ -742,21 +698,21 @@ async function openBoard(harness) {
 async function selectBoardCard(harness, id) {
   const button = boardCardButton(harness.doc, id);
   assert.ok(button, `missing board card ${id}`);
-  await button.click();
+  await click(button);
   await settle();
 }
 
 function choosePaletteCommand(harness, text) {
-  keydown(harness.doc, harness.doc.byId("view"), "KeyK", { key: "k", metaKey: true });
+  keydown(harness.doc, harness.doc.getElementById("view"), "KeyK", { key: "k", metaKey: true });
   return settle()
     .then(() => {
-      const input = harness.doc.byId("palette-input");
+      const input = harness.doc.getElementById("palette-input");
       input.value = text;
-      input.emit("input", { target: input });
+      fire(input, "input");
       return settle();
     })
     .then(() => {
-      const input = harness.doc.byId("palette-input");
+      const input = harness.doc.getElementById("palette-input");
       keydown(harness.doc, input, "Enter", { key: "Enter" });
       return settle();
     });
@@ -772,8 +728,8 @@ test("keyboard state+rank move previews both commands, applies one batch, refres
   assert.deepEqual(boardColumnIds(doc, "SHIPPED"), []);
   await selectBoardCard(harness, "w1");
   const capturedRevision = server.revisionOf("a.org");
-  const announcer = doc.byId("announcer");
-  keydown(doc, doc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  const announcer = doc.getElementById("announcer");
+  keydown(doc, doc.getElementById("view"), "KeyL", { key: "L", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -810,9 +766,9 @@ test("keyboard state+rank move previews both commands, applies one batch, refres
   assert.equal(harness.app.state.history.canUndo(), true);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-board-card"));
   assert.equal(doc.activeElement.getAttribute("aria-label").includes("Alpha"), true);
-  assert.equal(allText(doc.byId("toast-viewport")).includes("Undo"), true);
+  assert.equal(allText(doc.getElementById("toast-viewport")).includes("Undo"), true);
 
-  await doc.byId("history-undo").click();
+  await click(doc.getElementById("history-undo"));
   await settle();
   await settle();
   await settle();
@@ -820,16 +776,16 @@ test("keyboard state+rank move previews both commands, applies one batch, refres
   assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "A");
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1"]);
   assert.deepEqual(boardColumnIds(doc, "WORK"), ["w4", "w5"]);
-  assert.match(doc.byId("history-feedback").textContent, /Undid/);
+  assert.match(doc.getElementById("history-feedback").textContent, /Undid/);
   assert.equal(harness.app.state.history.canRedo(), true);
-  await doc.byId("history-redo").click();
+  await click(doc.getElementById("history-redo"));
   await settle();
   await settle();
   await settle();
   assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
   assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "O");
   assert.deepEqual(boardColumnIds(doc, "WORK"), ["w4", "w5", "w1"]);
-  assert.match(doc.byId("history-feedback").textContent, /Redid/);
+  assert.match(doc.getElementById("history-feedback").textContent, /Redid/);
 });
 
 test("equal ranks between neighbors trigger one previewed normalization batch limited to the column and undo restores", async () => {
@@ -839,7 +795,7 @@ test("equal ranks between neighbors trigger one previewed normalization batch li
   const doc = harness.doc;
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1"]);
   await selectBoardCard(harness, "w3");
-  keydown(doc, doc.byId("view"), "KeyK", { key: "K", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyK", { key: "K", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -859,9 +815,9 @@ test("equal ranks between neighbors trigger one previewed normalization batch li
   );
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w3", "w2", "o1"]);
   assert.equal(server.state.nodes.find((item) => item.id === "w4").rank, "M");
-  assert.ok(allText(doc.byId("toast-viewport")).includes("Ranks recomputed"));
-  assert.ok(allText(doc.byId("toast-viewport")).includes("Undo"));
-  await doc.byId("history-undo").click();
+  assert.ok(allText(doc.getElementById("toast-viewport")).includes("Ranks recomputed"));
+  assert.ok(allText(doc.getElementById("toast-viewport")).includes("Undo"));
+  await click(doc.getElementById("history-undo"));
   await settle();
   await settle();
   await settle();
@@ -879,15 +835,15 @@ test("palette Set status and next-column actions use the same board move and emp
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
   await choosePaletteCommand(harness, "Set status");
-  assert.ok(byClass(doc.byId("modal-root"), "exp-structure-picker").length === 1);
-  const options = byClass(doc.byId("modal-root"), "exp-structure-option");
+  assert.ok(byClass(doc.getElementById("modal-root"), "exp-structure-picker").length === 1);
+  const options = byClass(doc.getElementById("modal-root"), "exp-structure-option");
   assert.deepEqual(
     options.map((option) => option.textContent),
     ["OPEN (current)", "WORK", "SHIPPED"]
   );
   assert.equal(doc.activeElement, options[0]);
   const shipped = options.find((option) => option.textContent === "SHIPPED");
-  await shipped.click();
+  await click(shipped);
   await settle();
   await settle();
   await settle();
@@ -914,9 +870,9 @@ test("custom workflow columns refuse undeclared states with valid keywords and z
   const doc = harness.doc;
   await selectBoardCard(harness, "o1");
   const callsBefore = server.state.calls.length;
-  keydown(doc, doc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyL", { key: "L", shiftKey: true });
   await settle();
-  assert.match(doc.byId("announcer").textContent, /b\.org declares workflow states OPEN, SHIPPED/);
+  assert.match(doc.getElementById("announcer").textContent, /b\.org declares workflow states OPEN, SHIPPED/);
   assert.equal(
     server.state.calls.slice(callsBefore).filter((call) => call.method === "command.preview" || call.method === "batch.apply").length,
     0
@@ -934,15 +890,15 @@ test("filtered neighbors never normalize hidden cards and filtered duplicate ran
   const harness = setup(server, { pathname: "/board" });
   await openBoard(harness);
   const doc = harness.doc;
-  const input = allElements(doc.byId("filter-bar"), (element) => element.id === "view-filter-input")[0];
+  const input = allElements(doc.getElementById("filter-bar"), (element) => element.id === "view-filter-input")[0];
   assert.ok(input, "filter input missing");
   input.value = "tag:visible";
-  input.emit("keydown", { key: "Enter" });
+  fire(input, "keydown", { key: "Enter" });
   await settle();
   await settle();
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w3"]);
   await selectBoardCard(harness, "w3");
-  keydown(doc, doc.byId("view"), "KeyK", { key: "K", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyK", { key: "K", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -960,16 +916,16 @@ test("filtered neighbors never normalize hidden cards and filtered duplicate ran
   const blocked = setup(duplicates, { pathname: "/board" });
   await openBoard(blocked);
   const bdoc = blocked.doc;
-  const binput = allElements(bdoc.byId("filter-bar"), (element) => element.id === "view-filter-input")[0];
+  const binput = allElements(bdoc.getElementById("filter-bar"), (element) => element.id === "view-filter-input")[0];
   binput.value = "tag:visible";
-  binput.emit("keydown", { key: "Enter" });
+  fire(binput, "keydown", { key: "Enter" });
   await settle();
   await settle();
   await selectBoardCard(blocked, "w3");
   const before = duplicates.state.calls.length;
-  keydown(bdoc, bdoc.byId("view"), "KeyK", { key: "K", shiftKey: true });
+  keydown(bdoc, bdoc.getElementById("view"), "KeyK", { key: "K", shiftKey: true });
   await settle();
-  assert.match(bdoc.byId("announcer").textContent, /filtered or incomplete column/);
+  assert.match(bdoc.getElementById("announcer").textContent, /filtered or incomplete column/);
   assert.equal(
     duplicates.state.calls.slice(before).filter((call) => call.method === "command.preview" || call.method === "batch.apply" || call.method === "node.set_rank").length,
     0
@@ -984,24 +940,24 @@ test("stale preview refuses with zero apply, and explicit reload allows a fresh 
   await selectBoardCard(harness, "w1");
   server.bumpRevision("a.org");
   const nodesBefore = clone(server.state.nodes);
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
   assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 0);
   assert.equal(server.state.calls.filter((call) => call.method === "batch.apply").length, 0);
-  assert.equal(doc.byId("stale").hidden, false);
-  assert.match(doc.byId("stale").textContent, /Reload/);
-  assert.match(doc.byId("live-assertive").textContent, /Nothing was changed/);
+  assert.equal(doc.getElementById("stale").hidden, false);
+  assert.match(doc.getElementById("stale").textContent, /Reload/);
+  assert.match(doc.getElementById("live-assertive").textContent, /Nothing was changed/);
   assert.deepEqual(server.state.nodes, nodesBefore);
   assert.equal(harness.app.state.history.canUndo(), false);
   assert.equal(harness.app.state.selectedKey, "a.org\u00000");
   await harness.app.reloadCurrentRoute();
   await settle();
   await settle();
-  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.getElementById("stale").hidden, true);
   assert.equal(harness.app.state.selectedKey, "a.org\u00000");
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -1017,7 +973,7 @@ test("batch stale rejection after preview refuses without writing or claiming su
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
   const nodesBefore = clone(server.state.nodes);
-  keydown(doc, doc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyL", { key: "L", shiftKey: true });
   await settle();
   await settle();
   assert.equal(server.state.calls.filter((call) => call.method === "command.preview").length, 2);
@@ -1029,8 +985,8 @@ test("batch stale rejection after preview refuses without writing or claiming su
   await settle();
   await settle();
   assert.deepEqual(server.state.nodes, nodesBefore);
-  assert.equal(doc.byId("stale").hidden, false);
-  assert.match(doc.byId("live-assertive").textContent, /Nothing was changed/);
+  assert.equal(doc.getElementById("stale").hidden, false);
+  assert.match(doc.getElementById("live-assertive").textContent, /Nothing was changed/);
   assert.equal(harness.app.state.history.canUndo(), false);
   assert.equal(harness.app.state.history.canRedo(), false);
 });
@@ -1042,16 +998,16 @@ test("read-only S1 service and unmanaged cards refuse board moves with zero RPC 
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
   assert.equal(harness.app.engine.getContext().readOnly, true);
-  keydown(doc, doc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyL", { key: "L", shiftKey: true });
   await settle();
-  assert.match(doc.byId("announcer").textContent, /read-only/i);
+  assert.match(doc.getElementById("announcer").textContent, /read-only/i);
   const beforeCalls = readOnly.state.calls.length;
   const wrapper = boardCardFor(doc, "w1");
   const card = boardCardButton(doc, "w1");
   doc.elementFromPoint = () => boardColumn(doc, "WORK");
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
-  doc.emit("pointermove", { clientX: 20, clientY: 20, target: card });
-  doc.emit("pointerup", { clientX: 20, clientY: 20, target: card });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+  fire(card, "pointermove", { clientX: 20, clientY: 20 });
+  fire(card, "pointerup", { clientX: 20, clientY: 20 });
   await settle();
   assert.equal(wrapper.getAttribute("data-dragging"), null);
   assert.equal(
@@ -1065,13 +1021,13 @@ test("read-only S1 service and unmanaged cards refuse board moves with zero RPC 
   const uh = setup(unmanaged, { pathname: "/board" });
   await openBoard(uh);
   const udoc = uh.doc;
-  const ucard = byClass(udoc.byId("view"), "exp-board-card").find((button) => button.getAttribute("aria-label").includes("Alpha"));
-  await ucard.click();
+  const ucard = byClass(udoc.getElementById("view"), "exp-board-card").find((button) => button.getAttribute("aria-label").includes("Alpha"));
+  await click(ucard);
   await settle();
   const beforeU = unmanaged.state.calls.length;
-  keydown(udoc, udoc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  keydown(udoc, udoc.getElementById("view"), "KeyL", { key: "L", shiftKey: true });
   await settle();
-  assert.match(udoc.byId("announcer").textContent, /no Org ID/i);
+  assert.match(udoc.getElementById("announcer").textContent, /no Org ID/i);
   assert.equal(
     unmanaged.state.calls.slice(beforeU).filter((call) => call.method === "command.preview" || call.method === "batch.apply").length,
     0
@@ -1095,25 +1051,18 @@ test("board pointer drag starts after 4px, keeps slot height, shows drop indicat
   wrapper4.getBoundingClientRect = () => ({ top: 100, left: 0, width: 240, height: 80 });
   wrapper5.getBoundingClientRect = () => ({ top: 180, left: 0, width: 240, height: 80 });
   doc.elementFromPoint = (x, y) => (y >= 120 ? wrapper5 : card);
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 10 });
-  doc.emit("pointermove", { clientX: 3, clientY: 0, target: card });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 10 });
+  fire(card, "pointermove", { clientX: 3, clientY: 0 });
   await settle();
   assert.equal(source.getAttribute("data-dragging"), null);
-  assert.equal(doc.byId("announcer").textContent, "");
-  doc.emit("pointerup", { clientX: 3, clientY: 0, target: card });
+  assert.equal(doc.getElementById("announcer").textContent, "");
+  fire(card, "pointerup", { clientX: 3, clientY: 0 });
   await settle();
-  const belowClick = {
-    target: doc.byId("view"),
-    defaultPrevented: false,
-    stopped: false,
-    preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { this.stopped = true; },
-  };
-  doc.emit("click", belowClick);
+  const belowClick = fire(doc.getElementById("view"), "click");
   assert.equal(belowClick.defaultPrevented, false);
 
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 11 });
-  doc.emit("pointermove", { clientX: 20, clientY: 260, target: wrapper5 });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 11 });
+  fire(wrapper5, "pointermove", { clientX: 20, clientY: 260 });
   await settle();
   assert.equal(source.getAttribute("data-dragging"), "true");
   assert.equal(source.getAttribute("data-slot-height"), "80");
@@ -1125,9 +1074,9 @@ test("board pointer drag starts after 4px, keeps slot height, shows drop indicat
   assert.equal(indicator.hidden, false);
   assert.equal(indicator.getAttribute("data-insertion-index"), "2");
   assert.equal(indicator.getAttribute("data-after-key"), "w5");
-  assert.match(doc.byId("announcer").textContent, /Drop to move “Alpha” to WORK/);
+  assert.match(doc.getElementById("announcer").textContent, /Drop to move “Alpha” to WORK/);
   const beforeCancel = server.state.calls.length;
-  keydown(doc, doc.byId("view"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("view"), "Escape", { key: "Escape" });
   await settle();
   assert.equal(
     server.state.calls.slice(beforeCancel).filter((call) => call.method === "command.preview" || call.method === "batch.apply").length,
@@ -1137,24 +1086,17 @@ test("board pointer drag starts after 4px, keeps slot height, shows drop indicat
   assert.equal(card.getAttribute("data-dragging"), null);
   assert.equal(workColumn.getAttribute("data-drop-target"), null);
   assert.equal(indicator.hidden, true);
-  assert.match(doc.byId("announcer").textContent, /Drag cancelled/);
+  assert.match(doc.getElementById("announcer").textContent, /Drag cancelled/);
   assert.equal(doc.activeElement, card);
-  const cancelClick = {
-    target: doc.byId("view"),
-    defaultPrevented: false,
-    stopped: false,
-    preventDefault() { this.defaultPrevented = true; },
-    stopPropagation() { this.stopped = true; },
-  };
-  doc.emit("click", cancelClick);
+  const cancelClick = fire(doc.getElementById("view"), "click");
   assert.equal(cancelClick.defaultPrevented, true);
 
   // Drop now applies the same state+rank batch and keeps focus on the moved card.
   doc.elementFromPoint = (x, y) => workColumn;
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 12 });
-  doc.emit("pointermove", { clientX: 20, clientY: 260, target: workColumn });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 12 });
+  fire(workColumn, "pointermove", { clientX: 20, clientY: 260 });
   await settle();
-  doc.emit("pointerup", { clientX: 20, clientY: 260, target: workColumn });
+  fire(workColumn, "pointerup", { clientX: 20, clientY: 260 });
   await settle();
   await settle();
   await settle();
@@ -1172,7 +1114,7 @@ test("pending board move marks card Moving then Saving after 300ms, suppresses d
   await openBoard(harness);
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   const wrapper = boardCardFor(doc, "w1");
@@ -1181,7 +1123,7 @@ test("pending board move marks card Moving then Saving after 300ms, suppresses d
   assert.ok(allText(wrapper).includes("Moving…"));
   assert.equal(server.state.calls.filter((call) => call.method === "command.preview").length, 1);
   assert.equal(harness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   assert.equal(harness.client.sent.filter((call) => call.method === "command.preview").length, 1);
   assert.equal(harness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
@@ -1207,18 +1149,18 @@ test("pending board move marks card Moving then Saving after 300ms, suppresses d
   await openBoard(failingHarness);
   const fdoc = failingHarness.doc;
   await selectBoardCard(failingHarness, "w1");
-  keydown(fdoc, fdoc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(fdoc, fdoc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
-  assert.match(fdoc.byId("live-assertive").textContent, /couldn’t confirm the move/);
-  assert.equal(fdoc.byId("stale").hidden, false);
+  assert.match(fdoc.getElementById("live-assertive").textContent, /couldn’t confirm the move/);
+  assert.equal(fdoc.getElementById("stale").hidden, false);
   const beforeBlocked = failing.state.calls.filter((call) => call.method === "node.set_rank").length;
   await selectBoardCard(failingHarness, "w2");
-  keydown(fdoc, fdoc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(fdoc, fdoc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
-  assert.match(fdoc.byId("live-assertive").textContent, /couldn’t confirm/);
+  assert.match(fdoc.getElementById("live-assertive").textContent, /couldn’t confirm/);
   assert.equal(failing.state.calls.filter((call) => call.method === "node.set_rank").length, beforeBlocked);
 });
 
@@ -1228,7 +1170,7 @@ test("previous-column keyboard move and palette top/bottom reorder share preview
   await openBoard(harness);
   const doc = harness.doc;
   await selectBoardCard(harness, "w4");
-  keydown(doc, doc.byId("view"), "KeyH", { key: "H", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyH", { key: "H", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -1248,13 +1190,13 @@ test("previous-column keyboard move and palette top/bottom reorder share preview
   const pdoc = paletteHarness.doc;
   await selectBoardCard(paletteHarness, "w3");
   await choosePaletteCommand(paletteHarness, "Reorder active task");
-  const options = byClass(pdoc.byId("modal-root"), "exp-structure-option");
+  const options = byClass(pdoc.getElementById("modal-root"), "exp-structure-option");
   assert.deepEqual(
     options.map((option) => option.textContent),
     ["Move to top of OPEN", "Move to bottom of OPEN"]
   );
   assert.equal(pdoc.activeElement, options[0]);
-  await options[0].click();
+  await click(options[0]);
   await settle();
   await settle();
   await settle();
@@ -1264,8 +1206,8 @@ test("previous-column keyboard move and palette top/bottom reorder share preview
   assert.equal(firstRank.params.rank, "5");
 
   await choosePaletteCommand(paletteHarness, "Reorder active task");
-  const bottomOptions = byClass(pdoc.byId("modal-root"), "exp-structure-option");
-  await bottomOptions[1].click();
+  const bottomOptions = byClass(pdoc.getElementById("modal-root"), "exp-structure-option");
+  await click(bottomOptions[1]);
   await settle();
   await settle();
   await settle();
@@ -1285,19 +1227,19 @@ test("drag threshold is exactly 4px and dropping on the current slot is a no-op"
   card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
   doc.elementFromPoint = () => card;
   const beforeCalls = server.state.calls.length;
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 31 });
-  doc.emit("pointermove", { clientX: 3.99, clientY: 0, target: card });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 31 });
+  fire(card, "pointermove", { clientX: 3.99, clientY: 0 });
   await settle();
   assert.equal(source.getAttribute("data-dragging"), null);
-  doc.emit("pointermove", { clientX: 4, clientY: 0, target: card });
+  fire(card, "pointermove", { clientX: 4, clientY: 0 });
   await settle();
   assert.equal(source.getAttribute("data-dragging"), "true");
   assert.equal(source.getAttribute("data-slot-height"), "80");
-  doc.emit("pointerup", { clientX: 4, clientY: 0, target: card });
+  fire(card, "pointerup", { clientX: 4, clientY: 0 });
   await settle();
   await settle();
   assert.equal(server.state.calls.length, beforeCalls);
-  assert.equal(doc.byId("announcer").textContent, "No change; the card stays in place.");
+  assert.equal(doc.getElementById("announcer").textContent, "No change; the card stays in place.");
   assert.equal(harness.app.state.history.canUndo(), false);
   assert.equal(server.state.nodes.find((item) => item.id === "w1").rank, "A");
   assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
@@ -1314,16 +1256,16 @@ test("drag drop into an empty column previews state and rank and focuses the mov
   card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
   const shipped = boardColumn(doc, "SHIPPED");
   doc.elementFromPoint = () => shipped;
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 32 });
-  doc.emit("pointermove", { clientX: 20, clientY: 120, target: shipped });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 32 });
+  fire(shipped, "pointermove", { clientX: 20, clientY: 120 });
   await settle();
   assert.equal(shipped.getAttribute("data-drop-target"), "true");
   assert.equal(shipped.getAttribute("data-drop-insertion-index"), "0");
   const indicator = byClass(shipped, "exp-drop-indicator")[0];
   assert.equal(indicator.hidden, false);
   assert.equal(indicator.getAttribute("data-insertion-index"), "0");
-  assert.match(doc.byId("announcer").textContent, /Drop to move “Alpha” to SHIPPED/);
-  doc.emit("pointerup", { clientX: 20, clientY: 120, target: shipped });
+  assert.match(doc.getElementById("announcer").textContent, /Drop to move “Alpha” to SHIPPED/);
+  fire(shipped, "pointerup", { clientX: 20, clientY: 120 });
   await settle();
   await settle();
   await settle();
@@ -1346,8 +1288,8 @@ test("stale poll during an active drag cancels the drag with zero drop mutation"
   card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
   const work = boardColumn(doc, "WORK");
   doc.elementFromPoint = () => work;
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 33 });
-  doc.emit("pointermove", { clientX: 20, clientY: 120, target: work });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 33 });
+  fire(work, "pointermove", { clientX: 20, clientY: 120 });
   await settle();
   assert.equal(source.getAttribute("data-dragging"), "true");
   const indicator = byClass(work, "exp-drop-indicator")[0];
@@ -1359,12 +1301,12 @@ test("stale poll during an active drag cancels the drag with zero drop mutation"
   assert.equal(source.getAttribute("data-dragging"), null);
   assert.equal(work.getAttribute("data-drop-target"), null);
   assert.equal(indicator.hidden, true);
-  assert.equal(doc.byId("stale").hidden, false);
+  assert.equal(doc.getElementById("stale").hidden, false);
   const postPollMutations = server.state.calls
     .slice(callsBeforePoll)
     .filter((call) => call.method !== "view.query");
   assert.equal(postPollMutations.length, 0);
-  doc.emit("pointerup", { clientX: 20, clientY: 120, target: work });
+  fire(work, "pointerup", { clientX: 20, clientY: 120 });
   await settle();
   assert.equal(server.state.calls.filter((call) => call.method === "command.preview").length, 0);
   assert.equal(server.state.calls.filter((call) => call.method === "batch.apply").length, 0);
@@ -1383,17 +1325,17 @@ test("touch long-press starts board drag after 300ms and movement before it canc
   const work = boardColumn(doc, "WORK");
   doc.elementFromPoint = () => work;
 
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 41, pointerType: "touch" });
-  doc.emit("pointermove", { clientX: 12, clientY: 0, target: card, pointerType: "touch" });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 41, pointerType: "touch" });
+  fire(card, "pointermove", { clientX: 12, clientY: 0, pointerType: "touch" });
   await settle();
   harness.clock.advance(300);
   await settle();
   assert.equal(source.getAttribute("data-dragging"), null);
-  doc.emit("pointerup", { clientX: 12, clientY: 0, target: card, pointerType: "touch" });
+  fire(card, "pointerup", { clientX: 12, clientY: 0, pointerType: "touch" });
   await settle();
   assert.equal(server.state.calls.filter((call) => call.method === "command.preview").length, 0);
 
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 42, pointerType: "touch" });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 42, pointerType: "touch" });
   await settle();
   harness.clock.advance(299);
   await settle();
@@ -1401,9 +1343,9 @@ test("touch long-press starts board drag after 300ms and movement before it canc
   harness.clock.advance(1);
   await settle();
   assert.equal(source.getAttribute("data-dragging"), "true");
-  doc.emit("pointermove", { clientX: 20, clientY: 120, target: work, pointerType: "touch" });
+  fire(work, "pointermove", { clientX: 20, clientY: 120, pointerType: "touch" });
   await settle();
-  doc.emit("pointerup", { clientX: 20, clientY: 120, target: work, pointerType: "touch" });
+  fire(work, "pointerup", { clientX: 20, clientY: 120, pointerType: "touch" });
   await settle();
   await settle();
   await settle();
@@ -1420,12 +1362,12 @@ test("uncertain pre-write board move reconciles on Reload and explicit retry reu
   await openBoard(harness);
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
-  assert.match(doc.byId("live-assertive").textContent, /couldn’t confirm the move/);
-  assert.equal(doc.byId("stale").hidden, false);
+  assert.match(doc.getElementById("live-assertive").textContent, /couldn’t confirm the move/);
+  assert.equal(doc.getElementById("stale").hidden, false);
   const firstRankCalls = harness.client.sent.filter((call) => call.method === "node.set_rank");
   assert.equal(firstRankCalls.length, 1);
   const firstRetryKey = firstRankCalls[0].params.retry_key;
@@ -1434,8 +1376,8 @@ test("uncertain pre-write board move reconciles on Reload and explicit retry reu
   await harness.app.reloadCurrentRoute();
   await settle();
   await settle();
-  assert.equal(doc.byId("stale").hidden, true);
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  assert.equal(doc.getElementById("stale").hidden, true);
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -1451,18 +1393,18 @@ test("uncertain pre-write board move reconciles on Reload and explicit retry reu
   await openBoard(lostHarness);
   const ldoc = lostHarness.doc;
   await selectBoardCard(lostHarness, "w1");
-  keydown(ldoc, ldoc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(ldoc, ldoc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
-  assert.match(ldoc.byId("live-assertive").textContent, /couldn’t confirm the move/);
+  assert.match(ldoc.getElementById("live-assertive").textContent, /couldn’t confirm the move/);
   assert.equal(lostServer.state.nodes.find((item) => item.id === "w1").rank, "D");
   assert.deepEqual(boardColumnIds(ldoc, "OPEN"), ["w1", "w2", "w3", "o1"]);
   assert.equal(lostHarness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
   await lostHarness.app.reloadCurrentRoute();
   await settle();
   await settle();
-  assert.equal(ldoc.byId("stale").hidden, true);
+  assert.equal(ldoc.getElementById("stale").hidden, true);
   assert.deepEqual(boardColumnIds(ldoc, "OPEN"), ["w2", "w1", "w3", "o1"]);
   assert.equal(lostHarness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
   assert.equal(lostHarness.app.state.history.canUndo(), false);
@@ -1474,24 +1416,24 @@ test("multi-selection refuses state commands and drag readiness with zero RPC", 
   await openBoard(harness);
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
-  await byClass(boardCardFor(doc, "w2"), "exp-card-checkbox")[0].click();
+  await click(byClass(boardCardFor(doc, "w2"), "exp-card-checkbox")[0]);
   await settle();
-  await byClass(boardCardFor(doc, "w1"), "exp-card-checkbox")[0].click();
+  await click(byClass(boardCardFor(doc, "w1"), "exp-card-checkbox")[0]);
   await settle();
   assert.equal(harness.app.state.selectedKeys.length, 2);
   const before = server.state.calls.length;
-  keydown(doc, doc.byId("view"), "KeyS", { key: "s" });
+  keydown(doc, doc.getElementById("view"), "KeyS", { key: "s" });
   await settle();
-  assert.equal(doc.byId("modal-root").children.length, 0);
-  assert.match(doc.byId("announcer").textContent, /one card at a time/);
+  assert.equal(doc.getElementById("modal-root").children.length, 0);
+  assert.match(doc.getElementById("announcer").textContent, /one card at a time/);
   await choosePaletteCommand(harness, "Set status");
-  assert.equal(doc.byId("modal-root").children.length, 0);
+  assert.equal(doc.getElementById("modal-root").children.length, 0);
   assert.equal(harness.client.sent.filter((call) => call.method === "command.preview").length, 0);
   assert.equal(boardCardButton(doc, "w1").getAttribute("data-draggable"), "false");
   const card = boardCardButton(doc, "w1");
-  card.emit("pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 44 });
-  doc.emit("pointermove", { clientX: 20, clientY: 20, target: card });
-  doc.emit("pointerup", { clientX: 20, clientY: 20, target: card });
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 44 });
+  fire(card, "pointermove", { clientX: 20, clientY: 20 });
+  fire(card, "pointerup", { clientX: 20, clientY: 20 });
   await settle();
   assert.equal(boardCardFor(doc, "w1").getAttribute("data-dragging"), null);
   assert.equal(
@@ -1510,7 +1452,7 @@ test("filtered move-out selects the next neighbor, focuses it and announces once
   assert.equal(boardCardFor(doc, "w1").getAttribute("data-draggable"), null);
   const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8");
   assert.ok(css.includes('.exp-board-card[data-draggable="true"]'));
-  const announcer = doc.byId("announcer");
+  const announcer = doc.getElementById("announcer");
   const messages = [];
   let announcerText = announcer.textContent;
   Object.defineProperty(announcer, "textContent", {
@@ -1523,14 +1465,14 @@ test("filtered move-out selects the next neighbor, focuses it and announces once
       if (announcerText) messages.push(announcerText);
     },
   });
-  const input = allElements(doc.byId("filter-bar"), (element) => element.id === "view-filter-input")[0];
+  const input = allElements(doc.getElementById("filter-bar"), (element) => element.id === "view-filter-input")[0];
   input.value = "state:OPEN";
-  input.emit("keydown", { key: "Enter" });
+  fire(input, "keydown", { key: "Enter" });
   await settle();
   await settle();
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1"]);
   await selectBoardCard(harness, "w1");
-  keydown(doc, doc.byId("view"), "KeyL", { key: "L", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyL", { key: "L", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -1547,17 +1489,17 @@ test("filtered move-out selects the next neighbor, focuses it and announces once
   const zeroHarness = setup(zeroServer, { pathname: "/board" });
   await openBoard(zeroHarness);
   const zdoc = zeroHarness.doc;
-  const zinput = allElements(zdoc.byId("filter-bar"), (element) => element.id === "view-filter-input")[0];
+  const zinput = allElements(zdoc.getElementById("filter-bar"), (element) => element.id === "view-filter-input")[0];
   zinput.value = "ZeroMatch";
-  zinput.emit("keydown", { key: "Enter" });
+  fire(zinput, "keydown", { key: "Enter" });
   await settle();
   await settle();
   assert.deepEqual(
     zeroHarness.app.state.workspace.sections.map((section) => section.label),
     ["OPEN", "WORK", "SHIPPED"]
   );
-  assert.match(allText(zdoc.byId("view")), /No tasks match/);
-  assert.equal(allText(zdoc.byId("view")).includes("TO DO"), false);
+  assert.match(allText(zdoc.getElementById("view")), /No tasks match/);
+  assert.equal(allText(zdoc.getElementById("view")).includes("TO DO"), false);
 });
 
 test("pending board overlay is absolutely positioned and data-draggable targets the board card CSS", async () => {
@@ -1567,7 +1509,7 @@ test("pending board overlay is absolutely positioned and data-draggable targets 
   await openBoard(harness);
   const doc = harness.doc;
   await selectBoardCard(harness, "w1");
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   const wrapper = boardCardFor(doc, "w1");
@@ -1594,7 +1536,7 @@ test("non-board row state picker uses shared workflow command with focus, status
   await settle();
   await settle();
   const doc = harness.doc;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   assert.equal(harness.app.state.route.kind, "view");
   assert.equal(harness.app.state.workspace.layout, "list");
   const row = allElements(
@@ -1602,7 +1544,7 @@ test("non-board row state picker uses shared workflow command with focus, status
     (element) => element.classList && element.classList.contains("node") && /Alpha/.test(element.getAttribute("aria-label") || "")
   )[0];
   assert.ok(row, "missing row for w1");
-  await row.click();
+  await click(row);
   await settle();
   assert.equal(harness.app.state.selectedKey, "a.org\u00000");
   const revision = server.revisionOf("a.org");
@@ -1611,11 +1553,11 @@ test("non-board row state picker uses shared workflow command with focus, status
   await settle();
   assert.ok(harness.app.state.structurePicker);
   assert.equal(harness.app.state.structurePicker.commandId, "node.set_workflow_state");
-  const options = byClass(doc.byId("modal-root"), "exp-structure-option");
+  const options = byClass(doc.getElementById("modal-root"), "exp-structure-option");
   assert.ok(options.some((option) => /OPEN \(current\)/.test(allText(option))));
   const work = options.find((option) => allText(option) === "WORK");
   assert.ok(work, "missing WORK option");
-  await work.click();
+  await click(work);
   await settle();
   await settle();
   await settle();
@@ -1637,10 +1579,10 @@ test("non-board row state picker uses shared workflow command with focus, status
   assert.equal(harness.app.state.selectedKey, "a.org\u00000");
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   assert.match(doc.activeElement.getAttribute("aria-label") || "", /Alpha/);
-  assert.match(allText(doc.byId("toast-viewport")), /Undo/);
+  assert.match(allText(doc.getElementById("toast-viewport")), /Undo/);
   assert.equal(harness.app.state.history.canUndo(), true);
-  const feedback = doc.byId("lifecycle-feedback") || allElements(
-    doc.byId("banner-region"),
+  const feedback = doc.getElementById("lifecycle-feedback") || allElements(
+    doc.getElementById("banner-region"),
     (element) => element.getAttribute && element.getAttribute("id") === "lifecycle-feedback"
   )[0];
   assert.ok(feedback);
@@ -1652,7 +1594,7 @@ test("non-board row state picker uses shared workflow command with focus, status
   await settle();
   assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
   assert.equal(harness.app.state.selectedKey, "a.org\u00000");
-  assert.match(doc.byId("history-feedback").textContent, /Undid Set status\./);
+  assert.match(doc.getElementById("history-feedback").textContent, /Undid Set status\./);
 });
 
 test("board move failed refresh offers reload without success or automatic replay", async () => {
@@ -1669,7 +1611,7 @@ test("board move failed refresh offers reload without success or automatic repla
     message: "refresh rejected",
   });
 
-  keydown(doc, doc.byId("view"), "KeyJ", { key: "J", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyJ", { key: "J", shiftKey: true });
   await settle();
   await settle();
   await settle();
@@ -1681,23 +1623,23 @@ test("board move failed refresh offers reload without success or automatic repla
   assert.equal(harness.app.state.connected, true);
   assert.equal(harness.app.state.lifecycleNoticeKind, "danger");
   assert.equal(
-    doc.byId("lifecycle-feedback").textContent,
+    doc.getElementById("lifecycle-feedback").textContent,
     "Move completed, but reloading the vault failed. Reconnect and reload before trying again."
   );
   assert.ok(
-    doc.byId("stale").textContent.includes(
+    doc.getElementById("stale").textContent.includes(
       "Move completed, but reloading the vault failed. Reconnect and reload before trying again."
     )
   );
   assert.equal(
-    doc.byId("live-assertive").textContent,
+    doc.getElementById("live-assertive").textContent,
     "Move completed, but reloading the vault failed. Reconnect and reload before trying again."
   );
-  assert.equal(doc.byId("status").textContent, "Connected — reload failed");
+  assert.equal(doc.getElementById("status").textContent, "Connected — reload failed");
   assert.equal(harness.app.state.history.canUndo(), true);
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2", "w3", "o1"]);
-  assert.equal(byClass(doc.byId("view"), "exp-board-move-pending").length, 0);
-  assert.equal(doc.byId("lifecycle-feedback").textContent.includes("Moved"), false);
+  assert.equal(byClass(doc.getElementById("view"), "exp-board-move-pending").length, 0);
+  assert.equal(doc.getElementById("lifecycle-feedback").textContent.includes("Moved"), false);
 
   await harness.app.checkConnection();
   await settle();
@@ -1707,8 +1649,8 @@ test("board move failed refresh offers reload without success or automatic repla
   await harness.app.reloadCurrentRoute();
   await settle();
   await settle();
-  assert.equal(doc.byId("stale").hidden, true);
-  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.getElementById("stale").hidden, true);
+  assert.equal(doc.getElementById("status").textContent, "Connected");
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w2", "w1", "w3", "o1"]);
   assert.equal(harness.client.sent.filter((call) => call.method === "node.set_rank").length, 1);
   assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 1);
@@ -1723,7 +1665,7 @@ test("workflow state change blocks duplicate submits during delayed apply and fa
   await settle();
   await settle();
   const doc = harness.doc;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const row = allElements(
     view,
     (element) =>
@@ -1732,18 +1674,18 @@ test("workflow state change blocks duplicate submits during delayed apply and fa
       /Alpha/.test(element.getAttribute("aria-label") || "")
   )[0];
   assert.ok(row, "missing row for w1");
-  await row.click();
+  await click(row);
   await settle();
   const selectedBefore = harness.app.state.selectedKey;
   assert.equal(selectedBefore, "a.org\u00000");
 
   keydown(doc, view, "KeyS", { key: "s" });
   await settle();
-  const work = byClass(doc.byId("modal-root"), "exp-structure-option").find(
+  const work = byClass(doc.getElementById("modal-root"), "exp-structure-option").find(
     (option) => allText(option) === "WORK"
   );
   assert.ok(work);
-  const choice = work.click();
+  const choice = click(work);
   await gate.entered;
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.set_workflow_state"), 1);
@@ -1785,10 +1727,10 @@ test("workflow state change blocks duplicate submits during delayed apply and fa
     "Status changed, but reloading the vault failed. Reconnect and reload before trying again."
   );
   assert.equal(
-    doc.byId("live-assertive").textContent,
+    doc.getElementById("live-assertive").textContent,
     "Status changed, but reloading the vault failed. Reconnect and reload before trying again."
   );
-  assert.equal(doc.byId("status").textContent, "Connected — reload failed");
+  assert.equal(doc.getElementById("status").textContent, "Connected — reload failed");
   assert.equal(harness.app.state.history.canUndo(), true);
   assert.equal(harness.app.state.lifecyclePending, null);
 
@@ -1802,8 +1744,8 @@ test("workflow state change blocks duplicate submits during delayed apply and fa
   await harness.app.reloadCurrentRoute();
   await settle();
   await settle();
-  assert.equal(doc.byId("stale").hidden, true);
-  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.getElementById("stale").hidden, true);
+  assert.equal(doc.getElementById("status").textContent, "Connected");
   assert.equal(harness.app.state.selectedKey, selectedBefore);
   assert.equal(
     harness.client.sent.filter((call) => call.method === "node.set_workflow_state").length,
@@ -1827,7 +1769,7 @@ test("workflow state change dropped response never retries automatically and reu
   await settle();
   await settle();
   const doc = harness.doc;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const row = allElements(
     view,
     (element) =>
@@ -1836,18 +1778,18 @@ test("workflow state change dropped response never retries automatically and reu
       /Alpha/.test(element.getAttribute("aria-label") || "")
   )[0];
   assert.ok(row, "missing row for w1");
-  await row.click();
+  await click(row);
   await settle();
   const selectedBefore = harness.app.state.selectedKey;
 
   const submitWorkflowState = async () => {
     keydown(doc, view, "KeyS", { key: "s" });
     await settle();
-    const option = byClass(doc.byId("modal-root"), "exp-structure-option").find(
+    const option = byClass(doc.getElementById("modal-root"), "exp-structure-option").find(
       (candidate) => allText(candidate) === "WORK"
     );
     assert.ok(option, "missing WORK option");
-    await option.click();
+    await click(option);
     await settle();
     await settle();
     await settle();
@@ -1863,9 +1805,9 @@ test("workflow state change dropped response never retries automatically and reu
   assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "OPEN");
   assert.equal(harness.app.state.stale, true);
   assert.equal(harness.app.state.connected, false);
-  assert.equal(doc.byId("status").textContent, "Disconnected: network error");
+  assert.equal(doc.getElementById("status").textContent, "Disconnected: network error");
   assert.equal(
-    doc.byId("live-assertive").textContent,
+    doc.getElementById("live-assertive").textContent,
     "We couldn’t confirm the status change. Check the file before trying again."
   );
   assert.equal(harness.app.state.selectedKey, selectedBefore);
@@ -1876,8 +1818,8 @@ test("workflow state change dropped response never retries automatically and reu
   await harness.app.reloadCurrentRoute();
   await settle();
   await settle();
-  assert.equal(doc.byId("stale").hidden, true);
-  assert.equal(doc.byId("status").textContent, "Connected");
+  assert.equal(doc.getElementById("stale").hidden, true);
+  assert.equal(doc.getElementById("status").textContent, "Connected");
   assert.equal(harness.app.state.selectedKey, selectedBefore);
   assert.equal(harness.client.sent.filter((call) => call.method === "node.set_workflow_state").length, 1);
   assert.equal(
@@ -1897,7 +1839,7 @@ test("workflow state change dropped response never retries automatically and reu
     1
   );
   assert.equal(server.state.nodes.find((item) => item.id === "w1").keyword, "WORK");
-  assert.equal(doc.byId("stale").hidden, true);
+  assert.equal(doc.getElementById("stale").hidden, true);
   assert.match(harness.app.state.lifecycleNotice, /Moved “Alpha” to WORK\./);
   assert.equal(harness.app.state.selectedKey, selectedBefore);
   assert.equal(harness.app.state.history.canUndo(), true);

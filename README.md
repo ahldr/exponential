@@ -66,9 +66,14 @@ dependencies and platform requirements.
 ```sh
 just web       # Open the local web workspace in the browser
 just web PATH  # Open the local web workspace for a vault path
-just web-check # Check browser scripts and run web tests
+just web-check # Build the web bundles, check scripts and run web tests
 just check     # Check formatting, build, lint, tests and web assets
 ```
+
+`just web-check` compiles `crates/daemon/web` with the pinned Vite/SolidJS
+toolchain into `target/web-check` and runs the jsdom/`node:test` suites;
+`cargo build` rebuilds the embedded `/app.js` through `crates/daemon/build.rs`
+in the Nix shell. The standalone `exp` CLI binary build does not need Node.
 
 Run `just` to list all recipes. Each recipe uses the pinned Nix environment.
 If you only have Nix installed, use `nix develop -c just <recipe>`, for example
@@ -153,7 +158,7 @@ provide the IME-safe inline DOM title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
 (`editing: true` with `node.edit_title` and `mutations.retry_scope`): `e` opens
 the editor, Enter or Mod-Enter submits through the shared command dispatcher
-(`/dispatcher.js`), Esc restores the authoritative title and keeps a local
+(`dispatcher.js`, bundled into `/app.js`), Esc restores the authoritative title and keeps a local
 draft, and composition, dead keys, AltGraph and text-editing keys never trigger
 commands or commit early. `command.preview` runs before `node.edit_title` with
 the captured view/detail file revision and a fresh retry key, pending state

@@ -1,22 +1,26 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
-const Commands = require("./commands.js");
-const Keys = require("./keys.js");
-const Palette = require("./palette.js");
-const Help = require("./help.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
   byClass,
+  click,
+  configureWindow,
   createClock,
   createDocument,
-  domEvent,
+  fire,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+const Commands = require("./commands.js");
+const Keys = require("./keys.js");
+const Palette = require("./palette.js");
+const Help = require("./help.js");
+
 const {
   clone,
   createGatedClient,
@@ -526,65 +530,19 @@ function createTreeServer(options = {}) {
 }
 
 function setup(server, options = {}) {
-  const doc = createDocument();
+  const doc = createDocument(options.pathname || "/");
   const clock = createClock();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        writes: [],
-        async writeText(value) {
-          win.navigator.clipboard.writes.push(value);
-        },
-      },
+  const win = configureWindow(doc, {
+    platform: options.platform,
+    storage: options.storage,
+    retryPrefix: options.retryPrefix || "retry",
+    innerWidth: options.innerWidth,
+    clipboard: {
+      writes: [],
+      async writeText(value) { this.writes.push(String(value)); },
     },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `retry-${retryCounter}`;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
-  if (options.storage) win.localStorage = options.storage;
+  });
   const app = createApp({
     document: doc,
     window: win,
@@ -598,16 +556,14 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle();
   await settle();
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, { repeat: Boolean(extras.repeat), ...extras });
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function countSent(client, method) {
@@ -627,7 +583,7 @@ function selectedNodeId(app) {
 }
 
 function selectRowByTitle(doc, title) {
-  const rows = byClass(doc.byId("view"), "exp-row-open");
+  const rows = byClass(doc.getElementById("view"), "exp-row-open");
   const row = rows.find((candidate) => allText(candidate).includes(title));
   assert.ok(row, `row not found: ${title}`);
   return row;
@@ -688,8 +644,8 @@ test("dd deletes a subtree after exact preview confirmation and refreshes select
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
-  await selectRowByTitle(doc, "Parent task").click();
+  const view = doc.getElementById("view");
+  await click(selectRowByTitle(doc, "Parent task"));
   await settle();
   const revision = fullRevision(1, 240);
 
@@ -705,10 +661,10 @@ test("dd deletes a subtree after exact preview confirmation and refreshes select
   });
   assert.equal(sentOf(client, "node.delete_subtree").length, 0);
   assert.equal(server.state.writes, 0);
-  const dialog = byClass(doc.byId("modal-root"), "exp-delete-confirm")[0];
+  const dialog = byClass(doc.getElementById("modal-root"), "exp-delete-confirm")[0];
   assert.ok(dialog);
   assert.equal(dialog.getAttribute("role"), "alertdialog");
-  assert.equal(doc.byId("delete-confirm-title").textContent, "Delete task and sub-tasks?");
+  assert.equal(doc.getElementById("delete-confirm-title").textContent, "Delete task and sub-tasks?");
   assert.match(allText(dialog), /Delete “Parent task” and 1 descendant from tasks\.org/);
   assert.match(allText(dialog), /Risky selection/);
   const before = byClass(dialog, "exp-diff-before")[0];
@@ -716,19 +672,19 @@ test("dd deletes a subtree after exact preview confirmation and refreshes select
   assert.match(before.textContent, /Parent task/);
   assert.match(before.textContent, /Child task/);
   assert.equal(doc.activeElement.id, "delete-confirm-cancel");
-  await doc.byId("delete-confirm-cancel").click();
+  await click(doc.getElementById("delete-confirm-cancel"));
   await settle();
   assert.equal(sentOf(client, "node.delete_subtree").length, 0);
   assert.equal(server.state.writes, 0);
-  assert.equal(byClass(doc.byId("modal-root"), "exp-delete-confirm").length, 0);
-  assert.match(doc.byId("announcer").textContent, /Delete cancelled/);
+  assert.equal(byClass(doc.getElementById("modal-root"), "exp-delete-confirm").length, 0);
+  assert.match(doc.getElementById("announcer").textContent, /Delete cancelled/);
   assert.equal(selectedNodeId(app), "parent");
 
   keydown(doc, view, "KeyD", { key: "d" });
   keydown(doc, view, "KeyD", { key: "d" });
   await settle();
   await settle();
-  await doc.byId("delete-confirm-accept").click();
+  await click(doc.getElementById("delete-confirm-accept"));
   await settle();
   await settle();
   await settle();
@@ -750,13 +706,13 @@ test("dd deletes a subtree after exact preview confirmation and refreshes select
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.history.peekUndo().command, "node.delete_subtree");
   assert.equal(app.state.history.peekUndo().delete, true);
-  assert.match(doc.byId("announcer").textContent, /Deleted “Parent task”/);
-  const toast = byClass(doc.byId("toast-viewport"), "exp-toast")[0];
+  assert.match(doc.getElementById("announcer").textContent, /Deleted “Parent task”/);
+  const toast = byClass(doc.getElementById("toast-viewport"), "exp-toast")[0];
   assert.ok(toast);
   assert.match(allText(toast), /Deleted “Parent task”/);
   const undo = byClass(toast, "exp-toast-action")[0];
   assert.ok(undo);
-  await undo.click();
+  await click(undo);
   await settle();
   await settle();
   await settle();
@@ -772,8 +728,8 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client, win } = harness;
   await connect(harness);
-  const view = doc.byId("view");
-  await selectRowByTitle(doc, "Parent task").click();
+  const view = doc.getElementById("view");
+  await click(selectRowByTitle(doc, "Parent task"));
   await settle();
   const originalRevision = fullRevision(1, 240);
 
@@ -806,15 +762,15 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.history.peekUndo().command, "node.duplicate_subtree");
   assert.equal(app.state.history.peekUndo().label, "Duplicate task");
-  assert.match(doc.byId("announcer").textContent, /Duplicated “Parent task”/);
-  const toast = byClass(doc.byId("toast-viewport"), "exp-toast")[0];
+  assert.match(doc.getElementById("announcer").textContent, /Duplicated “Parent task”/);
+  const toast = byClass(doc.getElementById("toast-viewport"), "exp-toast")[0];
   assert.ok(toast);
   assert.match(allText(toast), /Duplicated “Parent task”/);
   assert.ok(byClass(toast, "exp-toast-action")[0]);
 
   // Text copy is separate: no preview/apply/write, only clipboard text.
   const beforeCopyCalls = client.sent.length;
-  await selectRowByTitle(doc, "Sibling task").click();
+  await click(selectRowByTitle(doc, "Sibling task"));
   await settle();
   keydown(doc, view, "KeyY", { key: "y" });
   await settle();
@@ -826,9 +782,9 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   assert.equal(sentOf(client, "node.duplicate_subtree").length, 1);
 
   // Editable, IME and modifier contexts do not trigger structural or text commands.
-  const input = doc.byId("edit-title");
+  const input = doc.getElementById("edit-title");
   input.value = "Sibling draft";
-  doc.activeElement = input;
+  input.focus();
   keydown(doc, input, "KeyY", { key: "y", editable: true });
   keydown(doc, input, "KeyD", { key: "d", editable: true });
   keydown(doc, input, "KeyD", { key: "d", editable: true });
@@ -843,9 +799,9 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   assert.ok(parentRow);
   const overflow = byClass(parentRow, "exp-row-overflow")[0];
   assert.ok(overflow);
-  await overflow.click();
+  await click(overflow);
   await settle();
-  const menu = doc.byId("context-menu");
+  const menu = doc.getElementById("context-menu");
   assert.ok(menu);
   assert.equal(menu.hidden, false);
   assert.equal(menu.getAttribute("role"), "menu");
@@ -862,28 +818,24 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
     (item) => item.getAttribute && item.getAttribute("data-command-id") === "node.delete"
   )[0];
   assert.ok(deleteItem);
-  await deleteItem.click();
+  await click(deleteItem);
   await settle();
   await settle();
   assert.equal(sentOf(client, "command.preview").length, 2);
-  assert.ok(byClass(doc.byId("modal-root"), "exp-delete-confirm")[0]);
-  await doc.byId("delete-confirm-cancel").click();
+  assert.ok(byClass(doc.getElementById("modal-root"), "exp-delete-confirm")[0]);
+  await click(doc.getElementById("delete-confirm-cancel"));
   await settle();
-  const parentOpen = byClass(parentRow, "node")[0];
-  view.emit("contextmenu", {
-    target: parentOpen,
-    preventDefault() {},
-    stopPropagation() {},
-  });
+  const parentOpen = byClass(doc.getElementById("view"), "node").find((node) => allText(node).includes("Parent"));
+  fire(parentOpen, "contextmenu", { button: 2 });
   await settle();
-  const secondMenu = doc.byId("context-menu");
+  const secondMenu = doc.getElementById("context-menu");
   assert.equal(secondMenu.hidden, false);
   const copyItem = allElements(
     secondMenu,
     (item) => item.getAttribute && item.getAttribute("data-command-id") === "clipboard.copyText"
   )[0];
   assert.ok(copyItem);
-  await copyItem.click();
+  await click(copyItem);
   await settle();
   assert.equal(win.navigator.clipboard.writes.length, 2);
   assert.match(win.navigator.clipboard.writes[1], /Parent task/);
@@ -896,19 +848,19 @@ test("large warnings, stale refusals, lost replies and dirty drafts preserve sta
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
-  await selectRowByTitle(doc, "Parent task").click();
+  const view = doc.getElementById("view");
+  await click(selectRowByTitle(doc, "Parent task"));
   await settle();
   keydown(doc, view, "Backspace", { key: "Backspace" });
   await settle();
   await settle();
-  const dialog = byClass(doc.byId("modal-root"), "exp-delete-confirm")[0];
+  const dialog = byClass(doc.getElementById("modal-root"), "exp-delete-confirm")[0];
   assert.ok(dialog);
-  assert.equal(doc.byId("delete-confirm-title").textContent, "Delete task and sub-tasks?");
+  assert.equal(doc.getElementById("delete-confirm-title").textContent, "Delete task and sub-tasks?");
   assert.match(allText(dialog), /Large selection: 23 nodes/);
   assert.match(allText(dialog), /and 22 descendants/);
   assert.match(allText(dialog), /Risky selection/);
-  await doc.byId("delete-confirm-cancel").click();
+  await click(doc.getElementById("delete-confirm-cancel"));
   await settle();
   assert.equal(sentOf(client, "node.delete_subtree").length, 0);
   assert.equal(server.state.writes, 0);
@@ -916,9 +868,9 @@ test("large warnings, stale refusals, lost replies and dirty drafts preserve sta
   // Start a title edit; subtree commands refuse and preserve the draft text.
   keydown(doc, view, "KeyE", { key: "e" });
   await settle();
-  const edit = doc.byId("edit-title");
+  const edit = doc.getElementById("edit-title");
   edit.value = "Parent draft";
-  edit.emit("input", { target: edit });
+  fire(edit, "input");
   keydown(doc, view, "KeyD", { key: "d" });
   keydown(doc, view, "KeyD", { key: "d" });
   keydown(doc, view, "KeyP", { key: "π", altKey: true });
@@ -939,19 +891,19 @@ test("large warnings, stale refusals, lost replies and dirty drafts preserve sta
     failures: [{ method: "command.preview", code: -32003, message: "tasks.org changed; reload before editing" }],
   });
   await connect(staleHarness);
-  const staleView = staleHarness.doc.byId("view");
-  await selectRowByTitle(staleHarness.doc, "Parent task").click();
+  const staleView = staleHarness.doc.getElementById("view");
+  await click(selectRowByTitle(staleHarness.doc, "Parent task"));
   await settle();
   keydown(staleHarness.doc, staleView, "KeyD", { key: "d" });
   keydown(staleHarness.doc, staleView, "KeyD", { key: "d" });
   await settle();
   await settle();
-  assert.equal(byClass(staleHarness.doc.byId("modal-root"), "exp-delete-confirm").length, 0);
+  assert.equal(byClass(staleHarness.doc.getElementById("modal-root"), "exp-delete-confirm").length, 0);
   assert.equal(sentOf(staleHarness.client, "node.delete_subtree").length, 0);
   assert.equal(staleServer.state.writes, 0);
   assert.equal(staleHarness.app.state.stale, true);
   assert.equal(selectedNodeId(staleHarness.app), "parent");
-  assert.match(staleHarness.doc.byId("stale").textContent, /Delete refused; this file changed/);
+  assert.match(staleHarness.doc.getElementById("stale").textContent, /Delete refused; this file changed/);
 
   // Lost duplicate reply: keep state, block replay until explicit reload, then allow a new action.
   const lostServer = createTreeServer({ large: false });
@@ -960,8 +912,8 @@ test("large warnings, stale refusals, lost replies and dirty drafts preserve sta
     failures: [{ method: "node.duplicate_subtree", transport: true, message: "socket closed" }],
   });
   await connect(lostHarness);
-  const lostView = lostHarness.doc.byId("view");
-  await selectRowByTitle(lostHarness.doc, "Parent task").click();
+  const lostView = lostHarness.doc.getElementById("view");
+  await click(selectRowByTitle(lostHarness.doc, "Parent task"));
   await settle();
   keydown(lostHarness.doc, lostView, "KeyP", { key: "π", altKey: true });
   await settle();
@@ -972,10 +924,10 @@ test("large warnings, stale refusals, lost replies and dirty drafts preserve sta
   assert.equal(lostHarness.app.state.stale, true);
   assert.equal(selectedNodeId(lostHarness.app), "parent");
   assert.match(
-    lostHarness.doc.byId("live-assertive").textContent,
+    lostHarness.doc.getElementById("live-assertive").textContent,
     /We couldn’t confirm the duplicate\. Check the file before trying again\./
   );
-  assert.match(lostHarness.doc.byId("stale").textContent, /outcome is uncertain/);
+  assert.match(lostHarness.doc.getElementById("stale").textContent, /outcome is uncertain/);
   keydown(lostHarness.doc, lostView, "KeyP", { key: "π", altKey: true });
   await settle();
   await settle();
@@ -997,8 +949,8 @@ test("read-only and missing capability services refuse subtree commands with zer
   const readOnlyServer = createTreeServer({ editing: false });
   const readOnlyHarness = setup(readOnlyServer, { pathname: "/tasks" });
   await connect(readOnlyHarness);
-  const readOnlyView = readOnlyHarness.doc.byId("view");
-  await selectRowByTitle(readOnlyHarness.doc, "Parent task").click();
+  const readOnlyView = readOnlyHarness.doc.getElementById("view");
+  await click(selectRowByTitle(readOnlyHarness.doc, "Parent task"));
   await settle();
   keydown(readOnlyHarness.doc, readOnlyView, "KeyD", { key: "d" });
   keydown(readOnlyHarness.doc, readOnlyView, "KeyD", { key: "d" });
@@ -1008,13 +960,13 @@ test("read-only and missing capability services refuse subtree commands with zer
   assert.equal(sentOf(readOnlyHarness.client, "node.delete_subtree").length, 0);
   assert.equal(sentOf(readOnlyHarness.client, "node.duplicate_subtree").length, 0);
   assert.equal(readOnlyServer.state.writes, 0);
-  assert.equal(byClass(readOnlyHarness.doc.byId("modal-root"), "exp-delete-confirm").length, 0);
+  assert.equal(byClass(readOnlyHarness.doc.getElementById("modal-root"), "exp-delete-confirm").length, 0);
 
   const noMethodServer = createTreeServer({ methods: [] });
   const noMethodHarness = setup(noMethodServer, { pathname: "/tasks" });
   await connect(noMethodHarness);
-  const noMethodView = noMethodHarness.doc.byId("view");
-  await selectRowByTitle(noMethodHarness.doc, "Parent task").click();
+  const noMethodView = noMethodHarness.doc.getElementById("view");
+  await click(selectRowByTitle(noMethodHarness.doc, "Parent task"));
   await settle();
   keydown(noMethodHarness.doc, noMethodView, "KeyD", { key: "d" });
   keydown(noMethodHarness.doc, noMethodView, "KeyD", { key: "d" });
@@ -1031,8 +983,8 @@ test("unmanaged nodes and missing explicit targets refuse locally without retarg
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client, win } = harness;
   await connect(harness);
-  const view = doc.byId("view");
-  await selectRowByTitle(doc, "Sibling task").click();
+  const view = doc.getElementById("view");
+  await click(selectRowByTitle(doc, "Sibling task"));
   await settle();
   assert.equal(selectedNodeId(app), "sibling");
 
@@ -1042,13 +994,9 @@ test("unmanaged nodes and missing explicit targets refuse locally without retarg
   );
   assert.ok(unmanagedRow);
   const unmanagedOpen = byClass(unmanagedRow, "node")[0];
-  view.emit("contextmenu", {
-    target: unmanagedOpen,
-    preventDefault() {},
-    stopPropagation() {},
-  });
+  fire(unmanagedOpen, "contextmenu");
   await settle();
-  const host = doc.byId("context-menu");
+  const host = doc.getElementById("context-menu");
   assert.equal(host.hidden, false);
   const items = allElements(
     host,
@@ -1068,16 +1016,16 @@ test("unmanaged nodes and missing explicit targets refuse locally without retarg
   assert.equal(deleteItem.getAttribute("aria-disabled"), "true");
   assert.match(duplicateItem.getAttribute("title"), /no Org ID/);
   assert.match(deleteItem.getAttribute("title"), /no Org ID/);
-  await deleteItem.click();
+  await click(deleteItem);
   await settle();
   assert.equal(sentOf(client, "command.preview").length, 0);
   assert.equal(sentOf(client, "node.delete_subtree").length, 0);
   assert.equal(sentOf(client, "node.delete").length, 0);
   assert.equal(server.state.writes, 0);
-  assert.match(doc.byId("announcer").textContent, /no Org ID/);
+  assert.match(doc.getElementById("announcer").textContent, /no Org ID/);
 
   // Copy text works for the unmanaged row but omits an ID and task URL.
-  await copyItem.click();
+  await click(copyItem);
   await settle();
   assert.equal(win.navigator.clipboard.writes.length, 1);
   assert.match(win.navigator.clipboard.writes[0], /Unmanaged note/);
@@ -1086,7 +1034,7 @@ test("unmanaged nodes and missing explicit targets refuse locally without retarg
   assert.equal(win.navigator.clipboard.writes[0].includes("ID"), false);
 
   // Keyboard shortcuts on the selected unmanaged row also refuse with zero RPCs.
-  await unmanagedOpen.click();
+  await click(unmanagedOpen);
   await settle();
   keydown(doc, view, "KeyD", { key: "d" });
   keydown(doc, view, "KeyD", { key: "d" });
@@ -1096,11 +1044,11 @@ test("unmanaged nodes and missing explicit targets refuse locally without retarg
   assert.equal(sentOf(client, "node.delete").length, 0);
   assert.equal(sentOf(client, "node.duplicate_subtree").length, 0);
   assert.equal(server.state.writes, 0);
-  assert.match(doc.byId("announcer").textContent, /no Org ID/);
+  assert.match(doc.getElementById("announcer").textContent, /no Org ID/);
   assert.ok(selectedNodeId(app) === null);
 
   // Explicit missing targets never fall back to the currently selected managed node.
-  await selectRowByTitle(doc, "Sibling task").click();
+  await click(selectRowByTitle(doc, "Sibling task"));
   await settle();
   assert.equal(selectedNodeId(app), "sibling");
   await app.executeCommand(
@@ -1118,7 +1066,7 @@ test("unmanaged nodes and missing explicit targets refuse locally without retarg
   assert.equal(sentOf(client, "node.delete").length, 0);
   assert.equal(server.state.writes, 0);
   assert.equal(selectedNodeId(app), "sibling");
-  assert.match(doc.byId("announcer").textContent, /Select a task/);
+  assert.match(doc.getElementById("announcer").textContent, /Select a task/);
 });
 
 test("shared context menu keyboard navigation restores row focus for Escape, copy and duplicate", async () => {
@@ -1126,9 +1074,9 @@ test("shared context menu keyboard navigation restores row focus for Escape, cop
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client, win } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const parentOpen = selectRowByTitle(doc, "Parent task");
-  await parentOpen.click();
+  await click(parentOpen);
   await settle();
 
   const openWithKeyboard = async () => {
@@ -1136,7 +1084,7 @@ test("shared context menu keyboard navigation restores row focus for Escape, cop
     row.focus();
     keydown(doc, row, "F10", { key: "F10", shiftKey: true });
     await settle();
-    const host = doc.byId("context-menu");
+    const host = doc.getElementById("context-menu");
     assert.ok(host);
     assert.equal(host.hidden, false);
     return host;
@@ -1173,7 +1121,7 @@ test("shared context menu keyboard navigation restores row focus for Escape, cop
     (node) => node.getAttribute && node.getAttribute("data-command-id") === "clipboard.copyText"
   )[0];
   assert.ok(copyItem);
-  await copyItem.click();
+  await click(copyItem);
   await settle();
   assert.equal(win.navigator.clipboard.writes.length, 1);
   assert.match(win.navigator.clipboard.writes[0], /Parent task/);
@@ -1189,7 +1137,7 @@ test("shared context menu keyboard navigation restores row focus for Escape, cop
     (node) => node.getAttribute && node.getAttribute("data-command-id") === "node.duplicate_subtree"
   )[0];
   assert.ok(duplicateItem);
-  await duplicateItem.click();
+  await click(duplicateItem);
   await settle();
   await settle();
   await settle();
@@ -1208,8 +1156,8 @@ test("legacy node.delete-only and partial duplicate-only capabilities stay expli
   const legacyServer = createTreeServer({ methods: ["node.delete"] });
   const legacy = setup(legacyServer, { pathname: "/tasks" });
   await connect(legacy);
-  const legacyView = legacy.doc.byId("view");
-  await selectRowByTitle(legacy.doc, "Sibling task").click();
+  const legacyView = legacy.doc.getElementById("view");
+  await click(selectRowByTitle(legacy.doc, "Sibling task"));
   await settle();
   assert.equal(legacy.app.state.capabilities.methods.includes("node.delete"), true);
   assert.equal(legacy.app.state.capabilities.methods.includes("node.delete_subtree"), false);
@@ -1220,8 +1168,8 @@ test("legacy node.delete-only and partial duplicate-only capabilities stay expli
   assert.equal(legacyPreview.length, 1);
   assert.equal(legacyPreview[0].params.command, "node.delete");
   assert.equal(legacyPreview[0].params.params.id, "sibling");
-  assert.ok(legacy.doc.byId("delete-confirm-accept"));
-  await legacy.doc.byId("delete-confirm-accept").click();
+  assert.ok(legacy.doc.getElementById("delete-confirm-accept"));
+  await click(legacy.doc.getElementById("delete-confirm-accept"));
   await settle();
   await settle();
   await settle();
@@ -1229,7 +1177,7 @@ test("legacy node.delete-only and partial duplicate-only capabilities stay expli
   assert.equal(legacyServer.state.nodes.some((node) => node.id === "sibling"), false);
   assert.equal(legacy.app.state.history.peekUndo().command, "node.delete");
 
-  await selectRowByTitle(legacy.doc, "Parent task").click();
+  await click(selectRowByTitle(legacy.doc, "Parent task"));
   await settle();
   const beforeDupPreview = sentOf(legacy.client, "command.preview").length;
   keydown(legacy.doc, legacyView, "KeyP", { key: "π", altKey: true });
@@ -1240,8 +1188,8 @@ test("legacy node.delete-only and partial duplicate-only capabilities stay expli
   const dupServer = createTreeServer({ methods: ["node.duplicate_subtree"] });
   const dup = setup(dupServer, { pathname: "/tasks" });
   await connect(dup);
-  const dupView = dup.doc.byId("view");
-  await selectRowByTitle(dup.doc, "Parent task").click();
+  const dupView = dup.doc.getElementById("view");
+  await click(selectRowByTitle(dup.doc, "Parent task"));
   await settle();
   keydown(dup.doc, dupView, "KeyD", { key: "d" });
   keydown(dup.doc, dupView, "KeyD", { key: "d" });
@@ -1263,7 +1211,7 @@ test("deleting from detail returns to the invoking view and selects the nearest 
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  await selectRowByTitle(doc, "Sibling task").click();
+  await click(selectRowByTitle(doc, "Sibling task"));
   await settle();
   await app.executeCommand(
     "detail.open",
@@ -1274,14 +1222,14 @@ test("deleting from detail returns to the invoking view and selects the nearest 
   await settle();
   assert.equal(app.state.route.kind, "detail");
   assert.equal(app.state.route.orgId, "sibling");
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyD", { key: "d" });
   keydown(doc, view, "KeyD", { key: "d" });
   await settle();
   await settle();
-  const dialog = byClass(doc.byId("modal-root"), "exp-delete-confirm")[0];
+  const dialog = byClass(doc.getElementById("modal-root"), "exp-delete-confirm")[0];
   assert.ok(dialog);
-  await doc.byId("delete-confirm-accept").click();
+  await click(doc.getElementById("delete-confirm-accept"));
   await settle();
   await settle();
   await settle();

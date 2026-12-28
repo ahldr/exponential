@@ -1,20 +1,10 @@
 "use strict";
 
-(function (root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory(
-      require("./commands.js"),
-      require("./keys.js"),
-      require("./help.js")
-    );
-  } else {
-    root.ExponentialRemap = factory(
-      root.ExponentialCommands,
-      root.ExponentialKeys,
-      root.ExponentialHelp
-    );
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Commands, Keys, Help) {
+module.exports = (() => {
+  const Commands = require("./commands.js");
+  const Keys = require("./keys.js");
+  const Help = require("./help.js");
+
   const STORAGE_PREFIX = "exponential.web.keymap.";
   const STORAGE_SCHEMA = "exponential.web.keymap";
   const STORAGE_SCHEMA_VERSION = 1;
@@ -934,4 +924,4 @@
     searchShortcutHelp,
     keymapDocumentsEqual,
   });
-});
+})();

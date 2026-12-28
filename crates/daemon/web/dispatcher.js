@@ -1,13 +1,6 @@
 "use strict";
 
-(function attachExpDispatcher(root, factory) {
-  const dispatcher = factory();
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = dispatcher;
-  } else {
-    root.ExponentialDispatcher = dispatcher;
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function createDispatcherModule() {
+module.exports = (() => {
   const PREVIEW_METHOD = "command.preview";
   const DEFAULT_SAVING_DELAY_MS = 300;
 
@@ -679,4 +672,4 @@
     createCommandDispatcher,
     createCommandFeedbackHandler,
   };
-});
+})();

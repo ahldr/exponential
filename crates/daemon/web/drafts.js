@@ -1,12 +1,6 @@
 "use strict";
 
-(function exposeDrafts(root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory();
-  } else {
-    root.ExponentialDrafts = factory();
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function createDraftsApi() {
+module.exports = (() => {
   const STORAGE_PREFIX = "exponential.web.drafts.";
   const STORAGE_SCHEMA = "exponential.web.drafts";
   const STORAGE_SCHEMA_VERSION = 1;
@@ -506,4 +500,4 @@
     isStaleDraft,
     isEmptyDraft,
   });
-});
+})();

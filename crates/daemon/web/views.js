@@ -1,18 +1,9 @@
 "use strict";
 
-(function attachExpViews(globalScope) {
-  const safe =
-    typeof module !== "undefined" && module.exports
-      ? require("./safe-dom.js")
-      : globalScope.ExpSafeDom;
-  const signals =
-    typeof module !== "undefined" && module.exports
-      ? require("./signals.js")
-      : globalScope.ExpSignals;
-  const controls =
-    typeof module !== "undefined" && module.exports
-      ? require("./controls.js")
-      : globalScope.ExpControls;
+module.exports = (() => {
+  const safe = require("./safe-dom.js");
+  const signals = require("./signals.js");
+  const controls = require("./controls.js");
   const { h, icon, stopEvent } = safe;
   const { normalizeState, statusGlyph, normalizePriority, priorityGlyph, tagPill, progressRing } = signals;
   const { button, iconButton } = controls;
@@ -452,6 +443,5 @@
     propertyRow,
     propertyList,
   };
-  if (globalScope) globalScope.ExpViews = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

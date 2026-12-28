@@ -3,23 +3,27 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
-const Commands = require("./commands.js");
-const Keys = require("./keys.js");
-const Palette = require("./palette.js");
-const Help = require("./help.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
   byClass,
+  click,
+  configureWindow,
   createClock,
   createDocument,
-  domEvent,
+  fire,
   memoryStorage,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+const Commands = require("./commands.js");
+const Keys = require("./keys.js");
+const Palette = require("./palette.js");
+const Help = require("./help.js");
+
 const {
   clone,
   createGate,
@@ -857,66 +861,20 @@ function createServer(options = {}) {
 }
 
 function setup(server, options = {}) {
-  const doc = createDocument();
+  const doc = createDocument(options.pathname || "/");
   const clock = createClock();
   const storage = options.storage || memoryStorage();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        writes: [],
-        async writeText(value) {
-          win.navigator.clipboard.writes.push(String(value));
-        },
-      },
+  const win = configureWindow(doc, {
+    platform: options.platform,
+    storage: storage,
+    retryPrefix: options.retryPrefix || "retry",
+    innerWidth: options.innerWidth,
+    clipboard: {
+      writes: [],
+      async writeText(value) { this.writes.push(String(value)); },
     },
-    localStorage: storage,
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `${options.retryPrefix || "retry"}-${retryCounter}`;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
+  });
   const app = createApp({
     document: doc,
     window: win,
@@ -930,16 +888,14 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle();
   await settle();
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function countSent(client, method) {
@@ -956,9 +912,9 @@ function sentOf(client, method) {
 
 function lifecycleFeedback(doc) {
   return (
-    doc.byId("lifecycle-feedback") ||
+    doc.getElementById("lifecycle-feedback") ||
     allElements(
-      doc.byId("banner-region"),
+      doc.getElementById("banner-region"),
       (element) => element.getAttribute && element.getAttribute("id") === "lifecycle-feedback"
     )[0]
   );
@@ -1068,7 +1024,7 @@ test("detail x completes through preview and apply, refreshes detail, records un
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   assert.ok(allText(view).includes("Task one"));
   assert.ok(app.engine.getContext().targetKind === "task");
 
@@ -1099,7 +1055,7 @@ test("detail x completes through preview and apply, refreshes detail, records un
   assert.equal(app.state.detail.model.keyword, "DONE");
   assert.equal(app.state.detail.model.state.isTerminal, true);
   assert.ok(allText(view).includes("DONE"));
-  assert.match(doc.byId("announcer").textContent, /Completed “Task one”/);
+  assert.match(doc.getElementById("announcer").textContent, /Completed “Task one”/);
   assert.equal(lifecycleFeedback(doc).hidden, false);
   assert.equal(lifecycleFeedback(doc).getAttribute("data-kind"), "success");
   assert.equal(lifecycleFeedback(doc).textContent, "Completed “Task one”.");
@@ -1107,7 +1063,7 @@ test("detail x completes through preview and apply, refreshes detail, records un
   assert.equal(app.state.history.peekUndo().command, "node.complete");
   assert.equal(app.state.history.peekUndo().targetId, "task-1");
   assert.ok(doc.activeElement.classList.contains("exp-detail-title"));
-  const toast = byClass(doc.byId("toast-viewport"), "exp-toast")[0];
+  const toast = byClass(doc.getElementById("toast-viewport"), "exp-toast")[0];
   assert.ok(toast);
   assert.match(allText(toast), /Completed “Task one”/);
   assert.match(allText(toast), /State TODO → DONE/);
@@ -1115,7 +1071,7 @@ test("detail x completes through preview and apply, refreshes detail, records un
   assert.ok(undo);
   assert.equal(undo.textContent, "Undo");
 
-  await undo.click();
+  await click(undo);
   await settle();
   await settle();
   await settle();
@@ -1125,8 +1081,8 @@ test("detail x completes through preview and apply, refreshes detail, records un
   assert.ok(allText(view).includes("TODO"));
   assert.equal(app.state.history.undoCount(), 0);
   assert.equal(app.state.history.redoCount(), 1);
-  assert.match(doc.byId("history-feedback").textContent, /Undid Complete task/);
-  assert.equal(byClass(doc.byId("toast-viewport"), "exp-toast").length, 0);
+  assert.match(doc.getElementById("history-feedback").textContent, /Undid Complete task/);
+  assert.equal(byClass(doc.getElementById("toast-viewport"), "exp-toast").length, 0);
 
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
@@ -1159,7 +1115,7 @@ test("detail x reopens a terminal task through node.reopen with refreshed state 
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   assert.ok(allText(view).includes("DONE"));
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
@@ -1177,10 +1133,10 @@ test("detail x reopens a terminal task through node.reopen with refreshed state 
   assert.equal(apply.params.state, "TODO");
   assert.equal(server.state.nodes.get("task-1").keyword, "TODO");
   assert.equal(app.state.detail.model.keyword, "TODO");
-  assert.match(doc.byId("announcer").textContent, /Reopened “Done task”/);
+  assert.match(doc.getElementById("announcer").textContent, /Reopened “Done task”/);
   assert.equal(app.state.history.peekUndo().command, "node.reopen");
   assert.equal(app.state.history.peekUndo().label, "Reopen task");
-  const toast = byClass(doc.byId("toast-viewport"), "exp-toast")[0];
+  const toast = byClass(doc.getElementById("toast-viewport"), "exp-toast")[0];
   assert.match(allText(toast), /Reopened “Done task”/);
   assert.equal(sentOf(client, "node.complete").length, 0);
 });
@@ -1192,15 +1148,15 @@ test("peek x completes and reopens with refreshed peek content and preserved foc
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const row = byClass(doc.byId("view"), "node")[0];
+  const row = byClass(doc.getElementById("view"), "node")[0];
   assert.ok(row);
-  await row.click();
+  await click(row);
   await settle();
-  keydown(doc, doc.byId("view"), "Space", { key: " " });
+  keydown(doc, doc.getElementById("view"), "Space", { key: " " });
   await settle();
   await settle();
   assert.equal(app.state.peekOpen, true);
-  const peek = () => byClass(doc.byId("peek-region"), "exp-peek")[0];
+  const peek = () => byClass(doc.getElementById("peek-region"), "exp-peek")[0];
   assert.ok(peek());
   assert.ok(allText(peek()).includes("TODO"));
   keydown(doc, peek(), "KeyX", { key: "x" });
@@ -1248,10 +1204,10 @@ test("x on list rows and board cards selects the row without completing; complet
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const row = byClass(view, "node")[0];
   assert.ok(row);
-  await row.click();
+  await click(row);
   await settle();
   await view.focus();
   keydown(doc, view, "KeyX", { key: "x" });
@@ -1260,15 +1216,15 @@ test("x on list rows and board cards selects the row without completing; complet
   assert.equal(sentOf(client, "command.preview").length, 0);
   assert.equal(sentOf(client, "node.complete").length, 0);
   assert.equal(server.state.writes, 0);
-  const boardTab = doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
-  await boardTab.click();
+  const boardTab = Array.from(doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Board");
+  await click(boardTab);
   await settle();
   await settle();
   const card = byClass(view, "exp-board-card")[0];
   assert.ok(card);
-  await card.click();
+  await click(card);
   const beforeBoardSelect = app.state.selectedKeys.includes("task-1");
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
@@ -1302,7 +1258,7 @@ test("custom workflows resolve completion terminal states and reopen states from
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
   await settle();
@@ -1374,7 +1330,7 @@ test("explicit Complete and Reopen commands report terminal and active mismatche
   await settle();
   assert.equal(reopenActive.kind, "disabled");
   assert.match(reopenActive.reason, /Cannot reopen task already in active state "TODO"/);
-  assert.match(doc.byId("announcer").textContent, /Cannot reopen task already in active state "TODO"/);
+  assert.match(doc.getElementById("announcer").textContent, /Cannot reopen task already in active state "TODO"/);
   assert.equal(lifecycleFeedback(doc).getAttribute("data-kind"), "danger");
   assert.equal(sentOf(client, "command.preview").length, 0);
   assert.equal(sentOf(client, "node.complete").length, 0);
@@ -1398,7 +1354,7 @@ test("explicit Complete and Reopen commands report terminal and active mismatche
   await settle();
   assert.equal(completeTerminal.kind, "disabled");
   assert.match(completeTerminal.reason, /Cannot complete task already in terminal state "DONE"/);
-  assert.match(doc.byId("announcer").textContent, /Cannot complete task already in terminal state "DONE"/);
+  assert.match(doc.getElementById("announcer").textContent, /Cannot complete task already in terminal state "DONE"/);
   assert.equal(sentOf(client, "command.preview").length, 1);
   assert.equal(sentOf(client, "node.complete").length, 1);
   assert.equal(sentOf(client, "node.reopen").length, 0);
@@ -1432,12 +1388,12 @@ test("repeating and habit tasks refuse plain completion with readable reasons an
     const harness = setup(server, { pathname: "/tasks/task-1" });
     const { doc, app, client } = harness;
     await connect(harness);
-    const view = doc.byId("view");
+    const view = doc.getElementById("view");
     keydown(doc, view, "KeyX", { key: "x" });
     await settle();
     await settle();
     assert.equal(app.state.detail.model.keyword, "TODO", name);
-    assert.match(doc.byId("announcer").textContent, reason, name);
+    assert.match(doc.getElementById("announcer").textContent, reason, name);
     assert.match(lifecycleFeedback(doc).textContent, reason, name);
     assert.equal(lifecycleFeedback(doc).getAttribute("data-kind"), "danger", name);
     assert.equal(sentOf(client, "command.preview").length, 0, name);
@@ -1485,7 +1441,7 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   const harness = setup(server, { pathname: "/tasks/parent", gates: [applyGate] });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const initialRevision = server.state.fileRevisions.get("tasks.org");
 
   keydown(doc, view, "KeyX", { key: "x" });
@@ -1494,7 +1450,7 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   assert.equal(app.state.completeConfirm !== null, true);
   assert.equal(sentOf(client, "command.preview").length, 0);
   assert.equal(sentOf(client, "node.complete").length, 0);
-  const dialog = byClass(doc.byId("modal-root"), "exp-complete-confirm")[0];
+  const dialog = byClass(doc.getElementById("modal-root"), "exp-complete-confirm")[0];
   assert.ok(dialog);
   assert.equal(dialog.getAttribute("role"), "alertdialog");
   assert.equal(dialog.getAttribute("aria-modal"), "true");
@@ -1504,13 +1460,13 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   assert.equal(allText(dialog).includes("Done child"), false);
   assert.equal(doc.activeElement.id, "complete-parent-cancel");
 
-  const cancel = findById(doc.byId("modal-root"), "complete-parent-cancel");
+  const cancel = findById(doc.getElementById("modal-root"), "complete-parent-cancel");
   assert.ok(cancel);
-  await cancel.click();
+  await click(cancel);
   await settle();
   assert.equal(app.state.completeConfirm, null);
-  assert.equal(allText(doc.byId("modal-root")), "");
-  assert.match(doc.byId("announcer").textContent, /Completion cancelled/);
+  assert.equal(allText(doc.getElementById("modal-root")), "");
+  assert.match(doc.getElementById("announcer").textContent, /Completion cancelled/);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-detail-title"));
   assert.equal(sentOf(client, "command.preview").length, 0);
   assert.equal(sentOf(client, "node.complete").length, 0);
@@ -1520,9 +1476,9 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   await settle();
   await settle();
   assert.equal(app.state.completeConfirm !== null, true);
-  const confirm = findById(doc.byId("modal-root"), "complete-parent-confirm");
+  const confirm = findById(doc.getElementById("modal-root"), "complete-parent-confirm");
   assert.ok(confirm);
-  await confirm.click();
+  await click(confirm);
   await applyGate.entered;
   const preview = sentOf(client, "command.preview")[0];
   assert.equal(preview.params.command, "node.complete");
@@ -1532,7 +1488,7 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   assert.deepEqual(apply.params.expected_revisions, { "tasks.org": initialRevision });
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.mutations.length, 1);
-  await confirm.click();
+  await click(confirm);
   await settle();
   assert.equal(sentOf(client, "node.complete").length, 1);
   assert.equal(server.state.writes, 1);
@@ -1560,7 +1516,7 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   await settle();
   assert.equal(app.state.completeConfirm !== null, true);
   const beforeWrites = server.state.writes;
-  keydown(doc, doc.byId("modal-root"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("modal-root"), "Escape", { key: "Escape" });
   await settle();
   assert.equal(app.state.completeConfirm, null);
   assert.equal(server.state.writes, beforeWrites);
@@ -1575,7 +1531,7 @@ test("stale preview and apply revisions surface conflict without writes, history
     const harness = setup(server, { pathname: "/tasks/task-1" });
     const { doc, app, client } = harness;
     await connect(harness);
-    const view = doc.byId("view");
+    const view = doc.getElementById("view");
     if (stage === "preview") {
       server.bumpRevision();
     } else {
@@ -1598,11 +1554,11 @@ test("stale preview and apply revisions surface conflict without writes, history
     assert.equal(server.state.nodes.get("task-1").keyword, "TODO", stage);
     assert.equal(server.state.writes, 0, stage);
     assert.equal(app.state.stale, true, stage);
-    assert.equal(doc.byId("stale").hidden, false, stage);
-    assert.match(doc.byId("stale").textContent, /changed|changed externally/i, stage);
+    assert.equal(doc.getElementById("stale").hidden, false, stage);
+    assert.match(doc.getElementById("stale").textContent, /changed|changed externally/i, stage);
     assert.match(lifecycleFeedback(doc).textContent, /changed since this snapshot/i, stage);
     assert.equal(lifecycleFeedback(doc).getAttribute("data-kind"), "danger", stage);
-    assert.match(doc.byId("announcer").textContent, /changed since this snapshot/i, stage);
+    assert.match(doc.getElementById("announcer").textContent, /changed since this snapshot/i, stage);
     assert.equal(app.state.history.undoCount(), 0, stage);
     assert.ok(allText(view).includes("TODO"), stage);
     if (stage === "preview") {
@@ -1625,7 +1581,7 @@ test("stale preview and apply revisions surface conflict without writes, history
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   server.bumpRevision();
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
@@ -1656,7 +1612,7 @@ test("uncertain outcomes block resubmit until reload; duplicate submits and pend
   const harness = setup(server, { pathname: "/tasks/task-1", failures });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
   await settle();
@@ -1665,8 +1621,8 @@ test("uncertain outcomes block resubmit until reload; duplicate submits and pend
   assert.equal(server.state.writes, 0);
   assert.equal(app.state.connected, false);
   assert.equal(app.state.stale, true);
-  assert.match(doc.byId("announcer").textContent, /We couldn’t confirm the complete/);
-  assert.match(doc.byId("stale").textContent, /outcome is uncertain/);
+  assert.match(doc.getElementById("announcer").textContent, /We couldn’t confirm the complete/);
+  assert.match(doc.getElementById("stale").textContent, /outcome is uncertain/);
   assert.equal(lifecycleFeedback(doc).getAttribute("data-kind"), "danger");
   assert.equal(app.state.history.undoCount(), 0);
   keydown(doc, view, "KeyX", { key: "x" });
@@ -1674,7 +1630,7 @@ test("uncertain outcomes block resubmit until reload; duplicate submits and pend
   await settle();
   assert.equal(sentOf(client, "command.preview").length, 1);
   assert.equal(sentOf(client, "node.complete").length, 1);
-  assert.match(doc.byId("announcer").textContent, /Reload before retrying|stale/i);
+  assert.match(doc.getElementById("announcer").textContent, /Reload before retrying|stale/i);
   await app.reloadCurrentRoute();
   await settle();
   await settle();
@@ -1687,7 +1643,7 @@ test("uncertain outcomes block resubmit until reload; duplicate submits and pend
       { pathname: "/tasks/task-1", gates: [gate] }
     );
     await connect(gated);
-    const gview = gated.doc.byId("view");
+    const gview = gated.doc.getElementById("view");
     keydown(gated.doc, gview, "KeyX", { key: "x" });
     await settle();
     await gate.entered;
@@ -1700,7 +1656,7 @@ test("uncertain outcomes block resubmit until reload; duplicate submits and pend
     assert.equal(sentOf(gated.client, "command.preview").length, 1);
     assert.equal(sentOf(gated.client, "node.complete").length, 1);
     assert.match(
-      gated.doc.byId("announcer").textContent,
+      gated.doc.getElementById("announcer").textContent,
       /Wait for the active status change/
     );
     gate.release();
@@ -1726,9 +1682,9 @@ test("read-only and missing complete capabilities refuse with zero previews, wri
     const harness = setup(server, { pathname: "/tasks/task-1" });
     const { doc, app, client } = harness;
     await connect(harness);
-    keydown(doc, doc.byId("view"), "KeyX", { key: "x" });
+    keydown(doc, doc.getElementById("view"), "KeyX", { key: "x" });
     await settle();
-    assert.match(doc.byId("announcer").textContent, expected, name);
+    assert.match(doc.getElementById("announcer").textContent, expected, name);
     assert.equal(countSent(client, "command.preview"), 0, name);
     assert.equal(countSent(client, "node.complete"), 0, name);
     assert.equal(countSent(client, "node.reopen"), 0, name);
@@ -1744,11 +1700,11 @@ test("IME composition, editable targets and native input suppress x completion s
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
-  doc.emit("compositionstart", {});
+  const view = doc.getElementById("view");
+  fire(doc, "compositionstart");
   keydown(doc, view, "KeyX", { key: "x", isComposing: true });
   keydown(doc, view, "KeyX", { key: "x", keyCode: 229 });
-  doc.emit("compositionend", {});
+  fire(doc, "compositionend");
   await settle();
   assert.equal(sentOf(client, "command.preview").length, 0);
   assert.equal(sentOf(client, "node.complete").length, 0);
@@ -1780,24 +1736,24 @@ test("unmanaged, note and archived detail/Peek targets refuse locally with zero 
     });
     await connect(unmanaged);
     if (surface === "detail") {
-      keydown(unmanaged.doc, unmanaged.doc.byId("view"), "KeyX", { key: "x" });
+      keydown(unmanaged.doc, unmanaged.doc.getElementById("view"), "KeyX", { key: "x" });
     } else {
-      await byClass(unmanaged.doc.byId("view"), "node")[0].click();
+      await click(byClass(unmanaged.doc.getElementById("view"), "node")[0]);
       await settle();
-      keydown(unmanaged.doc, unmanaged.doc.byId("view"), "Space", { key: " " });
+      keydown(unmanaged.doc, unmanaged.doc.getElementById("view"), "Space", { key: " " });
       await settle();
       await settle();
       assert.equal(unmanaged.app.state.peekOpen, true);
       keydown(
         unmanaged.doc,
-        byClass(unmanaged.doc.byId("peek-region"), "exp-peek")[0],
+        byClass(unmanaged.doc.getElementById("peek-region"), "exp-peek")[0],
         "KeyX",
         { key: "x" }
       );
     }
     await settle();
     await settle();
-    assert.match(unmanaged.doc.byId("announcer").textContent, /no Org ID/i, surface);
+    assert.match(unmanaged.doc.getElementById("announcer").textContent, /no Org ID/i, surface);
     assert.equal(countSent(unmanaged.client, "command.preview"), 0, surface);
     assert.equal(countSent(unmanaged.client, "node.complete"), 0, surface);
     assert.equal(countSent(unmanaged.client, "node.reopen"), 0, surface);
@@ -1831,14 +1787,14 @@ test("unmanaged, note and archived detail/Peek targets refuse locally with zero 
     const harness = setup(server, { pathname: `/tasks/${node.id}` });
     const { doc, app, client } = harness;
     await connect(harness);
-    keydown(doc, doc.byId("view"), "KeyX", { key: "x" });
+    keydown(doc, doc.getElementById("view"), "KeyX", { key: "x" });
     await settle();
     await settle();
     const expected =
       node.kind === "note"
         ? /only tasks|workflow state/i
         : /archived tasks are read-only/i;
-    assert.match(doc.byId("announcer").textContent, expected, node.title);
+    assert.match(doc.getElementById("announcer").textContent, expected, node.title);
     assert.match(lifecycleFeedback(doc).textContent, expected, node.title);
     assert.equal(countSent(client, "command.preview"), 0, node.title);
     assert.equal(countSent(client, "node.complete"), 0, node.title);
@@ -1857,10 +1813,10 @@ test("missing retry scope refuses before preview and palette/Help disable lifecy
   const { doc, app, client } = harness;
   await connect(harness);
   assert.equal(app.state.retryScope, null);
-  keydown(doc, doc.byId("view"), "KeyX", { key: "x" });
+  keydown(doc, doc.getElementById("view"), "KeyX", { key: "x" });
   await settle();
   await settle();
-  assert.match(doc.byId("announcer").textContent, /retry scope is unavailable/i);
+  assert.match(doc.getElementById("announcer").textContent, /retry scope is unavailable/i);
   assert.match(lifecycleFeedback(doc).textContent, /retry scope is unavailable/i);
   assert.equal(countSent(client, "command.preview"), 0);
   assert.equal(countSent(client, "node.complete"), 0);
@@ -1960,7 +1916,7 @@ test("parent with only note or no-workflow children completes without confirmati
   await connect(harness);
   assert.equal(app.state.detail.model.children[0].isTerminal, null);
   assert.equal(app.state.detail.model.openSubtasks, 0);
-  keydown(doc, doc.byId("view"), "KeyX", { key: "x" });
+  keydown(doc, doc.getElementById("view"), "KeyX", { key: "x" });
   await settle();
   await settle();
   await settle();
@@ -1979,21 +1935,21 @@ test("Mod-Z dismisses the completion toast and lifecycle banner; stale toast act
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
   await settle();
   await settle();
-  assert.equal(byClass(doc.byId("toast-viewport"), "exp-toast").length, 1);
+  assert.equal(byClass(doc.getElementById("toast-viewport"), "exp-toast").length, 1);
   assert.equal(lifecycleFeedback(doc).hidden, false);
   keydown(doc, view, "KeyZ", { key: "z", metaKey: true });
   await settle();
   await settle();
   await settle();
   assert.equal(countSent(client, "history.undo"), 1);
-  assert.equal(byClass(doc.byId("toast-viewport"), "exp-toast").length, 0);
+  assert.equal(byClass(doc.getElementById("toast-viewport"), "exp-toast").length, 0);
   assert.equal(lifecycleFeedback(doc).hidden, true);
-  assert.match(doc.byId("history-feedback").textContent, /Undid Complete task/);
+  assert.match(doc.getElementById("history-feedback").textContent, /Undid Complete task/);
   assert.ok(doc.activeElement.classList.contains("exp-detail-title"));
   assert.equal(app.state.detail.model.keyword, "TODO");
 
@@ -2001,7 +1957,7 @@ test("Mod-Z dismisses the completion toast and lifecycle banner; stale toast act
   await settle();
   await settle();
   await settle();
-  assert.equal(byClass(doc.byId("toast-viewport"), "exp-toast").length, 1);
+  assert.equal(byClass(doc.getElementById("toast-viewport"), "exp-toast").length, 1);
   app.recordAppliedMutation(
     "node.edit_title",
     {
@@ -2018,7 +1974,7 @@ test("Mod-Z dismisses the completion toast and lifecycle banner; stale toast act
     },
     { targetId: "task-1", label: "Edit title" }
   );
-  assert.equal(byClass(doc.byId("toast-viewport"), "exp-toast").length, 0);
+  assert.equal(byClass(doc.getElementById("toast-viewport"), "exp-toast").length, 0);
   assert.equal(lifecycleFeedback(doc).hidden, true);
 
   keydown(doc, view, "KeyZ", { key: "z", metaKey: true });
@@ -2030,7 +1986,7 @@ test("Mod-Z dismisses the completion toast and lifecycle banner; stale toast act
   await settle();
   await settle();
   await settle();
-  const staleUndo = byClass(doc.byId("toast-viewport"), "exp-toast-action")[0];
+  const staleUndo = byClass(doc.getElementById("toast-viewport"), "exp-toast-action")[0];
   assert.ok(staleUndo);
   const undoBefore = countSent(client, "history.undo");
   app.state.history.record({
@@ -2049,11 +2005,11 @@ test("Mod-Z dismisses the completion toast and lifecycle banner; stale toast act
     destructive: false,
     delete: false,
   });
-  await staleUndo.click();
+  await click(staleUndo);
   await settle();
   assert.equal(countSent(client, "history.undo"), undoBefore);
-  assert.match(doc.byId("announcer").textContent, /no longer the latest undo step/);
-  assert.equal(byClass(doc.byId("toast-viewport"), "exp-toast").length, 0);
+  assert.match(doc.getElementById("announcer").textContent, /no longer the latest undo step/);
+  assert.equal(byClass(doc.getElementById("toast-viewport"), "exp-toast").length, 0);
 });
 
 test("history undo and redo refresh Peek over detail, preserve focus and restore detail-only focus", async () => {
@@ -2063,12 +2019,12 @@ test("history undo and redo refresh Peek over detail, preserve focus and restore
   const harness = setup(server, { pathname: "/tasks/task-1" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "Space", { key: " " });
   await settle();
   await settle();
   assert.equal(app.state.peekOpen, true);
-  const peekPanel = () => byClass(doc.byId("peek-region"), "exp-peek")[0];
+  const peekPanel = () => byClass(doc.getElementById("peek-region"), "exp-peek")[0];
   assert.ok(peekPanel());
   keydown(doc, peekPanel(), "KeyX", { key: "x" });
   await settle();
@@ -2140,15 +2096,15 @@ test("lifecycle pending feedback renders Updating and Saving labels on detail, P
     });
     const { doc, app, client } = harness;
     await connect(harness);
-    const view = doc.byId("view");
+    const view = doc.getElementById("view");
     if (surface === "peek") {
       keydown(doc, view, "Space", { key: " " });
       await settle();
       await settle();
-      keydown(doc, byClass(doc.byId("peek-region"), "exp-peek")[0], "KeyX", { key: "x" });
+      keydown(doc, byClass(doc.getElementById("peek-region"), "exp-peek")[0], "KeyX", { key: "x" });
     } else if (surface === "row" || surface === "card") {
       const control = surface === "row" ? byClass(view, "node")[0] : byClass(view, "exp-board-card")[0];
-      await control.click();
+      await click(control);
       await settle();
       app.executeCommand(
         "node.complete",
@@ -2176,7 +2132,7 @@ test("lifecycle pending feedback renders Updating and Saving labels on detail, P
       surface === "detail"
         ? byClass(view, "exp-detail")[0]
         : surface === "peek"
-          ? byClass(doc.byId("peek-region"), "exp-peek")[0]
+          ? byClass(doc.getElementById("peek-region"), "exp-peek")[0]
           : surface === "card"
             ? byClass(view, "exp-card-wrap")[0]
             : byClass(view, "exp-row")[0];
@@ -2212,7 +2168,7 @@ test("lifecycle pending feedback renders Updating and Saving labels on detail, P
         surface === "detail"
           ? byClass(view, "exp-detail")[0]
           : surface === "peek"
-            ? byClass(doc.byId("peek-region"), "exp-peek")[0]
+            ? byClass(doc.getElementById("peek-region"), "exp-peek")[0]
             : surface === "card"
               ? byClass(view, "exp-card-wrap")[0]
               : byClass(view, "exp-row")[0],
@@ -2225,7 +2181,7 @@ test("lifecycle pending feedback renders Updating and Saving labels on detail, P
       surface === "detail"
         ? byClass(view, "exp-detail")[0]
         : surface === "peek"
-          ? byClass(doc.byId("peek-region"), "exp-peek")[0]
+          ? byClass(doc.getElementById("peek-region"), "exp-peek")[0]
           : surface === "card"
             ? byClass(view, "exp-card-wrap")[0]
             : byClass(view, "exp-row")[0];
@@ -2245,7 +2201,7 @@ function customWorkflow() {
 }
 
 function structureOptions(doc) {
-  return byClass(doc.byId("modal-root"), "exp-structure-option");
+  return byClass(doc.getElementById("modal-root"), "exp-structure-option");
 }
 
 test("detail State trigger and s picker preview/apply workflow state with pending, scroll and focus preserved", async () => {
@@ -2257,15 +2213,15 @@ test("detail State trigger and s picker preview/apply workflow state with pendin
   const harness = setup(server, { pathname: "/tasks/task-1", gates: [gate] });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
-  const main = doc.byId("main-content");
+  const view = doc.getElementById("view");
+  const main = doc.getElementById("main-content");
   main.scrollTop = 44;
   let trigger = findById(view, "detail-state-trigger");
   assert.ok(trigger);
   assert.equal(trigger.disabled, false);
   assert.match(allText(trigger), /TODO/);
 
-  await trigger.click();
+  await click(trigger);
   await settle();
   assert.ok(app.state.structurePicker);
   assert.equal(app.state.structurePicker.commandId, "node.set_workflow_state");
@@ -2284,7 +2240,7 @@ test("detail State trigger and s picker preview/apply workflow state with pendin
   assert.ok(app.state.structurePicker);
   const work = structureOptions(doc).find((option) => allText(option) === "WORK");
   assert.ok(work);
-  const choice = work.click();
+  const choice = click(work);
   await gate.entered;
   assert.equal(countSent(client, "command.preview"), 1);
   assert.equal(countSent(client, "node.set_workflow_state"), 1);
@@ -2325,30 +2281,30 @@ test("Peek State trigger and s picker target the peeked task and preserve select
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const rows = byClass(view, "node");
   const peekRow = rows.find((row) => /Peek task/.test(row.getAttribute("aria-label") || ""));
   assert.ok(peekRow);
-  await peekRow.click();
+  await click(peekRow);
   await settle();
   const selectedKey = app.state.selectedKey;
   keydown(doc, view, "Space", { key: " " });
   await settle();
   await settle();
   assert.equal(app.state.peekOpen, true);
-  const peekRegion = doc.byId("peek-region");
+  const peekRegion = doc.getElementById("peek-region");
   let body = byClass(peekRegion, "exp-peek-body")[0];
   body.scrollTop = 23;
   let trigger = findById(peekRegion, "peek-state-trigger");
   assert.ok(trigger);
   assert.equal(trigger.disabled, false);
-  await trigger.click();
+  await click(trigger);
   await settle();
   assert.ok(app.state.structurePicker);
   assert.equal(app.state.structurePicker.returnTarget.surface, "peek");
-  const closePicker = byClass(doc.byId("modal-root"), "exp-modal-close")[0];
+  const closePicker = byClass(doc.getElementById("modal-root"), "exp-modal-close")[0];
   assert.ok(closePicker);
-  await closePicker.click();
+  await click(closePicker);
   await settle();
   assert.equal(app.state.structurePicker, null);
   assert.ok(
@@ -2364,7 +2320,7 @@ test("Peek State trigger and s picker target the peeked task and preserve select
   assert.ok(app.state.structurePicker);
   const work = structureOptions(doc).find((option) => allText(option) === "WORK");
   assert.ok(work);
-  await work.click();
+  await click(work);
   await settle();
   await settle();
   await settle();
@@ -2404,12 +2360,12 @@ test("detail State trigger with another Peek open mutates the explicit detail ta
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const rowA = byClass(view, "node").find((row) =>
     /Detail task/.test(row.getAttribute("aria-label") || "")
   );
   assert.ok(rowA);
-  await rowA.click();
+  await click(rowA);
   await settle();
   await app.executeCommand(
     "detail.open",
@@ -2427,13 +2383,13 @@ test("detail State trigger with another Peek open mutates the explicit detail ta
   assert.equal(app.state.peekCurrentId, "task-b");
   const trigger = findById(view, "detail-state-trigger");
   assert.ok(trigger);
-  await trigger.click();
+  await click(trigger);
   await settle();
   assert.ok(app.state.structurePicker);
   assert.equal(app.state.structurePicker.nodeId, "task-a");
   const work = structureOptions(doc).find((option) => allText(option) === "WORK");
   assert.ok(work);
-  await work.click();
+  await click(work);
   await settle();
   await settle();
   await settle();
@@ -2460,7 +2416,7 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
   });
   const readOnly = setup(readOnlyServer, { pathname: "/tasks/task-1" });
   await connect(readOnly);
-  const roTrigger = findById(readOnly.doc.byId("view"), "detail-state-trigger");
+  const roTrigger = findById(readOnly.doc.getElementById("view"), "detail-state-trigger");
   assert.ok(roTrigger);
   assert.equal(roTrigger.disabled, true);
   assert.match(roTrigger.getAttribute("aria-label"), /read-only/i);
@@ -2472,7 +2428,7 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
   await settle();
   assert.equal(roOutcome.kind, "disabled");
   assert.match(roOutcome.reason, /read-only/i);
-  assert.match(readOnly.doc.byId("announcer").textContent, /read-only/i);
+  assert.match(readOnly.doc.getElementById("announcer").textContent, /read-only/i);
   assert.equal(countSent(readOnly.client, "command.preview"), 0);
 
   const pendingServer = createServer({
@@ -2482,7 +2438,7 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
   const pending = setup(pendingServer, { pathname: "/tasks/task-1" });
   const { doc, app, client } = pending;
   await connect(pending);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const flags = [
     ["boardPending", { id: "other", method: "node.set_workflow_state" }, /active board move/],
     ["structurePending", true, /active structure edit/],
@@ -2556,7 +2512,7 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
     const server = createServer({ nodes: [node], workflowMethods: true });
     const harness = setup(server, { pathname: `/tasks/${node.id}` });
     await connect(harness);
-    const trigger = findById(harness.doc.byId("view"), "detail-state-trigger");
+    const trigger = findById(harness.doc.getElementById("view"), "detail-state-trigger");
     assert.ok(trigger, node.id);
     assert.equal(trigger.disabled, true, node.id);
     assert.match(trigger.getAttribute("aria-label"), expected, node.id);
@@ -2568,7 +2524,7 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
     await settle();
     assert.equal(outcome.kind, "disabled", node.id);
     assert.match(outcome.reason, expected, node.id);
-    assert.match(harness.doc.byId("announcer").textContent, expected, node.id);
+    assert.match(harness.doc.getElementById("announcer").textContent, expected, node.id);
     assert.equal(countSent(harness.client, "command.preview"), 0, node.id);
     assert.equal(countSent(harness.client, "node.set_workflow_state"), 0, node.id);
   }
@@ -2590,17 +2546,17 @@ test("stale and uncertain workflow state changes keep state, restore detail focu
     });
     const { doc, app, client } = harness;
     await connect(harness);
-    const view = doc.byId("view");
-    const main = doc.byId("main-content");
+    const view = doc.getElementById("view");
+    const main = doc.getElementById("main-content");
     main.scrollTop = 44;
     if (mode === "stale") server.bumpRevision();
     let trigger = findById(view, "detail-state-trigger");
     assert.ok(trigger);
-    await trigger.click();
+    await click(trigger);
     await settle();
     const work = structureOptions(doc).find((option) => allText(option) === "WORK");
     assert.ok(work);
-    await work.click();
+    await click(work);
     await settle();
     await settle();
     await settle();
@@ -2609,7 +2565,7 @@ test("stale and uncertain workflow state changes keep state, restore detail focu
     assert.equal(countSent(client, "command.preview"), 1, mode);
     assert.equal(countSent(client, "node.set_workflow_state"), expectedApply, mode);
     assert.equal(server.state.nodes.get("task-1").keyword, mode === "stale" ? "TODO" : "WORK", mode);
-    assert.equal(doc.byId("stale").hidden, false, mode);
+    assert.equal(doc.getElementById("stale").hidden, false, mode);
     assert.equal(app.state.stale, true, mode);
     assert.equal(main.scrollTop, 44, mode);
     assert.ok(
@@ -2619,7 +2575,7 @@ test("stale and uncertain workflow state changes keep state, restore detail focu
       `${mode} active=${doc.activeElement && (doc.activeElement.id || doc.activeElement.className || doc.activeElement.tagName)}`
     );
     assert.equal(countSent(client, "node.set_workflow_state"), expectedApply, `${mode} no automatic retry`);
-    await doc.byId("reload").click();
+    await click(doc.getElementById("reload"));
     await settle();
     await settle();
     await settle();
@@ -2658,7 +2614,7 @@ test("pending writes block lifecycle and workflow status changes with named reas
       const outcome = await app.executeCommand(command, target, { source: "key", args: {} });
       assert.equal(outcome && outcome.kind, "disabled", `${command} ${key}`);
       assert.match(outcome.reason, pattern, `${command} ${key}`);
-      assert.match(doc.byId("announcer").textContent, pattern, `${command} ${key}`);
+      assert.match(doc.getElementById("announcer").textContent, pattern, `${command} ${key}`);
       assert.equal(countSent(client, "command.preview"), previews, `${command} ${key}`);
       assert.equal(
         countSent(client, "node.complete") + countSent(client, "node.set_workflow_state"),
@@ -2720,18 +2676,18 @@ test("m p from Peek moves the peeked task under the chosen parent and keeps Peek
   const harness = setup(server, { pathname: "/tasks" });
   const { doc, app, client } = harness;
   await connect(harness);
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const row = byClass(view, "node").find((candidate) =>
     /Peek child/.test(candidate.getAttribute("aria-label") || "")
   );
   assert.ok(row);
-  await row.click();
+  await click(row);
   await settle();
   await app.dispatchCommand("peek.open", null, { nodeKey: "task-1" });
   await settle();
   await settle();
   assert.equal(app.state.peekOpen, true);
-  const peekRegion = doc.byId("peek-region");
+  const peekRegion = doc.getElementById("peek-region");
   const peekPanel = byClass(peekRegion, "exp-peek")[0];
   keydown(doc, peekPanel, "KeyM", { key: "m" });
   keydown(doc, peekPanel, "KeyP", { key: "p" });
@@ -2743,7 +2699,7 @@ test("m p from Peek moves the peeked task under the chosen parent and keeps Peek
     /Move under Project launch/.test(allText(candidate))
   );
   assert.ok(option);
-  await option.click();
+  await click(option);
   await settle();
   await settle();
   await settle();
@@ -2777,12 +2733,12 @@ test("structure picker stale refusal keeps focus on detail heading and Peek titl
     const harness = setup(server, { pathname: "/tasks" });
     const { doc, app, client } = harness;
     await connect(harness);
-    const view = doc.byId("view");
+    const view = doc.getElementById("view");
     const row = byClass(view, "node").find((candidate) =>
       /Stale child/.test(candidate.getAttribute("aria-label") || "")
     );
     assert.ok(row);
-    await row.click();
+    await click(row);
     await settle();
     if (surface === "detail") {
       await app.executeCommand(
@@ -2800,7 +2756,7 @@ test("structure picker stale refusal keeps focus on detail heading and Peek titl
       assert.equal(app.state.peekOpen, true);
     }
     const targetRoot =
-      surface === "peek" ? byClass(doc.byId("peek-region"), "exp-peek")[0] : view;
+      surface === "peek" ? byClass(doc.getElementById("peek-region"), "exp-peek")[0] : view;
     keydown(doc, targetRoot, "KeyM", { key: "m" });
     keydown(doc, targetRoot, "KeyP", { key: "p" });
     await settle();
@@ -2811,7 +2767,7 @@ test("structure picker stale refusal keeps focus on detail heading and Peek titl
       /Move under Project launch/.test(allText(candidate))
     );
     assert.ok(option, surface);
-    await option.click();
+    await click(option);
     await settle();
     await settle();
     await settle();
@@ -2834,7 +2790,7 @@ test("structure picker stale refusal keeps focus on detail heading and Peek titl
           (active.classList.contains("exp-peek-title") ||
             active.classList.contains("exp-peek") ||
             active.id === "peek-state-trigger" ||
-            allElements(doc.byId("peek-region"), (node) => node === active).length > 0),
+            allElements(doc.getElementById("peek-region"), (node) => node === active).length > 0),
         `peek stale focus ${active && (active.id || active.className || active.tagName)}`
       );
     }

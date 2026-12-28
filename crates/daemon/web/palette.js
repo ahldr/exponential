@@ -1,12 +1,9 @@
 "use strict";
 
-(function (root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory(require("./commands.js"), require("./keys.js"));
-  } else {
-    root.ExponentialPalette = factory(root.ExponentialCommands, root.ExponentialKeys);
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Commands, Keys) {
+module.exports = (() => {
+  const Commands = require("./commands.js");
+  const Keys = require("./keys.js");
+
   const SECTION_ORDER = ["Actions", "Create", "Navigate", "View", "Device"];
   const MAX_QUERY_LENGTH = 120;
   const MAX_RECENTS = 10;
@@ -741,4 +738,4 @@
     buildPaletteResults,
     createPaletteModel,
   });
-});
+})();

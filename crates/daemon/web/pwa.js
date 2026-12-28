@@ -1,17 +1,7 @@
 "use strict";
 
-(function exposePwa(root, factory) {
-  const api = factory();
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = api;
-  } else {
-    root.ExponentialPwa = api;
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function createPwaApi() {
-  const policy =
-    typeof module !== "undefined" && module.exports
-      ? require("./pwa-policy.js")
-      : globalThis.ExponentialPwaPolicy;
+module.exports = (() => {
+  const policy = require("./pwa-policy.js");
   const ASSET_VERSION_PATH = "/asset-version.json";
   const SERVICE_WORKER_PATH = "/sw.js";
   const SERVICE_STATE_EVENT = "exp:pwa-service-state";
@@ -52,6 +42,8 @@
       options.MessageChannel ||
       (win && win.MessageChannel) ||
       (typeof MessageChannel !== "undefined" ? MessageChannel : null);
+    const pendingVersions = new Set();
+    const trackedWorkers = new WeakSet();
 
     const state = {
       started: false,
@@ -178,7 +170,7 @@
     function requestWorkerVersion(controller) {
       return new Promise((resolve) => {
         if (
-          !controller ||
+          state.stopped || !controller ||
           typeof controller.postMessage !== "function" ||
           typeof MessageChannelImpl !== "function"
         ) {
@@ -191,9 +183,14 @@
           if (settled) return;
           settled = true;
           if (timer !== null) cancelTimeout(timer);
+          pendingVersions.delete(finish);
+          channel.port1.onmessage = null;
+          channel.port1.close?.();
+          channel.port2.close?.();
           resolve(value);
         };
         const channel = new MessageChannelImpl();
+        pendingVersions.add(finish);
         channel.port1.onmessage = (event) => {
           const data = event && event.data;
           finish(data && policy.isAssetVersion(data.version) ? data.version : null);
@@ -237,8 +234,9 @@
     }
 
     function trackWorker(worker) {
-      if (!worker || typeof worker.addEventListener !== "function") return;
-      worker.addEventListener("statechange", () => {
+      if (!worker || trackedWorkers.has(worker)) return;
+      trackedWorkers.add(worker);
+      listen(worker, "statechange", () => {
         if (
           state.installingWorker === worker &&
           ["installed", "activated", "redundant"].includes(worker.state)
@@ -278,6 +276,7 @@
     }
 
     async function reloadForUpdate() {
+      if (state.stopped) return;
       if (state.waitingWorker && typeof state.waitingWorker.postMessage === "function") {
         activateWaitingWorker();
         return;
@@ -291,6 +290,7 @@
           // Update check failure keeps the current shell; the prompt remains.
         }
       }
+      if (state.stopped) return;
       if (state.waitingWorker) {
         activateWaitingWorker();
         return;
@@ -310,11 +310,12 @@
       hideServiceUnavailable();
       if (!result.version) return;
       state.serverVersion = result.version;
-      const baseline =
-        state.baselineVersion !== null
-          ? state.baselineVersion
-          : (state.baselineVersion = await resolveBaselineVersion(result.version));
-      if (result.version !== baseline) {
+      if (state.baselineVersion === null) {
+        const baseline = await resolveBaselineVersion(result.version);
+        if (state.stopped) return;
+        state.baselineVersion ??= baseline;
+      }
+      if (result.version !== state.baselineVersion) {
         showUpdateAvailable();
         const registration = state.registration;
         if (registration && typeof registration.update === "function") {
@@ -335,6 +336,7 @@
           scope: "/",
           updateViaCache: "none",
         });
+        if (state.stopped) return;
         state.registration = registration;
         if (registration.waiting) {
           state.waitingWorker = registration.waiting;
@@ -371,7 +373,7 @@
     }
 
     async function start() {
-      if (state.started) return;
+      if (state.started || state.stopped) return;
       state.started = true;
       listenWindowEvents();
       await registerServiceWorker();
@@ -384,7 +386,9 @@
     }
 
     function stop() {
+      if (state.stopped) return;
       state.stopped = true;
+      for (const finish of pendingVersions) finish(null);
       if (state.timer !== null) {
         cancelInterval(state.timer);
         state.timer = null;
@@ -395,6 +399,8 @@
         }
       }
       state.listeners = [];
+      removeBanner("service-unavailable");
+      removeBanner("update-available");
     }
 
     return {
@@ -418,22 +424,4 @@
     SERVICE_UNAVAILABLE_MESSAGE,
     createPwaController,
   };
-});
-
-if (
-  typeof window !== "undefined" &&
-  typeof document !== "undefined" &&
-  typeof module === "undefined"
-) {
-  const startPwa = () => {
-    if (!globalThis.ExponentialPwaPolicy || !globalThis.ExponentialPwa) return;
-    const controller = globalThis.ExponentialPwa.createPwaController();
-    globalThis.ExponentialPwaController = controller;
-    controller.start();
-  };
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", startPwa, { once: true });
-  } else {
-    startPwa();
-  }
-}
+})();

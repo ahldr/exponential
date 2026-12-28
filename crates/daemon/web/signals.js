@@ -1,10 +1,7 @@
 "use strict";
 
-(function attachExpSignals(globalScope) {
-  const safe =
-    typeof module !== "undefined" && module.exports
-      ? require("./safe-dom.js")
-      : globalScope.ExpSafeDom;
+module.exports = (() => {
+  const safe = require("./safe-dom.js");
   const { h, icon, createSvg } = safe;
   const LABEL_COLORS = ["slate", "blue", "cyan", "green", "amber", "orange", "rose", "violet"];
 
@@ -230,6 +227,5 @@
     progressBar,
     progressRing,
   };
-  if (globalScope) globalScope.ExpSignals = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

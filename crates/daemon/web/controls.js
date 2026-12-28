@@ -1,18 +1,9 @@
 "use strict";
 
-(function attachExpControls(globalScope) {
-  const safe =
-    typeof module !== "undefined" && module.exports
-      ? require("./safe-dom.js")
-      : globalScope.ExpSafeDom;
-  const signals =
-    typeof module !== "undefined" && module.exports
-      ? require("./signals.js")
-      : globalScope.ExpSignals;
-  const dates =
-    typeof module !== "undefined" && module.exports
-      ? require("./dates.js")
-      : globalScope.ExpDates;
+module.exports = (() => {
+  const safe = require("./safe-dom.js");
+  const signals = require("./signals.js");
+  const dates = require("./dates.js");
   const { h, icon } = safe;
   const { statusGlyph, priorityGlyph, countBadge } = signals;
   const { parseIsoDate, isoFromUtcDate } = dates;
@@ -365,6 +356,5 @@
     datePicker,
     commandPalette,
   };
-  if (globalScope) globalScope.ExpControls = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();
