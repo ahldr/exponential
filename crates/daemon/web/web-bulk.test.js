@@ -1888,6 +1888,108 @@ test("held batch.apply marks pending rows without optimistic writes, blocks dupl
   assert.equal(batchCalls(), 1);
 });
 
+test("reconnect clears a held batch.apply back to an actionable preview and closed modal", async () => {
+  const gates = [];
+  const harness = await setup({
+    gates,
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-one": { priority: "C" } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
+  const { doc, server, app, client } = harness;
+  const gate = createGate("batch.apply", "before");
+  gates.push(gate);
+  const batchCalls = () => client.sent.filter((entry) => entry.method === "batch.apply").length;
+  await selectRow(doc, "task-one");
+  await click(selectionAction(doc, "bulk.setPriority"));
+  await settle();
+  const select = allElements(
+    modal(doc),
+    (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
+  )[0];
+  select.value = "low";
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
+  await settle();
+  await click(modalButton(doc, "bulk-apply"));
+  await settle();
+  await gate.entered;
+  assert.equal(app.state.bulkDialog.phase, "applying");
+  assert.equal(app.state.bulkPending === null, false);
+  assert.equal(rowFor(doc, "task-one").getAttribute("data-pending"), "true");
+
+  await app.connectToVault();
+  await settle();
+  assert.equal(app.state.connected, true);
+  assert.equal(doc.getElementById("status").textContent, "Connected");
+  assert.equal(app.state.bulkPending, null);
+  assert.equal(app.state.bulkDialog.phase, "preview");
+  assert.match(allText(modal(doc)), /3 selected|1 selected|Preview/);
+  assert.equal(allText(modal(doc)).includes("Applying"), false);
+  const reapply = modalButton(doc, "bulk-apply");
+  assert.ok(reapply);
+  assert.equal(reapply.disabled, false);
+  assert.equal(rowFor(doc, "task-one").getAttribute("data-pending"), "false");
+  assert.equal(rowFor(doc, "task-one").getAttribute("aria-busy"), "false");
+  assert.equal(
+    allElements(
+      selectionToolbar(doc),
+      (node) => node.classList && node.classList.contains("exp-selection-pending")
+    ).length,
+    0
+  );
+
+  const escape = keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await settle();
+  assert.equal(app.state.bulkDialog, null);
+  assert.equal(app.state.bulkPending, null);
+  assert.equal(modal(doc).children.length, 0);
+
+  gate.release();
+  await settle();
+  await settle();
+  assert.equal(app.state.connected, true);
+  assert.equal(app.state.stale, false);
+  assert.equal(doc.getElementById("status").textContent, "Connected");
+  assert.equal(app.state.bulkDialog, null);
+  assert.equal(app.state.bulkPending, null);
+  assert.equal(batchCalls(), 1);
+  assert.equal(server.state.batches.length, 1);
+});
+
 test("uncertain batch outcome keeps unknown receipts, selection and preview, never auto-retries and reconciles only after Reload", async () => {
   const gates = [];
   const harness = await setup({

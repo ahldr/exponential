@@ -1260,6 +1260,49 @@ test("lost capture response keeps draft, blocks automatic replay, shows possible
   assert.match(harness.doc.getElementById("announcer").textContent, /already exists|no change/i);
 });
 
+test("reconnect clears a held composer submit and lets a later submit proceed without the expired response", async () => {
+  const gates = [];
+  const server = createServer();
+  const harness = setup(server, { gates });
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  typeTitle(harness, "Held capture");
+  const gate = createGate("inbox.capture", "before");
+  gates.push(gate);
+  pressModEnter(harness);
+  await settle();
+  await gate.entered;
+  assert.equal(countSent(harness.client, "inbox.capture"), 1);
+  assert.equal(harness.app.state.composer.pending, true);
+  assert.equal(harness.app.state.composer.phase, "pending");
+  assert.equal(harness.doc.getElementById("composer-dialog").getAttribute("aria-busy"), "true");
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+
+  await harness.app.connectToVault();
+  await settle();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.doc.getElementById("status").textContent, "Connected");
+  assert.equal(harness.app.state.composer.pending, false);
+  assert.equal(harness.app.state.composer.phase, "idle");
+  assert.equal(harness.doc.getElementById("composer-title").value, "Held capture");
+  assert.equal(harness.doc.getElementById("composer-dialog").getAttribute("aria-busy"), "false");
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
+
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "inbox.capture"), 2);
+  assert.equal(server.state.writes, 1);
+  gate.release();
+  await settle();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.app.state.stale, false);
+  assert.equal(harness.app.state.composer, null);
+  assert.equal(server.state.writes, 1);
+});
+
 test("transport failure before capture write blocks replay, preserves draft and resubmits with the same retry key after reload", async () => {
   const gates = [];
   const server = createServer();

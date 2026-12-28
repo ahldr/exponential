@@ -938,6 +938,56 @@ test("uncertain field responses keep drafts, block replay until explicit Reload,
   assert.equal(app.state.fieldEditor, null);
 });
 
+test("paged field reconnect after closing the uncertain editor reconciles preserved feedback and unlocks the field", async () => {
+  const failures = [{ method: "node.set_priority", transport: true, message: "connection reset" }];
+  const harness = await setupFields({}, { failures });
+  const { doc, app, server } = harness;
+  await click(fieldControl(doc, "detail", "priority"));
+  await settle();
+  const input = fieldEditorInput(doc, "detail", "priority");
+  input.value = "high";
+  fire(input, "change");
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
+  await settle();
+  await settle();
+  assert.equal(app.state.stale, true);
+  assert.equal(app.state.fieldFeedback.get("task-paged:priority").phase, "uncertain");
+  assert.ok(allText(doc.getElementById("view")).includes("We couldn’t confirm the save. Check the file before trying again."));
+
+  await click(doc.getElementById("connect"));
+  await settle();
+  assert.equal(app.state.stale, true);
+  assert.equal(app.state.fieldEditor.field, "priority");
+  assert.equal(app.state.fieldFeedback.get("task-paged:priority").phase, "uncertain");
+
+  const cancel = byClass(doc.getElementById("view"), "exp-field-cancel")[0];
+  assert.ok(cancel);
+  await click(cancel);
+  await settle();
+  assert.equal(app.state.fieldEditor, null);
+
+  await click(doc.getElementById("connect"));
+  await settle();
+  assert.equal(app.state.connected, true);
+  assert.equal(app.state.stale, false);
+  const feedback = app.state.fieldFeedback.get("task-paged:priority");
+  assert.ok(feedback);
+  assert.equal(feedback.phase, "reloaded");
+  assert.equal(feedback.reconciled, true);
+  assert.equal(feedback.reloadOffer, false);
+  assert.equal(feedback.reloadRequired, false);
+  assert.equal(feedback.message, "Reloaded the latest vault; the previous change was not replayed.");
+  const viewText = allText(doc.getElementById("view"));
+  assert.ok(viewText.includes("Reloaded the latest vault; the previous change was not replayed."));
+  assert.equal(viewText.includes("We couldn’t confirm the save."), false);
+  assert.equal(
+    byClass(doc.getElementById("view"), "exp-field-reload").some((button) => !button.hidden),
+    false
+  );
+  assert.equal(countSent(harness.client, "node.set_priority"), 1);
+  assert.equal(server.state.writes, 0);
+});
+
 test("read-only and missing-capability fields are disabled with explicit reasons and zero writes", async () => {
   const readOnly = await setupFields({ editing: false });
   const roView = readOnly.doc.getElementById("view");

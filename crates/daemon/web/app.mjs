@@ -117,9 +117,14 @@ function mountApp(options, dispose) {
     if (!currentConnection(id)) throw new ExpiredConnection();
   }
 
+  function feedbackCurrent(epoch, feedback) {
+    if (currentConnection(epoch)) return true;
+    return !disposed && Boolean(feedback && feedback.reconciled);
+  }
+
   function guardFeedback(handler, epoch = connection) {
     return (feedback) => {
-      if (!currentConnection(epoch)) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
       return handler(feedback);
     };
   }
@@ -159,7 +164,48 @@ function mountApp(options, dispose) {
     state.boardPending = null;
     state.treePending = null;
     state.bulkPending = null;
+    const bulkDialog = state.bulkDialog;
+    if (bulkDialog) {
+      if (bulkDialog.phase === "applying" || bulkDialog.phase === "refreshing") {
+        if (bulkDialog.preview) {
+          bulkDialog.phase = "preview";
+          bulkDialog.savingVisible = false;
+          bulkDialog.refreshing = false;
+          state.modalFocusKey = "bulk:cancel";
+        } else {
+          closeBulkDialog({ restoreFocus: false, closeLayer: true });
+        }
+      } else if (bulkDialog.phase === "previewing") {
+        const action = Modules.bulk ? Modules.bulk.action(bulkDialog.actionId) : null;
+        if (bulkDialog.preview) {
+          bulkDialog.phase = "preview";
+          state.modalFocusKey = "bulk:cancel";
+        } else if (action && action.requiresInput) {
+          bulkDialog.phase = "pick";
+          state.modalFocusKey = "bulk:input";
+        } else {
+          closeBulkDialog({ restoreFocus: false, closeLayer: true });
+        }
+      }
+    }
     state.selectionBusy = false;
+    if (state.selectionDialog) state.selectionDialog.busy = false;
+    const composer = state.composer;
+    if (composer) {
+      const pending =
+        composer.pending ||
+        composer.acknowledged ||
+        ["pending", "saving", "acknowledged"].includes(composer.phase);
+      if (pending) {
+        composer.pending = false;
+        composer.acknowledged = false;
+        composer.savingVisible = false;
+        if (["pending", "saving", "acknowledged"].includes(composer.phase)) {
+          composer.phase = "idle";
+        }
+      }
+      if (pending || composer.reloading) composer.reloading = false;
+    }
     for (const [key, entry] of state.fieldFeedback) {
       if (
         entry &&
@@ -170,6 +216,33 @@ function mountApp(options, dispose) {
     }
     state.reloading = false;
     state.checking = false;
+  }
+
+  function syncConnectionCommandUi() {
+    syncLifecyclePendingDom();
+    if (state.detail) state.detail.pending = false;
+    syncBoardPendingDom();
+    if (state.composer) {
+      updateComposerUi();
+      syncComposerLayer();
+    }
+    updateAllFieldFeedbackDom();
+    if (state.inlineEditor) syncInlineTitleEditorDom();
+    if (state.bulkDialog) {
+      syncBulkModalPending(false);
+      renderModal();
+      syncBackgroundInert();
+    } else if (state.selectionDialog) {
+      renderModal();
+      syncBackgroundInert();
+    }
+    if (isPaged()) {
+      refreshPagedSelectionDom();
+      renderSelectionToolbar();
+      updatePagedControls();
+    }
+    updateEditPanel();
+    syncEngineState();
   }
 
   const shell = Array.from(doc.querySelectorAll("#app-shell, #palette-layer, #help-layer, #announcer"),
@@ -7118,6 +7191,7 @@ function mountApp(options, dispose) {
     const id = ++connection;
     commandDispatcher.reset({ preserveSettled: true });
     clearConnectionCommandState();
+    syncConnectionCommandUi();
     state.source?.dispose();
     state.attempted = true;
     connectButton.disabled = true;
@@ -7272,6 +7346,7 @@ function mountApp(options, dispose) {
         reloadButton.disabled = !(state.snapshot || state.workspace || state.detail);
         updatePagedControls();
         updateShellControls();
+        syncConnectionCommandUi();
       }
     }
   }
@@ -7348,7 +7423,9 @@ function mountApp(options, dispose) {
       onReconciled: (feedback) => {
         state.commandFeedback = feedback;
         state.saving = false;
+        state.editNotice = "";
         updateEditPanel();
+        if (state.inlineEditor) syncInlineTitleEditorDom();
       },
       onPending: (feedback) => {
         state.commandFeedback = feedback;
@@ -10061,8 +10138,13 @@ function mountApp(options, dispose) {
     const done = kind === "delete" ? "Deleted" : "Duplicated";
     const noun = kind === "delete" ? "delete" : "duplicate";
     return (feedback) => {
-      if (!currentConnection(epoch)) return;
-      if (feedback && feedback.reconciled) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
+      if (feedback && feedback.reconciled) {
+        setTreePending(null);
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        return;
+      }
       const phase = feedback && feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
         const surface = {
@@ -10768,9 +10850,14 @@ function mountApp(options, dispose) {
       syncEngineState();
     };
     const onState = (feedback) => {
-      if (!currentConnection(epoch)) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
       state.structureFeedback = feedback;
-      if (feedback.reconciled) return;
+      if (feedback.reconciled) {
+        state.structurePending = false;
+        state.editNotice = "";
+        finish();
+        return;
+      }
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
         state.structurePending = true;
@@ -11677,6 +11764,13 @@ function mountApp(options, dispose) {
           actionLabel: "Undo",
           historyEntryId: topUndo ? topUndo.id : null,
         });
+        finish();
+      },
+      onReconciled: () => {
+        settlePending();
+        state.editNotice = "";
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
         finish();
       },
       beforeFailure: (_phase, _feedback, shared) => {
@@ -12718,7 +12812,7 @@ function mountApp(options, dispose) {
       syncEngineState();
     };
     const onState = (feedback) => {
-      if (!currentConnection(epoch)) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
       if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
@@ -13399,8 +13493,14 @@ function mountApp(options, dispose) {
       updateLifecyclePendingDom(false, target);
     };
     const onState = (feedback) => {
-      if (!currentConnection(epoch)) return;
-      if (feedback.reconciled) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
+      if (feedback.reconciled) {
+        settlePending();
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        syncEngineState();
+        return;
+      }
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
         state.lifecyclePending = pendingRef;
@@ -14087,6 +14187,12 @@ function mountApp(options, dispose) {
           actionLabel: "Undo",
           historyEntryId: topUndo ? topUndo.id : null,
         });
+      },
+      onReconciled: () => {
+        settlePending();
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        syncEngineState();
       },
       beforeFailure: (_phase, _feedback, shared) => {
         settlePending();
@@ -18657,15 +18763,13 @@ function mountApp(options, dispose) {
 
   function handleFieldFeedback(key, context, epoch = connection) {
     return (feedback) => {
-      if (!currentConnection(epoch)) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
       if (feedback.reconciled) {
         const existing = state.fieldFeedback.get(key);
         if (existing) {
-          state.fieldFeedback.set(key, {
-            ...existing,
-            reconciled: true,
-            reloadRequired: false,
-          });
+          state.fieldFeedback.set(key, reconciledFieldFeedback(existing, key));
+          updateAllFieldFeedbackDom();
+          syncEngineState();
         }
         return;
       }
@@ -19216,6 +19320,23 @@ function mountApp(options, dispose) {
     };
   }
 
+  function reconciledFieldFeedback(entry, key) {
+    return {
+      ...entry,
+      phase: "reloaded",
+      pending: false,
+      acknowledged: false,
+      reconciled: true,
+      reloadRequired: false,
+      message:
+        state.fieldEditor && state.fieldEditor.key === (key || entry.key)
+          ? "Latest revision loaded; save again to reapply."
+          : "Reloaded the latest vault; the previous change was not replayed.",
+      reloadOffer: false,
+      copyOffer: false,
+    };
+  }
+
   function afterFieldReload() {
     for (const [key, feedback] of state.fieldFeedback.entries()) {
       if (!feedback) continue;
@@ -19225,17 +19346,7 @@ function mountApp(options, dispose) {
         feedback.phase === "retry-conflict" ||
         feedback.phase === "refresh-failed"
       ) {
-        state.fieldFeedback.set(key, {
-          ...feedback,
-          phase: "reloaded",
-          pending: false,
-          message:
-            state.fieldEditor && state.fieldEditor.key === key
-              ? "Latest revision loaded; save again to reapply."
-              : "Reloaded the latest vault; the previous change was not replayed.",
-          reloadOffer: false,
-          copyOffer: false,
-        });
+        state.fieldFeedback.set(key, reconciledFieldFeedback(feedback, key));
       }
     }
     if (state.fieldEditor) state.fieldEditor.shouldFocus = true;
