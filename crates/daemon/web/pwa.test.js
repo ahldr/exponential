@@ -467,14 +467,21 @@ function setupController(options = {}) {
   win.events = [];
   win.addEventListener("exp:pwa-service-state", (event) => win.events.push(event));
   win.reloadCalls = 0;
-  const timers = { intervals: [], cleared: [], intervalCallback: null };
+  const timers = {
+    intervals: [],
+    cleared: [],
+    intervalCallback: null,
+    nextTimeout: 1,
+    timeouts: new Map(),
+    clearedTimeouts: [],
+  };
   const controller = createPwaController({
     window: win,
     document: doc,
     navigator: options.navigator || {},
     fetch: options.fetch,
     location: { reload() { win.reloadCalls += 1; } },
-    MessageChannel: FakeMessageChannel,
+    MessageChannel: options.MessageChannel || FakeMessageChannel,
     setInterval(callback, milliseconds) {
       timers.intervalCallback = callback;
       timers.intervals.push(milliseconds);
@@ -484,9 +491,15 @@ function setupController(options = {}) {
       timers.cleared.push(handle);
     },
     setTimeout(callback) {
-      return 1;
+      const id = timers.nextTimeout;
+      timers.nextTimeout += 1;
+      timers.timeouts.set(id, callback);
+      return id;
     },
-    clearTimeout() {},
+    clearTimeout(handle) {
+      timers.clearedTimeouts.push(handle);
+      timers.timeouts.delete(handle);
+    },
   });
   onDocumentClose(doc, controller.stop);
   return { controller, doc, win, timers };
@@ -819,4 +832,89 @@ test("installing worker clears on installed, activated and redundant so reload i
   await flush();
   assert.equal(win.reloadCalls, 1);
   controller.stop();
+});
+
+class TrackingMessageChannel {
+  constructor() {
+    this.port1 = {
+      onmessage: null,
+      closeCalls: 0,
+      close() {
+        this.closeCalls += 1;
+      },
+    };
+    this.port2 = {
+      closeCalls: 0,
+      postMessage() {},
+      close() {
+        this.closeCalls += 1;
+      },
+    };
+    TrackingMessageChannel.instances.push(this);
+  }
+}
+TrackingMessageChannel.instances = [];
+
+test("controller stop clears pending version channels, banners, listeners and timers", async () => {
+  TrackingMessageChannel.instances = [];
+  const registration = fakeRegistration();
+  registration.waiting = worker(VERSION_B);
+  const serviceWorker = fakeServiceWorker(registration);
+  let posted = 0;
+  serviceWorker.controller = {
+    postMessage() {
+      posted += 1;
+    },
+  };
+  let reachable = true;
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    if (!reachable) throw new TypeError("connection refused");
+    return { ok: true, status: 200, async json() { return { version: VERSION_A }; } };
+  };
+  const { controller, doc, win, timers } = setupController({
+    fetch,
+    navigator: { serviceWorker },
+    MessageChannel: TrackingMessageChannel,
+  });
+  await new Promise((resolve) => {
+    if (doc.readyState === "complete") resolve();
+    else win.addEventListener("pageshow", resolve, { once: true });
+  });
+  const starting = controller.start();
+  await flush();
+  await flush();
+  assert.equal(posted, 1);
+  assert.equal(TrackingMessageChannel.instances.length, 1);
+  const channel = TrackingMessageChannel.instances[0];
+  assert.equal(channel.port1.closeCalls, 0);
+  assert.equal(channel.port2.closeCalls, 0);
+  assert.equal(timers.timeouts.size, 1);
+  assert.ok(doc.getElementById("update-available"));
+  assert.ok(controller.state.listeners.length > 0);
+
+  reachable = false;
+  await controller.refresh();
+  assert.ok(doc.getElementById("service-unavailable"));
+  const callsBeforeStop = calls.length;
+  const listenersBeforeStop = controller.state.listeners.length;
+  assert.ok(listenersBeforeStop > 0);
+
+  controller.stop();
+  controller.stop();
+  await starting;
+  assert.equal(controller.state.stopped, true);
+  assert.equal(channel.port1.closeCalls, 1);
+  assert.equal(channel.port2.closeCalls, 1);
+  assert.equal(timers.timeouts.size, 0);
+  assert.ok(timers.clearedTimeouts.length >= 1);
+  assert.equal(timers.intervals.length, 0);
+  assert.equal(controller.state.listeners.length, 0);
+  assert.equal(doc.getElementById("update-available"), null);
+  assert.equal(doc.getElementById("service-unavailable"), null);
+
+  fire(win, "offline");
+  await flush();
+  assert.equal(calls.length, callsBeforeStop);
 });

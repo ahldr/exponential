@@ -4,12 +4,13 @@ const assert = require("node:assert/strict");
 const { test } = require("./test-helpers/test.js");
 const { createApp } = require("./test-helpers/client.js");
 const {
-  click, configureWindow, createClock, createDocument, fire, press, withBrowserGlobals,
+  byClass, click, configureWindow, createClock, createDocument, fire, press, settle,
+  withBrowserGlobals,
 } = require("./test-helpers/dom.js");
 const { createGate, createGatedClient, createMockServer, makeSnapshot } = require("./test-helpers/rpc.js");
 
-function fixture() {
-  const document = createDocument("/outline");
+function fixture(path = "/outline") {
+  const document = createDocument(path);
   const clock = createClock();
   const polls = new Set();
   const channels = new Set();
@@ -27,7 +28,7 @@ function fixture() {
       }
     },
   });
-  const mount = (fetch) => createApp({
+  const mount = (fetch, options = {}) => createApp({
     document,
     window,
     fetch,
@@ -40,8 +41,30 @@ function fixture() {
     cancelSchedule(callback) {
       assert.ok(polls.delete(callback), "cancel each poll once");
     },
+    ...options,
   });
   return { document, window, clock, polls, channels, mount };
+}
+
+async function connectFallback(document, app) {
+  document.getElementById("token").value = "secret-token";
+  await click(document.getElementById("connect"));
+  await settle();
+  assert.equal(app.state.connected, true);
+}
+
+async function selectFallbackTask(document) {
+  const tab = Array.from(document.getElementById("tabs").children).find(
+    (button) => button.textContent === "Outline"
+  );
+  assert.ok(tab, "missing Outline tab");
+  await click(tab);
+  await settle();
+  const row = byClass(document.getElementById("view"), "node")[0];
+  assert.ok(row, "missing snapshot row");
+  await click(row);
+  await settle();
+  assert.equal(document.getElementById("edit-panel").hidden, false);
 }
 
 test("disposing a mounted shell cancels owned work before a fresh mount on the same document", async () => {
@@ -117,6 +140,71 @@ for (const during of ["reconnect", "dispose"]) {
     assert.ok(client.sent.every(({ method }) => !method.startsWith("node.")));
   });
 }
+
+
+test("reconnect clears an in-flight save and ignores its expired response", async () => {
+  const { document, mount } = fixture("/");
+  const gate = createGate("node.edit_title", "after");
+  const server = createMockServer(makeSnapshot({ editing: true }));
+  const client = createGatedClient(server, { gates: [gate] });
+  const app = mount(client.fetch);
+  await connectFallback(document, app);
+  await selectFallbackTask(document);
+  document.getElementById("edit-title").value = "Draft";
+  await click(document.getElementById("save-title"));
+  await gate.entered;
+  assert.equal(client.sent.filter((entry) => entry.method === "node.edit_title").length, 1);
+  assert.equal(server.state.snapshot.nodes[0].title, "Draft");
+
+  await app.connectToVault();
+  await settle();
+  assert.equal(app.state.connected, true);
+  assert.equal(document.getElementById("status").textContent, "Connected");
+  assert.equal(document.getElementById("stale").hidden, true);
+  assert.equal(app.state.saving, false);
+
+  document.getElementById("edit-title").value = "Fresh";
+  const freshSave = await app.saveTitle();
+  assert.equal(freshSave.kind, "confirmed");
+  assert.equal(server.state.snapshot.nodes[0].title, "Fresh");
+  assert.equal(client.sent.filter((entry) => entry.method === "node.edit_title").length, 2);
+
+  gate.release();
+  await settle(64);
+  assert.equal(app.state.connected, true);
+  assert.equal(document.getElementById("status").textContent, "Connected");
+  assert.equal(document.getElementById("stale").hidden, true);
+  assert.notEqual(app.state.commandFeedback && app.state.commandFeedback.phase, "uncertain");
+  assert.equal(app.state.saving, false);
+  assert.equal(app.state.editNotice.includes("We couldn’t confirm"), false);
+  assert.equal(document.getElementById("edit-status").textContent.includes("We couldn’t confirm"), false);
+  assert.equal(server.state.snapshot.nodes[0].title, "Fresh");
+  app.dispose();
+});
+
+test("disposing during an in-flight save ignores its expired response", async () => {
+  const { document, mount } = fixture("/");
+  const gate = createGate("node.edit_title", "after");
+  const server = createMockServer(makeSnapshot({ editing: true }));
+  const client = createGatedClient(server, { gates: [gate] });
+  const app = mount(client.fetch);
+  await connectFallback(document, app);
+  await selectFallbackTask(document);
+  document.getElementById("edit-title").value = "Draft";
+  await click(document.getElementById("save-title"));
+  await gate.entered;
+  assert.equal(server.state.snapshot.nodes[0].title, "Draft");
+
+  app.dispose();
+  gate.release();
+  await settle(64);
+  assert.equal(app.state.connected, true);
+  assert.equal(app.state.stale, false);
+  assert.notEqual(app.state.commandFeedback && app.state.commandFeedback.phase, "uncertain");
+  assert.equal(app.state.editNotice.includes("We couldn’t confirm"), false);
+  assert.equal(document.getElementById("status").textContent, "Not connected");
+  assert.equal(client.sent.filter((entry) => entry.method === "node.edit_title").length, 1);
+});
 
 test("browser globals restore their original descriptors across nested windows and exceptions", () => {
   const first = createDocument().defaultView;

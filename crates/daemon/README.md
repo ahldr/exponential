@@ -349,7 +349,8 @@ and visual bundles into `target/web-check`, runs `node --check` on every
 JavaScript and MJS file and fixture under `crates/daemon/web/` (excluding
 `node_modules`) and runs `node --test` on every `*.test.js` and `*.test.mjs`
 suite there, including the asset-parity test that keeps `web.rs`,
-`build.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
+`pwa-policy.js`, `index.html` and the perf probe list aligned (the build script
+is covered by Cargo rerun inputs and flake checks).
 `perf_browser.test.mjs` covers the opt-in performance browser probe's startup,
 timeout, signal and cleanup paths; see
 [web performance](../../docs/web-performance.md).

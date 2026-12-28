@@ -1844,3 +1844,59 @@ test("workflow state change dropped response never retries automatically and reu
   assert.equal(harness.app.state.selectedKey, selectedBefore);
   assert.equal(harness.app.state.history.canUndo(), true);
 });
+
+test("disposing during an active drag or pending touch long-press cancels timers and document drag listeners", async () => {
+  const server = createBoardServer();
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const source = boardCardFor(doc, "w1");
+  const card = boardCardButton(doc, "w1");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  const wrapper5 = boardCardFor(doc, "w5");
+  wrapper5.getBoundingClientRect = () => ({ top: 180, left: 0, width: 240, height: 80 });
+  doc.elementFromPoint = () => wrapper5;
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 71 });
+  fire(wrapper5, "pointermove", { clientX: 20, clientY: 260 });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  assert.ok(harness.app.state.drag);
+  const sentBeforeDispose = harness.client.sent.length;
+  const callsBeforeDispose = server.state.calls.length;
+  harness.app.dispose();
+  assert.equal(harness.app.state.drag, null);
+  assert.equal(harness.app.state.dragPending, null);
+  assert.equal(source.getAttribute("data-dragging"), null);
+  fire(doc.getElementById("view"), "pointermove", { clientX: 20, clientY: 260 });
+  fire(doc.getElementById("view"), "pointerup", { clientX: 20, clientY: 260 });
+  await settle();
+  assert.equal(harness.client.sent.length, sentBeforeDispose);
+  assert.equal(server.state.calls.length, callsBeforeDispose);
+
+  const touchServer = createBoardServer();
+  const touchHarness = setup(touchServer, { pathname: "/board" });
+  await openBoard(touchHarness);
+  const touchDoc = touchHarness.doc;
+  const touchSource = boardCardFor(touchDoc, "w1");
+  const touchCard = boardCardButton(touchDoc, "w1");
+  fire(touchCard, "pointerdown", {
+    button: 0,
+    clientX: 0,
+    clientY: 0,
+    pointerId: 72,
+    pointerType: "touch",
+  });
+  assert.equal(touchHarness.clock.pending(), 1);
+  assert.ok(touchHarness.app.state.dragPending);
+  const touchSent = touchHarness.client.sent.length;
+  touchHarness.app.dispose();
+  assert.equal(touchHarness.app.state.dragPending, null);
+  assert.equal(touchHarness.clock.pending(), 0);
+  assert.equal(touchSource.getAttribute("data-dragging"), null);
+  touchHarness.clock.advance(300);
+  fire(touchDoc.getElementById("view"), "pointerup", { clientX: 0, clientY: 0, pointerType: "touch" });
+  await settle();
+  assert.equal(touchHarness.client.sent.length, touchSent);
+  assert.equal(touchHarness.app.state.drag, null);
+});

@@ -9,9 +9,9 @@ master `be7c13d` with the bounded derived read cache described below.
 **Reference machine:** Apple M1, 16 GB RAM, macOS 27.3 (26C62), arm64.
 
 **Toolchain:** pinned Nix shell, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node
-v26.13.1, headless Chromium-family browser 159.0.8154.113 detected locally via
-the standard macOS application path. The browser is optional tooling, not a
-repository dependency.
+v24.22.3 (nodejs-24.22.3 from the pinned nixpkgs), headless Chromium-family
+browser 159.0.8154.113 detected locally via the standard macOS application
+path. The browser is optional tooling, not a repository dependency.
 
 **Host load note:** the shared host carried load averages of roughly 8–20 from
 parallel worktrees during the integrated runs. The numbers below are the actual
@@ -32,17 +32,25 @@ passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
 **Current shell budget status (2026-12-28, updated for DEBT-0022):** the
-complete served shell is 23 assets, **1,164,620 bytes raw and 414,769 bytes
-gzip (405.05 KB)** after replacing the served JavaScript modules with one
-minified `/app.js` bundle built by Vite and `vite-plugin-solid` (840,404 bytes
-raw / 237,205 bytes gzip in the final release run; the bundle includes the
-SolidJS runtime and all browser modules), plus the `/SOLID-LICENSE.txt` notice. The 135,498 bytes of subset fonts (gzip) remain
-included; HTML, CSS, PWA assets, icons, fonts and notices are unchanged. The
-final release `--json` run reports `shell_transfer_compressed` as **PASS**
-against the unchanged 500 KB `SHELL_BUDGET_KB` budget (94.95 KB headroom) with
-**0 remote references** (21 pass, 0 fail, 11 unavailable, 21 info), and
-`browser_palette_open_ms` 9.60 ms / `browser_palette_keystroke_ms` 1.00 ms
-PASS with 50 measured cycles. The previous WEB-20 44-asset tree measured
+complete served shell is 23 assets, **1,168,679 bytes raw and 416,111 bytes
+gzip (406.36 KB)** after replacing the served JavaScript modules with one
+minified `/app.js` bundle built by Vite and `vite-plugin-solid` (844,463 bytes
+raw / 238,551 bytes gzip in the review-fix release run; the bundle includes the
+SolidJS runtime and all browser modules), plus the `/SOLID-LICENSE.txt` notice.
+The 135,498 bytes of subset fonts (gzip) remain included; `app.css`, icons,
+fonts and their notices are unchanged, while `index.html` and `pwa-policy.js`
+were updated for the single bundle and worker-only policy. The final release
+`--json` runs report `shell_transfer_compressed` as **PASS** against the
+unchanged 500 KB `SHELL_BUDGET_KB` budget (93.64 KB headroom) with **0 remote
+references**, and `browser_palette_open_ms` 9.00-9.40 ms /
+`browser_palette_keystroke_ms` 0.70-0.80 ms PASS with 50 measured cycles.
+Those review-fix runs reported 22 pass, 2 fail, 8 unavailable, 21 info: the
+browser view-switch p95 (52.40/52.60 ms vs <=50 ms) and scroll-frame p95
+(16.90/16.80 ms vs <=16.7 ms) exceeded their budgets on the shared host with
+unchanged budgets; the pre-review bundle passed 21/0/11 unavailable on an
+earlier host-load sample, and the reviewer recorded a separate shared-host run
+where three mutation fsync rows exceeded 150 ms. Browser rows are host-load
+sensitive; budgets are not relaxed. The previous WEB-20 44-asset tree measured
 1,878,197 bytes raw and 491,760 bytes gzip (480.23 KB); the final pre-WEB-20
 WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and 691,728 bytes
 gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes raw; complete
@@ -712,15 +720,21 @@ visual/font/CSP/PWA/asset-parity checks.
 
 ## DEBT-0022 SolidJS bundle results
 
-The 2026-12-28 DEBT-0022 release run on the Vite/SolidJS bundle measured 23
-served shell assets at 1,164,620 B raw / 414,769 B gzip (405.05 KB) with
-`/app.js` 840,404 B raw / 237,205 B gzip and 0 remote references. Browser rows
-passed: FCP 36.00 ms, shell interactive 60.70 ms, view switch 43.40 ms, pointer
-selection 9.50 ms, 10k tab heap 11.21 MB, palette open 9.60 ms and palette
-keystroke 1.00 ms (5 warm-ups, 50 measured cycles), 0 non-loopback requests;
-service idle CPU 0.00%. Scroll frame rows remain unavailable because the
-headless animation-frame cadence exceeded the 16.7 ms floor. One earlier run
-under shared-host load measured a transient view-switch 51.70 ms FAIL and the
-minifier-folded SVG namespace literal as 1 remote reference; the namespace is
-now built without a literal URL and the final run passed every budget row
-(21 pass, 0 fail, 11 unavailable, 21 info).
+The 2026-12-28 review-fix DEBT-0022 release runs on the Vite/SolidJS bundle
+measured 23 served shell assets at 1,168,679 B raw / 416,111 B gzip (406.36 KB,
+93.64 KB headroom) with `/app.js` 844,463 B raw / 238,551 B gzip and 0 remote
+references. Browser rows passed: FCP 44.00-52.00 ms, shell interactive
+65.30 ms, pointer selection 3.30 ms, 10k tab heap 8.74 MB, palette open
+9.00-9.40 ms and palette keystroke 0.70-0.80 ms (5 warm-ups, 50 measured
+cycles), 0 non-loopback requests; service idle CPU 0.00%. Both runs reported
+22 pass, 2 fail, 8 unavailable, 21 info: view-switch p95 measured 52.40 and
+52.60 ms against <=50 ms and scroll-frame p95 16.90 and 16.80 ms against
+<=16.7 ms on the shared host; the budgets remain unchanged. The earlier
+pre-review run passed 21 pass / 0 fail / 11 unavailable on the earlier bundle
+(840,404 B raw / 237,205 B gzip `app.js`) with view switch 43.40 ms and scroll
+rows unavailable because the headless animation-frame cadence was 19.4 ms; a
+reviewer rerun on that earlier tree observed three mutation fsync rows over
+150 ms. Timing rows vary with shared-host load; shell size, remote-reference,
+CSP/offline and palette budgets remained within bounds. An earlier run's
+minifier-folded SVG namespace literal was also a 1-reference failure; the
+namespace is now built without a literal URL and re-run clean.

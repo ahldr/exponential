@@ -66,7 +66,13 @@ export function createApp(options) {
   return createRoot((dispose) => mountApp(options, dispose));
 }
 
-class ExpiredConnection extends Error {}
+class ExpiredConnection extends Error {
+  constructor() {
+    super("connection expired");
+    this.name = "ExpiredConnection";
+    this.expired = true;
+  }
+}
 
 function mountApp(options, dispose) {
   const HistoryApi = Modules.history;
@@ -111,11 +117,59 @@ function mountApp(options, dispose) {
     if (!currentConnection(id)) throw new ExpiredConnection();
   }
 
-  function guardFeedback(handler) {
+  function guardFeedback(handler, epoch = connection) {
     return (feedback) => {
-      if (disposed) return;
+      if (!currentConnection(epoch)) return;
       return handler(feedback);
     };
+  }
+
+  function guardCallback(callback, epoch = connection) {
+    return (...args) => {
+      if (!currentConnection(epoch)) return undefined;
+      return callback(...args);
+    };
+  }
+
+  function guardRefresh(callback, epoch = connection) {
+    return async (...args) => {
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
+      const result = await callback(...args);
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
+      return result;
+    };
+  }
+
+  function clearConnectionCommandState() {
+    const feedback = state.commandFeedback;
+    const pendingFeedback =
+      !feedback ||
+      ["pending", "saving", "acknowledged"].includes(feedback.phase);
+    if (pendingFeedback) {
+      state.saving = false;
+      state.commandFeedback = null;
+      state.editNotice = "";
+    }
+    if (state.structurePending) {
+      state.structurePending = false;
+      state.structureFeedback = null;
+    }
+    state.historyPending = false;
+    state.lifecyclePending = null;
+    state.boardPending = null;
+    state.treePending = null;
+    state.bulkPending = null;
+    state.selectionBusy = false;
+    for (const [key, entry] of state.fieldFeedback) {
+      if (
+        entry &&
+        ["pending", "saving", "acknowledged"].includes(entry.phase)
+      ) {
+        state.fieldFeedback.delete(key);
+      }
+    }
+    state.reloading = false;
+    state.checking = false;
   }
 
   const shell = Array.from(doc.querySelectorAll("#app-shell, #palette-layer, #help-layer, #announcer"),
@@ -1403,6 +1457,7 @@ function mountApp(options, dispose) {
   }
 
   async function resolveAllSelectionNodes(expectedTotal) {
+    const epoch = connection;
     const source = state.source;
     if (!source || !source.can("paged")) return { ok: false, reason: "No view is loaded." };
     if (state.stale) return { ok: false, reason: "The view is stale; reload before resolving all results." };
@@ -1431,7 +1486,7 @@ function mountApp(options, dispose) {
       Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50);
     let pages = 0;
     while (cursor) {
-      if (source !== state.source) {
+      if (source !== state.source || !currentConnection(epoch)) {
         return { ok: false, reason: "The connection changed while resolving all results." };
       }
       if (pages > 1000) {
@@ -1449,7 +1504,7 @@ function mountApp(options, dispose) {
           snapshotRevision: revision || state.snapshotRevision,
         });
       } catch (error) {
-        if (source !== state.source) {
+        if (source !== state.source || !currentConnection(epoch)) {
           return { ok: false, reason: "The connection changed while resolving all results." };
         }
         return {
@@ -1460,7 +1515,7 @@ function mountApp(options, dispose) {
               : `Could not resolve remaining results: ${error && error.message ? error.message : "request failed"}.`,
         };
       }
-      if (source !== state.source) {
+      if (source !== state.source || !currentConnection(epoch)) {
         return { ok: false, reason: "The connection changed while resolving all results." };
       }
       if (!response || response.unchanged) {
@@ -1505,6 +1560,7 @@ function mountApp(options, dispose) {
   }
 
   async function performSelectAllResolved(options) {
+    const epoch = connection;
     const config = options || {};
     const workspace = state.workspace;
     const source = state.source;
@@ -1512,7 +1568,11 @@ function mountApp(options, dispose) {
     if (!workspace) return { kind: "unavailable", reason: "No view is loaded." };
     const total = Math.max(Number(workspace.total) || 0, (workspace.nodes || []).length);
     const resolved = await resolveAllSelectionNodes(total);
-    if (state.source !== source || state.workspace !== workspace) {
+    if (
+      !currentConnection(epoch) ||
+      state.source !== source ||
+      state.workspace !== workspace
+    ) {
       return { kind: "unavailable", reason: "The view or connection changed while resolving all results." };
     }
     if (!resolved.ok) {
@@ -2158,7 +2218,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshPagedAfterBulk(dialog) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -2175,12 +2236,15 @@ function mountApp(options, dispose) {
         null;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: route.orgId, key: route.key }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     state.connected = true;
@@ -2382,11 +2446,11 @@ function mountApp(options, dispose) {
         retryScope: state.retryScope,
         params: { items },
         actorLabel: "browser-preview",
-        onApplied: ({ result }) => {
-          if (currentConnection(id)) handleBulkApplied(dialog, action, result);
-        },
-        refresh: async () => refreshPagedAfterBulk(dialog),
-        onState: guardFeedback((feedback) => handleBulkDispatchState(dialog, action, feedback)),
+        onApplied: guardCallback(({ result }) => {
+          handleBulkApplied(dialog, action, result);
+        }, id),
+        refresh: guardRefresh(async () => refreshPagedAfterBulk(dialog), id),
+        onState: guardFeedback((feedback) => handleBulkDispatchState(dialog, action, feedback), id),
       });
     } catch (error) {
       if (error instanceof ExpiredConnection || !currentConnection(id)) {
@@ -7052,6 +7116,8 @@ function mountApp(options, dispose) {
   async function connectToVault() {
     if (disposed) return;
     const id = ++connection;
+    commandDispatcher.reset({ preserveSettled: true });
+    clearConnectionCommandState();
     state.source?.dispose();
     state.attempted = true;
     connectButton.disabled = true;
@@ -7257,7 +7323,7 @@ function mountApp(options, dispose) {
   }
 
   function handleTitleFeedback(nodeId, title, surface) {
-    return guardFeedback(Modules.dispatcher.createCommandFeedbackHandler(commandFeedbackReporter, {
+    return Modules.dispatcher.createCommandFeedbackHandler(commandFeedbackReporter, {
       staleMessage:
         "Stale edit conflict: This file changed. Your draft is here. The save was refused; reload before editing again.",
       staleAnnouncement: "This file changed. Your draft is here.",
@@ -7358,11 +7424,12 @@ function mountApp(options, dispose) {
       afterFailure: () => {
         updateEditPanel();
       },
-    }));
+    });
   }
 
   async function refreshPagedAfterTitleEdit(surface, nodeId) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -7379,12 +7446,15 @@ function mountApp(options, dispose) {
         null;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: nodeId }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     if (
@@ -7404,6 +7474,7 @@ function mountApp(options, dispose) {
 
   async function saveTitle() {
     if (!state.connected || state.stale || state.saving) return;
+    const epoch = connection;
     const editor = state.inlineEditor;
     const node = editor ? nodeForInlineEditor(editor) : selectedNode();
     const unavailable = titleEditorUnavailableReason(node);
@@ -7477,7 +7548,7 @@ function mountApp(options, dispose) {
         title,
       },
       actorLabel: "browser-preview",
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         const files =
           Array.isArray(result.files) && result.files.length > 0
             ? result.files
@@ -7497,14 +7568,16 @@ function mountApp(options, dispose) {
             label: "Edit title",
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (isPaged()) return refreshPagedAfterTitleEdit(surface, nodeId);
         await refreshSnapshot();
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         return state.snapshot;
-      },
-      onState: handleTitleFeedback(nodeId, title, surface),
+      }, epoch),
+      onState: guardFeedback(handleTitleFeedback(nodeId, title, surface), epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.saving = false;
       state.localDrafts.set(nodeId, title);
@@ -7533,13 +7606,13 @@ function mountApp(options, dispose) {
 
   async function checkPagedConnection() {
     if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
+    const epoch = connection;
     const sourceGuard = state.source;
     state.checking = true;
     try {
       if (!state.connected) {
-        const id = connection;
         await rpc("system.ping");
-        if (!currentConnection(id)) return;
+        if (!currentConnection(epoch)) return;
         state.connected = true;
         if (state.workspace || state.detail) {
           setStatus("Connected — reload required");
@@ -7559,12 +7632,11 @@ function mountApp(options, dispose) {
         today: localIsoDate(),
         known_revision: state.snapshotRevision,
       });
-      if (source !== state.source || !result) return;
+      if (source !== state.source || !currentConnection(epoch) || !result) return;
       if (result.unchanged) {
         if (isConflictsRoute()) {
-          const id = connection;
           await loadDiagnostics({ background: true });
-          if (!currentConnection(id)) return;
+          if (!currentConnection(epoch)) return;
           if (state.connected) setStatus("Connected");
         } else {
           setStatus("Connected");
@@ -7583,7 +7655,7 @@ function mountApp(options, dispose) {
       }
       setStatus("Connected");
     } catch (error) {
-      if (error instanceof ExpiredConnection) return;
+      if (error instanceof ExpiredConnection || !currentConnection(epoch)) return;
       if (sourceGuard !== state.source) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
@@ -7604,12 +7676,12 @@ function mountApp(options, dispose) {
 
   async function checkLegacyConnection() {
     if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
+    const epoch = connection;
     state.checking = true;
     try {
       if (!state.connected) {
-        const id = connection;
         await rpc("system.ping");
-        if (!currentConnection(id)) return;
+        if (!currentConnection(epoch)) return;
         state.connected = true;
         if (state.snapshot) {
           setStatus("Connected — reload required");
@@ -7626,9 +7698,8 @@ function mountApp(options, dispose) {
       });
       if (result.unchanged) {
         if (isConflictsRoute()) {
-          const id = connection;
           await loadDiagnostics({ background: true });
-          if (!currentConnection(id)) return;
+          if (!currentConnection(epoch)) return;
           if (state.connected) setStatus("Connected");
         } else {
           setStatus("Connected");
@@ -7642,7 +7713,7 @@ function mountApp(options, dispose) {
       );
       setStatus("Connected — vault changed");
     } catch (error) {
-      if (error instanceof ExpiredConnection) return;
+      if (error instanceof ExpiredConnection || !currentConnection(epoch)) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       if (state.snapshot) {
@@ -9985,12 +10056,12 @@ function mountApp(options, dispose) {
     return performDeleteSubtree(pending);
   }
 
-  function treeFeedbackHandler(kind, info, onConfirmed) {
+  function treeFeedbackHandler(kind, info, onConfirmed, epoch = connection) {
     const label = treeCommandLabel(kind, info.count || 1);
     const done = kind === "delete" ? "Deleted" : "Duplicated";
     const noun = kind === "delete" ? "delete" : "duplicate";
     return (feedback) => {
-      if (disposed) return;
+      if (!currentConnection(epoch)) return;
       if (feedback && feedback.reconciled) return;
       const phase = feedback && feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
@@ -10092,7 +10163,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshAfterTreeDelete(pending) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     state.lastRefreshFailure = null;
     const viewRoute =
@@ -10109,6 +10181,7 @@ function mountApp(options, dispose) {
       let ok = true;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (state.peekOpen && currentPeekFrame()) {
         const frame = currentPeekFrame();
@@ -10120,6 +10193,7 @@ function mountApp(options, dispose) {
           closePeek({ restoreFocus: false, closeLayer: false });
         } else {
           const detailOk = await loadPeekDetailFrame(frame, { reload: true });
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
           if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
         }
       }
@@ -10138,6 +10212,7 @@ function mountApp(options, dispose) {
       state.returnView = null;
       if (selectedId) state.pendingSelectId = selectedId;
       await navigate(targetUrl, { replace: true });
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
       const entries = visibleEntries();
       const restored = selectedId
         ? entries.find((entry) => entry.id === selectedId)
@@ -10163,11 +10238,13 @@ function mountApp(options, dispose) {
       return state.workspace || true;
     }
     const ok = await reloadCurrentRoute();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
     return true;
   }
 
   async function performDeleteSubtree(pending) {
+    const epoch = connection;
     const label = treeCommandLabel("delete", pending.count);
     let recordedEntryId = null;
     const params = { ...pending.params };
@@ -10180,7 +10257,7 @@ function mountApp(options, dispose) {
       params,
       actorLabel: "browser-preview",
       preview: false,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         const recorded = recordAppliedMutation(
           pending.method,
           {
@@ -10195,12 +10272,12 @@ function mountApp(options, dispose) {
           }
         );
         if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterTreeDelete(pending);
         return true;
-      },
-      onState: treeFeedbackHandler("delete", pending, (feedback) => {
+      }, epoch),
+      onState: guardFeedback(treeFeedbackHandler("delete", pending, (feedback) => {
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
         if (unchanged) {
           setLifecycleFeedback("No change; reloaded current vault.", "info");
@@ -10216,8 +10293,9 @@ function mountApp(options, dispose) {
           count > 1 ? `${count} nodes removed` : "",
           recordedEntryId
         );
-      }),
+      }, epoch), epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       setTreePending(null);
       const message = "We couldn’t confirm the previous delete. Check the file before trying again.";
@@ -10237,6 +10315,7 @@ function mountApp(options, dispose) {
   }
 
   async function executeDuplicateSubtree(target, config) {
+    const epoch = connection;
     if (titleEditorActive()) {
       const reason = "Finish or cancel the active edit before changing the vault.";
       announce(reason);
@@ -10293,7 +10372,7 @@ function mountApp(options, dispose) {
       params,
       actorLabel: "browser-preview",
       preview: true,
-      onApplied: ({ result, preview }) => {
+      onApplied: guardCallback(({ result, preview }) => {
         createdId =
           (result && result.new_id) ||
           (preview && preview.new_id) ||
@@ -10310,12 +10389,12 @@ function mountApp(options, dispose) {
           }
         );
         if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterTreeDuplicate(pendingInfo, createdId);
         return true;
-      },
-      onState: treeFeedbackHandler("duplicate", pendingInfo, (feedback) => {
+      }, epoch),
+      onState: guardFeedback(treeFeedbackHandler("duplicate", pendingInfo, (feedback) => {
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
         if (unchanged) {
           setLifecycleFeedback("No change; reloaded current vault.", "info");
@@ -10335,8 +10414,9 @@ function mountApp(options, dispose) {
           `${count} ${count === 1 ? "node" : "nodes"} copied${newId ? ` · ${newId}` : ""}`,
           recordedEntryId
         );
-      }),
+      }, epoch), epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       setTreePending(null);
       const message =
@@ -10357,7 +10437,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshAfterTreeDuplicate(pending, createdId) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     state.lastRefreshFailure = null;
     const viewRoute =
@@ -10374,9 +10455,11 @@ function mountApp(options, dispose) {
       let ok = true;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (state.peekOpen && currentPeekFrame()) {
         const detailOk = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
       }
       if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
@@ -10404,15 +10487,17 @@ function mountApp(options, dispose) {
     if (route.kind === "detail" || route.kind === "key") {
       if (createdId) {
         await navigate(Modules.workspace.idPath(createdId), { replace: true });
-        if (disposed) return false;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         restoreLifecycleFocus({ surface: "detail", nodeId: String(createdId) });
         return state.detail || state.workspace || true;
       }
       const ok = await reloadCurrentRoute();
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
       if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
       return true;
     }
     const ok = await reloadCurrentRoute();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
     return true;
   }
@@ -10542,6 +10627,7 @@ function mountApp(options, dispose) {
   }
 
   async function executeStructureCommand(commandId, target, config) {
+    const epoch = connection;
     if (!registry || !Modules.commands) return undefined;
     if (titleEditorActive()) {
       announce("Finish or cancel title editing before changing structure.");
@@ -10682,7 +10768,7 @@ function mountApp(options, dispose) {
       syncEngineState();
     };
     const onState = (feedback) => {
-      if (disposed) return;
+      if (!currentConnection(epoch)) return;
       state.structureFeedback = feedback;
       if (feedback.reconciled) return;
       const phase = feedback.phase;
@@ -10767,10 +10853,10 @@ function mountApp(options, dispose) {
       retryScope: state.retryScope,
       params,
       actorLabel: "browser-preview",
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         recordAppliedMutation(commandId, result, { targetId: nodeId, label });
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (isPaged()) {
           const surface = workflowTargetSurface(node);
           await refreshPagedAfterTitleEdit(surface === "view" ? "row" : surface, nodeId);
@@ -10784,11 +10870,13 @@ function mountApp(options, dispose) {
           return state.workspace || state.detail || true;
         }
         await refreshSnapshot();
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         restoreSelectionToNodeId(nodeId);
         return state.snapshot;
-      },
+      }, epoch),
       onState,
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.structurePending = false;
       const message = "We couldn’t confirm the previous change. Check the file before trying again.";
@@ -11374,7 +11462,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshBoardAfterMove(nodeId, plan) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const beforeColumns = boardMoveColumns();
     const sourceColumn = beforeColumns.find((column) =>
       column.nodes.some((candidate) => String(candidate.id || "") === String(nodeId))
@@ -11386,8 +11475,9 @@ function mountApp(options, dispose) {
       state.boardMoveRefreshSilent = true;
       try {
         await refreshPagedAfterTitleEdit("row", nodeId);
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       } finally {
-        state.boardMoveRefreshSilent = false;
+        if (currentConnection(epoch)) state.boardMoveRefreshSilent = false;
       }
       const target = currentNodes().find(
         (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
@@ -11414,6 +11504,7 @@ function mountApp(options, dispose) {
       return { ok: true, movedOut: true };
     }
     await refreshSnapshot();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const target = currentNodes().find(
       (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
     );
@@ -11440,6 +11531,7 @@ function mountApp(options, dispose) {
   }
 
   async function executeBoardMovePlan(plan, options) {
+    const epoch = connection;
     if (!plan) {
       const reason = "Select a card before moving it.";
       announce(reason);
@@ -11604,17 +11696,17 @@ function mountApp(options, dispose) {
       targetId: nodeId,
       retryScope: state.retryScope,
       actorLabel: "browser-preview",
-      onApplied: ({ result, preview }) => {
+      onApplied: guardCallback(({ result, preview }) => {
         const files = boardHistoryFiles(result, preview);
         recordAppliedMutation(plan.commands[0].method, { ...result, files }, { targetId: nodeId, label });
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         const info = await refreshBoardAfterMove(nodeId, plan);
         if (info && info.movedOut) pendingRef.movedOut = true;
         if (!info || info.ok === false) throw new Error("refresh failed");
         return isPaged() ? state.workspace || true : state.snapshot || true;
-      },
-      onState: guardFeedback(onState),
+      }, epoch),
+      onState: guardFeedback(onState, epoch),
     };
     if (plan.commands.length > 1) {
       intent.command = "batch.apply";
@@ -11652,6 +11744,7 @@ function mountApp(options, dispose) {
         finish();
       }
     }
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.boardPending = null;
       syncBoardPendingDom();
@@ -12593,6 +12686,7 @@ function mountApp(options, dispose) {
   }
 
   async function executeHistoryStep(direction) {
+    const epoch = connection;
     dismissLifecycleToast();
     clearLifecycleFeedback();
     clearComposerFeedback();
@@ -12624,7 +12718,7 @@ function mountApp(options, dispose) {
       syncEngineState();
     };
     const onState = (feedback) => {
-      if (disposed) return;
+      if (!currentConnection(epoch)) return;
       if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
@@ -12745,7 +12839,7 @@ function mountApp(options, dispose) {
       retryScope: state.retryScope,
       params: {},
       actorLabel: "browser-preview",
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         if (!result || result.changed !== false) broadcastVaultChanged();
         const matches = Boolean(
           HistoryApi && HistoryApi.matchesHistoryResponse(entry, result, direction)
@@ -12763,19 +12857,22 @@ function mountApp(options, dispose) {
         }
         updateHistoryControls();
         syncEngineState();
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (isPaged()) {
           const ok = await reloadCurrentRoute();
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
           if (ok === false) throw new Error("refresh failed");
         } else {
           await refreshSnapshot();
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
         }
         if (!mismatched) restoreHistorySelection(entry);
         return true;
-      },
+      }, epoch),
       onState,
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.historyPending = false;
       const message = `We couldn’t confirm the previous ${direction}. Check the file before trying again.`;
@@ -13033,6 +13130,7 @@ function mountApp(options, dispose) {
   }
 
   async function lifecycleTargetFromNode(surface, node) {
+    const epoch = connection;
     if (!node || !String(node.id || "").trim()) {
       throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
     }
@@ -13040,6 +13138,7 @@ function mountApp(options, dispose) {
     const source = state.source;
     if (!source) throw new Error("The task detail could not be loaded for this target.");
     const response = await source.readDetail({ id });
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (!response) throw new Error("The task detail could not be loaded for this target.");
     const model = Modules.workspace.detailToModel(response, localIsoDate());
     if (!model.node || String(model.node.id || "") !== id) {
@@ -13150,7 +13249,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshPagedAfterLifecycle(target) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -13167,12 +13267,15 @@ function mountApp(options, dispose) {
         null;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: target.nodeId }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     state.connected = true;
@@ -13252,6 +13355,7 @@ function mountApp(options, dispose) {
   }
 
   async function performLifecycle(intent, target, resolution, options) {
+    const epoch = connection;
     const config = options || {};
     const method = resolution.command || (intent === "reopen" ? "node.reopen" : "node.complete");
     const verb = intent === "reopen" ? "reopen" : "complete";
@@ -13295,7 +13399,7 @@ function mountApp(options, dispose) {
       updateLifecyclePendingDom(false, target);
     };
     const onState = (feedback) => {
-      if (disposed) return;
+      if (!currentConnection(epoch)) return;
       if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
@@ -13430,7 +13534,7 @@ function mountApp(options, dispose) {
         retryScope: state.retryScope,
         params,
         actorLabel: "browser-preview",
-        onApplied: ({ result, preview }) => {
+        onApplied: guardCallback(({ result, preview }) => {
           const files =
             Array.isArray(result.files) && result.files.length > 0
               ? result.files
@@ -13452,15 +13556,16 @@ function mountApp(options, dispose) {
             { ...result, files },
             { targetId: target.nodeId, label }
           );
-        },
-        refresh: async () => refreshPagedAfterLifecycle(target),
-        onState: guardFeedback(onState),
+        }, epoch),
+        refresh: guardRefresh(async () => refreshPagedAfterLifecycle(target), epoch),
+        onState: guardFeedback(onState, epoch),
       });
     } finally {
       if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
         settlePending();
       }
     }
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       settlePending();
       const message = `We couldn’t confirm the previous ${verb}. Check the file before trying again.`;
@@ -13478,6 +13583,7 @@ function mountApp(options, dispose) {
   }
 
   async function executeLifecycleCommand(commandId, intent, config) {
+    const epoch = connection;
     const method = commandId === "node.reopen" ? "node.reopen" : "node.complete";
     const gatingTargetId = (() => {
       if (
@@ -13502,7 +13608,11 @@ function mountApp(options, dispose) {
     let target;
     try {
       target = await resolveLifecycleTarget();
+      if (!currentConnection(epoch)) return { kind: "expired" };
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(epoch)) {
+        return { kind: "expired" };
+      }
       reportLifecycleError(error && error.message ? error.message : "Could not resolve the task.");
       return { kind: "failed", reason: error && error.message };
     }
@@ -13824,7 +13934,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshAfterWorkflowState(node, surface) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     state.lastRefreshFailure = null;
     let ok = true;
@@ -13843,13 +13954,16 @@ function mountApp(options, dispose) {
           null;
         if (spec) {
           ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
         }
       } else if (route.kind === "detail" || route.kind === "key") {
         const target = route.kind === "key" ? { key: route.key } : { id: nodeId };
         ok = (await loadDetailTarget(target, { reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (state.peekOpen && currentPeekFrame()) {
         ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
       state.connected = true;
@@ -13869,12 +13983,14 @@ function mountApp(options, dispose) {
       return { ok: true, movedOut: surface === "view" && !stillVisible };
     }
     await refreshSnapshot();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (disposed) return false;
     if (surface === "view") restoreSelectionToNodeId(nodeId);
     return { ok: true, movedOut: false };
   }
 
   async function executeWorkflowStateChange(node, chosenState, options) {
+    const epoch = connection;
     const stateValue = String(chosenState || "").trim();
     if (!stateValue) {
       const reason = "Choose a workflow state before changing status.";
@@ -13990,7 +14106,7 @@ function mountApp(options, dispose) {
         retryScope: state.retryScope,
         params,
         actorLabel: "browser-preview",
-        onApplied: ({ result }) => {
+        onApplied: guardCallback(({ result }) => {
           recordAppliedMutation(
             method,
             {
@@ -13999,19 +14115,20 @@ function mountApp(options, dispose) {
             },
             { targetId: nodeId, label }
           );
-        },
-        refresh: async () => {
+        }, epoch),
+        refresh: guardRefresh(async () => {
           const info = await refreshAfterWorkflowState(node, surface);
           if (info && info.movedOut) movedOut = true;
           return info && info.ok === false ? false : isPaged() ? state.workspace || state.detail || true : state.snapshot || true;
-        },
-        onState: guardFeedback(onState),
+        }, epoch),
+        onState: guardFeedback(onState, epoch),
       });
     } finally {
       if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
         settlePending();
       }
     }
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       settlePending();
       const message =
@@ -16345,6 +16462,7 @@ function mountApp(options, dispose) {
   }
 
   async function loadViewQuery(spec, options) {
+    const epoch = connection;
     const config = options || {};
     const reload = Boolean(config.reload);
     const source = state.source;
@@ -16356,7 +16474,7 @@ function mountApp(options, dispose) {
           filter: state.filterText,
           limit: Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50),
         });
-        if (source !== state.source) return false;
+        if (source !== state.source || !currentConnection(epoch)) return false;
         if (!result) return false;
         if (result.id) state.activeView = result.id;
         state.viewError = null;
@@ -16365,7 +16483,7 @@ function mountApp(options, dispose) {
         updateEditPanel();
         return true;
       } catch (error) {
-        if (source !== state.source) return false;
+        if (source !== state.source || !currentConnection(epoch)) return false;
         if (Modules.workspace.isSnapshotUnsupported(error)) {
           state.viewError = {
             title: "Unsupported snapshot route",
@@ -16448,7 +16566,7 @@ function mountApp(options, dispose) {
         limit,
         snapshotRevision: state.snapshotRevision,
       });
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (seq !== state.viewSeq) return false;
       if (!response) return false;
       if (response.unchanged) {
@@ -16479,7 +16597,7 @@ function mountApp(options, dispose) {
       if (!state.stale) setStale(null);
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (seq !== state.viewSeq) return false;
       if (reload) state.lastRefreshFailure = error;
       state.viewLoading = false;
@@ -16550,6 +16668,7 @@ function mountApp(options, dispose) {
   }
 
   async function loadMoreView() {
+    const epoch = connection;
     const source = state.source;
     if (
       !source ||
@@ -16574,6 +16693,7 @@ function mountApp(options, dispose) {
       seq === state.viewSeq &&
       state.loadMoreSeq === token &&
       state.workspace === workspace &&
+      currentConnection(epoch) &&
       `${(state.route && state.route.path) || ""}${(state.route && state.route.search) || ""}` === routeKey;
     try {
       const response = await source.readView(spec, {
@@ -16584,13 +16704,13 @@ function mountApp(options, dispose) {
         cursor: workspace.nextCursor,
         snapshotRevision: state.snapshotRevision,
       });
-      if (source !== state.source) return;
+      if (source !== state.source || !currentConnection(epoch)) return;
       if (!stillCurrent()) return;
       if (!response || response.unchanged) return;
       applyViewResponse(spec, response, { append: true });
       announce(`Loaded ${response.returned || 0} more; ${state.workspace.returned} of ${state.workspace.total} shown.`);
     } catch (error) {
-      if (source !== state.source) return;
+      if (source !== state.source || !currentConnection(epoch)) return;
       if (!stillCurrent()) return;
       if (Modules.workspace.isMissingMethod(error)) {
         await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
@@ -16610,7 +16730,7 @@ function mountApp(options, dispose) {
         setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
       }
     } finally {
-      if (state.loadMoreSeq === token) state.loadingMore = false;
+      if (currentConnection(epoch) && state.loadMoreSeq === token) state.loadingMore = false;
     }
   }
 
@@ -18478,7 +18598,8 @@ function mountApp(options, dispose) {
   }
 
   async function refreshAfterFieldChange(context) {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -18495,11 +18616,14 @@ function mountApp(options, dispose) {
         (state.workspace && state.workspace.spec) ||
         null;
       if (spec) ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: context.nodeId }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     if (state.fieldEditor) {
@@ -18531,9 +18655,9 @@ function mountApp(options, dispose) {
     return true;
   }
 
-  function handleFieldFeedback(key, context) {
+  function handleFieldFeedback(key, context, epoch = connection) {
     return (feedback) => {
-      if (disposed) return;
+      if (!currentConnection(epoch)) return;
       if (feedback.reconciled) {
         const existing = state.fieldFeedback.get(key);
         if (existing) {
@@ -18776,6 +18900,7 @@ function mountApp(options, dispose) {
   }
 
   async function saveFieldEditor() {
+    const epoch = connection;
     const editor = state.fieldEditor;
     if (!editor) return { kind: "noop" };
     if (fieldSavePending()) {
@@ -18881,7 +19006,7 @@ function mountApp(options, dispose) {
       params,
       actorLabel: "browser-preview",
       preview: true,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         recordAppliedMutation(
           editor.command,
           {
@@ -18893,13 +19018,14 @@ function mountApp(options, dispose) {
             label: fieldCommandLabel(editor.field),
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterFieldChange(context);
         return true;
-      },
-      onState: handleFieldFeedback(key, context),
+      }, epoch),
+      onState: handleFieldFeedback(key, context, epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     handleBlockedFieldOutcome(key, outcome, context);
     return outcome;
   }
@@ -18973,6 +19099,7 @@ function mountApp(options, dispose) {
   }
 
   async function toggleChecklistItem(node, item, offset, surface, model) {
+    const epoch = connection;
     const nodeId = itemId(node);
     const key = checklistFeedbackKey(nodeId, offset);
     if (fieldSavePending()) {
@@ -19012,7 +19139,7 @@ function mountApp(options, dispose) {
       },
       actorLabel: "browser-preview",
       preview: true,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         recordAppliedMutation(
           "node.toggle_checklist",
           {
@@ -19024,13 +19151,14 @@ function mountApp(options, dispose) {
             label: fieldCommandLabel("checklist"),
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterFieldChange(context);
         return true;
-      },
-      onState: handleFieldFeedback(key, context),
+      }, epoch),
+      onState: handleFieldFeedback(key, context, epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     handleBlockedFieldOutcome(key, outcome, context);
     return outcome;
   }
@@ -19199,6 +19327,7 @@ function mountApp(options, dispose) {
   }
 
   async function loadDetailTarget(target, options) {
+    const epoch = connection;
     const config = options || {};
     const reload = Boolean(config.reload);
     const source = state.source;
@@ -19231,7 +19360,7 @@ function mountApp(options, dispose) {
     }
     try {
       const response = await source.readDetail(target);
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (!detailStillCurrent()) return false;
       state.connected = true;
@@ -19276,7 +19405,7 @@ function mountApp(options, dispose) {
       }
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!detailStillCurrent()) return false;
       if (reload) state.lastRefreshFailure = error;
       state.detailLoading = false;
@@ -19738,6 +19867,7 @@ function mountApp(options, dispose) {
 
   async function loadPeekDetailFrame(frame, options) {
     if (!frame) return false;
+    const epoch = connection;
     const source = state.source;
     if (!source || !source.can("detail")) return false;
     const config = options || {};
@@ -19783,7 +19913,7 @@ function mountApp(options, dispose) {
     }
     try {
       const response = await source.readDetail(params);
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
@@ -19804,7 +19934,7 @@ function mountApp(options, dispose) {
       renderPagedPeek();
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
       }
@@ -20675,6 +20805,7 @@ function mountApp(options, dispose) {
   }
 
   async function runSearch(options) {
+    const epoch = connection;
     const config = options || {};
     const reload = Boolean(config.reload);
     const source = state.source;
@@ -20718,7 +20849,7 @@ function mountApp(options, dispose) {
     });
     try {
       const response = await source.search(params);
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (seq !== state.search.seq) return false;
       state.connected = true;
@@ -20756,7 +20887,7 @@ function mountApp(options, dispose) {
       setStatus(state.stale ? "Connected — reload required" : "Connected");
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (seq !== state.search.seq) return false;
       state.search.loading = false;
       if (Modules.workspace.isMissingMethod(error)) {
@@ -23552,14 +23683,16 @@ function mountApp(options, dispose) {
   }
 
   async function refreshAfterComposer() {
-    if (disposed) return false;
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (isPaged()) {
       const ok = await reloadCurrentRoute();
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
       if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
       return true;
     }
     await refreshSnapshot();
-    if (disposed) return false;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     return state.snapshot || true;
   }
 
@@ -23921,6 +24054,7 @@ function mountApp(options, dispose) {
   }
 
   async function submitComposer(options) {
+    const epoch = connection;
     const config = options || {};
     if (!composerOpen()) return { kind: "no-op" };
     const composer = state.composer;
@@ -24066,7 +24200,7 @@ function mountApp(options, dispose) {
       params,
       actorLabel: "browser-capture",
       fingerprintKey: mode === "managed" ? `create:${id}` : `capture:${composer.destination}`,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         const files =
           result && Array.isArray(result.files) && result.files.length > 0
             ? result.files
@@ -24087,8 +24221,8 @@ function mountApp(options, dispose) {
             label: mode === "managed" ? "Create task" : "Capture task",
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (
           composer.relative &&
           composer.managedId &&
@@ -24104,9 +24238,10 @@ function mountApp(options, dispose) {
         }
         const refreshed = await refreshAfterComposer();
         return refreshed;
-      },
-      onState: handleComposerFeedback,
+      }, epoch),
+      onState: guardFeedback(handleComposerFeedback, epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome && outcome.kind === "blocked") {
       if (composerOpen() && state.composer === composer) {
         composer.pending = false;
@@ -25658,6 +25793,7 @@ function mountApp(options, dispose) {
   }
 
   async function fetchRevisionProbe() {
+    const epoch = connection;
     const source = state.source;
     if (!source || !source.can("paged")) return;
     try {
@@ -25666,11 +25802,11 @@ function mountApp(options, dispose) {
         limit: 1,
         today: localIsoDate(),
       });
-      if (source !== state.source || !response) return;
+      if (source !== state.source || !currentConnection(epoch) || !response) return;
       const revision = response.snapshotRevision || response.knownRevision;
       if (revision) state.snapshotRevision = revision;
     } catch (error) {
-      if (source !== state.source) return;
+      if (source !== state.source || !currentConnection(epoch)) return;
       if (Modules.workspace.isMissingMethod(error)) {
         throw error;
       }

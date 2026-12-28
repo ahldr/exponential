@@ -13,7 +13,23 @@ module.exports = (() => {
     ]);
   }
 
+  function isExpiredFailure(error) {
+    return Boolean(
+      error &&
+        (error.expired === true || error.name === "ExpiredConnection")
+    );
+  }
+
   function classifyFailure(error) {
+    if (isExpiredFailure(error)) {
+      return {
+        expired: true,
+        transport: false,
+        code: null,
+        message: error.message || "connection expired",
+        data: null,
+      };
+    }
     if (error && typeof error.transport === "boolean") {
       return {
         transport: error.transport,
@@ -236,6 +252,8 @@ module.exports = (() => {
     const running = new Map();
     const retryAttempts = new Map();
     const timers = new Set();
+    const stateGenerations = new WeakMap();
+    let lifecycleGeneration = 0;
     let previewUnsupported = false;
     let attemptCounter = 0;
 
@@ -243,8 +261,19 @@ module.exports = (() => {
       return intent.key || `${intent.command}:${intent.targetId || ""}`;
     }
 
+    function activeState(state) {
+      return Boolean(state) && stateGenerations.get(state) === lifecycleGeneration;
+    }
+
+    function expiredOutcome(state) {
+      clearSavingTimer(state);
+      return { kind: "expired" };
+    }
+
     function emit(intent, state) {
       const snapshot = cloneState(state);
+      stateGenerations.set(snapshot, stateGenerations.get(state));
+      if (!activeState(state)) return snapshot;
       states.set(state.key, snapshot);
       if (typeof intent.onState === "function") {
         intent.onState(snapshot);
@@ -253,6 +282,7 @@ module.exports = (() => {
     }
 
     function update(intent, state, patch) {
+      if (!activeState(state)) return cloneState(state);
       Object.assign(state, patch);
       return emit(intent, state);
     }
@@ -273,7 +303,7 @@ module.exports = (() => {
       const timer = scheduleTimer(() => {
         timers.delete(timer);
         state.timer = null;
-        if (!state.pending || state.acknowledged) return;
+        if (!activeState(state) || !state.pending || state.acknowledged) return;
         update(intent, state, { phase: "saving", savingVisible: true });
       }, savingDelayMs);
       state.timer = timer;
@@ -315,6 +345,7 @@ module.exports = (() => {
 
     function finish(intent, state, patch, outcome) {
       clearSavingTimer(state);
+      if (!activeState(state)) return { kind: "expired" };
       const snapshot = update(intent, state, {
         pending: false,
         savingVisible: false,
@@ -326,6 +357,7 @@ module.exports = (() => {
 
     function acknowledge(intent, state, patch) {
       clearSavingTimer(state);
+      if (!activeState(state)) return null;
       return update(intent, state, {
         phase: "acknowledged",
         pending: true,
@@ -350,7 +382,9 @@ module.exports = (() => {
                   params: intent.params,
                 });
         } catch (error) {
+          if (isExpiredFailure(error) || !activeState(state)) return expiredOutcome(state);
           const info = classifyFailure(error);
+          if (info.expired) return expiredOutcome(state);
           if (!info.transport && info.code === -32601) {
             previewUnsupported = true;
             preview = null;
@@ -379,14 +413,18 @@ module.exports = (() => {
             );
           }
         }
+        if (!activeState(state)) return expiredOutcome(state);
       }
       if (preview && preview.changed === false) {
+        if (!activeState(state)) return expiredOutcome(state);
         retryAttempts.delete(key);
-        acknowledge(intent, state, { preview });
+        if (!acknowledge(intent, state, { preview })) return expiredOutcome(state);
         try {
           await refreshAfterApply(intent, { changed: false }, preview);
         } catch (error) {
+          if (isExpiredFailure(error) || !activeState(state)) return expiredOutcome(state);
           const info = classifyFailure(error);
+          if (info.expired) return expiredOutcome(state);
           return finish(
             intent,
             state,
@@ -399,6 +437,7 @@ module.exports = (() => {
             { kind: "refresh-failed", stage: "refresh", error: info, result: { changed: false } }
           );
         }
+        if (!activeState(state)) return expiredOutcome(state);
         const snapshot = finish(
           intent,
           state,
@@ -409,10 +448,12 @@ module.exports = (() => {
           },
           { kind: "confirmed" }
         );
-        return { kind: "confirmed", result: { changed: false, preview }, state: snapshot.state };
+        if (snapshot.kind === "expired") return snapshot;
+        return { kind: "confirmed", result: { changed: false }, preview, state: snapshot.state };
       }
 
       if (!intent.retryScope) {
+        if (!activeState(state)) return expiredOutcome(state);
         return finish(
           intent,
           state,
@@ -436,6 +477,7 @@ module.exports = (() => {
         );
       }
 
+      if (!activeState(state)) return expiredOutcome(state);
       const { retryKey, reused, fingerprint: currentFingerprint } = retryKeyFor(intent, key);
       const applyParams = {
         retry_scope: intent.retryScope,
@@ -451,7 +493,9 @@ module.exports = (() => {
       try {
         result = await rpc(intent.command, applyParams);
       } catch (error) {
+        if (isExpiredFailure(error) || !activeState(state)) return expiredOutcome(state);
         const info = classifyFailure(error);
+        if (info.expired) return expiredOutcome(state);
         if (info.transport) {
           rememberUncertain(key, intent, retryKey, currentFingerprint);
           return finish(
@@ -519,16 +563,20 @@ module.exports = (() => {
         );
       }
 
+      if (!activeState(state)) return expiredOutcome(state);
       retryAttempts.delete(key);
-      acknowledge(intent, state, { result });
+      if (!acknowledge(intent, state, { result })) return expiredOutcome(state);
       if (typeof intent.onApplied === "function") {
         intent.onApplied({ result, preview: preview || null });
       }
+      if (!activeState(state)) return expiredOutcome(state);
 
       try {
         await refreshAfterApply(intent, result, preview);
       } catch (error) {
+        if (isExpiredFailure(error) || !activeState(state)) return expiredOutcome(state);
         const info = classifyFailure(error);
+        if (info.expired) return expiredOutcome(state);
         return finish(
           intent,
           state,
@@ -542,6 +590,7 @@ module.exports = (() => {
         );
       }
 
+      if (!activeState(state)) return expiredOutcome(state);
       const confirmed = finish(
         intent,
         state,
@@ -552,6 +601,7 @@ module.exports = (() => {
         },
         { kind: "confirmed" }
       );
+      if (confirmed.kind === "expired") return confirmed;
       return { kind: "confirmed", result, preview, state: confirmed.state };
     }
 
@@ -598,11 +648,12 @@ module.exports = (() => {
         error: null,
         timer: null,
       };
+      stateGenerations.set(state, lifecycleGeneration);
       intents.set(key, intent);
       emit(intent, state);
       const promise = run(intent, key, state).finally(() => {
-        running.delete(key);
-        clearSavingTimer(state);
+        if (running.get(key) === promise) running.delete(key);
+        if (activeState(state)) clearSavingTimer(state);
       });
       running.set(key, promise);
       return promise;
@@ -647,11 +698,37 @@ module.exports = (() => {
       return Array.from(states.values()).some((state) => state.pending);
     }
 
-    function dispose() {
+    function reset(options) {
+      const config = options || {};
+      const preserveSettled = config.preserveSettled === true;
+      const activeKeys = new Set(running.keys());
+      for (const [key, state] of states) {
+        if (state.pending) activeKeys.add(key);
+      }
+      lifecycleGeneration += 1;
       for (const timer of Array.from(timers)) cancelTimer(timer);
       timers.clear();
       for (const state of states.values()) state.timer = null;
       running.clear();
+      if (preserveSettled) {
+        for (const key of activeKeys) {
+          states.delete(key);
+          intents.delete(key);
+          retryAttempts.delete(key);
+        }
+        for (const state of states.values()) {
+          stateGenerations.set(state, lifecycleGeneration);
+        }
+      } else {
+        states.clear();
+        intents.clear();
+        retryAttempts.clear();
+      }
+      previewUnsupported = false;
+    }
+
+    function dispose() {
+      reset();
     }
 
     return {
@@ -661,6 +738,7 @@ module.exports = (() => {
       hasRetry,
       getState,
       isPending,
+      reset,
       dispose,
       hasPreviewSupport: () => !previewUnsupported,
     };
