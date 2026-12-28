@@ -90,7 +90,8 @@ file or directory paths. The command does not create an index or modify files.
 If `--vault` is omitted, the current directory is the vault. Pass `--json` or
 `--format json` for structured JSON output and run `exp schema` for CLI and
 domain command discovery. See [the CLI reference](crates/cli/README.md) for the
-JSON envelope and exit codes.
+JSON envelope and exit codes, or the repo-local
+[OpenCode `exp-cli` skill](.opencode/skills/exp-cli/SKILL.md) for common workflows.
 
 For local agents, `exp mcp --vault PATH --lock-dir PATH` serves the shared
 queries and validated mutations over stdio MCP without a network listener or
