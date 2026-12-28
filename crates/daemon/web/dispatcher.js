@@ -78,6 +78,10 @@
     };
     return function handleCommandFeedback(feedback) {
       if (!feedback || typeof feedback.phase !== "string") return;
+      if (feedback.reconciled) {
+        call("onReconciled", feedback);
+        return;
+      }
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
         call("onPending", feedback, phase);
@@ -235,6 +239,7 @@
       : DEFAULT_SAVING_DELAY_MS;
 
     const states = new Map();
+    const intents = new Map();
     const running = new Map();
     const retryAttempts = new Map();
     const timers = new Set();
@@ -600,6 +605,7 @@
         error: null,
         timer: null,
       };
+      intents.set(key, intent);
       emit(intent, state);
       const promise = run(intent, key, state).finally(() => {
         running.delete(key);
@@ -614,11 +620,23 @@
       let reconciled = 0;
       for (const entryKey of keys) {
         const state = states.get(entryKey);
-        if (!state || state.phase !== "uncertain" || state.reconciled) continue;
+        if (
+          !state ||
+          state.reconciled ||
+          !["stale", "retry-conflict", "uncertain", "refresh-failed"].includes(state.phase)
+        ) {
+          continue;
+        }
         state.reconciled = true;
         state.pending = false;
         state.reloadRequired = false;
         reconciled += 1;
+        const intent = intents.get(entryKey);
+        if (intent) {
+          emit(intent, state);
+        } else {
+          states.set(entryKey, cloneState(state));
+        }
       }
       return reconciled;
     }

@@ -215,6 +215,9 @@ test("two tabs: stale preview leaves the draft, sends zero apply and requires ex
   assert.equal(tabA.doc.byId("edit-title").value, "From A");
   assert.equal(tabA.doc.byId("edit-title").disabled, false);
   assert.equal(tabA.doc.byId("save-title").disabled, false);
+  assert.equal(tabA.app.state.commandFeedback.reconciled, true);
+  assert.equal(tabA.app.state.commandFeedback.reloadRequired, false);
+  assert.equal(tabA.app.state.commandFeedback.phase, "stale");
   assert.equal(countSent(tabA.client, "node.edit_title"), 0);
 
   await tabA.doc.byId("save-title").click();
@@ -279,6 +282,8 @@ test("two tabs: a delayed apply racing another tab's write returns stale, keeps 
   assert.ok(allText(tabA.doc.byId("view")).includes("From B"));
   assert.equal(tabA.doc.byId("edit-title").value, "From A");
   assert.equal(tabA.doc.byId("stale").hidden, true);
+  assert.equal(tabA.app.state.commandFeedback.reconciled, true);
+  assert.equal(tabA.app.state.commandFeedback.reloadRequired, false);
 });
 
 test("lost reply after write stays uncertain, keeps draft, sends zero reconnect mutations and reconciles on explicit reload", async () => {
@@ -327,6 +332,8 @@ test("lost reply after write stays uncertain, keeps draft, sends zero reconnect 
   assert.equal(harness.doc.byId("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
   assert.equal(harness.doc.byId("save-title").disabled, false);
+  assert.equal(harness.app.state.commandFeedback.reconciled, true);
+  assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
 
   await harness.doc.byId("save-title").click();
@@ -600,6 +607,9 @@ test("acknowledged refresh failure offers reload without claiming success or rep
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
+  assert.equal(harness.app.state.commandFeedback.reconciled, true);
+  assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
+  assert.equal(harness.app.state.commandFeedback.phase, "refresh-failed");
 
   await harness.doc.byId("save-title").click();
   await settle();

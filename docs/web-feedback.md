@@ -171,7 +171,10 @@ For a command such as `node.edit_title`:
    disabled. It does not announce success or claim confirmation before the
    refresh completes. Only the `confirmed` phase can show success; stale,
    retry-conflict, uncertain and refresh-failed states carry
-   `reloadRequired: true` until an explicit reload reconciles them.
+   `reloadRequired: true` until an explicit reload calls `reconcile()`, which
+   marks the state reconciled, clears `reloadRequired` and re-emits the
+   updated snapshot through `intent.onState` while preserving uncertain
+   retry-key reuse.
 5. **Confirmed refresh.** `vault.snapshot` (or a later surface's equivalent
    refresh) must complete successfully. The caller must provide a refresh
    callback; a missing callback fails closed into `refresh-failed` instead of
@@ -252,8 +255,10 @@ cargo test -p exponential-cli --test web_coordination --locked
 apply, 300 ms Saving timing, duplicate suppression, preview-before-apply,
 refresh-gated confirmation, missing or failed refresh refusal without replay,
 unchanged preview no-op clearing a reconciled retry key, stale reload
-requirement and fresh retry keys, uncertain lock/reconcile, retry-key reuse
-only for identical intent and `-32601` preview fallback.
+requirement and fresh retry keys, uncertain lock/reconcile with re-emitted
+state, reconciled `reloadRequired` clearing for stale, retry-conflict and
+refresh-failed without replay, retry-key reuse only for identical intent and
+`-32601` preview fallback.
 
 `web-feedback.test.js` drives `createApp` with a deterministic DOM, clock and
 delayed transport:

@@ -1861,6 +1861,7 @@ function createApp(options) {
   }
 
   function handleBulkDispatchState(dialog, action, feedback) {
+    if (feedback.reconciled) return;
     const phase = feedback.phase;
     const current = state.bulkDialog === dialog;
     if (!current) return;
@@ -7232,6 +7233,11 @@ function createApp(options) {
         shared.transport
           ? `Save could not start: ${shared.detail}`
           : `Save refused: ${shared.detail}`,
+      onReconciled: (feedback) => {
+        state.commandFeedback = feedback;
+        state.saving = false;
+        updateEditPanel();
+      },
       onPending: (feedback) => {
         state.commandFeedback = feedback;
         state.saving = Boolean(feedback.pending || feedback.phase === "acknowledged");
@@ -9931,6 +9937,7 @@ function createApp(options) {
     const done = kind === "delete" ? "Deleted" : "Duplicated";
     const noun = kind === "delete" ? "delete" : "duplicate";
     return (feedback) => {
+      if (feedback && feedback.reconciled) return;
       const phase = feedback && feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
         const surface = {
@@ -10618,6 +10625,7 @@ function createApp(options) {
     };
     const onState = (feedback) => {
       state.structureFeedback = feedback;
+      if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
         state.structurePending = true;
@@ -12556,6 +12564,7 @@ function createApp(options) {
       syncEngineState();
     };
     const onState = (feedback) => {
+      if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
         state.historyPending = true;
@@ -13223,6 +13232,7 @@ function createApp(options) {
       updateLifecyclePendingDom(false, target);
     };
     const onState = (feedback) => {
+      if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
         state.lifecyclePending = pendingRef;
@@ -18432,6 +18442,17 @@ function createApp(options) {
 
   function handleFieldFeedback(key, context) {
     return (feedback) => {
+      if (feedback.reconciled) {
+        const existing = state.fieldFeedback.get(key);
+        if (existing) {
+          state.fieldFeedback.set(key, {
+            ...existing,
+            reconciled: true,
+            reloadRequired: false,
+          });
+        }
+        return;
+      }
       const entry = {
         ...feedback,
         key,
@@ -23465,6 +23486,7 @@ function createApp(options) {
 
   function handleComposerFeedback(feedback) {
     if (!composerOpen()) return;
+    if (feedback.reconciled) return;
     const composer = state.composer;
     const phase = feedback.phase;
     composer.phase = phase;

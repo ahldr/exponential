@@ -334,6 +334,7 @@ test("dispatcher clears a reconciled retry key when an unchanged preview confirm
 
 test("dispatcher locks uncertain outcomes until reconcile and reuses the retry key only for the same intent", async () => {
   const calls = [];
+  const states = [];
   let failures = 1;
   let retryCounter = 0;
   const dispatcher = createCommandDispatcher({
@@ -356,17 +357,26 @@ test("dispatcher locks uncertain outcomes until reconcile and reuses the retry k
     retryScope: "scope-1",
     params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
     refresh: async () => true,
+    onState: (feedback) => states.push(feedback),
   };
 
   const lost = await dispatcher.dispatch(base);
   assert.equal(lost.kind, "uncertain");
   assert.equal(lost.state.phase, "uncertain");
+  assert.equal(lost.state.reloadRequired, true);
   const blocked = await dispatcher.dispatch(base);
   assert.equal(blocked.kind, "blocked");
   const applyCalls = () => calls.filter((call) => call.method === "node.edit_title");
   assert.equal(applyCalls().length, 1);
 
   assert.equal(dispatcher.reconcile(), 1);
+  const reconciled = states[states.length - 1];
+  assert.equal(reconciled.phase, "uncertain");
+  assert.equal(reconciled.reconciled, true);
+  assert.equal(reconciled.pending, false);
+  assert.equal(reconciled.reloadRequired, false);
+  assert.equal(dispatcher.getState("node.edit_title:task-1").reloadRequired, false);
+  assert.equal(dispatcher.reconcile(), 0);
   const retried = await dispatcher.dispatch(base);
   assert.equal(retried.kind, "confirmed");
   assert.equal(applyCalls().length, 2);
@@ -388,6 +398,90 @@ test("dispatcher locks uncertain outcomes until reconcile and reuses the retry k
   const allApplies = applyCalls();
   assert.equal(allApplies[allApplies.length - 2].params.retry_key, "key-2");
   assert.equal(allApplies[allApplies.length - 1].params.retry_key, "key-2");
+});
+
+test("reconcile clears reloadRequired and emits updated snapshots for stale, retry-conflict and refresh-failed states", async () => {
+  const scenarios = [
+    {
+      name: "stale",
+      rpc: async (method) => {
+        if (method === "command.preview") return { command: "node.edit_title", changed: true };
+        const error = new Error("files changed externally");
+        error.code = -32003;
+        throw error;
+      },
+      refresh: async () => true,
+      expectedKind: "stale",
+      expectedPhase: "stale",
+      expectedRefreshes: 0,
+    },
+    {
+      name: "retry-conflict",
+      rpc: async (method) => {
+        if (method === "command.preview") return { command: "node.edit_title", changed: true };
+        const error = new Error("retry key reused for a different request");
+        error.code = -32004;
+        throw error;
+      },
+      refresh: async () => true,
+      expectedKind: "retry-conflict",
+      expectedPhase: "retry-conflict",
+      expectedRefreshes: 0,
+    },
+    {
+      name: "refresh-failed",
+      rpc: async (method) => {
+        if (method === "command.preview") return { command: "node.edit_title", changed: true };
+        return { changed: true, revision: "rev-2" };
+      },
+      refresh: async () => false,
+      expectedKind: "refresh-failed",
+      expectedPhase: "refresh-failed",
+      expectedRefreshes: 1,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    const states = [];
+    let applyCalls = 0;
+    let refreshCalls = 0;
+    const dispatcher = createCommandDispatcher({
+      rpc: async (method, params) => {
+        if (method === "node.edit_title") applyCalls += 1;
+        return scenario.rpc(method, params);
+      },
+    });
+    const outcome = await dispatcher.dispatch({
+      command: "node.edit_title",
+      targetId: "task-1",
+      retryScope: "scope-1",
+      params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+      refresh: async () => {
+        refreshCalls += 1;
+        return scenario.refresh();
+      },
+      onState: (feedback) => states.push(feedback),
+    });
+    assert.equal(outcome.kind, scenario.expectedKind, scenario.name);
+    assert.equal(outcome.state.reloadRequired, true, scenario.name);
+    assert.equal(outcome.state.reconciled, false, scenario.name);
+    const beforeReconcile = states.length;
+    assert.equal(dispatcher.reconcile(), 1, scenario.name);
+    assert.equal(states.length, beforeReconcile + 1, `${scenario.name} re-emits onState`);
+    const reconciled = states[states.length - 1];
+    assert.equal(reconciled.phase, scenario.expectedPhase, scenario.name);
+    assert.equal(reconciled.reconciled, true, scenario.name);
+    assert.equal(reconciled.reloadRequired, false, scenario.name);
+    assert.equal(reconciled.pending, false, scenario.name);
+    assert.equal(dispatcher.getState("node.edit_title:task-1").reloadRequired, false, scenario.name);
+    assert.equal(dispatcher.reconcile(), 0, scenario.name);
+    assert.equal(applyCalls, 1, `${scenario.name} never replays apply`);
+    assert.equal(
+      refreshCalls,
+      scenario.expectedRefreshes,
+      `${scenario.name} never replays refresh`
+    );
+  }
 });
 
 test("dispatcher scopes history retry keys by fingerprintKey and forgets them explicitly", async () => {
