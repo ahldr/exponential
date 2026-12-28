@@ -18935,7 +18935,7 @@ function createApp(options) {
     return `${nodeId}:checklist:${offset}`;
   }
 
-  function checklistUnavailableReason(node, surface, model) {
+  function checklistUnavailableReason(node, surface, model, options = {}) {
     if (!isPaged()) return "Checklist toggling is available on paged task detail and Peek.";
     if (isConflictsRoute()) return "Read-only conflicts view: checklist toggling is unavailable.";
     if (state.historyPending) return "Wait for the active undo/redo step to finish before editing.";
@@ -18966,7 +18966,9 @@ function createApp(options) {
     if (!methods.includes("mutations.retry_scope") || !state.retryScope) {
       return "Checklist toggling is unavailable: the service did not provide a retry scope.";
     }
-    if (state.stale) return "Reload the current vault before editing; this view is stale.";
+    if (!options.ignoreRefresh && state.stale) {
+      return "Reload the current vault before editing; this view is stale.";
+    }
     if (!fieldSurfaceMatchesRoute(surface) || !fieldSurfaceModel(surface, node)) {
       return "Open this task in detail or Peek to toggle checklists.";
     }
@@ -18974,20 +18976,23 @@ function createApp(options) {
     if (data && data.location && Number(data.location.level) === 0) {
       return "Checklist toggling requires a task headline; file-level nodes are read-only.";
     }
-    if (fieldSavePending()) return "Wait for the current field save to finish.";
+    if (!options.ignoreRefresh && fieldSavePending()) {
+      return "Wait for the current field save to finish.";
+    }
     return null;
   }
 
   function buildChecklistItems(model, node, surface) {
     const nodeId = itemId(node);
     const reason = checklistUnavailableReason(node, surface, model);
+    const persistentReason = checklistUnavailableReason(node, surface, model, { ignoreRefresh: true });
     return (Array.isArray(model.checklists) ? model.checklists : []).map((item) => {
       const offset = Number(item.offset !== undefined ? item.offset : item.byte_start) || 0;
       const key = checklistFeedbackKey(nodeId, offset);
       return {
         ...item,
         offset,
-        disabled: Boolean(reason),
+        disabled: Boolean(persistentReason),
         disabledReason: reason || "",
         feedbackKey: key,
         onToggle: () => toggleChecklistItem(node, item, offset, surface, model),

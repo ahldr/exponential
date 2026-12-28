@@ -6,363 +6,32 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
-const Surfaces = require("./surfaces.js");
-
-
-class FakeElement {
-  constructor(tagName, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this._disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.ownerDocument = null;
-    this.parentNode = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    this.scrollTop = 0;
-    this.scrollLeft = 0;
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
-
-  get disabled() {
-    return Boolean(this._disabled);
-  }
-
-  set disabled(value) {
-    const next = Boolean(value);
-    const becameDisabled = next && !this._disabled;
-    this._disabled = next;
-    if (
-      becameDisabled &&
-      this.ownerDocument &&
-      this.ownerDocument.activeElement === this
-    ) {
-      this.ownerDocument.activeElement = this.ownerDocument.body;
-    }
-  }
-
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : null;
-    const className = selector.startsWith(".") ? selector.slice(1) : null;
-    const stack = (this.children || []).slice();
-    while (stack.length > 0) {
-      const node = stack.shift();
-      if (!node || typeof node !== "object") continue;
-      if (id && node.id === id) return node;
-      if (
-        className &&
-        node.classList &&
-        typeof node.classList.contains === "function" &&
-        node.classList.contains(className)
-      ) {
-        return node;
-      }
-      if (Array.isArray(node.children)) stack.push(...node.children);
-    }
-    return null;
-  }
-
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    }
-    if (name === "class") this.className = text;
-    if (name === "disabled") this.disabled = true;
-    if (name === "hidden") this.hidden = true;
-    if (name === "value") this.value = text;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-    if (name === "hidden") this.hidden = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      listeners.filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of (this.listeners.get("click") || []).slice()) await listener(event);
-    return event;
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body");
-    this.body.ownerDocument = this;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["view", "div", {}],
-      ["main-content", "main", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["history-feedback", "p", { hidden: true }],
-      ["history-undo", "button", {}],
-      ["history-redo", "button", {}],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["peek-toggle", "button", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["announcer", "p", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-    ]) {
-      const element = new FakeElement(tag, id);
-      Object.assign(element, initial);
-      element.ownerDocument = this;
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    const element = new FakeElement(tagName);
-    element.ownerDocument = this;
-    return element;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event) {
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-
 const Commands = require("./commands.js");
 const Keys = require("./keys.js");
 const Palette = require("./palette.js");
 const Help = require("./help.js");
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function rpcResponse(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result: clone(result), id: 1 };
-    },
-  };
-}
-
-function rpcError(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return {
-        jsonrpc: "2.0",
-        error: { code, message, ...(data ? { data } : {}) },
-        id: 1,
-      };
-    },
-  };
-}
+const {
+  allElements,
+  allText,
+  byClass,
+  createClock,
+  createDocument,
+  domEvent,
+  memoryStorage,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGate,
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode: makeBaseNode,
+  makeNodeDetail,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
 function fullRevision(counter, bytes = 128) {
   return `${String(counter).padStart(64, "0")} (${bytes} bytes)`;
@@ -376,28 +45,19 @@ function makeNode(overrides = {}) {
     terminal: ["DONE"],
   };
   const keyword = overrides.keyword || "TODO";
-  return {
+  return makeBaseNode({
     path: "tasks.org",
     line: 2,
     byte_start: 10,
     byte_end: 40,
     level: 1,
     id: "task-1",
-    parent_id: null,
-    parent_is_external: false,
     title: "Task one",
-    kind: "task",
     keyword,
     is_terminal: workflow.terminal.includes(keyword),
     priority: null,
     exp_key: "T-1",
-    rank: null,
-    energy: null,
-    scheduled: null,
-    deadline: null,
-    closed: null,
     tags: [],
-    archived: false,
     epic: "Work",
     workflow,
     lifecycle: { habit: false, repeating: false },
@@ -406,388 +66,345 @@ function makeNode(overrides = {}) {
     activity: [],
     properties: [],
     ...overrides,
+  });
+}
+
+function publicNode(node) {
+  const copy = clone(node);
+  const unmanaged = Boolean(copy.unmanaged);
+  delete copy.unmanaged;
+  delete copy.hideDetailChildren;
+  delete copy.responseKeyword;
+  if (unmanaged) copy.id = null;
+  return copy;
+}
+
+function fileRevision(state, path) {
+  return state.fileRevisions.get(path);
+}
+
+function bumpAllRevisions(state) {
+  state.revisionCounter += 1;
+  const next = fullRevision(state.revisionCounter, 140);
+  for (const filePath of state.fileRevisions.keys()) {
+    state.fileRevisions.set(filePath, next);
+  }
+  state.snapshotCounter += 1;
+  return next;
+}
+
+function applyBump(state, filePath) {
+  state.revisionCounter += 1;
+  const next = fullRevision(state.revisionCounter, 140);
+  state.fileRevisions.set(filePath, next);
+  state.snapshotCounter += 1;
+  return next;
+}
+
+function detailFor(state, node) {
+  const revision = fileRevision(state, node.path);
+  return makeNodeDetail(publicNode(node), makeFileRecord(node.path, revision), {
+    vault: "TestVault",
+    tags: clone(node.tags || []),
+    local_tags: clone(node.tags || []),
+    properties: clone(node.properties || []),
+    planning: [],
+    checklists: [],
+    relations: { outgoing: [], incoming: [] },
+    activity: clone(node.activity || []),
+    activity_recorded: (node.activity || []).length > 0,
+    workflow: clone(node.workflow),
+    lifecycle: clone(node.lifecycle),
+    children: clone(node.children || []),
+    open_subtasks:
+      node.open_subtasks !== undefined
+        ? node.open_subtasks
+        : (node.children || []).filter((child) => !child.is_terminal).length,
+  });
+}
+
+function validateTransition(state, command, body) {
+  const node = state.nodes.get(body.id);
+  if (!node) {
+    return { error: { code: -32009, message: `node id not found: ${body.id}` } };
+  }
+  const revision = fileRevision(state, node.path);
+  const expected = body.expected_revisions && body.expected_revisions[node.path];
+  if (!expected || expected !== revision) {
+    return {
+      error: {
+        code: -32003,
+        message: "source revision changed; inspect the source again",
+        data: { files: [node.path] },
+      },
+    };
+  }
+  if (
+    typeof body.completed_at !== "string" ||
+    !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(body.completed_at)
+  ) {
+    return {
+      error: {
+        code: -32602,
+        message: "completed_at is required in YYYY-MM-DD HH:MM local time format",
+      },
+    };
+  }
+  const complete = command === "node.complete";
+  const action = complete ? "complete" : "reopen";
+  if (node.lifecycle && node.lifecycle.habit) {
+    return { error: { code: -32602, message: `habit tasks are not supported by ${action}` } };
+  }
+  if (node.lifecycle && node.lifecycle.repeating) {
+    return { error: { code: -32602, message: `repeating tasks are not supported by ${action}` } };
+  }
+  const workflow = node.workflow;
+  if (!workflow || workflow.supported === false) {
+    return {
+      error: {
+        code: -32602,
+        message: "file has an unsupported or ambiguous workflow declaration",
+      },
+    };
+  }
+  if (complete && node.is_terminal) {
+    return {
+      error: {
+        code: -32602,
+        message: `cannot complete task already in terminal state "${node.keyword}"`,
+      },
+    };
+  }
+  if (!complete && !node.is_terminal) {
+    return {
+      error: {
+        code: -32602,
+        message: `cannot reopen task already in active state "${node.keyword}"`,
+      },
+    };
+  }
+  const allowed = complete ? workflow.terminal : workflow.active;
+  const role = complete ? "terminal states" : "active states";
+  const targetState =
+    body.state !== undefined && body.state !== null
+      ? String(body.state)
+      : allowed.length === 1
+        ? allowed[0]
+        : null;
+  if (!targetState) {
+    return {
+      error: {
+        code: -32602,
+        message: `ambiguous ${
+          complete ? "completion" : "reopen"
+        } state: workflow declares multiple ${role} (${allowed.join(", ")}); specify one explicitly`,
+      },
+    };
+  }
+  if (!allowed.includes(targetState)) {
+    const wrong = workflow.active.includes(targetState) ? "active" : "terminal";
+    return {
+      error: {
+        code: -32602,
+        message: `cannot ${action} with ${wrong} state "${targetState}"; declared ${role}: ${allowed.join(
+          ", "
+        )}`,
+      },
+    };
+  }
+  return {
+    ok: true,
+    node,
+    complete,
+    targetState,
+    changed: targetState !== node.keyword,
+    revision,
+    path: node.path,
   };
 }
 
-function createServer(options = {}) {
-  const nodes = (options.nodes || [makeNode()]).map((node) => clone(node));
-  const state = {
-    nodes: new Map(nodes.map((node) => [node.id, node])),
-    fileRevisions: new Map(),
-    revisionCounter: 1,
-    writes: 0,
-    snapshotCounter: 1,
-    calls: [],
-    previews: [],
-    mutations: [],
-    undo: [],
-    redo: [],
-    ledger: new Map(),
-    scope: options.scope || "scope-1",
-    editing: options.editing !== false,
-    completeMethods: options.completeMethods !== false,
-    workflowMethods: Boolean(options.workflowMethods),
-    structureMethods: Boolean(options.structureMethods),
-    retryScopeError: options.retryScopeError || null,
-    viewFilter: options.viewFilter || null,
-    viewNodes: options.viewNodes || null,
+function validateWorkflowState(state, body) {
+  const node = state.nodes.get(body.id);
+  if (!node) {
+    return { error: { code: -32009, message: `node id not found: ${body.id}` } };
+  }
+  const revision = fileRevision(state, node.path);
+  const expected = body.expected_revisions && body.expected_revisions[node.path];
+  if (!expected || expected !== revision) {
+    return {
+      error: {
+        code: -32003,
+        message: "source revision changed; inspect the source again",
+        data: { files: [node.path] },
+      },
+    };
+  }
+  const workflow = node.workflow;
+  if (!workflow || workflow.supported === false) {
+    return {
+      error: { code: -32602, message: "file has an unsupported workflow declaration" },
+    };
+  }
+  const declared = [...(workflow.active || []), ...(workflow.terminal || [])];
+  const requested = String(body.state || "");
+  if (!requested || !declared.includes(requested)) {
+    return {
+      error: {
+        code: -32602,
+        message: `unknown workflow state "${requested}"; declared workflow states: ${declared.join(
+          ", "
+        )}`,
+      },
+    };
+  }
+  return {
+    ok: true,
+    node,
+    path: node.path,
+    revision,
+    targetState: requested,
+    changed: node.keyword !== requested,
   };
-  for (const node of nodes) {
-    if (!state.fileRevisions.has(node.path)) {
-      state.fileRevisions.set(node.path, fullRevision(state.revisionCounter, 128));
-    }
+}
+
+function validateSetParent(state, body) {
+  const node = state.nodes.get(body.id);
+  const parent = state.nodes.get(body.parent);
+  if (!node) {
+    return { error: { code: -32009, message: `node id not found: ${body.id}` } };
   }
-  function fileRevision(path) {
-    return state.fileRevisions.get(path);
+  if (!parent) {
+    return { error: { code: -32009, message: `parent id not found: ${body.parent}` } };
   }
-  function bumpRevision() {
-    state.revisionCounter += 1;
-    const next = fullRevision(state.revisionCounter, 140);
-    for (const path of state.fileRevisions.keys()) {
-      state.fileRevisions.set(path, next);
-    }
-    state.snapshotCounter += 1;
-    return next;
+  if (parent.id === node.id) {
+    return { error: { code: -32602, message: "node cannot be its own parent" } };
   }
-  function applyBump(path) {
-    state.revisionCounter += 1;
-    const next = fullRevision(state.revisionCounter, 140);
-    state.fileRevisions.set(path, next);
-    state.snapshotCounter += 1;
-    return next;
+  if (parent.path !== node.path) {
+    return { error: { code: -32602, message: "parent must be in the same file" } };
   }
-  function publicNode(node) {
-    const copy = clone(node);
-    const unmanaged = Boolean(copy.unmanaged);
-    delete copy.unmanaged;
-    delete copy.hideDetailChildren;
-    delete copy.responseKeyword;
-    if (unmanaged) copy.id = null;
-    return copy;
-  }
-  function detailFor(node) {
-    const revision = fileRevision(node.path);
-    const detail = {
-      vault: "TestVault",
-      node: publicNode(node),
-      file: { path: node.path, revision },
-      location: {
-        path: node.path,
-        line: node.line,
-        byte_start: node.byte_start,
-        byte_end: node.byte_end,
-        level: node.level,
+  const revision = fileRevision(state, node.path);
+  const expected = body.expected_revisions && body.expected_revisions[node.path];
+  if (!expected || expected !== revision) {
+    return {
+      error: {
+        code: -32003,
+        message: "source revision changed; inspect the source again",
+        data: { files: [node.path] },
       },
-      span: {
-        byte_start: node.byte_start,
-        byte_end: node.byte_end,
-        subtree_byte_start: node.byte_start,
-        subtree_byte_end: node.byte_end,
-      },
-      body: {
-        byte_start: node.byte_start,
-        byte_end: node.byte_end,
-        line_start: node.line,
-        line_end: node.line,
-        length_bytes: 0,
-      },
-      tags: clone(node.tags || []),
-      local_tags: clone(node.tags || []),
-      properties: clone(node.properties || []),
-      planning: [],
-      checklists: [],
-      relations: { outgoing: [], incoming: [] },
-      activity: clone(node.activity || []),
-      activity_recorded: (node.activity || []).length > 0,
-      diagnostics: [],
-      truncated: false,
-    };
-    if (!node.hideDetailChildren) {
-      detail.workflow = clone(node.workflow);
-      detail.lifecycle = clone(node.lifecycle);
-      detail.children = clone(node.children || []);
-      detail.open_subtasks =
-        node.open_subtasks !== undefined
-          ? node.open_subtasks
-          : (node.children || []).filter((child) => !child.is_terminal).length;
-    }
-    return detail;
-  }
-  function validateTransition(command, body) {
-    const node = state.nodes.get(body.id);
-    if (!node) {
-      return { error: rpcError(-32009, `node id not found: ${body.id}`) };
-    }
-    const revision = fileRevision(node.path);
-    const expected = body.expected_revisions && body.expected_revisions[node.path];
-    if (!expected || expected !== revision) {
-      return {
-        error: rpcError(-32003, "source revision changed; inspect the source again", {
-          files: [node.path],
-        }),
-      };
-    }
-    if (
-      typeof body.completed_at !== "string" ||
-      !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(body.completed_at)
-    ) {
-      return {
-        error: rpcError(
-          -32602,
-          "completed_at is required in YYYY-MM-DD HH:MM local time format"
-        ),
-      };
-    }
-    const complete = command === "node.complete";
-    const action = complete ? "complete" : "reopen";
-    if (node.lifecycle && node.lifecycle.habit) {
-      return { error: rpcError(-32602, `habit tasks are not supported by ${action}`) };
-    }
-    if (node.lifecycle && node.lifecycle.repeating) {
-      return { error: rpcError(-32602, `repeating tasks are not supported by ${action}`) };
-    }
-    const workflow = node.workflow;
-    if (!workflow || workflow.supported === false) {
-      return {
-        error: rpcError(-32602, "file has an unsupported or ambiguous workflow declaration"),
-      };
-    }
-    if (complete && node.is_terminal) {
-      return {
-        error: rpcError(
-          -32602,
-          `cannot complete task already in terminal state "${node.keyword}"`
-        ),
-      };
-    }
-    if (!complete && !node.is_terminal) {
-      return {
-        error: rpcError(
-          -32602,
-          `cannot reopen task already in active state "${node.keyword}"`
-        ),
-      };
-    }
-    const allowed = complete ? workflow.terminal : workflow.active;
-    const role = complete ? "terminal states" : "active states";
-    const targetState =
-      body.state !== undefined && body.state !== null
-        ? String(body.state)
-        : allowed.length === 1
-          ? allowed[0]
-          : null;
-    if (!targetState) {
-      return {
-        error: rpcError(
-          -32602,
-          `ambiguous ${complete ? "completion" : "reopen"} state: workflow declares multiple ${role} (${allowed.join(", ")}); specify one explicitly`
-        ),
-      };
-    }
-    if (!allowed.includes(targetState)) {
-      const wrong = workflow.active.includes(targetState) ? "active" : "terminal";
-      return {
-        error: rpcError(
-          -32602,
-          `cannot ${action} with ${wrong} state "${targetState}"; declared ${role}: ${allowed.join(", ")}`
-        ),
-      };
-    }
-    return {
-      ok: true,
-      node,
-      complete,
-      targetState,
-      changed: targetState !== node.keyword,
-      revision,
-      path: node.path,
     };
   }
-  function validateWorkflowState(body) {
-    const node = state.nodes.get(body.id);
-    if (!node) return { error: rpcError(-32009, `node id not found: ${body.id}`) };
-    const revision = fileRevision(node.path);
-    const expected = body.expected_revisions && body.expected_revisions[node.path];
-    if (!expected || expected !== revision) {
-      return {
-        error: rpcError(-32003, "source revision changed; inspect the source again", {
-          files: [node.path],
-        }),
-      };
-    }
-    const workflow = node.workflow;
-    if (!workflow || workflow.supported === false) {
-      return { error: rpcError(-32602, "file has an unsupported workflow declaration") };
-    }
-    const declared = [...(workflow.active || []), ...(workflow.terminal || [])];
-    const requested = String(body.state || "");
-    if (!requested || !declared.includes(requested)) {
-      return {
-        error: rpcError(
-          -32602,
-          `unknown workflow state "${requested}"; declared workflow states: ${declared.join(", ")}`
-        ),
-      };
-    }
-    return {
-      ok: true,
-      node,
-      path: node.path,
-      revision,
-      targetState: requested,
-      changed: node.keyword !== requested,
-    };
-  }
-  function validateSetParent(body) {
-    const node = state.nodes.get(body.id);
-    const parent = state.nodes.get(body.parent);
-    if (!node) return { error: rpcError(-32009, `node id not found: ${body.id}`) };
-    if (!parent) return { error: rpcError(-32009, `parent id not found: ${body.parent}`) };
-    if (parent.id === node.id) {
-      return { error: rpcError(-32602, "node cannot be its own parent") };
-    }
-    if (parent.path !== node.path) {
-      return { error: rpcError(-32602, "parent must be in the same file") };
-    }
-    const revision = fileRevision(node.path);
-    const expected = body.expected_revisions && body.expected_revisions[node.path];
-    if (!expected || expected !== revision) {
-      return {
-        error: rpcError(-32003, "source revision changed; inspect the source again", {
-          files: [node.path],
-        }),
-      };
-    }
-    return {
-      ok: true,
-      node,
-      parent,
-      path: node.path,
-      revision,
-      changed: node.parent_id !== parent.id,
-    };
-  }
-  function mutationPreview(command, body) {
-    const checked =
-      command === "node.set_workflow_state"
-        ? validateWorkflowState(body)
-        : validateSetParent(body);
-    if (checked.error) return checked.error;
-    const after = checked.changed
-      ? fullRevision(state.revisionCounter + 1, 140)
-      : checked.revision;
-    return {
-      command,
-      changed: checked.changed,
-      id: checked.node.id,
-      ...(command === "node.set_parent" ? { parent: checked.parent.id } : {}),
-      files: [
-        {
-          path: checked.path,
-          revision: checked.revision,
-          after_revision: after,
-          changed: checked.changed,
-          hunks: [],
-        },
-      ],
-    };
-  }
-  function applyMutationCommand(command, params) {
-    if (params.retry_scope !== state.scope) {
-      return rpcError(-32004, "retry scope does not match");
-    }
-    if (typeof params.retry_key !== "string" || !params.retry_key) {
-      return rpcError(-32602, "retry_key is required");
-    }
-    const body = { ...params };
-    delete body.retry_scope;
-    delete body.retry_key;
-    delete body.actor_label;
-    const fingerprint = JSON.stringify({ command, body });
-    const prior = state.ledger.get(params.retry_key);
-    if (prior) {
-      if (prior.fingerprint !== fingerprint) {
-        return rpcError(-32004, "retry key already used for a different request");
-      }
-      if (prior.error) return prior.error;
-      return rpcResponse(prior.result);
-    }
-    const checked =
-      command === "node.set_workflow_state"
-        ? validateWorkflowState(body)
-        : validateSetParent(body);
-    if (checked.error) {
-      state.ledger.set(params.retry_key, { fingerprint, error: checked.error });
-      return checked.error;
-    }
-    const node = checked.node;
-    const beforeRevision = checked.revision;
-    let afterRevision = beforeRevision;
-    if (command === "node.set_workflow_state") {
-      const previous = node.keyword;
-      let afterKeyword = previous;
-      let beforeTerminal = node.is_terminal;
-      let afterTerminal = node.is_terminal;
-      if (checked.changed) {
-        afterRevision = applyBump(checked.path);
-        afterKeyword = checked.targetState;
-        beforeTerminal = (node.workflow.terminal || []).includes(previous);
-        afterTerminal = (node.workflow.terminal || []).includes(afterKeyword);
-        node.keyword = afterKeyword;
-        node.is_terminal = afterTerminal;
-        state.writes += 1;
-        state.undo.push({
-          id: node.id,
-          command,
-          path: checked.path,
-          beforeRevision,
-          afterRevision,
-          before: { keyword: previous, is_terminal: beforeTerminal },
-          after: { keyword: afterKeyword, is_terminal: afterTerminal },
-          files: [
-            {
-              path: checked.path,
-              before_revision: beforeRevision,
-              after_revision: afterRevision,
-              changed: true,
-            },
-          ],
-        });
-        state.redo.length = 0;
-      }
-      const result = {
-        changed: checked.changed,
-        id: node.id,
+  return {
+    ok: true,
+    node,
+    parent,
+    path: node.path,
+    revision,
+    changed: node.parent_id !== parent.id,
+  };
+}
+
+function mutationPreview(state, command, body) {
+  const checked =
+    command === "node.set_workflow_state"
+      ? validateWorkflowState(state, body)
+      : validateSetParent(state, body);
+  if (checked.error) return checked;
+  const after = checked.changed
+    ? fullRevision(state.revisionCounter + 1, 140)
+    : checked.revision;
+  return {
+    command,
+    changed: checked.changed,
+    id: checked.node.id,
+    ...(command === "node.set_parent" ? { parent: checked.parent.id } : {}),
+    files: [
+      {
         path: checked.path,
-        previous_state: previous,
-        state: afterKeyword,
-        revision: afterRevision,
+        revision: checked.revision,
+        after_revision: after,
+        changed: checked.changed,
+        hunks: [],
+      },
+    ],
+  };
+}
+
+function applyMutationCommand(state, command, params, requestId) {
+  if (params.retry_scope !== state.scope) {
+    return rpcError(-32004, "retry scope does not match", undefined, requestId);
+  }
+  if (typeof params.retry_key !== "string" || !params.retry_key) {
+    return rpcError(-32602, "retry_key is required", undefined, requestId);
+  }
+  const body = { ...params };
+  delete body.retry_scope;
+  delete body.retry_key;
+  delete body.actor_label;
+  const fingerprint = JSON.stringify({ command, body });
+  const prior = state.ledger.get(params.retry_key);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint) {
+      return rpcError(
+        -32004,
+        "retry key already used for a different request",
+        undefined,
+        requestId
+      );
+    }
+    if (prior.error) {
+      return rpcError(prior.error.code, prior.error.message, prior.error.data, requestId);
+    }
+    return rpcResponse(prior.result, requestId);
+  }
+  const checked =
+    command === "node.set_workflow_state"
+      ? validateWorkflowState(state, body)
+      : validateSetParent(state, body);
+  if (checked.error) {
+    state.ledger.set(params.retry_key, { fingerprint, error: checked.error });
+    return rpcError(checked.error.code, checked.error.message, checked.error.data, requestId);
+  }
+  const node = checked.node;
+  const beforeRevision = checked.revision;
+  let afterRevision = beforeRevision;
+  if (command === "node.set_workflow_state") {
+    const previous = node.keyword;
+    let afterKeyword = previous;
+    let beforeTerminal = node.is_terminal;
+    let afterTerminal = node.is_terminal;
+    if (checked.changed) {
+      afterRevision = applyBump(state, checked.path);
+      afterKeyword = checked.targetState;
+      beforeTerminal = (node.workflow.terminal || []).includes(previous);
+      afterTerminal = (node.workflow.terminal || []).includes(afterKeyword);
+      node.keyword = afterKeyword;
+      node.is_terminal = afterTerminal;
+      state.writes += 1;
+      state.undo.push({
+        id: node.id,
+        command,
+        path: checked.path,
+        beforeRevision,
+        afterRevision,
+        before: { keyword: previous, is_terminal: beforeTerminal },
+        after: { keyword: afterKeyword, is_terminal: afterTerminal },
         files: [
           {
             path: checked.path,
             before_revision: beforeRevision,
             after_revision: afterRevision,
-            changed: checked.changed,
+            changed: true,
           },
         ],
-        actor: "shared-rpc-credential",
-        actor_label: params.actor_label || null,
-      };
-      if (checked.changed) result.undo_token = `undo-${state.writes}`;
-      state.ledger.set(params.retry_key, { fingerprint, result });
-      return rpcResponse(result);
-    }
-    if (checked.changed) {
-      afterRevision = applyBump(checked.path);
-      node.parent_id = checked.parent.id;
-      node.level = Number(checked.parent.level || 1) + 1;
-      state.writes += 1;
+      });
+      state.redo.length = 0;
     }
     const result = {
       changed: checked.changed,
       id: node.id,
       path: checked.path,
-      parent: checked.parent.id,
+      previous_state: previous,
+      state: afterKeyword,
       revision: afterRevision,
       files: [
         {
@@ -800,17 +417,48 @@ function createServer(options = {}) {
       actor: "shared-rpc-credential",
       actor_label: params.actor_label || null,
     };
+    if (checked.changed) result.undo_token = `undo-${state.writes}`;
     state.ledger.set(params.retry_key, { fingerprint, result });
-    return rpcResponse(result);
+    return rpcResponse(result, requestId);
   }
-  function previewResult(command, body) {
-    const checked = validateTransition(command, body);
-    if (checked.error) return checked.error;
-    const after = checked.changed
-      ? fullRevision(state.revisionCounter + 1, 140)
-      : checked.revision;
-    const node = checked.node;
-    return rpcResponse({
+  if (checked.changed) {
+    afterRevision = applyBump(state, checked.path);
+    node.parent_id = checked.parent.id;
+    node.level = Number(checked.parent.level || 1) + 1;
+    state.writes += 1;
+  }
+  const result = {
+    changed: checked.changed,
+    id: node.id,
+    path: checked.path,
+    parent: checked.parent.id,
+    revision: afterRevision,
+    files: [
+      {
+        path: checked.path,
+        before_revision: beforeRevision,
+        after_revision: afterRevision,
+        changed: checked.changed,
+      },
+    ],
+    actor: "shared-rpc-credential",
+    actor_label: params.actor_label || null,
+  };
+  state.ledger.set(params.retry_key, { fingerprint, result });
+  return rpcResponse(result, requestId);
+}
+
+function previewResult(state, command, body, requestId) {
+  const checked = validateTransition(state, command, body);
+  if (checked.error) {
+    return rpcError(checked.error.code, checked.error.message, checked.error.data, requestId);
+  }
+  const after = checked.changed
+    ? fullRevision(state.revisionCounter + 1, 140)
+    : checked.revision;
+  const node = checked.node;
+  return rpcResponse(
+    {
       command,
       changed: checked.changed,
       files: [
@@ -833,127 +481,148 @@ function createServer(options = {}) {
             : [],
         },
       ],
-    });
+    },
+    requestId
+  );
+}
+
+function applyTransition(state, command, params, requestId) {
+  if (params.retry_scope !== state.scope) {
+    return rpcError(-32004, "retry scope does not match", undefined, requestId);
   }
-  function applyTransition(command, params) {
-    if (params.retry_scope !== state.scope) {
-      return rpcError(-32004, "retry scope does not match");
+  if (typeof params.retry_key !== "string" || !params.retry_key) {
+    return rpcError(-32602, "retry_key is required", undefined, requestId);
+  }
+  const body = { ...params };
+  delete body.retry_scope;
+  delete body.retry_key;
+  delete body.actor_label;
+  const fingerprint = JSON.stringify(body);
+  const prior = state.ledger.get(params.retry_key);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint) {
+      return rpcError(
+        -32004,
+        "retry key already used for a different request",
+        undefined,
+        requestId
+      );
     }
-    if (typeof params.retry_key !== "string" || !params.retry_key) {
-      return rpcError(-32602, "retry_key is required");
+    if (prior.error) {
+      return rpcError(prior.error.code, prior.error.message, prior.error.data, requestId);
     }
-    const body = { ...params };
-    delete body.retry_scope;
-    delete body.retry_key;
-    delete body.actor_label;
-    const fingerprint = JSON.stringify(body);
-    const prior = state.ledger.get(params.retry_key);
-    if (prior) {
-      if (prior.fingerprint !== fingerprint) {
-        return rpcError(-32004, "retry key already used for a different request");
-      }
-      if (prior.error) return prior.error;
-      return rpcResponse(prior.result);
+    return rpcResponse(prior.result, requestId);
+  }
+  const checked = validateTransition(state, command, body);
+  if (checked.error) {
+    state.ledger.set(params.retry_key, { fingerprint, error: checked.error });
+    return rpcError(checked.error.code, checked.error.message, checked.error.data, requestId);
+  }
+  const node = checked.node;
+  const beforeState = node.keyword;
+  let afterRevision = checked.revision;
+  if (checked.changed) {
+    afterRevision = applyBump(state, checked.path);
+    node.keyword = checked.targetState;
+    node.is_terminal = node.workflow.terminal.includes(checked.targetState);
+    const orgStamp = `[${body.completed_at.slice(0, 10)} Sun ${body.completed_at.slice(11)}]`;
+    if (command === "node.complete") {
+      node.closed = orgStamp;
+    } else {
+      node.closed = null;
     }
-    const checked = validateTransition(command, body);
-    if (checked.error) {
-      state.ledger.set(params.retry_key, { fingerprint, error: checked.error });
-      return checked.error;
-    }
-    const node = checked.node;
-    const beforeState = node.keyword;
-    let afterRevision = checked.revision;
-    if (checked.changed) {
-      afterRevision = applyBump(checked.path);
-      node.keyword = checked.targetState;
-      node.is_terminal = node.workflow.terminal.includes(checked.targetState);
-      const orgStamp = `[${body.completed_at.slice(0, 10)} Sun ${body.completed_at.slice(11)}]`;
-      if (command === "node.complete") {
-        node.closed = orgStamp;
-      } else {
-        node.closed = null;
-      }
-      node.activity = [
-        {
-          kind: "state_log",
-          timestamp: body.completed_at,
-          text: `State "${checked.targetState}" from "${beforeState}" ${orgStamp}`,
-        },
-        ...(node.activity || []),
-      ];
-      state.writes += 1;
-      const entry = {
-        id: node.id,
-        command,
-        path: checked.path,
-        beforeRevision: checked.revision,
-        afterRevision,
-        before: { keyword: beforeState, is_terminal: node.workflow.terminal.includes(beforeState) },
-        after: { keyword: checked.targetState, is_terminal: node.is_terminal },
-        files: [
-          {
-            path: checked.path,
-            before_revision: checked.revision,
-            after_revision: afterRevision,
-            changed: true,
-          },
-        ],
-      };
-      state.undo.push(entry);
-      state.redo.length = 0;
-    }
-    const result = {
-      changed: checked.changed,
+    node.activity = [
+      {
+        kind: "state_log",
+        timestamp: body.completed_at,
+        text: `State "${checked.targetState}" from "${beforeState}" ${orgStamp}`,
+      },
+      ...(node.activity || []),
+    ];
+    state.writes += 1;
+    const entry = {
       id: node.id,
+      command,
       path: checked.path,
-      previous_state: beforeState,
-      state: node.keyword,
-      revision: afterRevision,
+      beforeRevision: checked.revision,
+      afterRevision,
+      before: {
+        keyword: beforeState,
+        is_terminal: node.workflow.terminal.includes(beforeState),
+      },
+      after: { keyword: checked.targetState, is_terminal: node.is_terminal },
       files: [
         {
           path: checked.path,
           before_revision: checked.revision,
           after_revision: afterRevision,
-          changed: checked.changed,
+          changed: true,
         },
       ],
-      actor: "shared-rpc-credential",
-      actor_label: params.actor_label || null,
     };
-    if (checked.changed) result.undo_token = `undo-${state.writes}`;
-    state.ledger.set(params.retry_key, { fingerprint, result });
-    return rpcResponse(result);
+    state.undo.push(entry);
+    state.redo.length = 0;
   }
-  function historyStep(undo, params) {
-    if (params && params.retry_scope && params.retry_scope !== state.scope) {
-      return rpcError(-32004, "retry scope does not match");
-    }
-    const stack = undo ? state.undo : state.redo;
-    if (stack.length === 0) {
-      return rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
-    }
-    const entry = stack[stack.length - 1];
-    const expected = undo ? entry.afterRevision : entry.beforeRevision;
-    const current = fileRevision(entry.path);
-    if (current !== expected) {
-      return rpcError(
-        -32003,
-        `cannot ${undo ? "undo" : "redo"}; files changed externally: ${entry.path}`,
-        { files: [entry.path] }
-      );
-    }
-    const node = state.nodes.get(entry.id);
-    const target = undo ? entry.before : entry.after;
-    const targetRevision = undo ? entry.beforeRevision : entry.afterRevision;
-    node.keyword = target.keyword;
-    node.is_terminal = target.is_terminal;
-    state.fileRevisions.set(entry.path, targetRevision);
-    state.revisionCounter += 1;
-    state.snapshotCounter += 1;
-    state.writes += 1;
-    stack.pop();
-    (undo ? state.redo : state.undo).push(entry);
-    return rpcResponse({
+  const result = {
+    changed: checked.changed,
+    id: node.id,
+    path: checked.path,
+    previous_state: beforeState,
+    state: node.keyword,
+    revision: afterRevision,
+    files: [
+      {
+        path: checked.path,
+        before_revision: checked.revision,
+        after_revision: afterRevision,
+        changed: checked.changed,
+      },
+    ],
+    actor: "shared-rpc-credential",
+    actor_label: params.actor_label || null,
+  };
+  if (checked.changed) result.undo_token = `undo-${state.writes}`;
+  state.ledger.set(params.retry_key, { fingerprint, result });
+  return rpcResponse(result, requestId);
+}
+
+function historyStep(state, undo, params, requestId) {
+  if (params && params.retry_scope && params.retry_scope !== state.scope) {
+    return rpcError(-32004, "retry scope does not match", undefined, requestId);
+  }
+  const stack = undo ? state.undo : state.redo;
+  if (stack.length === 0) {
+    return rpcError(
+      -32602,
+      undo ? "nothing to undo" : "nothing to redo",
+      undefined,
+      requestId
+    );
+  }
+  const entry = stack[stack.length - 1];
+  const expected = undo ? entry.afterRevision : entry.beforeRevision;
+  const current = fileRevision(state, entry.path);
+  if (current !== expected) {
+    return rpcError(
+      -32003,
+      `cannot ${undo ? "undo" : "redo"}; files changed externally: ${entry.path}`,
+      { files: [entry.path] },
+      requestId
+    );
+  }
+  const node = state.nodes.get(entry.id);
+  const target = undo ? entry.before : entry.after;
+  const targetRevision = undo ? entry.beforeRevision : entry.afterRevision;
+  node.keyword = target.keyword;
+  node.is_terminal = target.is_terminal;
+  state.fileRevisions.set(entry.path, targetRevision);
+  state.revisionCounter += 1;
+  state.snapshotCounter += 1;
+  state.writes += 1;
+  stack.pop();
+  (undo ? state.redo : state.undo).push(entry);
+  return rpcResponse(
+    {
       changed: true,
       files: [
         {
@@ -965,76 +634,61 @@ function createServer(options = {}) {
       ],
       actor: "shared-rpc-credential",
       actor_label: params && params.actor_label ? params.actor_label : null,
-    });
+    },
+    requestId
+  );
+}
+
+function previewRequest(request, state) {
+  const params = request.params || {};
+  if (!state.editing) return rpcError(-32601, "method not found", undefined, request.id);
+  if (
+    params.command !== "node.complete" &&
+    params.command !== "node.reopen" &&
+    params.command !== "node.set_workflow_state" &&
+    params.command !== "node.set_parent"
+  ) {
+    return rpcError(-32602, "unregistered command method", undefined, request.id);
   }
-  async function handle(request) {
-    state.calls.push({
-      method: request.method,
-      params: request.params ? clone(request.params) : null,
-    });
-    switch (request.method) {
-      case "system.ping":
-        return rpcResponse({ status: "ok" });
-      case "system.commands":
-        return rpcResponse({
-          commands: [
-            "node.create",
-            "node.set_workflow_state",
-            "node.set_parent",
-            "node.set_rank",
-            "relationship.add",
-            "node.edit_title",
-            "node.archive",
-            "node.delete",
-          ],
-        });
-      case "system.capabilities": {
-        const methods = [
-          "system.capabilities",
-          "view.query",
-          "node.detail",
-          "search.query",
-          "diagnostics.list",
-        ];
-        if (state.editing) {
-          methods.push("mutations.retry_scope", "node.edit_title", "command.preview", "history.undo", "history.redo");
-          if (state.completeMethods) methods.push("node.complete", "node.reopen");
-          if (state.workflowMethods) methods.push("node.set_workflow_state");
-          if (state.structureMethods) methods.push("node.set_parent");
-        }
-        return rpcResponse({
-          protocol_version: 1,
-          vault: "TestVault",
-          vault_id: "vault-complete",
-          editing: state.editing,
-          previews: state.editing,
-          undo: state.editing,
-          methods,
-          limits: { view_page_default: 50, history_entries: 200, history_bytes: 20971520 },
-        });
-      }
-      case "mutations.retry_scope":
-        if (!state.editing) return rpcError(-32601, "method not found");
-        if (state.retryScopeError) {
-          return rpcError(
-            state.retryScopeError.code || -32006,
-            state.retryScopeError.message || "retry scope unavailable"
-          );
-        }
-        return rpcResponse({ retry_scope: state.scope });
-      case "diagnostics.list":
-        return rpcResponse({
-          vault: "TestVault",
-          coordination_checked: true,
-          count: 0,
-          diagnostics: [],
-        });
-      case "view.query": {
-        const all = state.viewNodes
-          ? state.viewNodes.map((id) => state.nodes.get(id)).filter(Boolean)
-          : Array.from(state.nodes.values());
-        const visible = state.viewFilter ? all.filter((node) => state.viewFilter(node, state)) : all;
-        return rpcResponse({
+  if (params.command === "node.set_workflow_state" && !state.workflowMethods) {
+    return rpcError(-32602, "unregistered command method", undefined, request.id);
+  }
+  if (params.command === "node.set_parent" && !state.structureMethods) {
+    return rpcError(-32602, "unregistered command method", undefined, request.id);
+  }
+  state.previews.push(clone(params));
+  const body = params.params || {};
+  if (
+    Object.prototype.hasOwnProperty.call(body, "retry_key") ||
+    Object.prototype.hasOwnProperty.call(body, "retry_scope")
+  ) {
+    return rpcError(-32602, "preview must not contain a retry envelope", undefined, request.id);
+  }
+  if (params.command === "node.set_workflow_state" || params.command === "node.set_parent") {
+    const previewed = mutationPreview(state, params.command, body);
+    if (previewed.error) {
+      return rpcError(
+        previewed.error.code,
+        previewed.error.message,
+        previewed.error.data,
+        request.id
+      );
+    }
+    return rpcResponse(previewed, request.id);
+  }
+  return previewResult(state, params.command, body, request.id);
+}
+
+function createServer(options = {}) {
+  const nodes = (options.nodes || [makeNode()]).map((node) => clone(node));
+  const handlers = {
+    "view.query": (request, state) => {
+      const all = state.viewNodes
+        ? state.viewNodes.map((id) => state.nodes.get(id)).filter(Boolean)
+        : Array.from(state.nodes.values());
+      const visible = state.viewFilter ? all.filter((node) => state.viewFilter(node, state)) : all;
+      return rpcResponse(
+        {
           view: request.params && request.params.view,
           label: "List",
           layout: request.params && request.params.view === "board" ? "board" : "list",
@@ -1042,7 +696,10 @@ function createServer(options = {}) {
           today: "2026-12-27",
           known_revision: `snap-${state.snapshotCounter}`,
           snapshot_revision: `snap-${state.snapshotCounter}`,
-          files: Array.from(state.fileRevisions.entries()).map(([path, revision]) => ({ path, revision })),
+          files: Array.from(state.fileRevisions.entries()).map(([filePath, revision]) => ({
+            path: filePath,
+            revision,
+          })),
           total: visible.length,
           offset: 0,
           limit: 50,
@@ -1050,175 +707,160 @@ function createServer(options = {}) {
           has_more: false,
           next_cursor: null,
           grouped: true,
-          groups: [{ label: "Tasks", total: visible.length, nodes: visible.map((node) => publicNode(node)) }],
-        });
+          groups: [
+            {
+              label: "Tasks",
+              total: visible.length,
+              nodes: visible.map((node) => publicNode(node)),
+            },
+          ],
+        },
+        request.id
+      );
+    },
+    "node.detail": (request, state) => {
+      const params = request.params || {};
+      let node = params.id ? state.nodes.get(params.id) : null;
+      if (!node && params.key) {
+        node =
+          Array.from(state.nodes.values()).find(
+            (candidate) => candidate && candidate.exp_key === params.key
+          ) || null;
       }
-      case "node.detail": {
-        const params = request.params || {};
-        let node = params.id ? state.nodes.get(params.id) : null;
-        if (!node && params.key) {
-          node =
-            Array.from(state.nodes.values()).find(
-              (candidate) => candidate && candidate.exp_key === params.key
-            ) || null;
-        }
-        if (!node) {
-          const selector = params.id || params.key;
-          return rpcError(-32009, `node not found: ${selector}`, {
-            kind: params.id ? "id" : "key",
-            selector,
-          });
-        }
-        return rpcResponse(detailFor(node));
+      if (!node) {
+        const selector = params.id || params.key;
+        return rpcError(
+          -32009,
+          `node not found: ${selector}`,
+          { kind: params.id ? "id" : "key", selector },
+          request.id
+        );
       }
-      case "command.preview": {
-        const params = request.params || {};
-        if (!state.editing) return rpcError(-32601, "method not found");
-        if (
-          params.command !== "node.complete" &&
-          params.command !== "node.reopen" &&
-          params.command !== "node.set_workflow_state" &&
-          params.command !== "node.set_parent"
-        ) {
-          return rpcError(-32602, "unregistered command method");
-        }
-        if (params.command === "node.set_workflow_state" && !state.workflowMethods) {
-          return rpcError(-32602, "unregistered command method");
-        }
-        if (params.command === "node.set_parent" && !state.structureMethods) {
-          return rpcError(-32602, "unregistered command method");
-        }
-        state.previews.push(clone(params));
-        const body = params.params || {};
-        if (
-          Object.prototype.hasOwnProperty.call(body, "retry_key") ||
-          Object.prototype.hasOwnProperty.call(body, "retry_scope")
-        ) {
-          return rpcError(-32602, "preview must not contain a retry envelope");
-        }
-        if (params.command === "node.set_workflow_state" || params.command === "node.set_parent") {
-          const previewed = mutationPreview(params.command, body);
-          return typeof previewed.json === "function" ? previewed : rpcResponse(previewed);
-        }
-        return previewResult(params.command, body);
+      return rpcResponse(detailFor(state, node), request.id);
+    },
+    "command.preview": previewRequest,
+    "node.set_workflow_state": (request, state) => {
+      state.mutations.push({
+        method: request.method,
+        params: clone(request.params || {}),
+      });
+      return applyMutationCommand(state, request.method, request.params || {}, request.id);
+    },
+    "node.set_parent": (request, state) => {
+      state.mutations.push({
+        method: request.method,
+        params: clone(request.params || {}),
+      });
+      return applyMutationCommand(state, request.method, request.params || {}, request.id);
+    },
+    "node.complete": (request, state) => {
+      state.mutations.push({
+        method: request.method,
+        params: clone(request.params || {}),
+      });
+      return applyTransition(state, request.method, request.params || {}, request.id);
+    },
+    "node.reopen": (request, state) => {
+      state.mutations.push({
+        method: request.method,
+        params: clone(request.params || {}),
+      });
+      return applyTransition(state, request.method, request.params || {}, request.id);
+    },
+    "history.undo": (request, state) =>
+      historyStep(state, true, request.params || {}, request.id),
+    "history.redo": (request, state) =>
+      historyStep(state, false, request.params || {}, request.id),
+  };
+  if (options.retryScopeError) {
+    handlers["mutations.retry_scope"] = (request, state) => {
+      if (!state.editing) return rpcError(-32601, "method not found", undefined, request.id);
+      const error = state.retryScopeError;
+      return rpcError(
+        error.code || -32006,
+        error.message || "retry scope unavailable",
+        undefined,
+        request.id
+      );
+    };
+  }
+  const server = createMockServer(makeSnapshot({ today: "2026-12-27", nodes }), {
+    vaultId: "vault-complete",
+    retryScope: options.scope || "scope-1",
+    commands: [
+      "node.create",
+      "node.set_workflow_state",
+      "node.set_parent",
+      "node.set_rank",
+      "relationship.add",
+      "node.edit_title",
+      "node.archive",
+      "node.delete",
+    ],
+    capabilities: (state) => {
+      const methods = [
+        "system.capabilities",
+        "view.query",
+        "node.detail",
+        "search.query",
+        "diagnostics.list",
+      ];
+      if (state.editing) {
+        methods.push(
+          "mutations.retry_scope",
+          "node.edit_title",
+          "command.preview",
+          "history.undo",
+          "history.redo"
+        );
+        if (state.completeMethods) methods.push("node.complete", "node.reopen");
+        if (state.workflowMethods) methods.push("node.set_workflow_state");
+        if (state.structureMethods) methods.push("node.set_parent");
       }
-      case "node.set_workflow_state":
-      case "node.set_parent": {
-        state.mutations.push({ method: request.method, params: clone(request.params || {}) });
-        return applyMutationCommand(request.method, request.params || {});
-      }
-      case "node.complete":
-      case "node.reopen": {
-        state.mutations.push({ method: request.method, params: clone(request.params || {}) });
-        return applyTransition(request.method, request.params || {});
-      }
-      case "node.edit_title":
-        return rpcError(-32602, "title editing not used in this fixture");
-      case "history.undo":
-        return historyStep(true, request.params || {});
-      case "history.redo":
-        return historyStep(false, request.params || {});
-      default:
-        return rpcError(-32601, "method not found");
+      return {
+        protocol_version: 1,
+        vault: "TestVault",
+        vault_id: "vault-complete",
+        editing: state.editing,
+        previews: state.editing,
+        undo: state.editing,
+        methods,
+        limits: { view_page_default: 50, history_entries: 200, history_bytes: 20971520 },
+      };
+    },
+    handlers,
+  });
+  server.state.nodes = new Map(nodes.map((node) => [node.id, node]));
+  server.state.fileRevisions = new Map();
+  server.state.revisionCounter = 1;
+  server.state.writes = 0;
+  server.state.snapshotCounter = 1;
+  server.state.previews = [];
+  server.state.mutations = [];
+  server.state.undo = [];
+  server.state.redo = [];
+  server.state.scope = options.scope || "scope-1";
+  server.state.editing = options.editing !== false;
+  server.state.completeMethods = options.completeMethods !== false;
+  server.state.workflowMethods = Boolean(options.workflowMethods);
+  server.state.structureMethods = Boolean(options.structureMethods);
+  server.state.retryScopeError = options.retryScopeError || null;
+  server.state.viewFilter = options.viewFilter || null;
+  server.state.viewNodes = options.viewNodes || null;
+  for (const node of nodes) {
+    if (!server.state.fileRevisions.has(node.path)) {
+      server.state.fileRevisions.set(node.path, fullRevision(1, 128));
     }
   }
-  return { state, handle, bumpRevision };
-}
-
-function createGate(method, mode) {
-  let enter;
-  let release;
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise((resolve) => {
-    release = resolve;
-  });
-  return { method, mode, used: false, entered, released, enter, release };
-}
-
-function createClient(server, options = {}) {
-  const gates = options.gates || [];
-  const failures = options.failures || [];
-  const sent = [];
-  return {
-    sent,
-    failures,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      sent.push({ method: request.method, params: request.params ? clone(request.params) : null });
-      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
-      if (failure) {
-        failure.used = true;
-        if (failure.afterWrite) {
-          await server.handle(request);
-          throw new Error(failure.message || "network error");
-        }
-        if (failure.status) {
-          return {
-            ok: false,
-            status: failure.status,
-            async json() {
-              return {};
-            },
-          };
-        }
-        if (failure.transport) throw new Error(failure.message || "network error");
-        return rpcError(failure.code, failure.message, failure.data);
-      }
-      const gate = gates.find((entry) => entry.method === request.method && !entry.used);
-      if (gate) gate.used = true;
-      if (gate && gate.mode === "before") {
-        gate.enter();
-        await gate.released;
-      }
-      if (gate && gate.mode === "after") {
-        const response = await server.handle(request);
-        gate.enter();
-        await gate.released;
-        return response;
-      }
-      return server.handle(request);
-    },
-  };
-}
-
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
-}
-
-async function settle() {
-  for (let index = 0; index < 24; index += 1) await Promise.resolve();
+  server.bumpRevision = () => bumpAllRevisions(server.state);
+  return server;
 }
 
 function setup(server, options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const clock = createClock();
-  const client = createClient(server, options);
+  const storage = options.storage || memoryStorage();
+  const client = createGatedClient(server, options);
   let retryCounter = 0;
   const listeners = new Map();
   const historyCalls = [];
@@ -1242,14 +884,15 @@ function setup(server, options = {}) {
       clipboard: {
         writes: [],
         async writeText(value) {
-          win.navigator.clipboard.writes.push(value);
+          win.navigator.clipboard.writes.push(String(value));
         },
       },
     },
+    localStorage: storage,
     crypto: {
       randomUUID: () => {
         retryCounter += 1;
-        return `retry-${retryCounter}`;
+        return `${options.retryPrefix || "retry"}-${retryCounter}`;
       },
     },
     location,
@@ -1274,7 +917,6 @@ function setup(server, options = {}) {
     },
   };
   if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
-  if (options.storage) win.localStorage = options.storage;
   const app = createApp({
     document: doc,
     window: win,
@@ -1284,7 +926,7 @@ function setup(server, options = {}) {
     clearTimeout: (id) => clock.clearTimeout(id),
     now: () => new Date(2026, 11, 27, 12, 0, 0),
   });
-  return { doc, app, client, clock, win, server };
+  return { doc, app, client, clock, win, server, storage };
 }
 
 async function connect(harness) {
@@ -1295,24 +937,7 @@ async function connect(harness) {
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
+  const event = domEvent(target, code, extras);
   doc.emit("keydown", event);
   return event;
 }
@@ -1330,10 +955,13 @@ function sentOf(client, method) {
 }
 
 function lifecycleFeedback(doc) {
-  return doc.byId("lifecycle-feedback") || allElements(
-    doc.byId("banner-region"),
-    (element) => element.getAttribute && element.getAttribute("id") === "lifecycle-feedback"
-  )[0];
+  return (
+    doc.byId("lifecycle-feedback") ||
+    allElements(
+      doc.byId("banner-region"),
+      (element) => element.getAttribute && element.getAttribute("id") === "lifecycle-feedback"
+    )[0]
+  );
 }
 
 test("registry, key contexts, palette, help and command line expose explicit Complete and Reopen actions", () => {
@@ -1852,11 +1480,13 @@ test("completing a parent with open sub-tasks requires confirmation and never co
     keyword: "DONE",
     workflow,
   });
+  const applyGate = createGate("node.complete", "after");
   const server = createServer({ nodes: [parent, child, doneChild] });
-  const harness = setup(server, { pathname: "/tasks/parent" });
+  const harness = setup(server, { pathname: "/tasks/parent", gates: [applyGate] });
   const { doc, app, client } = harness;
   await connect(harness);
   const view = doc.byId("view");
+  const initialRevision = server.state.fileRevisions.get("tasks.org");
 
   keydown(doc, view, "KeyX", { key: "x" });
   await settle();
@@ -1883,6 +1513,7 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   assert.match(doc.byId("announcer").textContent, /Completion cancelled/);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-detail-title"));
   assert.equal(sentOf(client, "command.preview").length, 0);
+  assert.equal(sentOf(client, "node.complete").length, 0);
   assert.equal(server.state.writes, 0);
 
   keydown(doc, view, "KeyX", { key: "x" });
@@ -1892,19 +1523,27 @@ test("completing a parent with open sub-tasks requires confirmation and never co
   const confirm = findById(doc.byId("modal-root"), "complete-parent-confirm");
   assert.ok(confirm);
   await confirm.click();
-  await settle();
-  await settle();
-  await settle();
+  await applyGate.entered;
   const preview = sentOf(client, "command.preview")[0];
   assert.equal(preview.params.command, "node.complete");
   assert.equal(preview.params.params.id, "parent");
   const apply = sentOf(client, "node.complete")[0];
   assert.equal(apply.params.id, "parent");
+  assert.deepEqual(apply.params.expected_revisions, { "tasks.org": initialRevision });
   assert.equal(server.state.writes, 1);
+  assert.equal(server.state.mutations.length, 1);
+  await confirm.click();
+  await settle();
+  assert.equal(sentOf(client, "node.complete").length, 1);
+  assert.equal(server.state.writes, 1);
+  assert.equal(server.state.mutations.length, 1);
+  applyGate.release();
+  await settle();
+  await settle();
+  await settle();
   assert.equal(server.state.nodes.get("parent").keyword, "DONE");
   assert.equal(server.state.nodes.get("child-open").keyword, "TODO");
   assert.equal(server.state.nodes.get("child-done").keyword, "DONE");
-  assert.equal(server.state.mutations.length, 1);
   assert.equal(sentOf(client, "node.complete")[0].params.id, "parent");
   assert.equal(app.state.detail.model.keyword, "DONE");
   assert.equal(app.state.completeConfirm, null);
@@ -2825,8 +2464,14 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
   assert.ok(roTrigger);
   assert.equal(roTrigger.disabled, true);
   assert.match(roTrigger.getAttribute("aria-label"), /read-only/i);
-  await roTrigger.click();
+  const roOutcome = await readOnly.app.executeCommand(
+    "node.set_workflow_state",
+    { kind: "nodes", ids: ["task-1"], activeId: "task-1", count: 1 },
+    { source: "key", args: {} }
+  );
   await settle();
+  assert.equal(roOutcome.kind, "disabled");
+  assert.match(roOutcome.reason, /read-only/i);
   assert.match(readOnly.doc.byId("announcer").textContent, /read-only/i);
   assert.equal(countSent(readOnly.client, "command.preview"), 0);
 
@@ -2915,8 +2560,14 @@ test("workflow triggers disable with reasons for read-only, pending writes and u
     assert.ok(trigger, node.id);
     assert.equal(trigger.disabled, true, node.id);
     assert.match(trigger.getAttribute("aria-label"), expected, node.id);
-    await trigger.click();
+    const outcome = await harness.app.executeCommand(
+      "node.set_workflow_state",
+      { kind: "nodes", ids: [node.id], activeId: node.id, count: 1 },
+      { source: "key", args: {} }
+    );
     await settle();
+    assert.equal(outcome.kind, "disabled", node.id);
+    assert.match(outcome.reason, expected, node.id);
     assert.match(harness.doc.byId("announcer").textContent, expected, node.id);
     assert.equal(countSent(harness.client, "command.preview"), 0, node.id);
     assert.equal(countSent(harness.client, "node.set_workflow_state"), 0, node.id);
@@ -2929,12 +2580,13 @@ test("stale and uncertain workflow state changes keep state, restore detail focu
       nodes: [makeNode({ id: "task-1", title: "Conflict task", keyword: "TODO", workflow: customWorkflow() })],
       workflowMethods: true,
     });
+    const gates =
+      mode === "uncertain"
+        ? [createGate("node.set_workflow_state", "lose-after", "socket closed")]
+        : [];
     const harness = setup(server, {
       pathname: "/tasks/task-1",
-      failures:
-        mode === "uncertain"
-          ? [{ method: "node.set_workflow_state", afterWrite: true, message: "socket closed" }]
-          : [],
+      gates,
     });
     const { doc, app, client } = harness;
     await connect(harness);
