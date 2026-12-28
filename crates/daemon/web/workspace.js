@@ -1530,10 +1530,1117 @@
     return String(vaultId || "default").replace(/[^a-zA-Z0-9._-]/g, "_");
   }
 
+  const REQUIRED_PAGED_METHODS = Object.freeze(["view.query", "node.detail", "search.query"]);
+  const PAGED_FIELD_METHODS = Object.freeze([
+    "node.set_priority",
+    "node.set_tags",
+    "node.set_scheduled",
+    "node.set_deadline",
+    "node.set_effort",
+    "node.set_energy",
+    "node.edit_body",
+    "node.toggle_checklist",
+  ]);
+  const STRUCTURE_METHODS = Object.freeze([
+    "node.promote_subtree",
+    "node.demote_subtree",
+    "node.reorder_subtree",
+    "node.set_parent",
+  ]);
+  const TREE_METHODS = Object.freeze([
+    "node.delete_subtree",
+    "node.duplicate_subtree",
+    "node.delete",
+  ]);
+
   function capabilitiesSupportPaged(capabilities) {
     if (!capabilities || typeof capabilities !== "object") return false;
     const methods = Array.isArray(capabilities.methods) ? capabilities.methods : [];
-    return ["view.query", "node.detail", "search.query"].every((method) => methods.includes(method));
+    return REQUIRED_PAGED_METHODS.every((method) => methods.includes(method));
+  }
+
+  function isMissingMethod(error) {
+    return Boolean(error && typeof error === "object" && error.code === -32601);
+  }
+
+  function isSnapshotUnsupported(error) {
+    return Boolean(
+      error &&
+        typeof error === "object" &&
+        ((error.name === "SnapshotUnsupportedError") ||
+          (error.data && error.data.kind === "snapshot_unsupported"))
+    );
+  }
+
+  function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function createSourceError(makeError, code, message, data) {
+    if (typeof makeError === "function") {
+      const error = makeError(code, message, data);
+      if (error && error.code === undefined) error.code = code;
+      if (error && error.data === undefined) error.data = data || null;
+      return error;
+    }
+    return Object.assign(new Error(message), { code, data: data || null });
+  }
+
+  function validateViewResponse(response, makeError) {
+    if (!isRecord(response)) {
+      throw createSourceError(makeError, -32603, "Malformed response from view.query", {
+        method: "view.query",
+        malformed: true,
+      });
+    }
+    if (response.unchanged) return;
+    if (response.groups !== undefined && !Array.isArray(response.groups)) {
+      throw createSourceError(makeError, -32603, "Malformed view.query groups", {
+        method: "view.query",
+        malformed: true,
+      });
+    }
+    if (response.nodes !== undefined && !Array.isArray(response.nodes)) {
+      throw createSourceError(makeError, -32603, "Malformed view.query nodes", {
+        method: "view.query",
+        malformed: true,
+      });
+    }
+    if (!Array.isArray(response.groups) && !Array.isArray(response.nodes)) {
+      throw createSourceError(makeError, -32603, "Malformed view.query response", {
+        method: "view.query",
+        malformed: true,
+      });
+    }
+    for (const node of Array.isArray(response.nodes) ? response.nodes : []) {
+      if (!isRecord(node)) {
+        throw createSourceError(makeError, -32603, "Malformed view.query node", {
+          method: "view.query",
+          malformed: true,
+        });
+      }
+    }
+    for (const group of Array.isArray(response.groups) ? response.groups : []) {
+      if (!isRecord(group) || !Array.isArray(group.nodes) || group.nodes.some((node) => !isRecord(node))) {
+        throw createSourceError(makeError, -32603, "Malformed view.query group", {
+          method: "view.query",
+          malformed: true,
+        });
+      }
+    }
+  }
+
+  function validateDetailResponse(response, makeError) {
+    if (!isRecord(response) || !isRecord(response.node)) {
+      throw createSourceError(makeError, -32603, "Malformed response from node.detail", {
+        method: "node.detail",
+        malformed: true,
+      });
+    }
+  }
+
+  function validateSearchResponse(response, makeError) {
+    if (!isRecord(response)) {
+      throw createSourceError(makeError, -32603, "Malformed response from search.query", {
+        method: "search.query",
+        malformed: true,
+      });
+    }
+    if (response.unchanged) return;
+    if (!Array.isArray(response.hits) || response.hits.some((hit) => !isRecord(hit))) {
+      throw createSourceError(makeError, -32603, "Malformed response from search.query", {
+        method: "search.query",
+        malformed: true,
+      });
+    }
+  }
+
+  function snapshotUnsupportedError(makeError, operation, detail, data) {
+    const error = createSourceError(
+      makeError,
+      -32602,
+      `Snapshot fallback does not support ${detail}`,
+      {
+        kind: "snapshot_unsupported",
+        operation,
+        snapshot: true,
+        ...(data || {}),
+      }
+    );
+    if (error && typeof error === "object") error.name = "SnapshotUnsupportedError";
+    return error;
+  }
+
+  function normalizeDetailTarget(target) {
+    if (typeof target === "string") return { id: target };
+    if (!isRecord(target)) return null;
+    const id = target.id !== undefined && target.id !== null && String(target.id) !== "" ? String(target.id) : null;
+    const key = target.key !== undefined && target.key !== null && String(target.key) !== "" ? String(target.key) : null;
+    if (id === null && key === null) return null;
+    return key !== null ? { key } : { id };
+  }
+
+  function findSnapshotView(snapshot, requestedViewId) {
+    const views = snapshot && Array.isArray(snapshot.views) ? snapshot.views : [];
+    if (requestedViewId !== undefined && requestedViewId !== null && requestedViewId !== "") {
+      return views.find((entry) => entry && entry.id === requestedViewId) || null;
+    }
+    return views[0] || null;
+  }
+
+  function snapshotViewResult(snapshot, spec, options) {
+    const settings = options || {};
+    const specValue = isRecord(spec) ? spec : {};
+    const requestedViewId =
+      settings.viewId !== undefined && settings.viewId !== null
+        ? settings.viewId
+        : specValue.viewId !== undefined && specValue.viewId !== null
+          ? specValue.viewId
+          : typeof specValue.view === "string"
+            ? specValue.view
+            : settings.activeViewId !== undefined && settings.activeViewId !== null
+              ? settings.activeViewId
+              : typeof settings.getViewId === "function"
+                ? settings.getViewId()
+                : null;
+    const active = findSnapshotView(snapshot, requestedViewId);
+    if (requestedViewId !== undefined && requestedViewId !== null && requestedViewId !== "" && !active) {
+      throw snapshotUnsupportedError(
+        settings.makeError,
+        "readView",
+        `view "${String(requestedViewId)}" because it is not present in the snapshot projection`,
+        { viewId: String(requestedViewId) }
+      );
+    }
+    const sections = (Array.isArray(active && active.sections) ? active.sections : []).map((section) => {
+      const items = Array.isArray(section && section.items) ? section.items : [];
+      const nodes = items
+        .map((index) => (Array.isArray(snapshot.nodes) ? snapshot.nodes[index] : null))
+        .filter(Boolean);
+      return {
+        label: section && section.label !== undefined ? section.label : null,
+        total: nodes.length,
+        nodes,
+      };
+    });
+    const nodes = [];
+    for (const section of sections) {
+      for (const node of section.nodes) nodes.push(node);
+    }
+    const today = snapshot.today || settings.today || null;
+    let groupedSections = sections;
+    if (specValue.derived === "focus" && today) {
+      const groups = groupFocusNodes(nodes, today);
+      groupedSections = groups.map((group) => ({
+        label: group.label,
+        total: group.nodes.length,
+        nodes: group.nodes,
+      }));
+    } else if (specValue.derived === "due" && today) {
+      const groups = groupDueNodes(nodes, today);
+      groupedSections = groups.map((group) => ({
+        label: group.label,
+        total: group.nodes.length,
+        nodes: group.nodes,
+      }));
+    }
+    const total = nodes.length;
+    const limitCandidate =
+      settings.limit !== undefined && settings.limit !== null
+        ? Number(settings.limit)
+        : specValue.limit !== undefined && specValue.limit !== null
+          ? Number(specValue.limit)
+          : null;
+    let resultSections = groupedSections;
+    let resultNodes = nodes;
+    if (Number.isFinite(limitCandidate) && limitCandidate > 0 && limitCandidate < total) {
+      let remaining = Math.floor(limitCandidate);
+      resultSections = groupedSections.map((section) => {
+        const take = section.nodes.slice(0, Math.max(0, remaining));
+        remaining -= take.length;
+        return { ...section, nodes: take };
+      });
+      resultNodes = [];
+      for (const section of resultSections) {
+        for (const node of section.nodes) resultNodes.push(node);
+      }
+    }
+    const revision = snapshot.snapshot_revision || null;
+    return {
+      id: active && active.id ? active.id : null,
+      mode: "snapshot",
+      unchanged: false,
+      label: (active && active.label) || specValue.label || "",
+      layout: (active && active.layout) || specValue.layout || "list",
+      query: (active && active.query) || specValue.baseQuery || "",
+      sections: resultSections,
+      nodes: resultNodes,
+      total,
+      returned: resultNodes.length,
+      hasMore: resultNodes.length < total,
+      nextCursor: null,
+      grouped: false,
+      today,
+      snapshotRevision: revision,
+      knownRevision: revision,
+      files: Array.isArray(snapshot.files) ? snapshot.files : [],
+      notice: specValue.notice || null,
+      derived: specValue.derived || null,
+      truncated: false,
+      offset: 0,
+      groups: null,
+      raw: null,
+    };
+  }
+
+  function snapshotDetailResult(snapshot, selector, makeError) {
+    const nodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : [];
+    const matches = selector.id !== undefined
+      ? nodes.filter((node) => node && node.id && String(node.id) === selector.id)
+      : nodes.filter((node) => node && node.exp_key && String(node.exp_key) === selector.key);
+    const kind = selector.id !== undefined ? "id" : "key";
+    const value = selector.id !== undefined ? selector.id : selector.key;
+    if (matches.length === 0) {
+      throw createSourceError(makeError, -32009, `node ${kind} not found: ${value}`, {
+        kind,
+        selector: value,
+      });
+    }
+    if (matches.length > 1) {
+      throw createSourceError(
+        makeError,
+        -32010,
+        `ambiguous node ${kind} ${value} matches ${matches.length} locations`,
+        {
+          kind,
+          selector: value,
+          matches: matches.map((node) => ({
+            path: node.path,
+            line: node.line,
+            byte_start: node.byte_start,
+            byte_end: node.byte_end,
+            title: node.title,
+            id: node.id || null,
+            exp_key: node.exp_key || null,
+          })),
+        }
+      );
+    }
+    const node = matches[0];
+    const file =
+      (Array.isArray(snapshot.files) ? snapshot.files : []).find(
+        (entry) => entry && String(entry.path || "") === String(node.path || "")
+      ) || { path: node.path || "", revision: "" };
+    const line = Number(node.line) || 0;
+    const byteStart = Number(node.byte_start) || 0;
+    const byteEnd = Number(node.byte_end) || byteStart;
+    return {
+      vault: snapshot.vault || "",
+      node: { ...node },
+      file,
+      location: {
+        path: node.path || "",
+        line,
+        byte_start: byteStart,
+        byte_end: byteEnd,
+        level: Number(node.level) || 1,
+      },
+      span: {
+        byte_start: byteStart,
+        byte_end: byteEnd,
+        subtree_byte_start: byteStart,
+        subtree_byte_end: byteEnd,
+      },
+      body: {
+        byte_start: byteEnd,
+        byte_end: byteEnd,
+        line_start: line,
+        line_end: line,
+        length_bytes: 0,
+        text: typeof node.body === "string" ? node.body : null,
+        editable: false,
+        reason: "snapshot fallback detail is read-only",
+      },
+      tags: Array.isArray(node.tags) ? node.tags.slice() : [],
+      local_tags: Array.isArray(node.tags) ? node.tags.slice() : [],
+      inherited_tags: Array.isArray(node.inherited_tags) ? node.inherited_tags.slice() : [],
+      properties: Array.isArray(node.properties) ? node.properties.slice() : [],
+      planning: Array.isArray(node.planning) ? node.planning.slice() : [],
+      checklists: Array.isArray(node.checklists) ? node.checklists.slice() : [],
+      relations: isRecord(node.relations)
+        ? node.relations
+        : { outgoing: [], incoming: [] },
+      activity: Array.isArray(node.activity) ? node.activity.slice() : [],
+      activity_recorded: Boolean(node.activity_recorded),
+      workflow: node.workflow || null,
+      lifecycle: node.lifecycle || { habit: false, repeating: false },
+      children: Array.isArray(node.children) ? node.children.slice() : [],
+      open_subtasks: Number(node.open_subtasks) || 0,
+      diagnostics: [],
+      truncated: false,
+    };
+  }
+
+  function snapshotSearchResult(snapshot, params, options) {
+    const query = String(params.query === undefined || params.query === null ? "" : params.query).trim();
+    const scope = params.scope || "vault";
+    const limitValue = params.limit !== undefined && params.limit !== null ? Number(params.limit) : 50;
+    const limit = Number.isFinite(limitValue) && limitValue > 0 ? Math.floor(limitValue) : 50;
+    const nodes = Array.isArray(snapshot.nodes) ? snapshot.nodes : [];
+    const scopeMatches = (node) => {
+      if (!node) return false;
+      if (scope === "task") return String(node.kind || "").toLowerCase() === "task" || Boolean(node.keyword);
+      if (scope === "project") return String(node.kind || "").toLowerCase() === "project";
+      if (scope === "goal") return String(node.kind || "").toLowerCase() === "goal";
+      if (scope === "note") return String(node.kind || "").toLowerCase() === "note" || !node.keyword;
+      return true;
+    };
+    const matches = [];
+    if (query) {
+      const lower = query.toLowerCase();
+      for (const node of nodes) {
+        if (!scopeMatches(node)) continue;
+        const idText = node.id ? String(node.id) : "";
+        const keyText = node.exp_key ? String(node.exp_key) : "";
+        const titleText = node.title ? String(node.title) : "";
+        const tagTexts = Array.isArray(node.tags) ? node.tags.map((tag) => String(tag)) : [];
+        const exact =
+          idText && idText.toLowerCase() === lower
+            ? "id"
+            : keyText && keyText.toLowerCase() === lower
+              ? "key"
+              : null;
+        const matchedFields = [];
+        if (exact === "id" || idText.toLowerCase().includes(lower)) matchedFields.push("id");
+        if (exact === "key" || keyText.toLowerCase().includes(lower)) matchedFields.push("key");
+        if (titleText.toLowerCase().includes(lower)) matchedFields.push("title");
+        if (tagTexts.some((tag) => tag.toLowerCase().includes(lower))) matchedFields.push("tags");
+        if (keywordMatches(node, lower)) matchedFields.push("keyword");
+        if (exact || matchedFields.length > 0) {
+          matches.push({ node, exact, matchedFields });
+        }
+      }
+    }
+    const ranked = matches.slice().sort((left, right) => {
+      const exactRank = (entry) => (entry.exact ? 0 : 1);
+      const exactDiff = exactRank(left) - exactRank(right);
+      if (exactDiff !== 0) return exactDiff;
+      const leftTitle = String(left.node.title || "");
+      const rightTitle = String(right.node.title || "");
+      if (leftTitle !== rightTitle) return leftTitle < rightTitle ? -1 : 1;
+      const leftPath = `${String(left.node.path || "")}\u0000${String(Number(left.node.byte_start) || 0).padStart(12, "0")}`;
+      const rightPath = `${String(right.node.path || "")}\u0000${String(Number(right.node.byte_start) || 0).padStart(12, "0")}`;
+      return leftPath < rightPath ? -1 : leftPath > rightPath ? 1 : 0;
+    });
+    const offset = parseSearchOffset(params.cursor);
+    const page = ranked.slice(offset, offset + limit);
+    const hasMore = offset + page.length < ranked.length;
+    const today = snapshot.today || options.today || null;
+    const revision = snapshot.snapshot_revision || null;
+    const lowerQuery = query.toLowerCase();
+    const hits = page.map((entry) => {
+      const node = entry.node;
+      const title = node.title || "(untitled)";
+      const titleIndex = lowerQuery ? title.toLowerCase().indexOf(lowerQuery) : -1;
+      const snippets =
+        entry.matchedFields.includes("title") && titleIndex >= 0
+          ? [
+              {
+                field: "title",
+                text: title,
+                ranges: [{ start: titleIndex, end: titleIndex + lowerQuery.length }],
+              },
+            ]
+          : [];
+      return {
+        ...node,
+        exact: entry.exact,
+        ambiguous: false,
+        matched_fields: entry.matchedFields,
+        snippets,
+      };
+    });
+    return {
+      mode: "snapshot",
+      unchanged: false,
+      query,
+      scope,
+      archived: Boolean(params.archived),
+      sort: params.sort || "relevance",
+      direction: params.direction || null,
+      today,
+      snapshotRevision: revision,
+      knownRevision: revision,
+      files: Array.isArray(snapshot.files) ? snapshot.files : [],
+      total: ranked.length,
+      truncated: false,
+      offset,
+      limit,
+      returned: hits.length,
+      hasMore,
+      nextCursor: hasMore ? `cursor-${offset + hits.length}` : null,
+      hits,
+      raw: null,
+    };
+  }
+
+  function keywordMatches(node, lower) {
+    const keyword = String(node.keyword || "").toLowerCase();
+    const kind = String(node.kind || "").toLowerCase();
+    return Boolean((keyword && keyword.includes(lower)) || (kind && kind.includes(lower)));
+  }
+
+  function parseSearchOffset(cursor) {
+    if (cursor === undefined || cursor === null || cursor === "") return 0;
+    const raw = String(cursor);
+    const match = /^cursor-(\d+)$/.exec(raw);
+    if (match) return Math.max(0, Number(match[1]) || 0);
+    const numeric = Number(raw);
+    return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : 0;
+  }
+
+  function createDataSource(options) {
+    const opts = options || {};
+    const capabilities = opts.capabilities || null;
+    const forcedSnapshot = opts.forceSnapshot === true || opts.mode === "snapshot";
+    const mode = !forcedSnapshot && capabilitiesSupportPaged(capabilities) ? "paged" : "snapshot";
+    const rpc = typeof opts.rpc === "function" ? opts.rpc : null;
+    const makeError = typeof opts.makeError === "function" ? opts.makeError : null;
+    const readSnapshot = () => {
+      if (typeof opts.getSnapshot === "function") return opts.getSnapshot();
+      if (typeof opts.snapshot === "function") return opts.snapshot();
+      return opts.snapshot || null;
+    };
+    const getViewId =
+      typeof opts.getViewId === "function"
+        ? opts.getViewId
+        : () => (opts.viewId !== undefined ? opts.viewId : null);
+    const getWorkspace =
+      typeof opts.getWorkspace === "function"
+        ? opts.getWorkspace
+        : () => opts.workspace || null;
+    const getRetryScope =
+      typeof opts.getRetryScope === "function"
+        ? opts.getRetryScope
+        : () => (opts.retryScope !== undefined ? opts.retryScope : true);
+    const getConflicts =
+      typeof opts.getConflicts === "function" ? opts.getConflicts : () => false;
+    let generation = 0;
+    let disposed = false;
+    let lastView = null;
+    const requests = { view: 0, detail: 0, search: 0 };
+
+    function beginRead(channel) {
+      requests[channel] = (requests[channel] || 0) + 1;
+      const token = {
+        channel,
+        requestId: requests[channel],
+        generation,
+      };
+      if (disposed) return null;
+      return token;
+    }
+
+    function acceptsRead(token) {
+      return Boolean(
+        token &&
+          !disposed &&
+          token.generation === generation &&
+          requests[token.channel] === token.requestId
+      );
+    }
+
+    async function readView(spec, settings) {
+      const token = beginRead("view");
+      if (!token) return null;
+      const config = settings || {};
+      const specValue = isRecord(spec) ? spec : {};
+      const rawParams =
+        specValue.baseQuery === undefined &&
+        typeof specValue.mode !== "string" &&
+        (Object.prototype.hasOwnProperty.call(specValue, "view") ||
+          Object.prototype.hasOwnProperty.call(specValue, "query") ||
+          Object.prototype.hasOwnProperty.call(specValue, "limit") ||
+          Object.prototype.hasOwnProperty.call(specValue, "known_revision"));
+      try {
+        let result = null;
+        if (mode === "paged") {
+          if (!rpc) {
+            throw createSourceError(makeError, -32601, "view.query is unavailable", {
+              method: "view.query",
+            });
+          }
+          const params = rawParams ? { ...specValue } : buildViewQueryParams(specValue, config);
+          const response = await rpc("view.query", params);
+          if (!acceptsRead(token)) return null;
+          validateViewResponse(response, makeError);
+          if (response.unchanged) {
+            result = {
+              mode: "paged",
+              unchanged: true,
+              label: response.label || specValue.label || "",
+              layout: specValue.layout || response.layout || "list",
+              query: response.query || specValue.baseQuery || "",
+              today: response.today || config.today || null,
+              snapshotRevision: response.snapshot_revision || response.known_revision || null,
+              knownRevision: response.known_revision || response.snapshot_revision || null,
+              raw: response,
+            };
+          } else {
+            const files = Array.isArray(response.files) ? response.files : [];
+            const nodes = responseNodes(response);
+            let sections = responseToSections(response);
+            const layout = specValue.layout || response.layout || "list";
+            const today = response.today || config.today || null;
+            if (specValue.derived === "focus" && today) {
+              const grouped = groupFocusNodes(nodes, today);
+              sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
+            } else if (specValue.derived === "due" && today) {
+              const grouped = groupDueNodes(nodes, today);
+              sections = grouped.map((group) => ({ label: group.label, total: group.nodes.length, nodes: group.nodes }));
+            } else if (layout === "board" && !Array.isArray(response.groups)) {
+              sections = boardSectionsForNodes(nodes, files);
+            }
+            result = {
+              mode: "paged",
+              unchanged: false,
+              label: response.label || specValue.label || "",
+              layout,
+              query: response.query || specValue.baseQuery || "",
+              sections,
+              nodes,
+              total: Number(response.total) || nodes.length,
+              returned: Number(response.returned) || nodes.length,
+              hasMore: Boolean(response.has_more),
+              nextCursor: response.next_cursor || null,
+              grouped: Boolean(response.grouped),
+              today,
+              snapshotRevision:
+                response.snapshot_revision ||
+                response.known_revision ||
+                config.snapshotRevision ||
+                null,
+              knownRevision:
+                response.known_revision ||
+                response.snapshot_revision ||
+                config.snapshotRevision ||
+                null,
+              files,
+              notice: specValue.notice || null,
+              derived: specValue.derived || null,
+              truncated: Boolean(response.truncated),
+              offset: Number(response.offset) || 0,
+              groups: Array.isArray(response.groups) ? response.groups : null,
+              raw: response,
+            };
+          }
+        } else {
+          await Promise.resolve();
+          if (!acceptsRead(token)) return null;
+          if (typeof specValue.mode === "string" && specValue.mode !== "view") {
+            throw snapshotUnsupportedError(
+              makeError,
+              "readView",
+              `mode "${specValue.mode}" queries; snapshot fallback only projects stored views`,
+              { mode: specValue.mode }
+            );
+          }
+          if (rawParams && typeof specValue.query === "string") {
+            throw snapshotUnsupportedError(
+              makeError,
+              "readView",
+              "ad-hoc queries; snapshot fallback only projects stored views",
+              { query: specValue.query }
+            );
+          }
+          if (
+            (typeof specValue.filter === "string" && specValue.filter.trim()) ||
+            (typeof config.filter === "string" && config.filter.trim())
+          ) {
+            throw snapshotUnsupportedError(
+              makeError,
+              "readView",
+              "view filters; choose a stored snapshot view instead",
+              { filter: specValue.filter || config.filter }
+            );
+          }
+          if (
+            (specValue.cursor !== undefined && specValue.cursor !== null && specValue.cursor !== "") ||
+            (config.cursor !== undefined && config.cursor !== null && config.cursor !== "")
+          ) {
+            throw snapshotUnsupportedError(
+              makeError,
+              "readView",
+              "cursor paging; snapshot fallback reads one local view",
+              { cursor: specValue.cursor || config.cursor }
+            );
+          }
+          if (
+            (config.display && displayHasOverrides(config.display)) ||
+            (specValue.display && displayHasOverrides(specValue.display))
+          ) {
+            throw snapshotUnsupportedError(
+              makeError,
+              "readView",
+              "display grouping, sorting or property overrides",
+              { display: config.display || specValue.display }
+            );
+          }
+          const snapshot = readSnapshot();
+          if (!snapshot) return null;
+          if (!isRecord(snapshot) || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.views)) {
+            throw createSourceError(makeError, -32603, "Malformed snapshot data", {
+              source: "snapshot",
+              malformed: true,
+            });
+          }
+          const viewSpec = rawParams ? { ...specValue, viewId: specValue.view } : specValue;
+          result = snapshotViewResult(snapshot, viewSpec, {
+            ...config,
+            getViewId,
+            makeError,
+          });
+        }
+        if (!acceptsRead(token)) return null;
+        if (result && !result.unchanged) lastView = result;
+        return result;
+      } catch (error) {
+        if (!acceptsRead(token)) return null;
+        throw error;
+      }
+    }
+
+    async function readDetail(target, settings) {
+      const token = beginRead("detail");
+      if (!token) return null;
+      try {
+        const selector = normalizeDetailTarget(target);
+        if (!selector) {
+          throw createSourceError(makeError, -32602, "id or key is required", {
+            method: "node.detail",
+          });
+        }
+        let result = null;
+        if (mode === "paged") {
+          if (!rpc) {
+            throw createSourceError(makeError, -32601, "node.detail is unavailable", {
+              method: "node.detail",
+            });
+          }
+          const params = selector.key !== undefined ? { key: selector.key } : { id: selector.id };
+          const response = await rpc("node.detail", params);
+          if (!acceptsRead(token)) return null;
+          validateDetailResponse(response, makeError);
+          result = response;
+        } else {
+          await Promise.resolve();
+          if (!acceptsRead(token)) return null;
+          const snapshot = readSnapshot();
+          if (!snapshot) return null;
+          if (!isRecord(snapshot) || !Array.isArray(snapshot.nodes)) {
+            throw createSourceError(makeError, -32603, "Malformed snapshot data", {
+              source: "snapshot",
+              malformed: true,
+            });
+          }
+          result = snapshotDetailResult(snapshot, selector, makeError);
+        }
+        if (!acceptsRead(token)) return null;
+        return result;
+      } catch (error) {
+        if (!acceptsRead(token)) return null;
+        throw error;
+      }
+    }
+
+    async function search(params, settings) {
+      const token = beginRead("search");
+      if (!token) return null;
+      const config = settings || {};
+      const input =
+        typeof params === "string"
+          ? { ...config, ...(config.params || {}), query: params }
+          : isRecord(params)
+            ? params
+            : {};
+      try {
+        let result = null;
+        if (mode === "paged") {
+          if (!rpc) {
+            throw createSourceError(makeError, -32601, "search.query is unavailable", {
+              method: "search.query",
+            });
+          }
+          const response = await rpc("search.query", input);
+          if (!acceptsRead(token)) return null;
+          validateSearchResponse(response, makeError);
+          const snapshotRevision =
+            response.snapshot_revision ||
+            response.known_revision ||
+            config.snapshotRevision ||
+            null;
+          const knownRevision =
+            response.known_revision ||
+            response.snapshot_revision ||
+            config.snapshotRevision ||
+            null;
+          const files = Array.isArray(response.files) ? response.files : [];
+          if (response.unchanged) {
+            result = {
+              mode: "paged",
+              unchanged: true,
+              query: response.query !== undefined ? String(response.query) : String(input.query || ""),
+              scope: response.scope || input.scope || "vault",
+              today: response.today || config.today || null,
+              snapshotRevision,
+              knownRevision,
+              files,
+              hits: [],
+              total: 0,
+              truncated: false,
+              offset: 0,
+              limit: Number(response.limit) || Number(input.limit) || 50,
+              returned: 0,
+              hasMore: false,
+              nextCursor: null,
+              raw: response,
+            };
+          } else {
+            const hits = response.hits.slice();
+            result = {
+              mode: "paged",
+              unchanged: false,
+              query: response.query !== undefined ? String(response.query) : String(input.query || ""),
+              scope: response.scope || input.scope || "vault",
+              archived: Boolean(response.archived),
+              sort: response.sort || input.sort || "relevance",
+              direction: response.direction !== undefined ? response.direction : input.direction || null,
+              today: response.today || config.today || null,
+              snapshotRevision,
+              knownRevision,
+              files,
+              hits,
+              total: Number(response.total) || 0,
+              truncated: Boolean(response.truncated),
+              offset: Number(response.offset) || 0,
+              limit: Number(response.limit) || Number(input.limit) || 50,
+              returned: Number(response.returned) || hits.length,
+              hasMore: Boolean(response.has_more),
+              nextCursor: response.next_cursor || null,
+              raw: response,
+            };
+          }
+        } else {
+          await Promise.resolve();
+          if (!acceptsRead(token)) return null;
+          const snapshot = readSnapshot();
+          if (!snapshot) return null;
+          if (!isRecord(snapshot) || !Array.isArray(snapshot.nodes)) {
+            throw createSourceError(makeError, -32603, "Malformed snapshot data", {
+              source: "snapshot",
+              malformed: true,
+            });
+          }
+          result = snapshotSearchResult(snapshot, input, config);
+        }
+        if (!acceptsRead(token)) return null;
+        return result;
+      } catch (error) {
+        if (!acceptsRead(token)) return null;
+        throw error;
+      }
+    }
+
+    function can(action, value) {
+      const caps = isRecord(capabilities) ? capabilities : {};
+      const methods = Array.isArray(caps.methods) ? caps.methods : [];
+      const has = (method) => methods.includes(method);
+      const editing = caps.editing === true;
+      const conflicts = Boolean(getConflicts());
+      const snapshot = readSnapshot();
+      const snapshotEditable = Boolean(isRecord(snapshot) && snapshot.editing);
+      const retryScope = Boolean(getRetryScope());
+      const paged = mode === "paged";
+      const pagedScope = paged && !conflicts && editing && has("mutations.retry_scope");
+      const pagedTitle = pagedScope && has("node.edit_title");
+      const pagedFields = pagedScope && PAGED_FIELD_METHODS.some(has);
+      const pagedFieldMethod = (method) =>
+        pagedScope && typeof method === "string" && has(method);
+      const pagedComplete =
+        paged && !conflicts && editing && has("node.complete") && has("node.reopen") && has("mutations.retry_scope");
+      const pagedStructure =
+        paged && !conflicts && editing && has("mutations.retry_scope") && STRUCTURE_METHODS.some(has);
+      const pagedTree =
+        paged && !conflicts && editing && has("mutations.retry_scope") && TREE_METHODS.some(has);
+      const pagedBoard =
+        paged &&
+        !conflicts &&
+        editing &&
+        has("mutations.retry_scope") &&
+        (has("node.set_workflow_state") || has("node.set_rank"));
+      const pagedBulk = pagedScope && has("command.preview") && has("batch.apply");
+      const pagedCaptureService =
+        paged &&
+        !conflicts &&
+        editing &&
+        has("mutations.retry_scope") &&
+        (has("inbox.capture") || has("node.create"));
+      const pagedCaptureMethod = (method) =>
+        paged &&
+        !conflicts &&
+        editing &&
+        typeof method === "string" &&
+        has(method) &&
+        has("mutations.retry_scope") &&
+        retryScope;
+      const snapshotTitle = !conflicts && snapshotEditable && retryScope;
+      const snapshotStructure = !conflicts && snapshotEditable && retryScope;
+      const snapshotBoard =
+        !conflicts &&
+        snapshotEditable &&
+        retryScope &&
+        methods.length > 0 &&
+        (has("node.set_workflow_state") || has("node.set_rank"));
+      const snapshotCaptureMethod = (method) => {
+        if (!snapshotEditable || !retryScope) return false;
+        if (!isRecord(capabilities) || !Array.isArray(capabilities.methods)) return true;
+        return has(method) && has("mutations.retry_scope");
+      };
+      const snapshotCaptureAny = () =>
+        snapshotCaptureMethod("inbox.capture") || snapshotCaptureMethod("node.create");
+      const history = (direction) => {
+        if (!isRecord(capabilities)) return true;
+        if (caps.undo === false) return false;
+        if (!Array.isArray(caps.methods)) return caps.undo !== false;
+        const method = "history" + (direction === "redo" ? ".redo" : ".undo");
+        return caps.undo === true && has(method);
+      };
+      const pagedWritableService = pagedTitle || pagedCaptureService || pagedComplete;
+      const pagedEditingCapability = pagedTitle || pagedFields;
+      const vaultEditingAllowed = paged
+        ? pagedWritableService ||
+          pagedEditingCapability ||
+          pagedStructure ||
+          pagedTree ||
+          pagedBulk ||
+          pagedBoard
+        : snapshotEditable;
+      switch (action) {
+        case "pagedEditingScope":
+          return pagedScope;
+        case "pagedTitleEditing":
+          return pagedTitle;
+        case "pagedFieldEditing":
+          return pagedFields;
+        case "pagedFieldCommand":
+          return pagedFieldMethod(value);
+        case "pagedComplete":
+          return pagedComplete;
+        case "pagedStructure":
+          return pagedStructure;
+        case "fallbackStructure":
+          return snapshotStructure;
+        case "structure":
+          return paged ? pagedStructure : snapshotStructure;
+        case "structureMethod":
+          if (typeof value !== "string") return false;
+          if (paged) return pagedStructure && retryScope && has(value);
+          return snapshotStructure && methods.length > 0 && has(value);
+        case "pagedTree":
+          return pagedTree;
+        case "tree":
+          return paged ? pagedTree : false;
+        case "treeMethod":
+          if (typeof value !== "string") return false;
+          return paged && pagedTree && retryScope && has(value);
+        case "pagedBoard":
+          return pagedBoard;
+        case "fallbackBoard":
+          return snapshotBoard;
+        case "board":
+          return paged ? pagedBoard : snapshotBoard;
+        case "boardMethod": {
+          if (typeof value !== "string") return false;
+          return paged ? pagedBoard && retryScope && has(value) : snapshotBoard && has(value);
+        }
+        case "pagedBulk":
+        case "bulk":
+          return pagedBulk;
+        case "bulkMethod":
+          return Boolean(value) && pagedBulk && has(value);
+        case "pagedCaptureService":
+          return pagedCaptureService;
+        case "pagedCaptureMethod":
+          return pagedCaptureMethod(value);
+        case "captureCreate":
+          return paged
+            ? pagedCaptureMethod(value || "inbox.capture")
+            : snapshotCaptureMethod(value || "inbox.capture");
+        case "capture":
+          return paged ? pagedCaptureService : snapshotCaptureAny();
+        case "captureAny":
+          return paged
+            ? pagedCaptureMethod("inbox.capture") || pagedCaptureMethod("node.create")
+            : snapshotCaptureAny();
+        case "pagedEditingCapability":
+          return paged && pagedEditingCapability;
+        case "pagedWritableService":
+          return paged && pagedWritableService;
+        case "pagedEditing":
+          return paged && !conflicts && editing;
+        case "editingAvailable":
+          return paged ? paged && !conflicts && editing && has("mutations.retry_scope") : snapshotEditable;
+        case "method":
+          return typeof value === "string" && has(value);
+        case "createTask":
+          if (paged) {
+            return (
+              pagedCaptureMethod("node.create") ||
+              !isRecord(capabilities) ||
+              caps.editing !== true
+            );
+          }
+          return (
+            snapshotCaptureMethod("node.create") ||
+            !snapshot ||
+            !snapshotEditable
+          );
+        case "completeCommand":
+          return paged
+            ? pagedComplete || !isRecord(capabilities) || caps.editing !== true
+            : false;
+        case "pagedEditingAdvertised":
+          return paged && !conflicts && editing && has("mutations.retry_scope");
+        case "vaultEditingAllowed":
+        case "write":
+          return Boolean(vaultEditingAllowed);
+        case "editTitle":
+        case "title":
+          return paged ? pagedTitle : snapshotTitle;
+        case "fields":
+        case "fieldEditing":
+          return paged ? pagedFields : false;
+        case "field":
+        case "fieldCommand":
+          return paged ? pagedFieldMethod(value) : false;
+        case "complete":
+          return paged ? pagedComplete : false;
+        case "history":
+          return history(value);
+        case "paged":
+          return paged;
+        case "snapshot":
+          return !paged;
+        case "search":
+          return paged ? has("search.query") : true;
+        case "view":
+        case "detail":
+        case "rows":
+          return true;
+        default:
+          return false;
+      }
+    }
+
+    function nodes() {
+      if (mode === "paged") {
+        const workspace = getWorkspace() || lastView;
+        return workspace && Array.isArray(workspace.nodes) ? workspace.nodes : [];
+      }
+      const snapshot = readSnapshot();
+      if (snapshot && Array.isArray(snapshot.nodes)) return snapshot.nodes;
+      return lastView && Array.isArray(lastView.nodes) ? lastView.nodes : [];
+    }
+
+    function sections() {
+      if (mode === "paged") {
+        const workspace = getWorkspace() || lastView;
+        if (!workspace || !Array.isArray(workspace.sections)) return [];
+        return workspace.sections.map((section) => ({
+          label: section.label === undefined ? null : section.label,
+          total: section.total,
+          nodes: Array.isArray(section.nodes) ? section.nodes : [],
+        }));
+      }
+      const snapshot = readSnapshot();
+      if (snapshot) {
+        const active = findSnapshotView(snapshot, getViewId());
+        return (Array.isArray(active && active.sections) ? active.sections : []).map((section) => {
+          const items = Array.isArray(section && section.items) ? section.items : [];
+          const sectionNodes = items
+            .map((index) => (Array.isArray(snapshot.nodes) ? snapshot.nodes[index] : null))
+            .filter(Boolean);
+          return {
+            label: section && section.label !== undefined ? section.label : null,
+            total: sectionNodes.length,
+            nodes: sectionNodes,
+          };
+        });
+      }
+      return lastView && Array.isArray(lastView.sections) ? lastView.sections : [];
+    }
+
+    function layout() {
+      if (mode === "paged") {
+        const workspace = getWorkspace() || lastView;
+        return workspace && workspace.layout ? workspace.layout : "list";
+      }
+      const snapshot = readSnapshot();
+      if (snapshot) {
+        const active = findSnapshotView(snapshot, getViewId());
+        return active && active.layout ? active.layout : "list";
+      }
+      return lastView && lastView.layout ? lastView.layout : "list";
+    }
+
+    function currentView() {
+      if (mode === "paged") {
+        const workspace = getWorkspace() || lastView;
+        if (!workspace) return null;
+        return {
+          id: workspace.spec && workspace.spec.viewId ? workspace.spec.viewId : null,
+          label: workspace.label || "",
+          query: workspace.query || "",
+          layout: workspace.layout || "list",
+          sections: sections(),
+          nodes: nodes(),
+        };
+      }
+      const snapshot = readSnapshot();
+      if (!isRecord(snapshot) || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.views)) return null;
+      return snapshotViewResult(
+        snapshot,
+        { viewId: getViewId(), mode: "view" },
+        { getViewId, today: snapshot.today || null, makeError }
+      );
+    }
+
+    function dispose() {
+      generation += 1;
+      disposed = true;
+    }
+
+    return Object.freeze({
+      mode,
+      readView,
+      readDetail,
+      search,
+      can,
+      dispose,
+      nodes,
+      sections,
+      layout,
+      currentView,
+      rows() {
+        return { nodes: nodes(), sections: sections(), layout: layout() };
+      },
+      get generation() {
+        return generation;
+      },
+      get requestCounts() {
+        return { ...requests };
+      },
+    });
   }
 
   function limitFrom(capabilities, name, fallback) {
@@ -2307,6 +3414,9 @@
     hitModel,
     normalizeVaultStorageKey,
     capabilitiesSupportPaged,
+    isMissingMethod,
+    isSnapshotUnsupported,
+    createDataSource,
     limitFrom,
     errorDetailText,
     diagnosticsSummary,

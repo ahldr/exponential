@@ -871,3 +871,472 @@ test("legacy file metadata without terminal_states infers terminal states from p
   assert.equal(standardPlan.kind, "move");
   assert.equal(standardPlan.targetState, "NEXT");
 });
+
+function sourceFixture() {
+  const nodes = [
+    {
+      id: "task-1",
+      exp_key: "T-1",
+      title: "Alpha task",
+      kind: "task",
+      keyword: "TODO",
+      is_terminal: false,
+      priority: "A",
+      tags: ["ops"],
+      path: "work.org",
+      line: 1,
+      byte_start: 0,
+      byte_end: 20,
+      level: 1,
+      archived: false,
+      epic: "Work",
+    },
+    {
+      id: "task-2",
+      exp_key: "T-2",
+      title: "Beta task",
+      kind: "task",
+      keyword: "DONE",
+      is_terminal: true,
+      priority: "B",
+      tags: [],
+      path: "work.org",
+      line: 5,
+      byte_start: 40,
+      byte_end: 60,
+      level: 1,
+      archived: false,
+      epic: "Work",
+    },
+  ];
+  return {
+    vault: "TestVault",
+    snapshot_revision: "snap-1",
+    today: "2026-12-23",
+    editing: true,
+    files: [{ path: "work.org", revision: "file-rev-1" }],
+    nodes,
+    views: [
+      {
+        id: "list",
+        label: "List",
+        query: "kind:task archived:false",
+        layout: "list",
+        sections: [{ label: null, items: [0, 1] }],
+      },
+    ],
+    spec: {
+      mode: "view",
+      viewId: "list",
+      label: "List",
+      layout: "list",
+      baseQuery: "kind:task archived:false",
+      group: null,
+      sort: null,
+      direction: null,
+    },
+  };
+}
+
+function pagedCapabilities(overrides = {}) {
+  return {
+    vault: "TestVault",
+    vault_id: "vault-test",
+    editing: true,
+    undo: true,
+    methods: [
+      "view.query",
+      "node.detail",
+      "search.query",
+      "mutations.retry_scope",
+      "node.edit_title",
+      "node.set_priority",
+      "node.complete",
+      "node.reopen",
+      "command.preview",
+      "batch.apply",
+      "inbox.capture",
+      "node.set_workflow_state",
+      "node.promote_subtree",
+      "node.delete_subtree",
+      "history.undo",
+      "history.redo",
+    ],
+    limits: { view_page_default: 50 },
+    ...overrides,
+  };
+}
+
+function snapshotDetailFor(node, fixture) {
+  return {
+    vault: fixture.vault,
+    node,
+    file: fixture.files[0],
+    location: { path: node.path, line: node.line, byte_start: node.byte_start, byte_end: node.byte_end, level: node.level },
+    span: { byte_start: node.byte_start, byte_end: node.byte_end, subtree_byte_start: node.byte_start, subtree_byte_end: node.byte_end },
+    body: { byte_start: node.byte_end, byte_end: node.byte_end, line_start: node.line, line_end: node.line, length_bytes: 0, text: "", editable: false, reason: "read-only" },
+    tags: node.tags,
+    local_tags: node.tags,
+    inherited_tags: [],
+    properties: [],
+    planning: [],
+    checklists: [],
+    relations: { outgoing: [], incoming: [] },
+    activity: [],
+    activity_recorded: false,
+    workflow: { supported: true, declaration: "#+TODO: TODO | DONE", active: ["TODO"], terminal: ["DONE"] },
+    lifecycle: { habit: false, repeating: false },
+    children: [],
+    open_subtasks: 0,
+    diagnostics: [],
+    truncated: false,
+  };
+}
+
+test("data source selects paged or snapshot reads from capabilities and compares one fixture", async () => {
+  const fixture = sourceFixture();
+  const calls = [];
+  const paged = workspace.createDataSource({
+    capabilities: pagedCapabilities(),
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "view.query") {
+        return {
+          label: "List",
+          layout: "list",
+          query: "kind:task archived:false",
+          today: fixture.today,
+          snapshot_revision: fixture.snapshot_revision,
+          known_revision: fixture.snapshot_revision,
+          files: fixture.files,
+          total: fixture.nodes.length,
+          returned: fixture.nodes.length,
+          has_more: false,
+          next_cursor: null,
+          grouped: false,
+          nodes: fixture.nodes,
+        };
+      }
+      if (method === "node.detail") {
+        const node = fixture.nodes.find((entry) => entry.id === params.id);
+        return snapshotDetailFor(node, fixture);
+      }
+      if (method === "search.query") {
+        return {
+          query: params.query,
+          scope: params.scope,
+          today: fixture.today,
+          snapshot_revision: fixture.snapshot_revision,
+          files: fixture.files,
+          total: 1,
+          returned: 1,
+          has_more: false,
+          next_cursor: null,
+          hits: [{ ...fixture.nodes[0], exact: null, ambiguous: false, matched_fields: ["title"], snippets: [] }],
+        };
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  });
+  const snapshotCaps = { methods: ["view.query", "node.detail"] };
+  const snapshot = workspace.createDataSource({
+    capabilities: snapshotCaps,
+    snapshot: fixture,
+    rpc: async () => {
+      throw new Error("snapshot source must not call rpc");
+    },
+  });
+  assert.equal(paged.mode, "paged");
+  assert.equal(snapshot.mode, "snapshot");
+  assert.equal(workspace.capabilitiesSupportPaged(pagedCapabilities({ methods: ["view.query", "node.detail"] })), false);
+
+  const pagedView = await paged.readView(fixture.spec, { today: fixture.today, limit: 50 });
+  const snapshotView = await snapshot.readView(fixture.spec, { today: fixture.today });
+  assert.deepEqual(pagedView.nodes.map((node) => node.id), ["task-1", "task-2"]);
+  assert.deepEqual(snapshotView.nodes.map((node) => node.id), ["task-1", "task-2"]);
+  assert.equal(pagedView.layout, snapshotView.layout);
+  assert.deepEqual(pagedView.sections, snapshotView.sections);
+  assert.deepEqual(paged.nodes().map((node) => node.id), snapshot.nodes().map((node) => node.id));
+  assert.deepEqual(paged.sections(), snapshot.sections());
+  assert.equal(paged.layout(), snapshot.layout());
+
+  const pagedDetail = workspace.detailToModel(await paged.readDetail({ id: "task-1" }), fixture.today);
+  const snapshotDetail = workspace.detailToModel(await snapshot.readDetail({ id: "task-1" }), fixture.today);
+  assert.equal(pagedDetail.title, snapshotDetail.title);
+  assert.equal(pagedDetail.key, snapshotDetail.key);
+  assert.equal(pagedDetail.priority, snapshotDetail.priority);
+
+  const pagedSearch = await paged.search({ query: "Alpha", scope: "task", today: fixture.today, limit: 10 });
+  const snapshotSearch = await snapshot.search({ query: "Alpha", scope: "task", today: fixture.today, limit: 10 });
+  assert.equal(pagedSearch.total, 1);
+  assert.equal(snapshotSearch.total, 1);
+  assert.equal(pagedSearch.hits[0].id, snapshotSearch.hits[0].id);
+  assert.deepEqual(calls.map((call) => call.method), ["view.query", "node.detail", "search.query"]);
+  assert.equal(calls[0].params.view, "list");
+  assert.equal(calls[0].params.today, fixture.today);
+
+  assert.equal(paged.can("paged"), true);
+  assert.equal(paged.can("write"), true);
+  assert.equal(paged.can("structureMethod", "node.promote_subtree"), true);
+  assert.equal(paged.can("treeMethod", "node.delete_subtree"), true);
+  assert.equal(paged.can("complete"), true);
+  assert.equal(paged.can("history", "undo"), true);
+  assert.equal(snapshot.can("paged"), false);
+  assert.equal(snapshot.can("pagedTitleEditing"), false);
+  assert.equal(snapshot.can("complete"), false);
+  assert.equal(snapshot.can("fields"), false);
+  assert.equal(snapshot.can("bulk"), false);
+  assert.equal(snapshot.can("treeMethod", "node.delete_subtree"), false);
+  assert.equal(snapshot.can("editTitle"), true);
+  assert.equal(snapshot.can("structure"), true);
+  assert.equal(snapshot.can("write"), true);
+
+  const readOnlySnapshot = workspace.createDataSource({
+    capabilities: snapshotCaps,
+    snapshot: { ...fixture, editing: false },
+  });
+  assert.equal(readOnlySnapshot.can("write"), false);
+  assert.equal(readOnlySnapshot.can("editTitle"), false);
+  assert.equal(readOnlySnapshot.can("structure"), false);
+  assert.equal(readOnlySnapshot.can("captureAny"), false);
+  assert.equal(readOnlySnapshot.can("board"), false);
+});
+
+test("data source paging, channel counters, generation and stale disposal guard every read", async () => {
+  const fixture = sourceFixture();
+  const pending = [];
+  const source = workspace.createDataSource({
+    capabilities: pagedCapabilities(),
+    rpc: (method, params) => new Promise((resolve, reject) => {
+      pending.push({ method, params, resolve, reject });
+    }),
+  });
+  const firstView = source.readView({ view: "list", limit: 1 });
+  const secondView = source.readView({ view: "list", limit: 1, cursor: "cursor-1" });
+  assert.equal(pending.length, 2);
+  assert.equal(pending[1].params.cursor, "cursor-1");
+  pending[1].resolve({
+    label: "List",
+    layout: "list",
+    query: "kind:task archived:false",
+    today: fixture.today,
+    snapshot_revision: fixture.snapshot_revision,
+    files: fixture.files,
+    total: 2,
+    returned: 1,
+    has_more: true,
+    next_cursor: "cursor-2",
+    grouped: false,
+    nodes: [fixture.nodes[1]],
+  });
+  const secondResult = await secondView;
+  assert.equal(secondResult.nextCursor, "cursor-2");
+  assert.equal(secondResult.hasMore, true);
+  assert.deepEqual(secondResult.nodes.map((node) => node.id), ["task-2"]);
+  pending[0].resolve({
+    label: "List",
+    layout: "list",
+    query: "kind:task archived:false",
+    today: fixture.today,
+    snapshot_revision: fixture.snapshot_revision,
+    files: fixture.files,
+    total: 2,
+    returned: 1,
+    has_more: false,
+    next_cursor: null,
+    grouped: false,
+    nodes: [fixture.nodes[0]],
+  });
+  assert.equal(await firstView, null, "superseded view result is rejected");
+  assert.equal(source.nodes()[0].id, "task-2");
+
+  const detail = source.readDetail({ id: "task-1" });
+  const search = source.search({ query: "Alpha", scope: "task" });
+  assert.deepEqual(
+    pending.slice(2).map((entry) => entry.method),
+    ["node.detail", "search.query"]
+  );
+  pending.find((entry) => entry.method === "node.detail").resolve(snapshotDetailFor(fixture.nodes[0], fixture));
+  pending.find((entry) => entry.method === "search.query").resolve({
+    query: "Alpha",
+    hits: [{ ...fixture.nodes[0], exact: null, ambiguous: false, matched_fields: ["title"], snippets: [] }],
+    total: 1,
+  });
+  assert.equal((await detail).node.id, "task-1");
+  assert.equal((await search).hits[0].id, "task-1");
+
+  const stale = source.readView({ view: "list", limit: 1 });
+  const beforeDispose = source.generation;
+  source.dispose();
+  assert.equal(source.generation, beforeDispose + 1);
+  pending.find((entry) => entry.method === "view.query" && entry.params.limit === 1 && !entry.params.known_revision && !entry.params.cursor && entry !== pending[0]).resolve({
+    label: "List",
+    layout: "list",
+    query: "kind:task archived:false",
+    today: fixture.today,
+    snapshot_revision: fixture.snapshot_revision,
+    files: fixture.files,
+    total: 1,
+    returned: 1,
+    has_more: false,
+    next_cursor: null,
+    grouped: false,
+    nodes: [fixture.nodes[0]],
+  });
+  assert.equal(await stale, null, "disposed connection rejects pending reads");
+  assert.equal(await source.readView({ view: "list" }), null);
+});
+
+test("data source propagates authentication, malformed and transport failures without changing source mode", async () => {
+  const authError = Object.assign(new Error("authentication required"), { code: -32001 });
+  const authSource = workspace.createDataSource({
+    capabilities: pagedCapabilities(),
+    rpc: async () => {
+      throw authError;
+    },
+  });
+  await assert.rejects(() => authSource.readView({ view: "list" }), (error) => error === authError);
+  assert.equal(authSource.mode, "paged");
+
+  const transportError = new TypeError("connection reset");
+  const transportSource = workspace.createDataSource({
+    capabilities: pagedCapabilities(),
+    rpc: async () => {
+      throw transportError;
+    },
+  });
+  await assert.rejects(() => transportSource.readDetail({ id: "task-1" }), (error) => error === transportError);
+  assert.equal(transportSource.mode, "paged");
+
+  const malformed = workspace.createDataSource({
+    capabilities: pagedCapabilities(),
+    rpc: async () => ({ unexpected: true }),
+  });
+  await assert.rejects(
+    () => malformed.readView({ view: "list" }),
+    (error) => error.code === -32603 && error.code !== -32601 && error.data.malformed === true
+  );
+  await assert.rejects(
+    () => malformed.readDetail({ id: "task-1" }),
+    (error) => error.code === -32603 && error.data.malformed === true
+  );
+  await assert.rejects(
+    () => malformed.search({ query: "Alpha" }),
+    (error) => error.code === -32603 && error.data.malformed === true
+  );
+  assert.equal(malformed.mode, "paged");
+});
+
+test("snapshot readView honors limit and rejects unsupported query, filter, cursor, display and view modes", async () => {
+  const fixture = sourceFixture();
+  const source = workspace.createDataSource({
+    capabilities: { methods: ["view.query", "node.detail"] },
+    snapshot: fixture,
+    rpc: async () => {
+      throw new Error("snapshot source must not call rpc");
+    },
+  });
+  const limited = await source.readView({ viewId: "list", mode: "view" }, { limit: 1 });
+  assert.deepEqual(limited.nodes.map((node) => node.id), ["task-1"]);
+  assert.equal(limited.total, 2);
+  assert.equal(limited.returned, 1);
+  assert.equal(limited.hasMore, true);
+
+  const rejectsUnsupported = async (spec, settings, pattern) => {
+    await assert.rejects(
+      () => source.readView(spec, settings),
+      (error) =>
+        error.name === "SnapshotUnsupportedError" &&
+        error.code === -32602 &&
+        error.data.kind === "snapshot_unsupported" &&
+        pattern.test(error.message)
+    );
+  };
+  await rejectsUnsupported({ mode: "query", baseQuery: "kind:task archived:false" }, null, /mode "query"/);
+  await rejectsUnsupported({ query: "kind:task archived:false" }, null, /ad-hoc queries/);
+  await rejectsUnsupported({ viewId: "list", mode: "view" }, { filter: "priority:A" }, /filters/);
+  await rejectsUnsupported({ view: "list" }, { cursor: "cursor-2" }, /cursor paging/);
+  await rejectsUnsupported({ viewId: "list", mode: "view" }, { display: { group: "state" } }, /display/);
+  await rejectsUnsupported({ viewId: "missing", mode: "view" }, null, /not present/);
+});
+
+test("search source accepts unchanged responses and detail targets prefer key over id", async () => {
+  const fixture = sourceFixture();
+  const calls = [];
+  const source = workspace.createDataSource({
+    capabilities: pagedCapabilities(),
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "search.query") {
+        return {
+          unchanged: true,
+          snapshot_revision: "rev-9",
+          known_revision: "rev-9",
+          today: fixture.today,
+        };
+      }
+      if (method === "node.detail") {
+        const key = params.key;
+        const node = key === "T-2" ? fixture.nodes[1] : fixture.nodes[0];
+        return snapshotDetailFor(node, fixture);
+      }
+      throw new Error(`unexpected ${method}`);
+    },
+  });
+  const search = await source.search({
+    query: "Alpha",
+    scope: "task",
+    known_revision: "rev-9",
+  });
+  assert.equal(search.unchanged, true);
+  assert.equal(search.snapshotRevision, "rev-9");
+  assert.equal(search.knownRevision, "rev-9");
+  assert.deepEqual(search.hits, []);
+  assert.equal(calls[0].params.known_revision, "rev-9");
+
+  const pagedDetail = await source.readDetail({ id: "task-1", key: "T-2" });
+  assert.equal(pagedDetail.node.id, "task-2");
+  assert.deepEqual(calls[1].params, { key: "T-2" });
+
+  const snapshotSource = workspace.createDataSource({
+    capabilities: { methods: ["view.query", "node.detail"] },
+    snapshot: fixture,
+  });
+  const snapshotDetail = await snapshotSource.readDetail({ id: "task-1", key: "T-2" });
+  assert.equal(snapshotDetail.node.id, "task-2");
+});
+
+test("paged method availability requires a runtime retry scope while snapshot behavior stays local", () => {
+  let retryScope = null;
+  const paged = workspace.createDataSource({
+    capabilities: pagedCapabilities({
+      methods: [
+        ...pagedCapabilities().methods,
+        "node.promote_subtree",
+        "node.delete_subtree",
+        "node.set_rank",
+        "node.set_workflow_state",
+      ],
+    }),
+    getRetryScope: () => retryScope,
+  });
+  assert.equal(paged.can("structureMethod", "node.promote_subtree"), false);
+  assert.equal(paged.can("treeMethod", "node.delete_subtree"), false);
+  assert.equal(paged.can("boardMethod", "node.set_rank"), false);
+  retryScope = "scope-1";
+  assert.equal(paged.can("structureMethod", "node.promote_subtree"), true);
+  assert.equal(paged.can("treeMethod", "node.delete_subtree"), true);
+  assert.equal(paged.can("boardMethod", "node.set_rank"), true);
+
+  const fixture = sourceFixture();
+  fixture.views[0].id = "list";
+  const snapshot = workspace.createDataSource({
+    capabilities: {
+      methods: ["view.query", "node.detail", "mutations.retry_scope", "node.promote_subtree"],
+    },
+    snapshot: fixture,
+    retryScope: false,
+  });
+  assert.equal(snapshot.can("structureMethod", "node.promote_subtree"), false);
+  assert.equal(snapshot.can("editTitle"), false);
+});
