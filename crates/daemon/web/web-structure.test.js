@@ -4,439 +4,28 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
-const Surfaces = require("./surfaces.js");
-
-class FakeElement {
-  constructor(tagName, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this._disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.ownerDocument = null;
-    this.parentNode = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
-
-  get disabled() {
-    return Boolean(this._disabled);
-  }
-
-  set disabled(value) {
-    const next = Boolean(value);
-    const becameDisabled = next && !this._disabled;
-    this._disabled = next;
-    if (
-      becameDisabled &&
-      this.ownerDocument &&
-      this.ownerDocument.activeElement === this
-    ) {
-      this.ownerDocument.activeElement = this.ownerDocument.body;
-    }
-  }
-
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    }
-    if (name === "class") this.className = text;
-    if (name === "disabled") this.disabled = true;
-    if (name === "hidden") this.hidden = true;
-    if (name === "value") this.value = text;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-    if (name === "hidden") this.hidden = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      listeners.filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of (this.listeners.get("click") || []).slice()) await listener(event);
-    return event;
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body");
-    this.body.ownerDocument = this;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["view", "div", {}],
-      ["main-content", "main", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["peek-toggle", "button", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["announcer", "p", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-      ["history-feedback", "p", { hidden: true }],
-      ["history-undo", "button", {}],
-      ["history-redo", "button", {}],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-    ]) {
-      const element = new FakeElement(tag, id);
-      Object.assign(element, initial);
-      element.ownerDocument = this;
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    const element = new FakeElement(tagName);
-    element.ownerDocument = this;
-    return element;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event) {
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function rpcResponse(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result: clone(result), id: 1 };
-    },
-  };
-}
-
-function rpcError(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", error: { code, message, ...(data ? { data } : {}) }, id: 1 };
-    },
-  };
-}
-
-function createGate(method, mode) {
-  let enter;
-  let release;
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise((resolve) => {
-    release = resolve;
-  });
-  return { method, mode, used: false, entered, released, enter, release };
-}
-
-function createClient(server, options = {}) {
-  const gates = options.gates || [];
-  const failures = options.failures || [];
-  const sent = [];
-  return {
-    sent,
-    failures,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      sent.push({ method: request.method, params: request.params ? clone(request.params) : null });
-      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
-      if (failure) {
-        failure.used = true;
-        if (failure.status) {
-          return {
-            ok: false,
-            status: failure.status,
-            async json() {
-              return {};
-            },
-          };
-        }
-        if (failure.transport) throw new Error(failure.message || "network error");
-        return rpcError(failure.code, failure.message, failure.data);
-      }
-      const gate = gates.find((entry) => entry.method === request.method && !entry.used);
-      if (gate) gate.used = true;
-      if (gate && gate.mode === "before") {
-        gate.enter();
-        await gate.released;
-      }
-      if (gate && gate.mode === "after") {
-        const response = await server.handle(request);
-        gate.enter();
-        await gate.released;
-        return response;
-      }
-      return server.handle(request);
-    },
-  };
-}
-
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
-}
-
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
-}
-
-async function settle() {
-  for (let index = 0; index < 16; index += 1) await Promise.resolve();
-}
+const {
+  allElements,
+  byClass,
+  createClock,
+  createDocument,
+  domEvent,
+  memoryStorage,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGatedClient,
+  createMockServer,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
 function setup(server, options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const clock = createClock();
-  const client = createClient(server, options);
+  const client = createGatedClient(server, options);
   let retryCounter = 0;
   const listeners = new Map();
   const historyCalls = [];
@@ -511,58 +100,14 @@ async function connect(harness) {
   await settle();
 }
 
-async function selectOutlineTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Outline");
-  assert.ok(tab, "missing Outline tab");
-  await tab.click();
-  const node = byClass(harness.doc.byId("view"), "node")[0];
-  assert.ok(node, "missing task row");
-  await node.click();
-}
-
-async function selectBoardTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
-  assert.ok(tab, "missing Board tab");
-  await tab.click();
-  const card = byClass(harness.doc.byId("view"), "exp-board-card")[0];
-  assert.ok(card, "missing board card");
-  await card.click();
-}
-
 function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
+  const event = domEvent(target, code, extras);
   doc.emit("keydown", event);
   return event;
 }
 
 function countSent(client, method) {
   return client.sent.filter((entry) => entry.method === method).length;
-}
-
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
 function makeNodes() {
@@ -619,18 +164,43 @@ function makeNodes() {
 }
 
 function createStructureServer(options = {}) {
-  const state = {
-    nodes: makeNodes(),
-    revision: 1,
+  const fallback = Boolean(options.fallback);
+  const snapshot = makeSnapshot({
+    vault: "TestVault",
     snapshotRevision: "rev-paged-1",
-    editing: options.editing !== false,
-    titleEditing: options.titleEditing !== false,
-    calls: [],
-    ledger: new Map(),
-    history: [],
-    previewResult: null,
-  };
-  const canWrite = () => state.editing;
+    today: "2026-12-27",
+    nodes: makeNodes(),
+    views: [],
+  });
+  let state;
+  function capabilityMethods() {
+    if (fallback) {
+      return ["vault.snapshot", "mutations.retry_scope", "command.preview", "node.promote_subtree"];
+    }
+    return [
+      "system.capabilities",
+      "system.commands",
+      "system.ping",
+      "view.query",
+      "node.detail",
+      "search.query",
+      "diagnostics.list",
+      "changes.poll",
+      ...(state.editing
+        ? [
+            "mutations.retry_scope",
+            ...(state.titleEditing ? ["node.edit_title"] : []),
+            "command.preview",
+            "history.undo",
+            "history.redo",
+            "node.promote_subtree",
+            "node.demote_subtree",
+            "node.reorder_subtree",
+            "node.set_parent",
+          ]
+        : []),
+    ];
+  }
   function fileRevision() {
     return `file-rev-paged-${state.revision}`;
   }
@@ -667,12 +237,8 @@ function createStructureServer(options = {}) {
       let insertAt = params.before ? anchorIndex : anchorIndex + 1;
       const firstSourceIndex = state.nodes.findIndex((node) => node.id === source.id);
       const anchorOriginalIndex = state.nodes.findIndex((node) => node.id === anchor.id);
-      if ((params.before && firstSourceIndex > anchorOriginalIndex) || (params.after && firstSourceIndex < anchorOriginalIndex)) {
-        // no-op direction check handled by placement below using original order
-      }
       if (params.before && firstSourceIndex < anchorOriginalIndex) insertAt = anchorIndex;
       if (params.after && firstSourceIndex > anchorOriginalIndex) insertAt = anchorIndex + 1;
-      // For reordering source before anchor when source already before, backend returns no-op; emulate revision unchanged.
       if (params.after && firstSourceIndex + 1 === anchorOriginalIndex) return false;
       if (params.before && anchorOriginalIndex + 1 === firstSourceIndex) return false;
       remaining.splice(insertAt, 0, ...movingNodes);
@@ -697,7 +263,6 @@ function createStructureServer(options = {}) {
     } else {
       return null;
     }
-    // Reassign source-order byte positions.
     for (const path of new Set(state.nodes.map((node) => node.path))) {
       const fileNodes = state.nodes.filter((node) => node.path === path);
       fileNodes.forEach((node, index) => {
@@ -708,67 +273,154 @@ function createStructureServer(options = {}) {
     bump();
     return true;
   }
-  async function handle(request) {
-    state.calls.push({ method: request.method, params: request.params ? clone(request.params) : null });
+  function structureCommand(request) {
     const params = request.params || {};
-    switch (request.method) {
-      case "system.ping":
-        return rpcResponse({ status: "ok" });
-      case "system.commands":
+    if (params.retry_scope !== "scope-structure") {
+      return rpcError(-32004, "retry scope does not match");
+    }
+    if (typeof params.retry_key !== "string" || !params.retry_key) {
+      return rpcError(-32602, "retry_key is required");
+    }
+    const fingerprint = JSON.stringify({ method: request.method, params });
+    const prior = state.ledger.get(params.retry_key);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) {
+        return rpcError(-32004, "retry key already used for a different request");
+      }
+      if (prior.error) return prior.error;
+      return rpcResponse(prior.result);
+    }
+    const node = nodeById(params.id);
+    const expected = params.expected_revisions || {};
+    if (!node || expected[node.path] !== fileRevision()) {
+      const error = rpcError(-32003, "source revision changed; inspect the source again");
+      state.ledger.set(params.retry_key, { fingerprint, error });
+      return error;
+    }
+    const beforeRevision = fileRevision();
+    const beforeRevisionNumber = state.revision;
+    const beforeNodes = clone(state.nodes);
+    const beforeSnapshot = state.snapshotRevision;
+    const outcome = applyStructure(request.method, params);
+    if (outcome === null) {
+      const error = rpcError(-32003, "invalid structure change");
+      state.ledger.set(params.retry_key, { fingerprint, error });
+      return error;
+    }
+    const changed = Boolean(outcome);
+    if (changed) {
+      state.history.push({
+        command: request.method,
+        path: node.path,
+        beforeRevision,
+        afterRevision: fileRevision(),
+        beforeRevisionNumber,
+        afterRevisionNumber: state.revision,
+        beforeNodes,
+        afterNodes: clone(state.nodes),
+        beforeSnapshot,
+        afterSnapshot: state.snapshotRevision,
+      });
+    }
+    const result = {
+      changed,
+      id: params.id,
+      path: node.path,
+      revision: fileRevision(),
+      files: [
+        {
+          path: node.path,
+          before_revision: changed ? beforeRevision : fileRevision(),
+          after_revision: fileRevision(),
+          changed,
+        },
+      ],
+      actor: "shared-rpc-credential",
+      actor_label: "browser-preview",
+      undo_token: changed ? `undo-${state.history.length}` : null,
+    };
+    state.ledger.set(params.retry_key, { fingerprint, result });
+    return rpcResponse(result);
+  }
+  function historyStep(undo) {
+    const stack = undo ? state.history : state.historyRedo;
+    const entry = stack.pop();
+    if (!entry) return rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
+    state.nodes = clone(undo ? entry.beforeNodes : entry.afterNodes);
+    state.revision = undo ? entry.beforeRevisionNumber : entry.afterRevisionNumber;
+    state.snapshotRevision = undo ? entry.beforeSnapshot : entry.afterSnapshot;
+    (undo ? state.historyRedo : state.history).push(entry);
+    const result = {
+      changed: true,
+      files: [
+        {
+          path: entry.path,
+          before_revision: undo ? entry.afterRevision : entry.beforeRevision,
+          after_revision: undo ? entry.beforeRevision : entry.afterRevision,
+          changed: true,
+        },
+      ],
+      actor: "shared-rpc-credential",
+      actor_label: "browser-preview",
+    };
+    return rpcResponse(result);
+  }
+  const server = createMockServer(snapshot, {
+    vaultId: "vault-structure",
+    retryScope: "scope-structure",
+    commands: [
+      "node.create",
+      "node.set_workflow_state",
+      "node.set_parent",
+      "node.set_rank",
+      "relationship.add",
+      "node.edit_title",
+      "node.archive",
+      "node.delete",
+    ],
+    capabilities: () => ({
+      protocol_version: 1,
+      vault: "TestVault",
+      vault_id: fallback ? "vault-fallback" : "vault-structure",
+      editing: state.editing,
+      previews: state.editing,
+      undo: state.editing,
+      methods: capabilityMethods(),
+      limits: { view_page_default: 50, history_entries: 200, history_bytes: 20 * 1024 * 1024 },
+      ...(fallback ? { protocol: 1 } : {}),
+    }),
+    handlers: {
+      "changes.poll": () =>
+        rpcResponse({ events: [], cursor: "cursor-1", resync_required: false }),
+      "vault.snapshot": (request) => {
+        const revision = fileRevision();
+        const snapshotRevision = `snap-fallback-${state.revision}`;
+        if (request.params && request.params.known_revision === snapshotRevision) {
+          return rpcResponse({ unchanged: true, snapshot_revision: snapshotRevision, today: "2026-12-27" });
+        }
+        const fileNodes = state.nodes.filter((node) => node.path === "work.org");
         return rpcResponse({
-          commands: [
-            "node.create",
-            "node.set_workflow_state",
-            "node.set_parent",
-            "node.set_rank",
-            "relationship.add",
-            "node.edit_title",
-            "node.archive",
-            "node.delete",
-          ],
-        });
-      case "system.capabilities":
-        return rpcResponse({
-          protocol_version: 1,
           vault: "TestVault",
-          vault_id: "vault-structure",
-          editing: state.editing,
-          previews: state.editing,
-          undo: state.editing,
-          methods: [
-            "system.capabilities",
-            "system.commands",
-            "system.ping",
-            "view.query",
-            "node.detail",
-            "search.query",
-            "diagnostics.list",
-            "changes.poll",
-            ...(state.editing
-              ? [
-                  "mutations.retry_scope",
-                  ...(state.titleEditing ? ["node.edit_title"] : []),
-                  "command.preview",
-                  "history.undo",
-                  "history.redo",
-                  "node.promote_subtree",
-                  "node.demote_subtree",
-                  "node.reorder_subtree",
-                  "node.set_parent",
-                ]
-              : []),
+          snapshot_revision: snapshotRevision,
+          today: "2026-12-27",
+          editing: true,
+          files: [{ path: "work.org", revision }],
+          nodes: fileNodes,
+          views: [
+            {
+              id: "outline",
+              label: "Outline",
+              query: "archived:false",
+              layout: "outline",
+              sections: [
+                { label: "work.org", items: fileNodes.map((_, index) => index) },
+              ],
+            },
           ],
-          limits: { view_page_default: 50, history_entries: 200, history_bytes: 20 * 1024 * 1024 },
         });
-      case "mutations.retry_scope":
-        if (!state.editing) return rpcError(-32601, "method not found");
-        return rpcResponse({ retry_scope: "scope-structure" });
-      case "diagnostics.list":
-        return rpcResponse({ vault: "TestVault", coordination_checked: true, count: 0, diagnostics: [] });
-      case "changes.poll":
-        return rpcResponse({ events: [], cursor: "cursor-1", resync_required: false });
-      case "view.query": {
-        const view = params.view || (params.query && params.query.includes("kind:task") ? "list" : "outline");
+      },
+      "view.query": (request) => {
+        const params = request.params || {};
         let layout = "list";
         let label = "List";
         let groups = null;
@@ -776,20 +428,40 @@ function createStructureServer(options = {}) {
           layout = "outline";
           label = "Outline";
           groups = [
-            { label: "work.org", total: state.nodes.filter((n) => n.path === "work.org").length, nodes: state.nodes.filter((n) => n.path === "work.org") },
-            { label: "notes.org", total: state.nodes.filter((n) => n.path === "notes.org").length, nodes: state.nodes.filter((n) => n.path === "notes.org") },
+            {
+              label: "work.org",
+              total: state.nodes.filter((n) => n.path === "work.org").length,
+              nodes: state.nodes.filter((n) => n.path === "work.org"),
+            },
+            {
+              label: "notes.org",
+              total: state.nodes.filter((n) => n.path === "notes.org").length,
+              nodes: state.nodes.filter((n) => n.path === "notes.org"),
+            },
           ].filter((group) => group.nodes.length > 0);
         } else if (params.view === "board") {
           layout = "board";
           label = "Board";
-          groups = [{ label: "TO DO", total: state.nodes.filter((n) => n.keyword === "TODO").length, nodes: state.nodes.filter((n) => n.keyword === "TODO") }];
+          groups = [
+            {
+              label: "TO DO",
+              total: state.nodes.filter((n) => n.keyword === "TODO").length,
+              nodes: state.nodes.filter((n) => n.keyword === "TODO"),
+            },
+          ];
         } else if (params.view === "list" || params.view === "all-tasks") {
           layout = "list";
           label = "List";
         } else {
           layout = "list";
           label = "Outline";
-          groups = [{ label: "work.org", total: state.nodes.filter((n) => n.path === "work.org").length, nodes: state.nodes.filter((n) => n.path === "work.org") }];
+          groups = [
+            {
+              label: "work.org",
+              total: state.nodes.filter((n) => n.path === "work.org").length,
+              nodes: state.nodes.filter((n) => n.path === "work.org"),
+            },
+          ];
         }
         const nodes = clone(state.nodes);
         const response = {
@@ -800,7 +472,10 @@ function createStructureServer(options = {}) {
           today: "2026-12-27",
           known_revision: state.snapshotRevision,
           snapshot_revision: state.snapshotRevision,
-          files: [{ path: "work.org", revision: fileRevision() }, { path: "notes.org", revision: fileRevision() }],
+          files: [
+            { path: "work.org", revision: fileRevision() },
+            { path: "notes.org", revision: fileRevision() },
+          ],
           total: nodes.length,
           offset: 0,
           limit: 50,
@@ -809,14 +484,12 @@ function createStructureServer(options = {}) {
           next_cursor: null,
           grouped: Boolean(groups),
         };
-        if (groups) {
-          response.groups = clone(groups);
-        } else {
-          response.nodes = nodes;
-        }
+        if (groups) response.groups = clone(groups);
+        else response.nodes = nodes;
         return rpcResponse(response);
-      }
-      case "command.preview": {
+      },
+      "command.preview": (request) => {
+        const params = request.params || {};
         const command = params.command;
         const body = params.params || {};
         if (!["node.promote_subtree", "node.demote_subtree", "node.reorder_subtree", "node.set_parent"].includes(command)) {
@@ -830,120 +503,40 @@ function createStructureServer(options = {}) {
         if (!node || expected[node.path] !== fileRevision()) {
           return rpcError(-32003, "source revision changed; inspect the source again");
         }
-        const changed = true;
         return rpcResponse({
           command,
-          changed,
+          changed: true,
           id: body.id,
           files: [
             {
               path: node.path,
               revision: fileRevision(),
               after_revision: `file-rev-paged-${state.revision + 1}`,
-              changed,
+              changed: true,
               hunks: [],
             },
           ],
         });
-      }
-      case "node.promote_subtree":
-      case "node.demote_subtree":
-      case "node.reorder_subtree":
-      case "node.set_parent": {
-        if (!canWrite()) return rpcError(-32011, "read-only vault");
-        if (params.retry_scope !== "scope-structure") {
-          return rpcError(-32004, "retry scope does not match");
-        }
-        if (typeof params.retry_key !== "string" || !params.retry_key) {
-          return rpcError(-32602, "retry_key is required");
-        }
-        const fingerprint = JSON.stringify({ method: request.method, params });
-        const prior = state.ledger.get(params.retry_key);
-        if (prior) {
-          if (prior.fingerprint !== fingerprint) {
-            return rpcError(-32004, "retry key already used for a different request");
-          }
-          return rpcResponse(prior.result);
-        }
-        const node = nodeById(params.id);
-        const expected = params.expected_revisions || {};
-        if (!node || expected[node.path] !== fileRevision()) {
-          const error = rpcError(-32003, "source revision changed; inspect the source again");
-          state.ledger.set(params.retry_key, { fingerprint, error });
-          return error;
-        }
-        const beforeRevision = fileRevision();
-        const beforeNodes = clone(state.nodes);
-        const beforeSnapshot = state.snapshotRevision;
-        const outcome = applyStructure(request.method, params);
-        if (outcome === null) {
-          const error = rpcError(-32003, "invalid structure change");
-          state.ledger.set(params.retry_key, { fingerprint, error });
-          return error;
-        }
-        const changed = Boolean(outcome);
-        if (changed) {
-          state.history.push({
-            command: request.method,
-            path: node.path,
-            beforeRevision,
-            afterRevision: fileRevision(),
-            beforeNodes,
-            afterNodes: clone(state.nodes),
-            beforeSnapshot,
-            afterSnapshot: state.snapshotRevision,
-          });
-        }
-        const result = {
-          changed,
-          id: params.id,
-          path: node.path,
-          revision: fileRevision(),
-          files: [
-            {
-              path: node.path,
-              before_revision: changed ? beforeRevision : fileRevision(),
-              after_revision: fileRevision(),
-              changed,
-            },
-          ],
-          actor: "shared-rpc-credential",
-          actor_label: "browser-preview",
-          undo_token: changed ? `undo-${state.history.length}` : null,
-        };
-        state.ledger.set(params.retry_key, { fingerprint, result });
-        return rpcResponse(result);
-      }
-      case "history.undo":
-      case "history.redo": {
-        if (params.retry_scope !== "scope-structure") return rpcError(-32004, "retry scope does not match");
-        const undo = request.method === "history.undo";
-        const entry = undo ? state.history.pop() : null;
-        if (!entry) return rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
-        if (undo) {
-          state.nodes = clone(entry.beforeNodes);
-          state.snapshotRevision = entry.beforeSnapshot;
-          state.revision -= 1;
-        }
-        return rpcResponse({
-          changed: true,
-          files: [
-            {
-              path: entry.path,
-              before_revision: undo ? entry.afterRevision : entry.beforeRevision,
-              after_revision: undo ? entry.beforeRevision : entry.afterRevision,
-              changed: true,
-            },
-          ],
-          actor: "shared-rpc-credential",
-          actor_label: "browser-preview",
-        });
-      }
-      default:
-        return rpcError(-32601, "method not found");
-    }
-  }
-  return { state, handle };
+      },
+      "node.promote_subtree": structureCommand,
+      "node.demote_subtree": structureCommand,
+      "node.reorder_subtree": structureCommand,
+      "node.set_parent": structureCommand,
+      "history.undo": () => historyStep(true),
+      "history.redo": () => historyStep(false),
+    },
+  });
+  state = server.state;
+  Object.assign(state, {
+    nodes: makeNodes(),
+    revision: 1,
+    snapshotRevision: "rev-paged-1",
+    editing: options.editing !== false,
+    titleEditing: options.titleEditing !== false,
+    history: [],
+    historyRedo: [],
+  });
+  return server;
 }
 
 function rowForNode(doc, id) {
@@ -1107,6 +700,8 @@ test("promote and demote keyboard and palette commands preview, apply with captu
   await settle();
   assert.equal(server.state.nodes.find((node) => node.id === "child").level, 1);
   assert.match(doc.byId("history-feedback").textContent, /Undid/);
+  assert.equal(harness.app.state.selectedKey, "work.org\u0000200");
+  assert.equal(doc.activeElement, byClass(rowForNode(doc, "child"), "node")[0]);
 });
 
 test("stale preview and read-only capabilities refuse structure edits with zero writes", async () => {
@@ -1602,37 +1197,7 @@ test("drag threshold, slot height, Esc cancel and immediate post-drag click supp
 });
 
 test("structure edits support the snapshot fallback and unmanaged nodes refuse without RPC", async () => {
-  const fallbackServer = createStructureServer();
-  // Force fallback by making capabilities reject paged read methods.
-  const baseHandle = fallbackServer.handle;
-  fallbackServer.handle = async (request) => {
-    if (request.method === "system.capabilities") {
-      return rpcResponse({
-        protocol: 1,
-        vault: "TestVault",
-        vault_id: "vault-fallback",
-        editing: true,
-        previews: true,
-        methods: ["vault.snapshot", "mutations.retry_scope", "command.preview", "node.promote_subtree"],
-      });
-    }
-    if (request.method === "vault.snapshot") {
-      const nodes = fallbackServer.state.nodes;
-      const revision = `file-rev-paged-${fallbackServer.state.revision}`;
-      return rpcResponse({
-        vault: "TestVault",
-        snapshot_revision: `snap-fallback-${fallbackServer.state.revision}`,
-        today: "2026-12-27",
-        editing: true,
-        files: [{ path: "work.org", revision }],
-        nodes: nodes.filter((node) => node.path === "work.org"),
-        views: [
-          { id: "outline", label: "Outline", query: "archived:false", layout: "outline", sections: [{ label: "work.org", items: nodes.filter((node) => node.path === "work.org").map((_, index) => index) }] },
-        ],
-      });
-    }
-    return baseHandle(request);
-  };
+  const fallbackServer = createStructureServer({ fallback: true });
   const harness = setup(fallbackServer, { pathname: "/" });
   await connect(harness);
   const doc = harness.doc;

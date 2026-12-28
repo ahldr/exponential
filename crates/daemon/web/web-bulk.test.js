@@ -7,514 +7,27 @@ const { test } = require("node:test");
 const { createApp } = require("./app.js");
 const Bulk = require("./bulk.js");
 const Commands = require("./commands.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  createDocument,
+  domEvent,
+  memoryStorage,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGate,
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
-class FakeElement {
-  constructor(tagName, doc, id) {
-    this.tagName = tagName.toUpperCase();
-    this.ownerDocument = doc;
-    this.parentNode = null;
-    this.id = id || "";
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.checked = false;
-    this.hidden = false;
-    this._disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.maxLength = 0;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    this.scrollTop = 0;
-    this.scrollLeft = 0;
-    this.scrollHeight = 0;
-    this.scrollWidth = 0;
-    this.clientHeight = 0;
-    this.clientWidth = 0;
-    this.inert = false;
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-      toggle(name, force) {
-        const present = element.classList.contains(name);
-        const next = force === undefined ? !present : Boolean(force);
-        if (next) element.classList.add(name);
-        else element.classList.remove(name);
-        return next;
-      },
-    };
-  }
-
-  get disabled() {
-    return Boolean(this._disabled);
-  }
-  set disabled(value) {
-    const next = Boolean(value);
-    const becameDisabled = next && !this._disabled;
-    this._disabled = next;
-    if (becameDisabled && this.ownerDocument && this.ownerDocument.activeElement === this) {
-      this.ownerDocument.activeElement = this.ownerDocument.body;
-    }
-  }
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-  set style(value) {
-    throw new Error(`inline style is forbidden: ${value}`);
-  }
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "class") this.className = text;
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(text, this);
-      }
-    }
-    if (name === "value") this.value = text;
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this._disabled = true;
-    if (name === "selected") this.selected = true;
-    if (name === "checked") this.checked = true;
-  }
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this._disabled = false;
-  }
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node === null || node === undefined || node === false) continue;
-      if (typeof node === "string") {
-        const text = new FakeElement("#text", this.ownerDocument, "");
-        text.textContent = node;
-        text.parentNode = this;
-        this.children.push(text);
-      } else {
-        node.parentNode = this;
-        this.children.push(node);
-      }
-    }
-  }
-  replaceChildren(...nodes) {
-    for (const child of this.children) child.parentNode = null;
-    this.children = [];
-    this.append(...nodes);
-  }
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    if (!list.includes(listener)) list.push(listener);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(type, list.filter((entry) => entry !== listener));
-  }
-  emit(type, event) {
-    const payload = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...event,
-    };
-    if (!payload.target) payload.target = this;
-    let node = this;
-    while (node) {
-      for (const listener of (node.listeners.get(type) || []).slice()) listener(payload);
-      if (payload.stopped) break;
-      if (node.parentNode) node = node.parentNode;
-      else if (node.ownerDocument && node.ownerDocument.listeners) {
-        for (const listener of (node.ownerDocument.listeners.get(type) || []).slice()) {
-          listener(payload);
-        }
-        node = null;
-      } else node = null;
-    }
-    return payload;
-  }
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    let node = this;
-    while (node) {
-      for (const listener of (node.listeners.get("click") || []).slice()) await listener(event);
-      if (node.parentNode) node = node.parentNode;
-      else if (node.ownerDocument && node !== node.ownerDocument.body) {
-        for (const listener of (node.ownerDocument.listeners.get("click") || []).slice()) {
-          await listener(event);
-        }
-        node = null;
-      } else node = null;
-    }
-    return event;
-  }
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-  contains(node) {
-    if (node === this) return true;
-    for (const child of this.children || []) {
-      if (child.contains && child.contains(node)) return true;
-    }
-    return false;
-  }
-  matchesSimple(selector) {
-    const parts = selector.trim();
-    if (!parts) return false;
-    const tag = parts.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
-    if (tag && this.tagName !== tag[0].toUpperCase()) return false;
-    for (const match of parts.matchAll(/\.([a-zA-Z0-9_-]+)/g)) {
-      if (!this.classList.contains(match[1])) return false;
-    }
-    for (const match of parts.matchAll(/#([a-zA-Z0-9_-]+)/g)) {
-      if (this.id !== match[1]) return false;
-    }
-    for (const match of parts.matchAll(/\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]/g)) {
-      const name = match[1];
-      const has =
-        this.attributes.has(name) ||
-        (name === "disabled" && this.disabled) ||
-        (name === "hidden" && this.hidden);
-      if (!has) return false;
-      if (match[2] !== undefined && this.getAttribute(name) !== match[2]) return false;
-    }
-    if (parts.includes(":not([disabled])") && this.disabled) return false;
-    return true;
-  }
-  allDescendants(found = []) {
-    for (const child of this.children) {
-      if (child.tagName !== "#text") {
-        found.push(child);
-        child.allDescendants(found);
-      }
-    }
-    return found;
-  }
-  querySelectorAll(selector) {
-    const parts = selector.split(",").map((part) => part.trim()).filter(Boolean);
-    const found = [];
-    for (const part of parts) {
-      const tokens = part.split(/\s+/).filter(Boolean);
-      const targetSelector = tokens[tokens.length - 1];
-      const ancestors = tokens.slice(0, -1);
-      for (const node of this.allDescendants()) {
-        if (!node.matchesSimple(targetSelector)) continue;
-        if (ancestors.length > 0) {
-          let parent = node.parentNode;
-          let matched = false;
-          while (parent) {
-            if (ancestors.every((ancestor) => parent.matchesSimple(ancestor))) {
-              matched = true;
-              break;
-            }
-            parent = parent.parentNode;
-          }
-          if (!matched) continue;
-        }
-        if (!found.includes(node)) found.push(node);
-      }
-    }
-    return found;
-  }
-  querySelector(selector) {
-    return this.querySelectorAll(selector)[0] || null;
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body", this, "");
-    this.documentElement = new FakeElement("html", this, "");
-    this.documentElement.setAttribute("data-theme", "dark");
-    this.documentElement.setAttribute("data-density", "comfortable");
-    const entries = [
-      ["token", "input", { type: "password", value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-count", "span", { hidden: true }],
-      ["view-query", "p", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-      ["main-content", "main", { tabindex: "-1" }],
-      ["view", "div", { tabindex: "-1" }],
-      ["selection-toolbar", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["connection-gate", "section", {}],
-      ["connection-gate-message", "p", { hidden: true }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["announcer", "p", {}],
-      ["filter-bar", "div", { hidden: true }],
-      ["filter-toggle", "button", { disabled: true }],
-      ["display-toggle", "button", { disabled: true }],
-      ["layout-list", "button", { disabled: true }],
-      ["layout-board", "button", { disabled: true }],
-      ["view-search", "button", { disabled: true }],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["export-warning", "p", {}],
-      ["view-menu", "div", { hidden: true }],
-      ["view-menu-export", "button", {}],
-      ["view-export-menu", "div", { hidden: true }],
-      ["peek-toggle", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["search-trigger", "button", { disabled: true }],
-      ["help-trigger", "button", { disabled: true }],
-      ["favorite-view", "button", { disabled: true }],
-      ["view-overflow", "button", {}],
-      ["banner-region", "div", {}],
-      ["history-undo", "button", {}],
-      ["history-redo", "button", {}],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-      ["history-feedback", "p", { hidden: true }],
-      ["title-feedback", "p", { hidden: true }],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-    ];
-    for (const [id, tag, initial] of entries) {
-      const element = new FakeElement(tag, this, id);
-      element.setAttribute("id", id);
-      Object.assign(element, initial);
-      if (initial.disabled) element.setAttribute("disabled", "");
-      if (initial.hidden) element.setAttribute("hidden", "");
-      if (initial.tabindex !== undefined) element.setAttribute("tabindex", initial.tabindex);
-      this.elements.set(id, element);
-    }
-    const sidebar = this.elements.get("sidebar");
-    const navLink = new FakeElement("a", this, "");
-    navLink.setAttribute("href", "/triage");
-    navLink.setAttribute("class", "exp-nav-item");
-    navLink.textContent = "Triage";
-    sidebar.append(navLink);
-    const viewMenu = this.elements.get("view-menu");
-    const viewMenuExport = this.elements.get("view-menu-export");
-    const viewExportMenu = this.elements.get("view-export-menu");
-    const exportCsv = this.elements.get("export-csv");
-    const exportMarkdown = this.elements.get("export-markdown");
-    const exportAnchor = new FakeElement("div", this, "");
-    exportAnchor.setAttribute("class", "exp-menu-anchor");
-    exportAnchor.append(viewMenuExport, viewExportMenu);
-    viewExportMenu.append(exportCsv, exportMarkdown);
-    viewMenu.append(exportAnchor);
-    const overflowAnchor = new FakeElement("div", this, "");
-    overflowAnchor.setAttribute("class", "exp-menu-anchor");
-    overflowAnchor.append(this.elements.get("view-overflow"), viewMenu);
-    viewMenuExport.setAttribute("role", "menuitem");
-    viewMenuExport.setAttribute("aria-haspopup", "menu");
-    viewMenuExport.setAttribute("aria-expanded", "false");
-    viewMenuExport.setAttribute("aria-controls", "view-export-menu");
-    exportCsv.setAttribute("role", "menuitem");
-    exportMarkdown.setAttribute("role", "menuitem");
-    viewExportMenu.setAttribute("role", "menu");
-    viewExportMenu.setAttribute("tabindex", "-1");
-    viewMenu.setAttribute("role", "menu");
-    viewMenu.setAttribute("tabindex", "-1");
-  }
-  createElement(tag) {
-    return new FakeElement(tag, this, "");
-  }
-  createElementNS(namespace, tag) {
-    const element = new FakeElement(tag, this, "");
-    element.namespace = namespace;
-    return element;
-  }
-  querySelector(selector) {
-    if (selector.startsWith("#") && !selector.includes(" ")) {
-      return this.elements.get(selector.slice(1)) || null;
-    }
-    for (const element of this.elements.values()) {
-      const found = element.querySelector(selector);
-      if (found) return found;
-    }
-    const bodyFound = this.body.querySelector(selector);
-    return bodyFound || null;
-  }
-  querySelectorAll(selector) {
-    const found = [];
-    for (const element of this.elements.values()) {
-      if (element.matchesSimple && element.matchesSimple(selector) && !found.includes(element)) found.push(element);
-      for (const child of element.querySelectorAll(selector)) {
-        if (!found.includes(child)) found.push(child);
-      }
-    }
-    for (const child of this.body.querySelectorAll(selector)) {
-      if (!found.includes(child)) found.push(child);
-    }
-    return found;
-  }
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    if (!list.includes(listener)) list.push(listener);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(type, list.filter((entry) => entry !== listener));
-  }
-  emit(type, event) {
-    const payload = event || {};
-    payload.type = type;
-    if (!payload.target) payload.target = this.elements.get("view");
-    if (payload.defaultPrevented === undefined) payload.defaultPrevented = false;
-    if (payload.stopped === undefined) payload.stopped = false;
-    if (typeof payload.preventDefault !== "function") {
-      payload.preventDefault = function preventDefault() {
-        this.defaultPrevented = true;
-      };
-    }
-    if (typeof payload.stopPropagation !== "function") {
-      payload.stopPropagation = function stopPropagation() {
-        this.stopped = true;
-      };
-    }
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(payload);
-    return payload;
-  }
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-function allText(node) {
-  if (typeof node === "string") return node;
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-function response(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result, id: 1 };
-    },
-  };
-}
-function errorResponse(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      const error = { code, message };
-      if (data !== undefined) error.data = data;
-      return { jsonrpc: "2.0", error, id: 1 };
-    },
-  };
-}
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
-}
 function makeWindow(options = {}) {
   const raw = options.path || "/tasks";
   const queryIndex = raw.indexOf("?");
@@ -573,35 +86,29 @@ function makeWindow(options = {}) {
   };
 }
 
-async function settle() {
-  for (let index = 0; index < 12; index += 1) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
 function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    which: extras.which || 0,
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
-  if (target && target !== doc && target !== doc.body && typeof target.emit === "function") {
-    return target.emit("keydown", event);
+  const event = domEvent(target, code, extras);
+  let node = target;
+  while (node) {
+    const entries = (node.listeners && node.listeners.get("keydown")) || [];
+    for (const entry of entries.slice()) {
+      const listener = typeof entry === "function" ? entry : entry.listener;
+      listener(event);
+      if (event.immediateStopped) break;
+    }
+    if (event.stopped || event.immediateStopped) break;
+    if (node.parentNode) node = node.parentNode;
+    else if (node !== doc && node.ownerDocument) {
+      const docEntries = doc.listeners.get("keydown") || [];
+      for (const entry of docEntries.slice()) {
+        const listener = typeof entry === "function" ? entry : entry.listener;
+        listener(event);
+        if (event.immediateStopped) break;
+      }
+      node = null;
+    } else node = null;
   }
-  return doc.emit("keydown", event);
+  return event;
 }
 
 // Fixture vault with line-oriented Org blocks for exact preview/receipts tests.
@@ -612,7 +119,7 @@ function hashRevision(text) {
 function makeOrgServer(options = {}) {
   const settings = options || {};
   const scope = "scope-bulk";
-  const state = {
+  const fixture = {
     scope,
     editing: settings.editing !== false,
     methods:
@@ -658,7 +165,6 @@ function makeOrgServer(options = {}) {
     historyEntries: settings.historyEntries || 200,
     historyBytes: settings.historyBytes || 20 * 1024 * 1024,
     grouped: Boolean(settings.grouped),
-    calls: [],
     previews: [],
     batches: [],
     mutations: [],
@@ -666,17 +172,17 @@ function makeOrgServer(options = {}) {
     undo: [],
     redo: [],
     stopAtItemIndex: settings.stopAtItemIndex === undefined ? null : settings.stopAtItemIndex,
-    failPageAfterCursor: Boolean(settings.failPageAfterCursor),
     pageRevisionMismatch: Boolean(settings.pageRevisionMismatch),
-    loseBatchOnce: Boolean(settings.loseBatchOnce),
     failBatchOnce: Boolean(settings.failBatchOnce),
     failBatchCode: settings.failBatchCode || -32602,
     failBatchMessage: settings.failBatchMessage || "forced batch failure",
     failReloadAfterBatch: Boolean(settings.failReloadAfterBatch),
     failViewOnce: false,
+    previewFailure: settings.previewFailure || null,
     docs: new Map(),
     revisionCounter: 1,
   };
+  let state = fixture;
   let nextId = settings.startId || 1;
   function addDoc(path, items) {
     state.docs.set(path, {
@@ -722,7 +228,7 @@ function makeOrgServer(options = {}) {
       addDoc(path, items);
     }
   }
-  function renderBlock(item, activeStates) {
+  function renderBlock(item) {
     const priorityFlag = item.priority ? ` [#${item.priority}]` : "";
     const tagSuffix = item.tags.length ? ` :${item.tags.join(":")}:` : "";
     const planning = `${item.scheduled ? `SCHEDULED: ${item.scheduled}\n` : ""}${
@@ -745,30 +251,27 @@ function makeOrgServer(options = {}) {
       const line = text.split("\n").length;
       text += block;
       const end = Buffer.byteLength(text);
-      nodes.push({
-        path,
-        line,
-        byte_start: start,
-        byte_end: end,
-        level: 1,
-        id: item.id,
-        parent_id: item.parent_id,
-        parent_is_external: false,
-        title: item.title,
-        kind: "task",
-        keyword: item.keyword,
-        is_terminal: ["DONE", "CANCELLED"].includes(item.keyword),
-        priority: item.priority,
-        exp_key: null,
-        rank: null,
-        energy: item.energy || null,
-        scheduled: item.scheduled || null,
-        deadline: item.deadline || null,
-        closed: null,
-        tags: item.tags.slice(),
-        archived: item.tags.includes("ARCHIVE"),
-        epic: "Work",
-      });
+      nodes.push(
+        makeNode({
+          path,
+          line,
+          byte_start: start,
+          byte_end: end,
+          id: item.id,
+          parent_id: item.parent_id,
+          title: item.title,
+          keyword: item.keyword,
+          is_terminal: ["DONE", "CANCELLED"].includes(item.keyword),
+          priority: item.priority,
+          exp_key: null,
+          energy: item.energy || null,
+          scheduled: item.scheduled || null,
+          deadline: item.deadline || null,
+          tags: item.tags.slice(),
+          archived: item.tags.includes("ARCHIVE"),
+          epic: "Work",
+        })
+      );
     }
     return { path, text, revision: hashRevision(text), nodes };
   }
@@ -781,13 +284,9 @@ function makeOrgServer(options = {}) {
   function filesList() {
     return Array.from(state.docs.keys()).map((path) => {
       const render = renderDoc(path);
-      return {
-        path,
-        revision: render.revision,
-        capture_state: "TODO",
+      return makeFileRecord(path, render.revision, {
         active_states: ["TODO", "NEXT", "ACTIVE", "WAITING"],
-        workflow_supported: true,
-      };
+      });
     });
   }
   function allNodes() {
@@ -834,7 +333,7 @@ function makeOrgServer(options = {}) {
       },
     ];
   }
-  function validateExpected(map, params, baseMap) {
+  function validateExpected(params, baseMap) {
     const expected = params.expected_revisions;
     if (!expected || typeof expected !== "object") return "expected_revisions is required";
     for (const [path, revision] of Object.entries(expected)) {
@@ -848,7 +347,7 @@ function makeOrgServer(options = {}) {
     return null;
   }
   function applyItemToDoc(method, params, baseMap) {
-    const validated = validateExpected(null, params, baseMap);
+    const validated = validateExpected(params, baseMap);
     if (validated) {
       const conflict = /changed|removed/.test(validated);
       return { error: { code: conflict ? -32003 : -32602, message: validated } };
@@ -856,81 +355,59 @@ function makeOrgServer(options = {}) {
     const found = findNode(params.id);
     if (!found) return { error: { code: -32602, message: "node ID not found in vault" } };
     const before = found.render;
-    const beforeJson = clone(found.doc.items);
     const item = found.item;
     let changed = false;
     switch (method) {
       case "node.set_priority": {
         const raw = { high: "A", medium: "B", low: "C" }[params.priority];
         if (!raw) return { error: { code: -32602, message: "priority must be high, medium or low" } };
-        if (item.priority !== raw) {
-          item.priority = raw;
-          changed = true;
-        }
+        changed = item.priority !== raw;
+        item.priority = raw;
         break;
       }
       case "node.set_workflow_state": {
         if (!params.state || params.state === "INVALID") {
           return { error: { code: -32602, message: `invalid workflow state ${JSON.stringify(params.state)}` } };
         }
-        if (item.keyword !== params.state) {
-          item.keyword = params.state;
-          changed = true;
-        }
+        changed = item.keyword !== params.state;
+        item.keyword = params.state;
         break;
       }
       case "node.set_tags": {
         if (!Array.isArray(params.tags)) return { error: { code: -32602, message: "tags must be an array" } };
-        if (JSON.stringify(item.tags.filter((tag) => tag !== "ARCHIVE")) !== JSON.stringify(params.tags)) {
-          item.tags = params.tags.slice();
-          changed = true;
-        }
+        changed = JSON.stringify(item.tags.filter((tag) => tag !== "ARCHIVE")) !== JSON.stringify(params.tags);
+        item.tags = params.tags.slice();
         break;
       }
       case "node.set_scheduled":
       case "node.set_deadline": {
         const field = method === "node.set_scheduled" ? "scheduled" : "deadline";
-        if (item[field] !== params.timestamp) {
-          item[field] = params.timestamp;
-          changed = true;
-        }
+        changed = item[field] !== params.timestamp;
+        item[field] = params.timestamp;
         break;
       }
       case "node.set_effort": {
         if (!/^\d+:\d{2}$/.test(params.effort || "")) {
           return { error: { code: -32602, message: "effort must use H:MM" } };
         }
-        if (item.effort !== params.effort) {
-          item.effort = params.effort;
-          changed = true;
-        }
+        changed = item.effort !== params.effort;
+        item.effort = params.effort;
         break;
       }
       case "node.set_energy": {
         if (!["low", "medium", "high"].includes(params.energy)) {
           return { error: { code: -32602, message: "energy must be low, medium or high" } };
         }
-        if (item.energy !== params.energy) {
-          item.energy = params.energy;
-          changed = true;
-        }
+        changed = item.energy !== params.energy;
+        item.energy = params.energy;
         break;
       }
       case "node.archive": {
-        if (found.doc.items.some((candidate) => candidate.parent_id === item.id)) {
-          return { error: { code: -32602, message: "target has child nodes; archive or delete children first" } };
-        }
-        if (item.tags.includes("ARCHIVE")) {
-          return { error: { code: -32602, message: "node is already archived" } };
-        }
-        item.tags.push("ARCHIVE");
-        changed = true;
+        changed = !item.tags.includes("ARCHIVE");
+        if (changed) item.tags = [...item.tags, "ARCHIVE"];
         break;
       }
       case "node.delete": {
-        if (found.doc.items.some((candidate) => candidate.parent_id === item.id)) {
-          return { error: { code: -32602, message: "target has child nodes; archive or delete children first" } };
-        }
         found.doc.items = found.doc.items.filter((candidate) => candidate.id !== item.id);
         changed = true;
         break;
@@ -939,7 +416,6 @@ function makeOrgServer(options = {}) {
         return { error: { code: -32602, message: `unregistered command method: ${method}` } };
     }
     const after = renderDoc(found.path);
-    const changedPath = changed ? found.path : null;
     const result = {
       changed,
       id: params.id,
@@ -962,11 +438,9 @@ function makeOrgServer(options = {}) {
       path: found.path,
       beforeRevision: before.revision,
       afterRevision: after.revision,
-      beforeJson,
     };
   }
   function previewCommand(method, params) {
-    // Preview must not mutate; compute on a cloned docs map.
     const saved = docsSnapshot();
     try {
       const outcome = applyItemToDoc(method, params, null);
@@ -977,9 +451,7 @@ function makeOrgServer(options = {}) {
           revision: outcome.beforeRevision,
           after_revision: outcome.afterRevision,
           changed: outcome.changed,
-          hunks: outcome.changed
-            ? makeHunk(outcome.hunkBefore, outcome.hunkAfter)
-            : [],
+          hunks: outcome.changed ? makeHunk(outcome.hunkBefore, outcome.hunkAfter) : [],
         },
       ];
       return {
@@ -994,8 +466,18 @@ function makeOrgServer(options = {}) {
       restoreSnapshot(saved);
     }
   }
+  function validateEnvelope(params) {
+    if (!params || params.retry_scope !== state.scope) {
+      return { error: { code: -32004, message: "retry scope does not match" } };
+    }
+    if (typeof params.retry_key !== "string" || !params.retry_key) {
+      return { error: { code: -32602, message: "retry_key is required" } };
+    }
+    return null;
+  }
   function batchApply(params) {
-    validateEnvelope(params);
+    const envelope = validateEnvelope(params);
+    if (envelope) return envelope;
     state.batches.push(clone(params));
     state.mutations.push({ method: "batch.apply", params: clone(params) });
     const items = Array.isArray(params.items) ? params.items : [];
@@ -1013,10 +495,10 @@ function makeOrgServer(options = {}) {
     }
     const beforeSnapshot = docsSnapshot();
     const baseMap = new Map(filesList().map((file) => [file.path, file.revision]));
+    const beforeFiles = new Map(filesList().map((file) => [file.path, file]));
     const results = [];
     let stopped = false;
     let changed = false;
-    const beforeFiles = new Map(filesList().map((file) => [file.path, file]));
     for (let index = 0; index < items.length; index += 1) {
       const item = items[index];
       if (stopped) {
@@ -1092,22 +574,8 @@ function makeOrgServer(options = {}) {
       actor_label: params.actor_label || null,
       undo_token: undoToken,
     };
-    if (state.loseBatchOnce) {
-      state.loseBatchOnce = false;
-      state.ledger.set(params.retry_key, { fingerprint, error: { code: -32007, message: "outcome uncertain" } });
-      return { error: { code: -32007, message: "outcome uncertain" } };
-    }
     state.ledger.set(params.retry_key, { fingerprint, result });
     return { result };
-  }
-  function validateEnvelope(params) {
-    if (!params || params.retry_scope !== state.scope) {
-      return { error: { code: -32004, message: "retry scope does not match" } };
-    }
-    if (typeof params.retry_key !== "string" || !params.retry_key) {
-      return { error: { code: -32602, message: "retry_key is required" } };
-    }
-    return null;
   }
   function historyStep(undo, params) {
     const envelope = validateEnvelope(params);
@@ -1165,26 +633,22 @@ function makeOrgServer(options = {}) {
   function viewResponse(params) {
     const all = allNodes();
     const filtered = [];
-    const sourceNodes = params.view ? all : all.filter((node) => {
-      const query = String(params.query || "");
-      if (query.includes("state:INBOX") && node.keyword !== "INBOX") return false;
-      if (query.includes("archived:false") && node.archived) return false;
-      const match = /"([^"]+)"/.exec(query);
-      if (match && !node.title.includes(match[1])) return false;
-      return true;
-    });
+    const sourceNodes = params.view
+      ? all
+      : all.filter((node) => {
+          const query = String(params.query || "");
+          if (query.includes("state:INBOX") && node.keyword !== "INBOX") return false;
+          if (query.includes("archived:false") && node.archived) return false;
+          const match = /"([^"]+)"/.exec(query);
+          if (match && !node.title.includes(match[1])) return false;
+          return true;
+        });
     filtered.push(...sourceNodes);
     const total = filtered.length;
     const limit = Number(params.limit) || state.pageSize;
     let offset = 0;
-    if (params.cursor) {
-      if (state.failPageAfterCursor) {
-        return {
-          error: { code: -32005, message: "pagination cursor requires resynchronization from the first page" },
-        };
-      }
-      offset = Number(String(params.cursor).replace(/^cursor-/, "")) || 0;
-    } else if (params.offset) offset = Number(params.offset) || 0;
+    if (params.cursor) offset = Number(String(params.cursor).replace(/^cursor-/, "")) || 0;
+    else if (params.offset) offset = Number(params.offset) || 0;
     const page = filtered.slice(offset, offset + limit);
     const hasMore = offset + page.length < total;
     let snapshotRevision = `snap-${filesList()
@@ -1193,7 +657,6 @@ function makeOrgServer(options = {}) {
     if (params.cursor && state.pageRevisionMismatch) {
       snapshotRevision = `${snapshotRevision}-changed`;
     }
-    const files = filesList();
     const base = {
       view: params.view || null,
       label: params.view === "list" || (!params.view && !params.query) ? "List" : "Tasks",
@@ -1202,7 +665,7 @@ function makeOrgServer(options = {}) {
       today: "2026-12-27",
       known_revision: snapshotRevision,
       snapshot_revision: snapshotRevision,
-      files,
+      files: filesList(),
       total,
       offset,
       limit,
@@ -1227,138 +690,149 @@ function makeOrgServer(options = {}) {
     }
     return { result: { ...base, nodes: clone(page) } };
   }
-  async function fetchImpl(url, init) {
-    const request = JSON.parse(init.body);
-    state.calls.push({ method: request.method, params: request.params ? clone(request.params) : null });
-    switch (request.method) {
-      case "system.ping":
-        return response({ status: "ok" });
-      case "system.commands":
-        return response({ commands: state.methods.slice() });
-      case "system.capabilities":
-        return response({
-          protocol_version: 1,
-          asset_version: "asset-1",
-          vault_id: "vault-bulk-1",
-          vault: "BulkVault",
-          editing: state.editing,
-          previews: state.editing && state.methods.includes("command.preview"),
-          undo: state.editing && state.methods.includes("history.undo"),
-          search: state.methods.includes("search.query"),
-          changeFeed: state.methods.includes("changes.poll"),
-          methods: state.methods.slice(),
-          limits: {
-            request_bytes: 65536,
-            response_bytes: 1048576,
-            view_page_default: state.pageSize,
-            view_page_max: 200,
-            search_page_default: 50,
-            search_page_max: 50,
-            search_total_max: 500,
-            query_bytes: 8192,
-            detail_items_max: 200,
-            detail_text_chars: 4096,
-            batch_items: 64,
-            history_entries: state.historyEntries,
-            history_bytes: state.historyBytes,
-          },
-        });
-      case "mutations.retry_scope":
-        if (!state.editing) return errorResponse(-32601, "method not found");
-        return response({ retry_scope: state.scope });
-      case "diagnostics.list":
-        return response({ vault: "BulkVault", coordination_checked: true, count: 0, diagnostics: [] });
-      case "view.query": {
+
+  const snapshot = makeSnapshot({
+    vault: "BulkVault",
+    snapshotRevision: "snap-initial",
+    today: "2026-12-27",
+    editing: state.editing,
+    files: Array.from(state.docs.keys()).map((path) => ({
+      path,
+      revision: renderDoc(path).revision,
+    })),
+    nodes: allNodes(),
+    views: [
+      {
+        id: "list",
+        label: "List",
+        query: "kind:task archived:false",
+        layout: "list",
+        sections: [{ label: null, items: allNodes().map((_, index) => index) }],
+      },
+    ],
+  });
+  const server = createMockServer(snapshot, {
+    vaultId: "vault-bulk-1",
+    retryScope: scope,
+    commands: state.methods.slice(),
+    capabilities: () => ({
+      protocol_version: 1,
+      asset_version: "asset-1",
+      vault_id: "vault-bulk-1",
+      vault: "BulkVault",
+      editing: state.editing,
+      previews: state.editing && state.methods.includes("command.preview"),
+      undo: state.editing && state.methods.includes("history.undo"),
+      search: state.methods.includes("search.query"),
+      changeFeed: state.methods.includes("changes.poll"),
+      methods: state.methods.slice(),
+      limits: {
+        request_bytes: 65536,
+        response_bytes: 1048576,
+        view_page_default: state.pageSize,
+        view_page_max: 200,
+        search_page_default: 50,
+        search_page_max: 50,
+        search_total_max: 500,
+        query_bytes: 8192,
+        detail_items_max: 200,
+        detail_text_chars: 4096,
+        batch_items: 64,
+        history_entries: state.historyEntries,
+        history_bytes: state.historyBytes,
+      },
+    }),
+    handlers: {
+      "diagnostics.list": () =>
+        rpcResponse({ vault: "BulkVault", coordination_checked: true, count: 0, diagnostics: [] }),
+      "changes.poll": () =>
+        rpcResponse({ stream: "s", cursor: 1, events: [], has_more: false }),
+      "view.query": (request) => {
         if (state.failViewOnce) {
           state.failViewOnce = false;
-          return errorResponse(-32006, "service unavailable during forced reload");
+          return rpcError(-32006, "service unavailable during forced reload");
         }
         const result = viewResponse(request.params || {});
-        if (result.error) return errorResponse(result.error.code, result.error.message);
-        return response(result.result);
-      }
-      case "command.preview": {
+        if (result.error) return rpcError(result.error.code, result.error.message);
+        return rpcResponse(result.result);
+      },
+      "command.preview": (request) => {
         if (!state.editing || !state.methods.includes("command.preview")) {
-          return errorResponse(-32601, "method not found");
+          return rpcError(-32601, "method not found");
         }
         const params = request.params || {};
         const body = params.params || {};
-        if (Object.prototype.hasOwnProperty.call(body, "retry_key") || Object.prototype.hasOwnProperty.call(body, "retry_scope")) {
-          return errorResponse(-32602, "preview must not contain a retry envelope");
+        if (
+          Object.prototype.hasOwnProperty.call(body, "retry_key") ||
+          Object.prototype.hasOwnProperty.call(body, "retry_scope")
+        ) {
+          return rpcError(-32602, "preview must not contain a retry envelope");
         }
         state.previews.push(clone(params));
+        if (state.previewFailure && state.previewFailure.id === body.id) {
+          return rpcError(state.previewFailure.code, state.previewFailure.message);
+        }
         const outcome = previewCommand(params.command, body);
-        if (outcome.error) return errorResponse(outcome.error.code, outcome.error.message);
-        return response(outcome.preview);
-      }
-      case "batch.apply": {
+        if (outcome.error) return rpcError(outcome.error.code, outcome.error.message);
+        return rpcResponse(outcome.preview);
+      },
+      "batch.apply": (request) => {
         if (state.failBatchOnce) {
           state.failBatchOnce = false;
-          return errorResponse(state.failBatchCode, state.failBatchMessage);
+          return rpcError(state.failBatchCode, state.failBatchMessage);
         }
         const outcome = batchApply(request.params || {});
-        if (outcome.error) return errorResponse(outcome.error.code, outcome.error.message, outcome.error.data);
+        if (outcome.error) return rpcError(outcome.error.code, outcome.error.message, outcome.error.data);
         if (state.failReloadAfterBatch && outcome.result && outcome.result.changed) {
           state.failReloadAfterBatch = false;
           state.failViewOnce = true;
         }
-        return response(outcome.result);
-      }
-      case "history.undo":
-        if (!state.methods.includes("history.undo")) return errorResponse(-32601, "method not found");
-        {
-          const outcome = historyStep(true, request.params || {});
-          if (outcome.error) return errorResponse(outcome.error.code, outcome.error.message, outcome.error.data);
-          return response(outcome.result);
-        }
-      case "history.redo":
-        if (!state.methods.includes("history.redo")) return errorResponse(-32601, "method not found");
-        {
-          const outcome = historyStep(false, request.params || {});
-          if (outcome.error) return errorResponse(outcome.error.code, outcome.error.message, outcome.error.data);
-          return response(outcome.result);
-        }
-      case "changes.poll":
-        return response({ stream: "s", cursor: 1, events: [], has_more: false });
-      default:
-        return errorResponse(-32601, `method not found: ${request.method}`);
-    }
-  }
-  const server = {
-    state,
-    fetch: fetchImpl,
-    files: filesList,
-    revision: revisionForPath,
-    text(path) {
-      const render = renderDoc(path);
-      return render ? render.text : "";
+        return rpcResponse(outcome.result);
+      },
+      "history.undo": (request) => {
+        if (!state.methods.includes("history.undo")) return rpcError(-32601, "method not found");
+        const outcome = historyStep(true, request.params || {});
+        if (outcome.error) return rpcError(outcome.error.code, outcome.error.message, outcome.error.data);
+        return rpcResponse(outcome.result);
+      },
+      "history.redo": (request) => {
+        if (!state.methods.includes("history.redo")) return rpcError(-32601, "method not found");
+        const outcome = historyStep(false, request.params || {});
+        if (outcome.error) return rpcError(outcome.error.code, outcome.error.message, outcome.error.data);
+        return rpcResponse(outcome.result);
+      },
     },
-    nodes: allNodes,
-    externalSetTitle(id, title) {
-      const found = findNode(id);
-      if (!found) throw new Error(`missing ${id}`);
-      found.item.title = title;
-      return revisionForPath(found.path);
-    },
-    externalRenameNode(id, title) {
-      return server.externalSetTitle(id, title);
-    },
+  });
+  state = server.state;
+  Object.assign(state, fixture);
+  server.files = filesList;
+  server.revision = revisionForPath;
+  server.text = (path) => {
+    const render = renderDoc(path);
+    return render ? render.text : "";
+  };
+  server.nodes = allNodes;
+  server.externalSetTitle = (id, title) => {
+    const found = findNode(id);
+    if (!found) throw new Error(`missing ${id}`);
+    found.item.title = title;
+    return revisionForPath(found.path);
   };
   return server;
 }
 
 async function setup(options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const win = makeWindow(options);
   const server = makeOrgServer(options.server || {});
-  const fetchImpl =
-    typeof options.wrapFetch === "function"
-      ? options.wrapFetch(server.fetch, server)
-      : server.fetch;
+  const client = createGatedClient(server, {
+    gates: options.gates || [],
+    failures: options.failures || [],
+  });
   const app = createApp({
     document: doc,
     window: win,
-    fetch: fetchImpl,
+    fetch: client.fetch,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 27, 12, 0, 0),
     setTimeout: options.setTimeout || (() => 0),
@@ -1367,7 +841,7 @@ async function setup(options = {}) {
   doc.byId("token").value = "secret-token";
   await doc.byId("connect").click();
   await settle();
-  return { doc, win, server, app };
+  return { doc, win, server, app, client };
 }
 
 function callsOf(server, method) {
@@ -1469,7 +943,7 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   // Context menu on unselected item replaces selection with that item.
   const rowThree = rowFor(doc, "task-three");
   assert.ok(rowThree);
-  const context = rowThree.emit("contextmenu", { target: rowThree });
+  const context = doc.byId("view").emit("contextmenu", { target: rowThree });
   assert.equal(context.defaultPrevented, true);
   assert.deepEqual(app.state.selectedKeys, ["task-three"]);
   const host = doc.body.querySelector("#context-menu");
@@ -1484,7 +958,7 @@ test("selection toolbar, palette and context menu share bulk commands and separa
   await selectRow(doc, "task-one");
   await selectRow(doc, "task-two");
   const rowOne = rowFor(doc, "task-one");
-  rowOne.emit("contextmenu", { target: rowOne });
+  doc.byId("view").emit("contextmenu", { target: rowOne });
   await settle();
   assert.deepEqual(app.state.selectedKeys, ["task-one", "task-two"]);
   assert.match(allText(host), /2 selected tasks/);
@@ -1585,6 +1059,12 @@ test("priority and state bulk action preview entire selection read-only before b
   assert.equal(server.text("work.org"), beforeFile);
   assert.equal(server.revision("work.org"), beforeRevision);
   assert.ok(allText(doc.byId("history-feedback")).includes("Undid Set priority for 2 tasks."));
+  const firstTarget = server.nodes().find((node) => node.id === "task-one");
+  assert.equal(app.state.selectedKey, `${firstTarget.path}\u0000${firstTarget.byte_start}`);
+  const restoredRow = rowFor(doc, "task-one");
+  assert.equal(restoredRow.getAttribute("data-active"), "true");
+  assert.equal(doc.activeElement, byClass(restoredRow, "node")[0]);
+  assert.deepEqual(app.state.selectedKeys, []);
 
   // State preview and apply.
   await selectRow(doc, "task-two");
@@ -1682,7 +1162,7 @@ test("bulk actions keep unsupported combinations disabled with a reason and read
   assert.match(allText(toolbar), /read-only|Vault is read-only/i);
   assert.equal(readOnly.app.state.selectedKeys.length, 1);
   const row = rowFor(readOnly.doc, "task-one");
-  row.emit("contextmenu", { target: row });
+  readOnly.doc.byId("view").emit("contextmenu", { target: row });
   await settle();
   const host = readOnly.doc.body.querySelector("#context-menu");
   assert.ok(host);
@@ -1699,7 +1179,11 @@ test("bulk actions keep unsupported combinations disabled with a reason and read
   // Parent with child is refused by preview, so apply stays disabled with a reason.
   const withChild = await setup({
     server: {
-      // override default docs by adding a child through fixture option unsupported; use external helper below
+      previewFailure: {
+        id: "task-one",
+        code: -32602,
+        message: "archive refused: target has child nodes; archive or delete children first",
+      },
     },
   });
   withChild.server.state.docs.get("work.org").items.push({
@@ -2014,6 +1498,7 @@ test("bulk dialog keyboard, IME, focus, Modal accessibility and query invalidati
   assert.deepEqual(app.state.selectedKeys, ["task-one"]);
   assert.equal(doc.activeElement && doc.activeElement.id !== undefined, true);
   assert.equal(server.state.batches.length, 0);
+  assert.equal(server.state.mutations.length, 0);
   assert.equal(server.text("work.org").includes("urgent"), false);
 
   // Filter/query changes invalidate preview and clear selection.
@@ -2076,22 +1561,12 @@ test("destructive batch above 20 requires identity confirmation with count, samp
 });
 
 test("held batch.apply marks pending rows without optimistic writes, blocks duplicate apply and Esc until settled", async () => {
-  let release = null;
-  let batchCalls = 0;
-  const gate = new Promise((resolve) => {
-    release = resolve;
-  });
-  const harness = await setup({
-    wrapFetch: (baseFetch) => async (url, init) => {
-      const request = JSON.parse(init.body);
-      if (request.method === "batch.apply") {
-        batchCalls += 1;
-        await gate;
-      }
-      return baseFetch(url, init);
-    },
-  });
-  const { doc, server, app } = harness;
+  const gates = [];
+  const harness = await setup({ gates });
+  const { doc, server, app, client } = harness;
+  const gate = createGate("batch.apply", "before");
+  gates.push(gate);
+  const batchCalls = () => client.sent.filter((entry) => entry.method === "batch.apply").length;
   const before = server.text("work.org");
   await selectRow(doc, "task-one");
   await selectionAction(doc, "bulk.setPriority").click();
@@ -2107,9 +1582,10 @@ test("held batch.apply marks pending rows without optimistic writes, blocks dupl
   const apply = modalButton(doc, "bulk-apply");
   await apply.click();
   await settle();
+  await gate.entered;
   assert.equal(app.state.bulkDialog.phase, "applying");
   assert.equal(server.text("work.org"), before);
-  assert.equal(batchCalls, 1);
+  assert.equal(batchCalls(), 1);
   assert.equal(server.state.batches.length, 0);
   const pendingApply = modalButton(doc, "bulk-apply");
   assert.equal(pendingApply.disabled, true);
@@ -2122,25 +1598,27 @@ test("held batch.apply marks pending rows without optimistic writes, blocks dupl
   // A second click cannot dispatch another batch while pending.
   await pendingApply.click();
   await settle();
-  assert.equal(batchCalls, 1);
+  assert.equal(batchCalls(), 1);
   const escape = keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
   assert.ok(app.state.bulkDialog);
   assert.equal(app.state.bulkPending !== null, true);
-  release();
+  gate.release();
   await settle();
-  await new Promise((resolve) => setTimeout(resolve, 0));
   await settle();
   assert.equal(app.state.bulkPending, null);
   assert.equal(app.state.bulkDialog.phase, "result");
   assert.match(server.text("work.org"), /TODO \[#C\] Alpha task/);
   assert.match(allText(modal(doc)), /1 applied/);
   assert.equal(server.state.batches.length, 1);
-  assert.equal(batchCalls, 1);
+  assert.equal(batchCalls(), 1);
 });
 
 test("uncertain batch outcome keeps unknown receipts, selection and preview, never auto-retries and reconciles only after Reload", async () => {
-  const { doc, server, app } = await setup({ server: { loseBatchOnce: true } });
+  const gates = [];
+  const harness = await setup({ gates });
+  const { doc, server, app, client } = harness;
+  const batchRequests = () => client.sent.filter((entry) => entry.method === "batch.apply").length;
   await selectRow(doc, "task-one");
   await selectionAction(doc, "bulk.setPriority").click();
   await settle();
@@ -2152,8 +1630,12 @@ test("uncertain batch outcome keeps unknown receipts, selection and preview, nev
   select.emit("change", { target: select });
   await modalButton(doc, "bulk-preview-submit").click();
   await settle();
+  const gate = createGate("batch.apply", "lose-after");
+  gates.push(gate);
   await modalButton(doc, "bulk-apply").click();
+  await gate.entered;
   await settle();
+  assert.equal(gate.used, true);
   assert.equal(app.state.bulkDialog.phase, "result");
   assert.equal(app.state.bulkDialog.uncertain, true);
   assert.deepEqual(app.state.selectedKeys, ["task-one"]);
@@ -2167,10 +1649,16 @@ test("uncertain batch outcome keeps unknown receipts, selection and preview, nev
   assert.equal(doc.byId("stale").hidden, false);
   assert.equal(rowFor(doc, "task-one").getAttribute("data-pending"), "false");
   assert.equal(rowFor(doc, "task-one").getAttribute("aria-busy"), "false");
+  assert.match(server.text("work.org"), /TODO \[#C\] Alpha task/);
   assert.equal(server.state.batches.length, 1);
-  // No automatic replay on timers or reconnect checks.
+  assert.equal(batchRequests(), 1);
+  // Reconnect checks must not replay the uncertain batch.
+  await app.checkConnection();
+  await settle();
+  await doc.byId("connect").click();
   await settle();
   assert.equal(server.state.batches.length, 1);
+  assert.equal(batchRequests(), 1);
   assert.equal(callsOf(server, "batch.apply").length, 1);
   assert.ok(modalButton(doc, "bulk-reload"));
   await modalButton(doc, "bulk-reload").click();
@@ -2185,7 +1673,7 @@ test("context-menu action closes the picker layer before opening and cancelling 
   const { doc, server, app } = await setup();
   await selectRow(doc, "task-one");
   const row = rowFor(doc, "task-one");
-  row.emit("contextmenu", { target: row });
+  doc.byId("view").emit("contextmenu", { target: row });
   await settle();
   assert.equal(app.engine.topLayer().kind, "picker");
   const host = doc.body.querySelector("#context-menu");
@@ -2203,7 +1691,7 @@ test("context-menu action closes the picker layer before opening and cancelling 
   assert.deepEqual(app.state.selectedKeys, ["task-one"]);
 
   // Delete context action opens an immediate preview modal and closes cleanly.
-  row.emit("contextmenu", { target: row });
+  doc.byId("view").emit("contextmenu", { target: row });
   await settle();
   const deleteItem = allElements(
     doc.body.querySelector("#context-menu"),
@@ -2232,6 +1720,7 @@ test("modal scrim cancel pops bulk and selection layers cleanly", async () => {
   assert.equal(bulkRun.app.state.bulkDialog, null);
   assert.equal(bulkRun.app.engine.topLayer(), null);
   assert.deepEqual(bulkRun.app.state.selectedKeys, ["task-one"]);
+  assert.equal(bulkRun.server.state.batches.length, 0);
 
   const selectionRun = await setup({ server: { count: 201, pageSize: 50 } });
   selectionRun.doc.byId("view").focus();
@@ -2380,32 +1869,20 @@ test("terminal failure paths clear pending row attributes and keep live modal fo
 });
 
 test("selection dialog resolving focus stays on cancel, not body", async () => {
-  let release = null;
-  const gate = new Promise((resolve) => {
-    release = resolve;
-  });
-  let held = false;
-  const run = await setup({
-    server: { count: 201, pageSize: 50 },
-    wrapFetch: (baseFetch) => async (url, init) => {
-      const request = JSON.parse(init.body);
-      if (request.method === "view.query" && request.params && request.params.cursor && !held) {
-        held = true;
-        await gate;
-      }
-      return baseFetch(url, init);
-    },
-  });
+  const gates = [];
+  const run = await setup({ server: { count: 201, pageSize: 50 }, gates });
   run.doc.byId("view").focus();
   keydown(run.doc, run.doc.byId("view"), "KeyA", { key: "a", metaKey: true });
   await settle();
+  const gate = createGate("view.query", "before");
+  gates.push(gate);
   const confirm = modalButton(run.doc, "selection-scope-confirm");
   const clickPromise = confirm.click();
-  await settle();
+  await gate.entered;
   assert.equal(run.app.state.selectionDialog && run.app.state.selectionDialog.busy, true);
   assert.ok(run.doc.activeElement && run.doc.activeElement !== run.doc.body);
   assert.equal(run.doc.activeElement.id, "selection-scope-cancel");
-  release();
+  gate.release();
   await clickPromise;
   await settle();
   assert.equal(run.app.state.selectionDialog, null);
@@ -2538,7 +2015,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
   await selectRow(doc, "task-one");
   const row = rowFor(doc, "task-one");
   row.getBoundingClientRect = () => ({ left: 10, right: 210, top: 40, bottom: 70, width: 200, height: 30 });
-  row.emit("contextmenu", { target: row });
+  doc.byId("view").emit("contextmenu", { target: row });
   await settle();
   const host = doc.body.querySelector("#context-menu");
   assert.ok(host);
@@ -2546,7 +2023,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
   assert.equal(row.getAttribute("data-context-anchor"), "true");
   host.getBoundingClientRect = () => ({ left: 0, right: 240, top: 0, bottom: 300, width: 240, height: 300 });
   // Re-open after installing host geometry.
-  row.emit("contextmenu", { target: row });
+  doc.byId("view").emit("contextmenu", { target: row });
   await settle();
   assert.equal(host.getAttribute("data-placement"), "below");
   assert.equal(host.getAttribute("data-align"), "start");
@@ -2556,7 +2033,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
 
   const rowEdge = rowFor(doc, "task-one");
   rowEdge.getBoundingClientRect = () => ({ left: 700, right: 900, top: 560, bottom: 590, width: 200, height: 30 });
-  rowEdge.emit("contextmenu", { target: rowEdge });
+  doc.byId("view").emit("contextmenu", { target: rowEdge });
   await settle();
   assert.equal(host.getAttribute("data-placement"), "above");
   assert.equal(host.getAttribute("data-align"), "end");
