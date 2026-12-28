@@ -451,6 +451,68 @@ async function connect(browser, token) {
   );
 }
 
+async function measurePalette(browser) {
+  const result = await evaluate(
+    browser.send,
+    `(async () => {
+      const layer = document.querySelector("#palette-layer");
+      const input = document.querySelector("#palette-input");
+      const list = document.querySelector("#palette-listbox");
+      if (!layer || !input || !list) return { reason: "palette controls missing" };
+      const mac = /Mac/.test(navigator.platform);
+      const key = (target, code, key, modifiers = {}) => target.dispatchEvent(
+        new KeyboardEvent("keydown", { code, key, bubbles: true, cancelable: true, ...modifiers })
+      );
+      const visible = (element) => element && element.getClientRects().length > 0;
+      const until = async (test) => {
+        const deadline = performance.now() + 1000;
+        do {
+          if (test()) return performance.now();
+          await new Promise(requestAnimationFrame);
+        } while (performance.now() < deadline);
+        return null;
+      };
+      const opens = [];
+      const filters = [];
+      for (let cycle = 0; cycle < 55; cycle++) {
+        const trigger = document.querySelector("#view-title") || document.body;
+        trigger.focus();
+        const startOpen = performance.now();
+        key(trigger, "KeyK", "k", { metaKey: mac, ctrlKey: !mac });
+        const opened = await until(() =>
+          visible(layer) && document.activeElement === input &&
+          [...list.querySelectorAll('[role="option"]')].some(visible)
+        );
+        if (opened === null) return { reason: "palette did not open with visible rows" };
+
+        const startFilter = performance.now();
+        input.value = "settings";
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, data: "settings", inputType: "insertText" }));
+        const filtered = await until(() => {
+          const rows = [...list.querySelectorAll('[role="option"]')].filter(visible);
+          return rows.length > 0 && rows.every((row) => /settings/i.test(row.textContent));
+        });
+        if (filtered === null) return { reason: "settings filter did not produce visible results" };
+        key(input, "Escape", "Escape");
+        if (await until(() => !visible(layer)) === null) return { reason: "palette did not close" };
+        if (cycle >= 5) {
+          opens.push(opened - startOpen);
+          filters.push(filtered - startFilter);
+        }
+        await new Promise(requestAnimationFrame);
+      }
+      return { opens, filters };
+    })()`,
+    { awaitPromise: true },
+  );
+  if (result.reason) return { reason: result.reason };
+  return {
+    open_p95_ms: percentile(result.opens, 0.95),
+    filter_p95_ms: percentile(result.filters, 0.95),
+    samples: result.opens.length,
+  };
+}
+
 async function measureConnectedState(browser, profile) {
   const { send } = browser;
   const dom = await evaluate(
@@ -583,6 +645,7 @@ async function measureConnectedState(browser, profile) {
     }
   }
 
+  const palette = await measurePalette(browser);
   const performance = await send("Performance.getMetrics");
   const metric = (name) => performance.metrics.find((entry) => entry.name === name)?.value ?? null;
   return {
@@ -590,6 +653,7 @@ async function measureConnectedState(browser, profile) {
     view_switch: viewSwitch,
     keyboard_selection: keyboard,
     click_selection: clickSelection,
+    palette,
     scroll,
     js_heap_used_bytes: metric("JSHeapUsedSize"),
     dom_nodes: metric("Nodes"),

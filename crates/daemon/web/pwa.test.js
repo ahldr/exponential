@@ -3,7 +3,14 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
+const { test } = require("./test-helpers/test.js");
+const {
+  allText,
+  click,
+  createDocument,
+  fire,
+  onDocumentClose,
+} = require("./test-helpers/dom.js");
 
 const policy = require("./pwa-policy.js");
 const { createServiceWorker } = require("./sw.js");
@@ -16,13 +23,6 @@ const VERSION_B = "b".repeat(64);
 
 function absolute(pathname) {
   return new URL(pathname, ORIGIN).href;
-}
-
-function text(node) {
-  if (!node) return "";
-  let value = node.textContent || "";
-  for (const child of node.children || []) value += text(child);
-  return value;
 }
 
 class FakeResponse {
@@ -129,26 +129,15 @@ test("static asset policy is an explicit local shell allowlist with no vault or 
   for (const asset of assets) {
     assert.ok(asset.startsWith("/"), `${asset} is root-relative`);
     const file = asset === "/" ? "index.html" : asset.slice(1);
-    assert.ok(fs.existsSync(path.join(WEB_DIR, file)), `${asset} maps to a bundled file`);
+    assert.ok(fs.existsSync(path.join(asset === "/app.js" ? process.env.EXP_WEB_BUILD : WEB_DIR, file)), `${asset} maps to a bundled file`);
   }
   for (const required of [
     "/",
     "/manifest.webmanifest",
     "/app.js",
-    "/export.js",
-    "/conflicts.js",
-    "/workspace.js",
-    "/fields.js",
-    "/bulk.js",
-    "/dispatcher.js",
-    "/drafts.js",
-    "/history.js",
-    "/composer.js",
-    "/remap.js",
     "/app.css",
     "/favicon.ico",
     "/pwa-policy.js",
-    "/pwa.js",
     "/icons/icon.svg",
     "/icons/icon-192.png",
     "/icons/icon-512.png",
@@ -266,8 +255,8 @@ test("fetch handler serves cached static assets and fetches/caches only allowlis
   assert.equal((await refreshEvent.responsePromise).body, "network:/icons/icon.svg");
   assert.deepEqual(calls, ["/icons/icon.svg"]);
 
-  cache.entries.delete(absolute("/dates.js"));
-  const failingFetch = fetchEvent(absolute("/dates.js"));
+  cache.entries.delete(absolute("/favicon.ico"));
+  const failingFetch = fetchEvent(absolute("/favicon.ico"));
   const { worker: failingWorker } = createWorker(
     cacheStorage,
     async () => new FakeResponse("missing", false, 404),
@@ -276,7 +265,7 @@ test("fetch handler serves cached static assets and fetches/caches only allowlis
   await failingWorker.handleFetch(failingFetch);
   assert.equal((await failingFetch.responsePromise).ok, false);
   const failingCache = await cacheStorage.open(failingWorker.cacheName);
-  assert.equal(failingCache.entries.has(absolute("/dates.js")), false);
+  assert.equal(failingCache.entries.has(absolute("/favicon.ico")), false);
 });
 
 test("fetch handler never intercepts or caches API, version, worker, foreign or non-GET requests", async () => {
@@ -354,131 +343,6 @@ test("worker messages activate a waiting version or report the active version", 
   worker.handleMessage({ data: null });
   assert.equal(scope.skipWaitingCalls, 1);
 });
-
-class FakeElement {
-  constructor(doc, tag, id = "") {
-    this.ownerDocument = doc;
-    this.tagName = tag.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.type = "";
-    this.parentNode = null;
-    this.children = [];
-    this.attributes = new Map();
-    this.listeners = new Map();
-    if (id) doc.elements.set(id, this);
-  }
-
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-    if (name === "id") {
-      this.id = String(value);
-      if (this.ownerDocument) this.ownerDocument.register(this);
-    }
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      node.parentNode = this;
-      this.children.push(node);
-      if (node.ownerDocument) node.ownerDocument.register(node);
-    }
-  }
-
-  removeChild(node) {
-    this.children = this.children.filter((child) => child !== node);
-    node.parentNode = null;
-    if (node.ownerDocument) node.ownerDocument.unregister(node);
-  }
-
-  remove() {
-    if (this.parentNode) this.parentNode.removeChild(this);
-  }
-
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      list.filter((entry) => entry !== listener)
-    );
-  }
-
-  click() {
-    for (const listener of this.listeners.get("click") || []) listener({ type: "click", target: this });
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.visibilityState = "visible";
-    for (const [id, tag, props] of [
-      ["banner-region", "div", {}],
-      ["status", "p", { textContent: "Not connected" }],
-      ["connection-pill", "div", {}],
-      ["app-shell", "div", {}],
-      ["connection-gate", "section", { hidden: false }],
-    ]) {
-      const element = new FakeElement(this, tag, id);
-      Object.assign(element, props);
-      if (id === "connection-pill") element.setAttribute("data-state", "connecting");
-      if (id === "app-shell") element.setAttribute("data-connection", "connecting");
-    }
-  }
-
-  register(node) {
-    if (node.id) this.elements.set(node.id, node);
-    for (const child of node.children || []) this.register(child);
-  }
-
-  unregister(node) {
-    if (node.id && this.elements.get(node.id) === node) this.elements.delete(node.id);
-    for (const child of node.children || []) this.unregister(child);
-  }
-
-  createElement(tag) {
-    return new FakeElement(this, tag);
-  }
-
-  getElementById(id) {
-    return this.elements.get(id) || null;
-  }
-
-  querySelector(selector) {
-    if (selector.startsWith("#")) return this.getElementById(selector.slice(1));
-    return null;
-  }
-
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      list.filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event = {}) {
-    for (const listener of this.listeners.get(type) || []) listener(event);
-  }
-}
 
 class FakeMessageChannel {
   constructor() {
@@ -580,49 +444,6 @@ function fakeServiceWorker(registration, controllerVersion = null) {
   };
 }
 
-function fakeWindow() {
-  const listeners = new Map();
-  const events = [];
-  const location = {
-    reloadCalls: 0,
-    reload() {
-      this.reloadCalls += 1;
-    },
-  };
-  class FakeCustomEvent {
-    constructor(type, init = {}) {
-      this.type = type;
-      this.detail = init.detail;
-    }
-  }
-  return {
-    location,
-    listeners,
-    events,
-    CustomEvent: FakeCustomEvent,
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    removeEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      listeners.set(
-        type,
-        list.filter((entry) => entry !== listener)
-      );
-    },
-    dispatchEvent(event) {
-      events.push(event);
-      for (const listener of listeners.get(event.type) || []) listener(event);
-      return true;
-    },
-    emit(type, event = { type }) {
-      for (const listener of listeners.get(type) || []) listener(event);
-    },
-  };
-}
-
 function versionFetch(sequence) {
   const calls = [];
   const queue = Array.from(sequence);
@@ -641,16 +462,26 @@ async function flush() {
 }
 
 function setupController(options = {}) {
-  const doc = options.document || new FakeDocument();
-  const win = options.window || fakeWindow();
-  const timers = { intervals: [], cleared: [], intervalCallback: null };
+  const doc = options.document || createDocument();
+  const win = doc.defaultView;
+  win.events = [];
+  win.addEventListener("exp:pwa-service-state", (event) => win.events.push(event));
+  win.reloadCalls = 0;
+  const timers = {
+    intervals: [],
+    cleared: [],
+    intervalCallback: null,
+    nextTimeout: 1,
+    timeouts: new Map(),
+    clearedTimeouts: [],
+  };
   const controller = createPwaController({
     window: win,
     document: doc,
     navigator: options.navigator || {},
     fetch: options.fetch,
-    location: win.location,
-    MessageChannel: FakeMessageChannel,
+    location: { reload() { win.reloadCalls += 1; } },
+    MessageChannel: options.MessageChannel || FakeMessageChannel,
     setInterval(callback, milliseconds) {
       timers.intervalCallback = callback;
       timers.intervals.push(milliseconds);
@@ -660,10 +491,17 @@ function setupController(options = {}) {
       timers.cleared.push(handle);
     },
     setTimeout(callback) {
-      return 1;
+      const id = timers.nextTimeout;
+      timers.nextTimeout += 1;
+      timers.timeouts.set(id, callback);
+      return id;
     },
-    clearTimeout() {},
+    clearTimeout(handle) {
+      timers.clearedTimeouts.push(handle);
+      timers.timeouts.delete(handle);
+    },
   });
+  onDocumentClose(doc, controller.stop);
   return { controller, doc, win, timers };
 }
 
@@ -680,10 +518,10 @@ test("controller probes locally without network assumptions and publishes unavai
   assert.equal(banner.getAttribute("role"), "alert");
   assert.equal(banner.getAttribute("data-kind"), "warning");
   assert.equal(banner.getAttribute("data-state"), "service-unavailable");
-  assert.ok(text(banner).includes("Local service unavailable"));
-  assert.ok(text(banner).includes("exp CLI"));
+  assert.ok(allText(banner).includes("Local service unavailable"));
+  assert.ok(allText(banner).includes("exp CLI"));
   assert.equal(banner.parentNode, doc.getElementById("banner-region"));
-  const actions = doc.getElementById("banner-region").children[0].children[1];
+  const actions = banner.children[1];
   assert.equal(actions.tagName, "DIV");
   assert.equal(actions.className, "exp-banner-actions");
   assert.equal(doc.getElementById("service-retry").textContent, "Retry");
@@ -691,7 +529,7 @@ test("controller probes locally without network assumptions and publishes unavai
   assert.equal(doc.getElementById("connection-pill").getAttribute("data-state"), "connecting");
   assert.equal(doc.getElementById("app-shell").getAttribute("data-connection"), "connecting");
   assert.equal(doc.getElementById("connection-gate").hidden, false);
-  assert.equal(doc.getElementById("stale"), null, "pwa never creates stale vault state");
+  assert.equal(doc.getElementById("stale").hidden, true, "pwa never creates stale vault state");
   const events = win.events.filter((entry) => entry.type === "exp:pwa-service-state");
   assert.deepEqual(events.map((entry) => entry.detail), [{ available: false }]);
 
@@ -748,15 +586,15 @@ test("controller prompts reload on asset version change and activates a waiting 
   assert.equal(update.getAttribute("role"), "status");
   assert.equal(update.getAttribute("data-kind"), "info");
   assert.equal(update.getAttribute("data-state"), "update");
-  assert.ok(text(update).includes("New shell version available"));
+  assert.ok(allText(update).includes("New shell version available"));
   assert.equal(doc.getElementById("update-reload").textContent, "Reload");
 
   doc.getElementById("update-reload").click();
   await flush();
   assert.deepEqual(waiting.posted, [{ type: "SKIP_WAITING" }]);
-  assert.equal(win.location.reloadCalls, 0, "reload waits for controllerchange");
+  assert.equal(win.reloadCalls, 0, "reload waits for controllerchange");
   serviceWorker.emit("controllerchange");
-  assert.equal(win.location.reloadCalls, 1);
+  assert.equal(win.reloadCalls, 1);
 });
 
 test("controller detects server version change poll, prompts update and reloads explicitly", async () => {
@@ -779,7 +617,7 @@ test("controller detects server version change poll, prompts update and reloads 
   doc.getElementById("update-reload").click();
   await flush();
   await flush();
-  assert.equal(win.location.reloadCalls, 1);
+  assert.equal(win.reloadCalls, 1);
   controller.stop();
   assert.deepEqual(timers.cleared, [1]);
 });
@@ -806,25 +644,29 @@ test("updatefound installing worker prompts and activates only after explicit re
   await flush();
   assert.deepEqual(installing.posted, [{ type: "SKIP_WAITING" }]);
   serviceWorker.emit("controllerchange");
-  assert.equal(win.location.reloadCalls, 1);
+  assert.equal(win.reloadCalls, 1);
 });
 
 test("controller probes on offline/online events because loopback still works offline and skips hidden polls", async () => {
   const { fetch, calls } = versionFetch([VERSION_A]);
   const { controller, doc, win, timers } = setupController({ fetch });
+  await new Promise((resolve) => {
+    if (doc.readyState === "complete") resolve();
+    else win.addEventListener("pageshow", resolve, { once: true });
+  });
   await controller.start();
   assert.equal(calls.length, 1);
 
-  win.emit("offline");
+  fire(win, "offline");
   await flush();
   assert.equal(calls.length, 2);
   assert.equal(doc.getElementById("service-unavailable"), null);
 
-  doc.visibilityState = "hidden";
+  Object.defineProperty(doc, "visibilityState", { value: "hidden", configurable: true });
   timers.intervalCallback();
   await flush();
   assert.equal(calls.length, 2, "hidden tab poll skipped");
-  doc.visibilityState = "visible";
+  Object.defineProperty(doc, "visibilityState", { value: "visible", configurable: true });
   timers.intervalCallback();
   await flush();
   assert.equal(calls.length, 3);
@@ -879,14 +721,14 @@ test("PWA sources never persist tokens or shell data and contain no remote URLs 
   }
   const html = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
   assert.ok(html.includes('<link rel="manifest" href="/manifest.webmanifest">'));
-  assert.ok(html.includes('<script src="/pwa-policy.js" defer></script>'));
-  assert.ok(html.includes('<script src="/pwa.js" defer></script>'));
+  assert.ok(html.includes('<script src="/app.js" defer></script>'));
+  assert.ok(!html.includes('src="/pwa-policy.js"'));
 });
 
 test("PWA policy covers every shell script, linked asset and server shell route", () => {
   const html = fs.readFileSync(path.join(WEB_DIR, "index.html"), "utf8");
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map((match) => match[1]);
-  assert.ok(scripts.length >= 18, "expected bundled shell script tags");
+  assert.deepEqual(scripts, ["/boot.js", "/app.js"]);
   assert.equal(new Set(scripts).size, scripts.length, "duplicate script tags in index.html");
   for (const script of scripts) {
     assert.ok(policy.isAllowedStaticPath(script), `shell script missing from PWA static allowlist: ${script}`);
@@ -964,7 +806,7 @@ test("installing worker clears on installed, activated and redundant so reload i
     if (nextState !== "installed") {
       await controller.reloadForUpdate();
       await flush();
-      assert.equal(win.location.reloadCalls, 1, `${nextState} must not stall reload`);
+      assert.equal(win.reloadCalls, 1, `${nextState} must not stall reload`);
     } else {
       assert.ok(doc.getElementById("update-available"), "installed worker still offers explicit update");
     }
@@ -982,12 +824,97 @@ test("installing worker clears on installed, activated and redundant so reload i
   await controller.reloadForUpdate();
   await flush();
   assert.equal(controller.state.installingWorker, stillInstalling);
-  assert.equal(win.location.reloadCalls, 0, "actively installing worker defers reload until state changes");
+  assert.equal(win.reloadCalls, 0, "actively installing worker defers reload until state changes");
   stillInstalling.state = "redundant";
   stillInstalling.emit("statechange");
   assert.equal(controller.state.installingWorker, null);
   await controller.reloadForUpdate();
   await flush();
-  assert.equal(win.location.reloadCalls, 1);
+  assert.equal(win.reloadCalls, 1);
   controller.stop();
+});
+
+class TrackingMessageChannel {
+  constructor() {
+    this.port1 = {
+      onmessage: null,
+      closeCalls: 0,
+      close() {
+        this.closeCalls += 1;
+      },
+    };
+    this.port2 = {
+      closeCalls: 0,
+      postMessage() {},
+      close() {
+        this.closeCalls += 1;
+      },
+    };
+    TrackingMessageChannel.instances.push(this);
+  }
+}
+TrackingMessageChannel.instances = [];
+
+test("controller stop clears pending version channels, banners, listeners and timers", async () => {
+  TrackingMessageChannel.instances = [];
+  const registration = fakeRegistration();
+  registration.waiting = worker(VERSION_B);
+  const serviceWorker = fakeServiceWorker(registration);
+  let posted = 0;
+  serviceWorker.controller = {
+    postMessage() {
+      posted += 1;
+    },
+  };
+  let reachable = true;
+  const calls = [];
+  const fetch = async (url) => {
+    calls.push(url);
+    if (!reachable) throw new TypeError("connection refused");
+    return { ok: true, status: 200, async json() { return { version: VERSION_A }; } };
+  };
+  const { controller, doc, win, timers } = setupController({
+    fetch,
+    navigator: { serviceWorker },
+    MessageChannel: TrackingMessageChannel,
+  });
+  await new Promise((resolve) => {
+    if (doc.readyState === "complete") resolve();
+    else win.addEventListener("pageshow", resolve, { once: true });
+  });
+  const starting = controller.start();
+  await flush();
+  await flush();
+  assert.equal(posted, 1);
+  assert.equal(TrackingMessageChannel.instances.length, 1);
+  const channel = TrackingMessageChannel.instances[0];
+  assert.equal(channel.port1.closeCalls, 0);
+  assert.equal(channel.port2.closeCalls, 0);
+  assert.equal(timers.timeouts.size, 1);
+  assert.ok(doc.getElementById("update-available"));
+  assert.ok(controller.state.listeners.length > 0);
+
+  reachable = false;
+  await controller.refresh();
+  assert.ok(doc.getElementById("service-unavailable"));
+  const callsBeforeStop = calls.length;
+  const listenersBeforeStop = controller.state.listeners.length;
+  assert.ok(listenersBeforeStop > 0);
+
+  controller.stop();
+  controller.stop();
+  await starting;
+  assert.equal(controller.state.stopped, true);
+  assert.equal(channel.port1.closeCalls, 1);
+  assert.equal(channel.port2.closeCalls, 1);
+  assert.equal(timers.timeouts.size, 0);
+  assert.ok(timers.clearedTimeouts.length >= 1);
+  assert.equal(timers.intervals.length, 0);
+  assert.equal(controller.state.listeners.length, 0);
+  assert.equal(doc.getElementById("update-available"), null);
+  assert.equal(doc.getElementById("service-unavailable"), null);
+
+  fire(win, "offline");
+  await flush();
+  assert.equal(calls.length, callsBeforeStop);
 });

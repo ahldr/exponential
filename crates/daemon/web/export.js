@@ -1,6 +1,6 @@
 "use strict";
 
-(function attachExpExport(globalScope) {
+module.exports = (() => {
   const CSV_COLUMNS = Object.freeze([
     "id",
     "key",
@@ -732,6 +732,5 @@
     downloadTextFile,
   });
 
-  if (globalScope) globalScope.ExponentialExport = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

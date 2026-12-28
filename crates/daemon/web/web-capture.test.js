@@ -1,18 +1,22 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
-
-const { createApp, RECONNECT_INTERVAL_MS } = require("./app.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
+  click,
+  configureWindow,
   createClock,
   createDocument,
-  domEvent,
+  fire,
   memoryStorage,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp, RECONNECT_INTERVAL_MS } = require("./test-helpers/client.js");
+
 const {
   clone,
   createGate,
@@ -610,66 +614,21 @@ function applyHistoryRequest(request, state, undo) {
 }
 
 function setup(server, options = {}) {
-  const doc = createDocument();
+  const doc = createDocument(options.pathname || "/");
   const clock = createClock();
   const storage = options.storage || memoryStorage();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
+  const win = configureWindow(doc, {
+    platform: options.platform,
+    storage: storage,
+    retryPrefix: options.retryPrefix || "retry",
+    innerWidth: options.innerWidth,
+  });
   let randomCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
+  win.crypto.getRandomValues = (bytes) => {
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = (++randomCounter * 17) % 256;
+    return bytes;
   };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: { platform: "MacIntel" },
-    localStorage: storage,
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `${options.retryPrefix || "retry"}-${retryCounter}`;
-      },
-      getRandomValues: (bytes) => {
-        for (let index = 0; index < bytes.length; index += 1) {
-          randomCounter += 1;
-          bytes[index] = (randomCounter * 17) % 256;
-        }
-        return bytes;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
   const app = createApp({
     document: doc,
     window: win,
@@ -686,8 +645,8 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle();
 }
 
@@ -696,13 +655,11 @@ function countSent(client, method) {
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function openViaKey(harness) {
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   view.focus();
   const event = keydown(harness.doc, view, "KeyC", { key: "c" });
   assert.equal(event.defaultPrevented, true);
@@ -710,25 +667,25 @@ function openViaKey(harness) {
 }
 
 function typeTitle(harness, value) {
-  const input = harness.doc.byId("composer-title");
+  const input = harness.doc.getElementById("composer-title");
   assert.ok(input, "missing composer title input");
   input.value = value;
   input.selectionStart = value.length;
   input.selectionEnd = value.length;
-  input.emit("input", { target: input });
+  fire(input, "input");
 }
 
 function selectValue(element, value) {
   element.value = value;
-  element.emit("change", { target: element });
+  fire(element, "change");
 }
 
 function composerText(harness) {
-  return allText(harness.doc.byId("modal-root"));
+  return allText(harness.doc.getElementById("modal-root"));
 }
 
 function pressModEnter(harness) {
-  const input = harness.doc.byId("composer-title");
+  const input = harness.doc.getElementById("composer-title");
   return keydown(harness.doc, input, "Enter", { key: "Enter", metaKey: true });
 }
 
@@ -736,40 +693,40 @@ test("c and New task open the accessible composer focused on Title with destinat
   const server = createServer();
   const harness = setup(server);
   await connect(harness);
-  const newTask = harness.doc.byId("new-task");
+  const newTask = harness.doc.getElementById("new-task");
   assert.equal(newTask.disabled, false);
   const firstRow = allElements(
-    harness.doc.byId("view"),
+    harness.doc.getElementById("view"),
     (entry) => entry.classList && entry.classList.contains("node")
   )[0];
-  await firstRow.click();
+  await click(firstRow);
   await settle();
   const selectedBefore = harness.app.state.selectedKey;
 
-  await newTask.click();
+  await click(newTask);
   await settle();
   assert.equal(harness.app.engine.topLayer().kind, "composer");
-  const dialog = harness.doc.byId("composer-dialog");
+  const dialog = harness.doc.getElementById("composer-dialog");
   assert.ok(dialog);
   assert.equal(dialog.getAttribute("role"), "dialog");
   assert.equal(dialog.getAttribute("aria-modal"), "true");
-  assert.equal(harness.doc.activeElement, harness.doc.byId("composer-title"));
+  assert.equal(harness.doc.activeElement, harness.doc.getElementById("composer-title"));
   assert.ok(composerText(harness).includes("Goes to INBOX"));
   assert.ok(composerText(harness).includes("inbox.org"));
-  assert.equal(harness.doc.byId("composer-priority"), null, "secondary fields stay folded");
-  assert.equal(harness.doc.byId("composer-state"), null);
+  assert.equal(harness.doc.getElementById("composer-priority"), null, "secondary fields stay folded");
+  assert.equal(harness.doc.getElementById("composer-state"), null);
 
-  harness.doc.byId("composer-properties-toggle").click();
+  harness.doc.getElementById("composer-properties-toggle").click();
   await settle();
-  assert.ok(harness.doc.byId("composer-priority"));
-  assert.ok(harness.doc.byId("composer-state"));
-  selectValue(harness.doc.byId("composer-priority"), "high");
+  assert.ok(harness.doc.getElementById("composer-priority"));
+  assert.ok(harness.doc.getElementById("composer-state"));
+  selectValue(harness.doc.getElementById("composer-priority"), "high");
   assert.ok(composerText(harness).includes("Managed task"));
   assert.ok(composerText(harness).includes("UUIDv7"));
 
-  selectValue(harness.doc.byId("composer-destination"), "tasks.org");
+  selectValue(harness.doc.getElementById("composer-destination"), "tasks.org");
   assert.ok(composerText(harness).includes("Goes to TODO"));
-  assert.equal(harness.doc.byId("composer-priority").value, "high");
+  assert.equal(harness.doc.getElementById("composer-priority").value, "high");
 
   typeTitle(harness, "Fresh title");
   const escape = keydown(harness.doc, harness.doc.activeElement, "Escape", { key: "Escape" });
@@ -777,18 +734,18 @@ test("c and New task open the accessible composer focused on Title with destinat
   assert.ok(composerText(harness).includes("Save draft"));
   assert.ok(composerText(harness).includes("Discard"));
   assert.ok(composerText(harness).includes("Continue editing"));
-  await harness.doc.byId("composer-continue").click();
+  await click(harness.doc.getElementById("composer-continue"));
   await settle();
-  assert.equal(harness.doc.activeElement, harness.doc.byId("composer-title"));
+  assert.equal(harness.doc.activeElement, harness.doc.getElementById("composer-title"));
   // Clear the dirty content so Esc closes cleanly and returns to the interrupted view.
   typeTitle(harness, "");
-  selectValue(harness.doc.byId("composer-priority"), "");
+  selectValue(harness.doc.getElementById("composer-priority"), "");
   typeTitle(harness, "");
-  const closeEsc = keydown(harness.doc, harness.doc.byId("composer-title"), "Escape", { key: "Escape" });
+  const closeEsc = keydown(harness.doc, harness.doc.getElementById("composer-title"), "Escape", { key: "Escape" });
   assert.equal(closeEsc.defaultPrevented, true);
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.equal(harness.doc.byId("modal-root").children.length, 0);
+  assert.equal(harness.doc.getElementById("modal-root").children.length, 0);
   assert.equal(harness.app.state.selectedKey, selectedBefore);
   assert.equal(harness.doc.activeElement.classList.contains("node"), true);
   assert.equal(countSent(harness.client, "command.preview"), 0);
@@ -802,9 +759,9 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   const harness = setup(server, { gates });
   await connect(harness);
   // Select a row first so focus returns to the interrupted view.
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   const node = allElements(view, (entry) => entry.classList && entry.classList.contains("node"))[0];
-  await node.click();
+  await click(node);
   await settle();
   const before = server.state.contents["inbox.org"];
 
@@ -819,20 +776,20 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   await previewGate.entered;
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "inbox.capture"), 0);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
-  assert.equal(harness.doc.byId("composer-dialog").getAttribute("aria-busy"), "true");
-  assert.equal(harness.doc.byId("composer-status").textContent.includes("Saving"), false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-dialog").getAttribute("aria-busy"), "true");
+  assert.equal(harness.doc.getElementById("composer-status").textContent.includes("Saving"), false);
 
   // Duplicate submits are suppressed while pending.
   pressModEnter(harness);
-  await harness.doc.byId("composer-submit").click();
+  await click(harness.doc.getElementById("composer-submit"));
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "inbox.capture"), 0);
 
   harness.clock.advance(299);
-  assert.equal(harness.doc.byId("composer-status").textContent.includes("Saving…"), false);
+  assert.equal(harness.doc.getElementById("composer-status").textContent.includes("Saving…"), false);
   harness.clock.advance(1);
-  assert.equal(harness.doc.byId("composer-status").textContent, "Saving…");
+  assert.equal(harness.doc.getElementById("composer-status").textContent, "Saving…");
 
   previewGate.release();
   await gate.entered;
@@ -851,10 +808,10 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   assert.equal(applyCall.params.path, "inbox.org");
   assert.equal(applyCall.params.title, "Buy milk");
   assert.deepEqual(applyCall.params.expected_revisions, { "inbox.org": "rev-inbox-1" });
-  assert.equal(harness.doc.byId("composer-status").textContent, "Saving…");
+  assert.equal(harness.doc.getElementById("composer-status").textContent, "Saving…");
   assert.equal(server.state.writes, 1);
   pressModEnter(harness);
-  await harness.doc.byId("composer-submit").click();
+  await click(harness.doc.getElementById("composer-submit"));
   await settle();
   assert.equal(countSent(harness.client, "inbox.capture"), 1);
   assert.equal(server.state.writes, 1);
@@ -870,33 +827,33 @@ test("quick capture previews then applies one CRLF unmanaged append without ID o
   assert.equal(server.state.contents["inbox.org"].includes(":PROPERTIES:"), false);
   assert.equal(server.state.contents["inbox.org"].includes(":ID:"), false);
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.equal(harness.doc.byId("modal-root").children.length, 0);
+  assert.equal(harness.doc.getElementById("modal-root").children.length, 0);
   assert.equal(harness.app.state.history.canUndo(), true);
-  assert.match(allText(harness.doc.byId("composer-feedback")), /Captured “Buy milk” in inbox\.org \(INBOX\)/);
-  assert.ok(allText(harness.doc.byId("composer-feedback")).includes("Review in Triage"));
-  assert.match(harness.doc.byId("announcer").textContent, /Captured/);
+  assert.match(allText(harness.doc.getElementById("composer-feedback")), /Captured “Buy milk” in inbox\.org \(INBOX\)/);
+  assert.ok(allText(harness.doc.getElementById("composer-feedback")).includes("Review in Triage"));
+  assert.match(harness.doc.getElementById("announcer").textContent, /Captured/);
   assert.equal(harness.doc.activeElement.classList.contains("node"), true);
 
   // Undo through the shared history command restores the exact bytes.
-  await harness.doc.byId("history-undo").click();
+  await click(harness.doc.getElementById("history-undo"));
   await settle();
   await settle();
   assert.equal(server.state.contents["inbox.org"], before);
-  assert.equal(harness.doc.byId("history-feedback").textContent, "Undid Capture task.");
+  assert.equal(harness.doc.getElementById("history-feedback").textContent, "Undid Capture task.");
   assert.equal(harness.app.state.history.canUndo(), false);
-  assert.equal(harness.doc.byId("composer-feedback").hidden, true);
-  assert.equal(allText(harness.doc.byId("composer-feedback")), "");
+  assert.equal(harness.doc.getElementById("composer-feedback").hidden, true);
+  assert.equal(allText(harness.doc.getElementById("composer-feedback")), "");
 
   assert.equal(harness.app.state.history.canRedo(), true);
-  await harness.doc.byId("history-redo").click();
+  await click(harness.doc.getElementById("history-redo"));
   await settle();
   await settle();
   await settle();
   assert.equal(countSent(harness.client, "history.redo"), 1);
-  assert.equal(harness.doc.byId("history-feedback").textContent, "Redid Capture task.");
+  assert.equal(harness.doc.getElementById("history-feedback").textContent, "Redid Capture task.");
   assert.equal(harness.app.state.history.canUndo(), true);
-  assert.equal(harness.doc.byId("composer-feedback").hidden, true);
-  assert.equal(allText(harness.doc.byId("composer-feedback")), "");
+  assert.equal(harness.doc.getElementById("composer-feedback").hidden, true);
+  assert.equal(allText(harness.doc.getElementById("composer-feedback")), "");
 });
 
 test("managed property path allocates a fresh UUIDv7 ID and sends state and priority through node.create", async () => {
@@ -905,9 +862,9 @@ test("managed property path allocates a fresh UUIDv7 ID and sends state and prio
   await connect(harness);
   openViaKey(harness);
   await settle();
-  harness.doc.byId("composer-properties-toggle").click();
+  harness.doc.getElementById("composer-properties-toggle").click();
   await settle();
-  selectValue(harness.doc.byId("composer-priority"), "high");
+  selectValue(harness.doc.getElementById("composer-priority"), "high");
   typeTitle(harness, "Call bank");
   assert.ok(composerText(harness).includes("Goes to INBOX"));
   assert.ok(composerText(harness).includes("Managed task"));
@@ -972,7 +929,7 @@ test("paged editing services capture through bounded vault.files destination met
   const harness = setup(server);
   await connect(harness);
   assert.equal(harness.app.state.mode, "paged");
-  assert.equal(harness.doc.byId("new-task").disabled, false);
+  assert.equal(harness.doc.getElementById("new-task").disabled, false);
   await harness.app.navigate("/triage");
   await settle();
   openViaKey(harness);
@@ -986,14 +943,14 @@ test("paged editing services capture through bounded vault.files destination met
   assert.equal(server.state.writes, 1);
   assert.ok(server.state.calls.some((call) => call.method === "view.query"));
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.ok(allText(harness.doc.byId("view")).includes("Paged capture"));
-  assert.equal(harness.doc.byId("composer-feedback").hidden, false);
-  assert.match(allText(harness.doc.byId("composer-feedback")), /Paged capture/);
-  await harness.doc.byId("reload").click();
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Paged capture"));
+  assert.equal(harness.doc.getElementById("composer-feedback").hidden, false);
+  assert.match(allText(harness.doc.getElementById("composer-feedback")), /Paged capture/);
+  await click(harness.doc.getElementById("reload"));
   await settle();
   await settle();
-  assert.equal(harness.doc.byId("composer-feedback").hidden, true);
-  assert.equal(allText(harness.doc.byId("composer-feedback")), "");
+  assert.equal(harness.doc.getElementById("composer-feedback").hidden, true);
+  assert.equal(allText(harness.doc.getElementById("composer-feedback")), "");
 });
 
 test("empty titles and empty/invalid destinations never send preview or mutation RPCs", async () => {
@@ -1003,10 +960,10 @@ test("empty titles and empty/invalid destinations never send preview or mutation
   openViaKey(harness);
   await settle();
   typeTitle(harness, "   ");
-  await harness.doc.byId("composer-submit").click();
+  await click(harness.doc.getElementById("composer-submit"));
   await settle();
-  assert.equal(harness.doc.byId("composer-error").textContent, "Title must not be blank.");
-  assert.equal(harness.doc.byId("composer-dialog").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-error").textContent, "Title must not be blank.");
+  assert.equal(harness.doc.getElementById("composer-dialog").hidden, false);
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "inbox.capture"), 0);
   assert.equal(countSent(harness.client, "node.create"), 0);
@@ -1014,12 +971,12 @@ test("empty titles and empty/invalid destinations never send preview or mutation
 
   // Clear the title; a missing default destination prompts another existing file.
   typeTitle(harness, "");
-  selectValue(harness.doc.byId("composer-destination"), "tasks.org");
+  selectValue(harness.doc.getElementById("composer-destination"), "tasks.org");
   // Changing destination keeps validation local; metadata-like titles are refused too.
   typeTitle(harness, "* Oops");
   pressModEnter(harness);
   await settle();
-  assert.match(harness.doc.byId("composer-error").textContent, /must not start with \*/);
+  assert.match(harness.doc.getElementById("composer-error").textContent, /must not start with \*/);
   assert.equal(countSent(harness.client, "command.preview"), 0);
 });
 
@@ -1029,10 +986,10 @@ test("IME composition never submits or sends commands; Enter and Mod-Enter submi
   await connect(harness);
   openViaKey(harness);
   await settle();
-  const input = harness.doc.byId("composer-title");
+  const input = harness.doc.getElementById("composer-title");
   typeTitle(harness, "Buy milk");
   const logBefore = harness.app.state.commandLog.length;
-  harness.doc.emit("compositionstart", { target: input });
+  fire(input, "compositionstart");
   const composingEnter = keydown(harness.doc, input, "Enter", {
     key: "Enter",
     isComposing: true,
@@ -1053,7 +1010,7 @@ test("IME composition never submits or sends commands; Enter and Mod-Enter submi
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "inbox.capture"), 0);
   assert.equal(harness.app.state.commandLog.length, logBefore);
-  harness.doc.emit("compositionend", { target: input });
+  fire(input, "compositionend");
   await settle();
   pressModEnter(harness);
   await settle();
@@ -1083,47 +1040,47 @@ test("explicit capture draft resume survives reload, debounces 300 ms, never aut
   assert.equal(envelope.drafts[0].content.includes("secret-token"), false);
 
   // A dirty Esc guard saves explicitly and closes; reopening offers Resume draft with age and destination.
-  const esc = keydown(harness.doc, harness.doc.byId("composer-title"), "Escape", { key: "Escape" });
+  const esc = keydown(harness.doc, harness.doc.getElementById("composer-title"), "Escape", { key: "Escape" });
   assert.equal(esc.defaultPrevented, true);
-  await harness.doc.byId("composer-save-draft").click();
+  await click(harness.doc.getElementById("composer-save-draft"));
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.match(harness.doc.byId("announcer").textContent, /Draft saved locally/);
+  assert.match(harness.doc.getElementById("announcer").textContent, /Draft saved locally/);
 
   // Simulate reload/restart with the same storage in a new app instance.
   const secondServer = createServer();
   const second = setup(secondServer, { storage });
   await connect(second);
-  const newTask = second.doc.byId("new-task");
+  const newTask = second.doc.getElementById("new-task");
   assert.equal(newTask.disabled, false);
   openViaKey(second);
   await settle();
-  const offer = second.doc.byId("composer-resume-offer");
+  const offer = second.doc.getElementById("composer-resume-offer");
   assert.ok(offer, "expected resume draft offer");
   assert.ok(composerText(second).includes("Resume draft"));
   assert.ok(composerText(second).includes("inbox.org"));
   assert.match(composerText(second), /just now|minutes? ago/);
-  assert.equal(second.doc.byId("composer-title").value, "", "fresh capture starts blank");
+  assert.equal(second.doc.getElementById("composer-title").value, "", "fresh capture starts blank");
 
   // Fresh typing must not swap in the old title.
   typeTitle(second, "Brand new");
-  assert.equal(second.doc.byId("composer-title").value, "Brand new");
-  assert.equal(second.doc.byId("composer-resume-offer").hidden, true);
+  assert.equal(second.doc.getElementById("composer-title").value, "Brand new");
+  assert.equal(second.doc.getElementById("composer-resume-offer").hidden, true);
 
   // A new page instance resumes explicitly from the sidebar Drafts list.
   const thirdServer = createServer();
   const third = setup(thirdServer, { storage });
   await connect(third);
   const resumeButton = allElements(
-    third.doc.byId("drafts-list"),
+    third.doc.getElementById("drafts-list"),
     (node) => node.getAttribute && node.getAttribute("data-draft-action") === "recover"
   )[0];
   assert.ok(resumeButton, "expected capture Resume draft button in Drafts");
-  assert.ok(allText(third.doc.byId("drafts-list")).includes("Resume draft"));
-  assert.ok(allText(third.doc.byId("drafts-list")).includes("inbox.org"));
-  await resumeButton.click();
+  assert.ok(allText(third.doc.getElementById("drafts-list")).includes("Resume draft"));
+  assert.ok(allText(third.doc.getElementById("drafts-list")).includes("inbox.org"));
+  await click(resumeButton);
   await settle();
-  assert.equal(third.doc.byId("composer-title").value, "Draft capture");
+  assert.equal(third.doc.getElementById("composer-title").value, "Draft capture");
   assert.equal(third.app.engine.topLayer().kind, "composer");
 
   pressModEnter(third);
@@ -1136,7 +1093,7 @@ test("explicit capture draft resume survives reload, debounces 300 ms, never aut
     envelopes === null || envelopes.drafts.every((draft) => draft.kind !== "capture"),
     "confirmed capture removes its local draft"
   );
-  assert.equal(third.doc.byId("drafts-section").hidden, true);
+  assert.equal(third.doc.getElementById("drafts-section").hidden, true);
 });
 
 
@@ -1166,22 +1123,22 @@ test("stale capture drafts show Compare/Copy/Discard, never auto-apply or offer 
   const server = createServer();
   const harness = setup(server, { storage });
   await connect(harness);
-  const draftsText = allText(harness.doc.byId("drafts-list"));
+  const draftsText = allText(harness.doc.getElementById("drafts-list"));
   assert.ok(draftsText.includes("Capture: Old draft"));
   assert.ok(draftsText.includes("Based on an older revision"));
   assert.ok(draftsText.includes("Compare"));
   assert.ok(draftsText.includes("Copy text"));
   assert.ok(draftsText.includes("Discard"));
   const recover = allElements(
-    harness.doc.byId("drafts-list"),
+    harness.doc.getElementById("drafts-list"),
     (node) => node.getAttribute && node.getAttribute("data-draft-action") === "recover"
   )[0];
   assert.equal(recover, undefined, "stale capture draft cannot recover automatically");
 
   openViaKey(harness);
   await settle();
-  assert.equal(harness.doc.byId("composer-title").value, "");
-  assert.equal(harness.doc.byId("composer-resume-offer"), null);
+  assert.equal(harness.doc.getElementById("composer-title").value, "");
+  assert.equal(harness.doc.getElementById("composer-resume-offer"), null);
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "inbox.capture"), 0);
 });
@@ -1215,15 +1172,15 @@ test("stale target keeps fields and draft, sends zero apply, offers Reload/Copy 
   assert.equal(countSent(tabA.client, "command.preview"), 1);
   assert.equal(countSent(tabA.client, "inbox.capture"), 0);
   assert.equal(server.state.writes, 1);
-  assert.equal(tabA.doc.byId("composer-title").value, "From A");
-  assert.equal(tabA.doc.byId("composer-status").textContent, "This file changed. Your draft is here.");
+  assert.equal(tabA.doc.getElementById("composer-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("composer-status").textContent, "This file changed. Your draft is here.");
   assert.equal(
-    tabA.doc.byId("live-assertive").textContent,
+    tabA.doc.getElementById("live-assertive").textContent,
     "This file changed. Your draft is here."
   );
-  assert.equal(tabA.doc.byId("composer-submit").disabled, true);
-  assert.ok(tabA.doc.byId("composer-reload"));
-  assert.ok(tabA.doc.byId("composer-copy"));
+  assert.equal(tabA.doc.getElementById("composer-submit").disabled, true);
+  assert.ok(tabA.doc.getElementById("composer-reload"));
+  assert.ok(tabA.doc.getElementById("composer-copy"));
   assert.ok(storage.getItem("exponential.web.drafts.vault-1").includes("From A"));
 
   // Automatic reconnect/reload does not resend anything.
@@ -1232,11 +1189,11 @@ test("stale target keeps fields and draft, sends zero apply, offers Reload/Copy 
   await settle();
   assert.equal(countSent(tabA.client, "inbox.capture"), 0);
 
-  await tabA.doc.byId("composer-reload").click();
+  await click(tabA.doc.getElementById("composer-reload"));
   await settle();
-  assert.equal(tabA.doc.byId("stale").hidden, true);
-  assert.equal(tabA.doc.byId("composer-title").value, "From A");
-  assert.equal(tabA.doc.byId("composer-submit").disabled, false);
+  assert.equal(tabA.doc.getElementById("stale").hidden, true);
+  assert.equal(tabA.doc.getElementById("composer-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("composer-submit").disabled, false);
 
   pressModEnter(tabA);
   await settle();
@@ -1265,13 +1222,13 @@ test("lost capture response keeps draft, blocks automatic replay, shows possible
   await settle();
   assert.equal(countSent(harness.client, "inbox.capture"), 1);
   assert.equal(server.state.writes, 1);
-  assert.equal(harness.doc.byId("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
+  assert.equal(harness.doc.getElementById("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
   assert.equal(
-    harness.doc.byId("live-assertive").textContent,
+    harness.doc.getElementById("live-assertive").textContent,
     "We couldn’t confirm the save. Check the file before trying again."
   );
-  assert.equal(harness.doc.byId("composer-title").value, "Lost capture");
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-title").value, "Lost capture");
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
   assert.ok(storage.getItem("exponential.web.drafts.vault-1").includes("Lost capture"));
 
   // Repeated submit and reconnect probes send zero mutations.
@@ -1281,12 +1238,12 @@ test("lost capture response keeps draft, blocks automatic replay, shows possible
   await settle();
   assert.equal(countSent(harness.client, "inbox.capture"), 1);
 
-  await harness.doc.byId("composer-reload").click();
+  await click(harness.doc.getElementById("composer-reload"));
   await settle();
-  assert.equal(harness.doc.byId("stale").hidden, true);
-  assert.match(harness.doc.byId("composer-status").textContent, /Possible match: inbox\.org:\d+/);
-  assert.equal(harness.doc.byId("composer-title").value, "Lost capture");
-  assert.equal(harness.doc.byId("composer-submit").disabled, false);
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /Possible match: inbox\.org:\d+/);
+  assert.equal(harness.doc.getElementById("composer-title").value, "Lost capture");
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
 
   // Explicit resubmit previews the already-present capture as unchanged and performs no apply.
   pressModEnter(harness);
@@ -1300,7 +1257,50 @@ test("lost capture response keeps draft, blocks automatic replay, shows possible
     1
   );
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.match(harness.doc.byId("announcer").textContent, /already exists|no change/i);
+  assert.match(harness.doc.getElementById("announcer").textContent, /already exists|no change/i);
+});
+
+test("reconnect clears a held composer submit and lets a later submit proceed without the expired response", async () => {
+  const gates = [];
+  const server = createServer();
+  const harness = setup(server, { gates });
+  await connect(harness);
+  openViaKey(harness);
+  await settle();
+  typeTitle(harness, "Held capture");
+  const gate = createGate("inbox.capture", "before");
+  gates.push(gate);
+  pressModEnter(harness);
+  await settle();
+  await gate.entered;
+  assert.equal(countSent(harness.client, "inbox.capture"), 1);
+  assert.equal(harness.app.state.composer.pending, true);
+  assert.equal(harness.app.state.composer.phase, "pending");
+  assert.equal(harness.doc.getElementById("composer-dialog").getAttribute("aria-busy"), "true");
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+
+  await harness.app.connectToVault();
+  await settle();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.doc.getElementById("status").textContent, "Connected");
+  assert.equal(harness.app.state.composer.pending, false);
+  assert.equal(harness.app.state.composer.phase, "idle");
+  assert.equal(harness.doc.getElementById("composer-title").value, "Held capture");
+  assert.equal(harness.doc.getElementById("composer-dialog").getAttribute("aria-busy"), "false");
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
+
+  pressModEnter(harness);
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "inbox.capture"), 2);
+  assert.equal(server.state.writes, 1);
+  gate.release();
+  await settle();
+  assert.equal(harness.app.state.connected, true);
+  assert.equal(harness.app.state.stale, false);
+  assert.equal(harness.app.state.composer, null);
+  assert.equal(server.state.writes, 1);
 });
 
 test("transport failure before capture write blocks replay, preserves draft and resubmits with the same retry key after reload", async () => {
@@ -1318,15 +1318,15 @@ test("transport failure before capture write blocks replay, preserves draft and 
   await settle();
   assert.equal(countSent(harness.client, "inbox.capture"), 1);
   assert.equal(server.state.writes, 0);
-  assert.equal(harness.doc.byId("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
+  assert.equal(harness.doc.getElementById("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
   const firstKey = harness.client.sent.find((entry) => entry.method === "inbox.capture").params.retry_key;
   pressModEnter(harness);
   await settle();
   assert.equal(countSent(harness.client, "inbox.capture"), 1);
 
-  await harness.doc.byId("composer-reload").click();
+  await click(harness.doc.getElementById("composer-reload"));
   await settle();
-  assert.equal(harness.doc.byId("composer-submit").disabled, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
   pressModEnter(harness);
   await settle();
   await settle();
@@ -1353,13 +1353,13 @@ test("read-only and S1 services without editing capabilities refuse composer wit
   });
   const readOnly = setup(readOnlyServer);
   await connect(readOnly);
-  assert.equal(readOnly.doc.byId("new-task").disabled, true);
-  assert.match(readOnly.doc.byId("new-task").getAttribute("title"), /read-only/i);
-  await readOnly.doc.byId("new-task").click();
+  assert.equal(readOnly.doc.getElementById("new-task").disabled, true);
+  assert.match(readOnly.doc.getElementById("new-task").getAttribute("title"), /read-only/i);
+  await click(readOnly.doc.getElementById("new-task"));
   openViaKey(readOnly);
   await settle();
   assert.equal(readOnly.app.engine.topLayer(), null);
-  assert.equal(readOnly.doc.byId("modal-root").children.length, 0);
+  assert.equal(readOnly.doc.getElementById("modal-root").children.length, 0);
   assert.equal(countSent(readOnly.client, "command.preview"), 0);
   assert.equal(countSent(readOnly.client, "inbox.capture"), 0);
   assert.equal(countSent(readOnly.client, "node.create"), 0);
@@ -1387,9 +1387,9 @@ test("read-only and S1 services without editing capabilities refuse composer wit
   const paged = setup(pagedServer);
   await connect(paged);
   assert.equal(paged.app.state.mode, "paged");
-  assert.equal(paged.doc.byId("new-task").disabled, true);
-  assert.match(paged.doc.byId("new-task").getAttribute("title"), /read-only/i);
-  await paged.doc.byId("new-task").click();
+  assert.equal(paged.doc.getElementById("new-task").disabled, true);
+  assert.match(paged.doc.getElementById("new-task").getAttribute("title"), /read-only/i);
+  await click(paged.doc.getElementById("new-task"));
   openViaKey(paged);
   await settle();
   assert.equal(paged.app.engine.topLayer(), null);
@@ -1416,22 +1416,22 @@ test("missing default destination prompts for an existing file; TODO destination
   await connect(harness);
   openViaKey(harness);
   await settle();
-  assert.match(harness.doc.byId("composer-missing-destination").textContent, /inbox\.org is not an existing Org file/);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
-  assert.equal(harness.doc.byId("composer-destination").value, "");
+  assert.match(harness.doc.getElementById("composer-missing-destination").textContent, /inbox\.org is not an existing Org file/);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-destination").value, "");
   typeTitle(harness, "Existing target");
-  selectValue(harness.doc.byId("composer-destination"), "tasks.org");
+  selectValue(harness.doc.getElementById("composer-destination"), "tasks.org");
   assert.ok(composerText(harness).includes("Goes to TODO"));
-  assert.equal(harness.doc.byId("composer-submit").disabled, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
   pressModEnter(harness);
   await settle();
   await settle();
   assert.equal(countSent(harness.client, "inbox.capture"), 1);
   assert.ok(server.state.contents["tasks.org"].endsWith("* TODO Existing target\n"));
-  const feedback = allText(harness.doc.byId("composer-feedback"));
+  const feedback = allText(harness.doc.getElementById("composer-feedback"));
   assert.match(feedback, /Captured “Existing target” in tasks\.org \(TODO\)/);
   assert.equal(feedback.includes("Review in Triage"), false);
-  assert.equal(harness.doc.byId("composer-review-triage"), null);
+  assert.equal(harness.doc.getElementById("composer-review-triage"), null);
 });
 
 const PAGED_EDITING_CAPABILITIES = Object.freeze({
@@ -1468,13 +1468,13 @@ test("paged capture uses bounded vault.files metadata when full snapshot exceeds
   const harness = setup(server);
   await connect(harness);
   assert.equal(harness.app.state.mode, "paged");
-  assert.equal(harness.doc.byId("new-task").disabled, false);
+  assert.equal(harness.doc.getElementById("new-task").disabled, false);
 
   openViaKey(harness);
   await settle();
   assert.equal(countSent(harness.client, "vault.files"), 1);
   assert.equal(countSent(harness.client, "vault.snapshot"), 0);
-  const destination = harness.doc.byId("composer-destination");
+  const destination = harness.doc.getElementById("composer-destination");
   assert.ok(destination);
   assert.equal(destination.value, "inbox.org");
   const optionValues = allElements(
@@ -1482,7 +1482,7 @@ test("paged capture uses bounded vault.files metadata when full snapshot exceeds
     (node) => node.tagName === "OPTION"
   ).map((node) => node.value);
   assert.ok(optionValues.includes("inbox.org"));
-  assert.ok(allText(harness.doc.byId("composer-footer")).includes("Goes to INBOX"));
+  assert.ok(allText(harness.doc.getElementById("composer-footer")).includes("Goes to INBOX"));
   typeTitle(harness, "Outside view capture");
   pressModEnter(harness);
   await settle();
@@ -1503,13 +1503,13 @@ test("bounded metadata failures surface the real error without a partial destina
   await connect(harness);
   openViaKey(harness);
   await settle();
-  assert.equal(harness.doc.byId("composer-error").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-error").hidden, false);
   assert.match(
-    harness.doc.byId("composer-error").textContent,
+    harness.doc.getElementById("composer-error").textContent,
     /Could not load vault files: vault file metadata failed: response too large/
   );
   assert.equal(harness.app.state.captureFiles.length, 0);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
   typeTitle(harness, "No partial list");
   pressModEnter(harness);
   await settle();
@@ -1529,7 +1529,7 @@ test("external edits while the composer is open mark the view stale without over
   openViaKey(harness);
   await settle();
   assert.equal(harness.app.state.snapshotRevision, loadedRevision);
-  assert.ok(allText(harness.doc.byId("composer-footer")).includes("Goes to INBOX"));
+  assert.ok(allText(harness.doc.getElementById("composer-footer")).includes("Goes to INBOX"));
 
   // Another tab edits inbox.org after this tab loaded the view and opened the composer.
   server.state.snapshot.snapshot_revision = "snap-2";
@@ -1538,11 +1538,11 @@ test("external edits while the composer is open mark the view stale without over
   await settle();
   assert.equal(harness.app.state.stale, true);
   assert.equal(harness.app.state.snapshotRevision, loadedRevision);
-  assert.equal(harness.doc.byId("stale").hidden, false);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
-  assert.equal(harness.doc.byId("composer-recovery").hidden, false);
-  assert.equal(harness.doc.byId("composer-reload").hidden, false);
-  assert.match(harness.doc.byId("composer-status").textContent, /Reload/i);
+  assert.equal(harness.doc.getElementById("stale").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-recovery").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-reload").hidden, false);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /Reload/i);
 
   typeTitle(harness, "After external edit");
   pressModEnter(harness);
@@ -1550,11 +1550,11 @@ test("external edits while the composer is open mark the view stale without over
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "inbox.capture"), 0);
 
-  await harness.doc.byId("composer-reload").click();
+  await click(harness.doc.getElementById("composer-reload"));
   await settle();
-  assert.equal(harness.doc.byId("stale").hidden, true);
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
   assert.equal(harness.app.state.snapshotRevision, "snap-2");
-  assert.equal(harness.doc.byId("composer-submit").disabled, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
   pressModEnter(harness);
   await settle();
   await settle();
@@ -1575,10 +1575,10 @@ test("metadata snapshot revision mismatch on composer open marks stale instead o
   await settle();
   assert.equal(harness.app.state.snapshotRevision, "snap-1");
   assert.equal(harness.app.state.stale, true);
-  assert.equal(harness.doc.byId("stale").hidden, false);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
-  assert.equal(harness.doc.byId("composer-recovery").hidden, false);
-  assert.match(harness.doc.byId("composer-status").textContent, /Reload/i);
+  assert.equal(harness.doc.getElementById("stale").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-recovery").hidden, false);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /Reload/i);
   await harness.app.checkConnection();
   assert.equal(harness.app.state.snapshotRevision, "snap-1");
   assert.equal(harness.app.state.stale, true);
@@ -1611,27 +1611,27 @@ test("held metadata refresh preserves focus and selection and revalidates a stal
   const server = createServer({ capabilities: PAGED_EDITING_CAPABILITIES });
   const harness = setup(server, { storage, gates });
   await connect(harness);
-  assert.match(allText(harness.doc.byId("drafts-list")), /Resume draft/);
+  assert.match(allText(harness.doc.getElementById("drafts-list")), /Resume draft/);
   // Change the authoritative file revision while the metadata fetch is held.
   server.state.snapshot.files.find((file) => file.path === "inbox.org").revision = "rev-inbox-2";
   const gate = createGate("vault.files", "before");
   gates.push(gate);
   openViaKey(harness);
   await gate.entered;
-  assert.ok(harness.doc.byId("composer-resume-offer"));
-  const destination = harness.doc.byId("composer-destination");
+  assert.ok(harness.doc.getElementById("composer-resume-offer"));
+  const destination = harness.doc.getElementById("composer-destination");
   destination.focus();
   assert.equal(harness.doc.activeElement, destination);
   gate.release();
   await settle();
   assert.equal(
-    allElements(harness.doc.byId("modal-root"), (node) => node.id === "composer-resume-offer")[0] ||
-      allElements(harness.doc.byId("modal-root"), (node) => node.getAttribute && node.getAttribute("id") === "composer-resume-offer")[0],
+    allElements(harness.doc.getElementById("modal-root"), (node) => node.id === "composer-resume-offer")[0] ||
+      allElements(harness.doc.getElementById("modal-root"), (node) => node.getAttribute && node.getAttribute("id") === "composer-resume-offer")[0],
     undefined
   );
   assert.equal(harness.app.state.composer.resumeDraftId, null);
   assert.equal(harness.doc.activeElement.getAttribute("id"), "composer-destination");
-  assert.match(allText(harness.doc.byId("drafts-list")), /Based on an older revision/);
+  assert.match(allText(harness.doc.getElementById("drafts-list")), /Based on an older revision/);
 
   // A fresh composer preserves title focus and selection across a held metadata refresh.
   const freshGates = [];
@@ -1642,17 +1642,17 @@ test("held metadata refresh preserves focus and selection and revalidates a stal
   freshGates.push(freshGate);
   openViaKey(fresh);
   await freshGate.entered;
-  const title = fresh.doc.byId("composer-title");
+  const title = fresh.doc.getElementById("composer-title");
   title.focus();
-  fresh.doc.byId("composer-title").value = "Focus text";
-  fresh.doc.byId("composer-title").emit("input", { target: fresh.doc.byId("composer-title") });
-  fresh.doc.byId("composer-title").setSelectionRange(2, 4, "forward");
+  fresh.doc.getElementById("composer-title").value = "Focus text";
+  fire(fresh.doc.getElementById("composer-title"), "input");
+  fresh.doc.getElementById("composer-title").setSelectionRange(2, 4, "forward");
   freshGate.release();
   await settle();
   assert.equal(fresh.doc.activeElement.getAttribute("id"), "composer-title");
-  assert.equal(fresh.doc.byId("composer-title").selectionStart, 2);
-  assert.equal(fresh.doc.byId("composer-title").selectionEnd, 4);
-  assert.ok(allText(fresh.doc.byId("composer-footer")).includes("Goes to INBOX"));
+  assert.equal(fresh.doc.getElementById("composer-title").selectionStart, 2);
+  assert.equal(fresh.doc.getElementById("composer-title").selectionEnd, 4);
+  assert.ok(allText(fresh.doc.getElementById("composer-footer")).includes("Goes to INBOX"));
 });
 
 test("managed lost reply reconciles by confirmed ID, disables duplicate submit and offers Open task", async () => {
@@ -1663,9 +1663,9 @@ test("managed lost reply reconciles by confirmed ID, disables duplicate submit a
   await connect(harness);
   openViaKey(harness);
   await settle();
-  harness.doc.byId("composer-properties-toggle").click();
+  harness.doc.getElementById("composer-properties-toggle").click();
   await settle();
-  selectValue(harness.doc.byId("composer-priority"), "high");
+  selectValue(harness.doc.getElementById("composer-priority"), "high");
   typeTitle(harness, "Lost managed");
   const loseGate = createGate("node.create", "lose-after");
   gates.push(loseGate);
@@ -1674,19 +1674,19 @@ test("managed lost reply reconciles by confirmed ID, disables duplicate submit a
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 1);
   assert.equal(server.state.writes, 1);
-  assert.equal(harness.doc.byId("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
+  assert.equal(harness.doc.getElementById("composer-status").textContent, "We couldn’t confirm the save. Check the file before trying again.");
   const createdNode = server.state.snapshot.nodes.find((node) => node.title === "Lost managed");
   assert.ok(createdNode && createdNode.id);
 
-  await harness.doc.byId("composer-reload").click();
+  await click(harness.doc.getElementById("composer-reload"));
   await settle();
   assert.equal(harness.app.state.stale, false);
-  assert.match(harness.doc.byId("composer-status").textContent, /Possible match: inbox\.org:\d+/);
-  assert.match(harness.doc.byId("composer-status").textContent, /already exists/);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
-  assert.equal(harness.doc.byId("composer-open-match").hidden, false);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /Possible match: inbox\.org:\d+/);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /already exists/);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-open-match").hidden, false);
   pressModEnter(harness);
-  await harness.doc.byId("composer-submit").click();
+  await click(harness.doc.getElementById("composer-submit"));
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 1);
   assert.equal(countSent(harness.client, "command.preview"), 1);
@@ -1696,10 +1696,10 @@ test("managed lost reply reconciles by confirmed ID, disables duplicate submit a
     1
   );
 
-  await harness.doc.byId("composer-open-match").click();
+  await click(harness.doc.getElementById("composer-open-match"));
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.equal(harness.doc.byId("modal-root").children.length, 0);
+  assert.equal(harness.doc.getElementById("modal-root").children.length, 0);
   const envelope = JSON.parse(storage.getItem("exponential.web.drafts.vault-1") || "null");
   assert.ok(
     envelope === null || envelope.drafts.every((draft) => draft.kind !== "capture")
@@ -1712,9 +1712,9 @@ test("managed duplicate preview error carries path:line and reconciliation disab
   await connect(harness);
   openViaKey(harness);
   await settle();
-  harness.doc.byId("composer-properties-toggle").click();
+  harness.doc.getElementById("composer-properties-toggle").click();
   await settle();
-  selectValue(harness.doc.byId("composer-priority"), "low");
+  selectValue(harness.doc.getElementById("composer-priority"), "low");
   typeTitle(harness, "Duplicate managed");
   harness.app.state.composer.managedId = "task-inbox";
   pressModEnter(harness);
@@ -1724,16 +1724,16 @@ test("managed duplicate preview error carries path:line and reconciliation disab
   assert.equal(countSent(harness.client, "node.create"), 0);
   assert.equal(server.state.writes, 0);
   assert.match(
-    harness.doc.byId("composer-status").textContent,
+    harness.doc.getElementById("composer-status").textContent,
     /Possible match: inbox\.org:2 \(task already exists; no duplicate created\)/
   );
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
-  assert.equal(harness.doc.byId("composer-open-match").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
+  assert.equal(harness.doc.getElementById("composer-open-match").hidden, false);
   pressModEnter(harness);
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 0);
   assert.equal(countSent(harness.client, "command.preview"), 1);
-  await harness.doc.byId("composer-open-match").click();
+  await click(harness.doc.getElementById("composer-open-match"));
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
 });
@@ -1766,8 +1766,8 @@ test("capture-only paged capabilities without node.edit_title still allow New ta
   const harness = setup(server);
   await connect(harness);
   assert.equal(harness.app.state.mode, "paged");
-  assert.equal(harness.doc.byId("new-task").disabled, false);
-  assert.match(harness.doc.byId("new-task").getAttribute("title"), /Create a task/i);
+  assert.equal(harness.doc.getElementById("new-task").disabled, false);
+  assert.match(harness.doc.getElementById("new-task").getAttribute("title"), /Create a task/i);
   openViaKey(harness);
   await settle();
   typeTitle(harness, "Capture only");
@@ -1791,10 +1791,10 @@ test("inline composer errors outside failed phase remain visible", async () => {
   typeTitle(harness, "Missing revision");
   pressModEnter(harness);
   await settle();
-  assert.equal(harness.doc.byId("composer-error").hidden, false);
-  assert.match(harness.doc.byId("composer-error").textContent, /Cannot find the current file revision/);
+  assert.equal(harness.doc.getElementById("composer-error").hidden, false);
+  assert.match(harness.doc.getElementById("composer-error").textContent, /Cannot find the current file revision/);
   assert.equal(countSent(harness.client, "command.preview"), 0);
-  assert.equal(harness.doc.byId("composer-submit").disabled, false);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, false);
 });
 
 const CUSTOM_RELATIVE_SOURCE =
@@ -1936,9 +1936,9 @@ function rowForTitle(root, title) {
 }
 
 async function selectRelativeRow(harness, title) {
-  const row = rowForTitle(harness.doc.byId("view"), title);
+  const row = rowForTitle(harness.doc.getElementById("view"), title);
   assert.ok(row, `missing row ${title}`);
-  await row.click();
+  await click(row);
   await settle();
   assert.ok(harness.app.state.selectedKey, `row ${title} was not selected`);
 }
@@ -1949,16 +1949,16 @@ test("m o opens a managed sibling-below composer with custom workflow state, exa
   await connect(harness);
   const before = server.state.contents["tasks.org"];
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
   assert.equal(harness.app.engine.topLayer().kind, "composer");
-  assert.equal(harness.doc.byId("composer-destination").value, "tasks.org");
+  assert.equal(harness.doc.getElementById("composer-destination").value, "tasks.org");
   assert.equal(harness.app.state.composer.stateValue, "OPEN");
   assert.equal(harness.app.state.composer.relative.placement, "after");
   assert.equal(harness.app.state.composer.relative.anchorId, "parent");
-  const footer = allText(harness.doc.byId("composer-footer"));
+  const footer = allText(harness.doc.getElementById("composer-footer"));
   assert.match(footer, /Managed task/);
   assert.match(footer, /Position: sibling below “Parent”/);
   assert.match(footer, /Goes to OPEN/);
@@ -1987,18 +1987,18 @@ test("m o opens a managed sibling-below composer with custom workflow state, exa
   assert.ok(created);
   assert.equal(harness.app.state.selectedKey, `${created.path}\u0000${created.byte_start}`);
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.match(allText(harness.doc.byId("composer-feedback")), /Created “New sibling” in tasks\.org \(OPEN\)/);
+  assert.match(allText(harness.doc.getElementById("composer-feedback")), /Created “New sibling” in tasks\.org \(OPEN\)/);
   assert.equal(harness.app.state.history.canUndo(), true);
-  const toast = allElements(harness.doc.byId("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast"))[0];
+  const toast = allElements(harness.doc.getElementById("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast"))[0];
   assert.ok(toast);
   assert.match(allText(toast), /Created “New sibling”/);
   const undo = allElements(toast, (node) => node.classList && node.classList.contains("exp-toast-action"))[0];
   assert.ok(undo);
-  await undo.click();
+  await click(undo);
   await settle();
   await settle();
   assert.equal(server.state.contents["tasks.org"], before);
-  assert.equal(harness.doc.byId("history-feedback").textContent, "Undid Create task.");
+  assert.equal(harness.doc.getElementById("history-feedback").textContent, "Undid Create task.");
 });
 
 test("m O opens a sibling-above composer inheriting the selected custom active state and inserts before the subtree", async () => {
@@ -2007,14 +2007,14 @@ test("m O opens a sibling-above composer inheriting the selected custom active s
   await connect(harness);
   const before = server.state.contents["tasks.org"];
   await selectRelativeRow(harness, "Child");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "O", shiftKey: true });
   await settle();
   assert.equal(harness.app.engine.topLayer().kind, "composer");
   assert.equal(harness.app.state.composer.stateValue, "REVIEW");
   assert.equal(harness.app.state.composer.relative.placement, "before");
-  assert.match(allText(harness.doc.byId("composer-footer")), /Position: sibling above “Child”/);
+  assert.match(allText(harness.doc.getElementById("composer-footer")), /Position: sibling above “Child”/);
   assert.match(composerText(harness), /New sibling above/);
   typeTitle(harness, "Above child");
   pressModEnter(harness);
@@ -2038,13 +2038,13 @@ test("Shift+O opens a managed sub-task composer defaulting to the first active n
   await connect(harness);
   const before = server.state.contents["tasks.org"];
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyO", { key: "O", shiftKey: true });
   await settle();
   assert.equal(harness.app.engine.topLayer().kind, "composer");
   assert.equal(harness.app.state.composer.stateValue, "OPEN");
   assert.equal(harness.app.state.composer.relative.placement, "last_child");
-  assert.match(allText(harness.doc.byId("composer-footer")), /Position: sub-task under “Parent”/);
+  assert.match(allText(harness.doc.getElementById("composer-footer")), /Position: sub-task under “Parent”/);
   assert.match(composerText(harness), /New sub-task/);
   typeTitle(harness, "New child");
   pressModEnter(harness);
@@ -2071,7 +2071,7 @@ test("paged sibling create refreshes view.query, selects and focuses the created
   await settle();
   const before = server.state.contents["tasks.org"];
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
@@ -2092,7 +2092,7 @@ test("paged sibling create refreshes view.query, selects and focuses the created
   const created = server.state.snapshot.nodes.find((node) => node.id === apply.params.id);
   assert.ok(created);
   assert.equal(harness.app.state.selectedKey, `${created.path}\u0000${created.byte_start}`);
-  assert.ok(allText(harness.doc.byId("view")).includes("Paged sibling"));
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Paged sibling"));
   assert.equal(harness.doc.activeElement.classList.contains("node"), true);
   assert.ok(allText(harness.doc.activeElement).includes("Paged sibling"));
   assert.equal(harness.app.state.history.canUndo(), true);
@@ -2121,14 +2121,14 @@ test("file nodes fall back to appending top-level tasks for both sibling-below a
   await connect(harness);
   const before = server.state.contents["tasks.org"];
   await selectRelativeRow(harness, "tasks.org");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
   assert.equal(harness.app.engine.topLayer().kind, "composer");
   assert.equal(harness.app.state.composer.relative.placement, "end_of_file");
   assert.equal(harness.app.state.composer.relative.anchorId, null);
-  assert.match(allText(harness.doc.byId("composer-footer")), /Position: end of file \(top level\)/);
+  assert.match(allText(harness.doc.getElementById("composer-footer")), /Position: end of file \(top level\)/);
   assert.match(composerText(harness), /New task/);
   assert.doesNotMatch(composerText(harness), /New sibling (below|above)/);
   typeTitle(harness, "Top level one");
@@ -2164,13 +2164,13 @@ test("relative composer refuses empty titles, preserves fields across stale refu
   const harness = setup(server);
   await connect(harness);
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
   pressModEnter(harness);
   await settle();
-  assert.equal(harness.doc.byId("composer-error").textContent, "Title must not be blank.");
+  assert.equal(harness.doc.getElementById("composer-error").textContent, "Title must not be blank.");
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "node.create"), 0);
   assert.equal(server.state.writes, 0);
@@ -2184,16 +2184,16 @@ test("relative composer refuses empty titles, preserves fields across stale refu
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 0);
   assert.equal(server.state.writes, 0);
-  assert.equal(harness.doc.byId("composer-title").value, "Stale sibling");
+  assert.equal(harness.doc.getElementById("composer-title").value, "Stale sibling");
   assert.equal(harness.app.state.composer.relative.placement, "after");
   assert.equal(harness.app.state.composer.relative.anchorId, "parent");
-  assert.equal(harness.doc.byId("composer-status").textContent, "This file changed. Your draft is here.");
+  assert.equal(harness.doc.getElementById("composer-status").textContent, "This file changed. Your draft is here.");
   const firstPreview = harness.client.sent.find((entry) => entry.method === "command.preview");
   assert.equal(firstPreview.params.params.expected_revisions["tasks.org"], "rev-tasks-1");
-  await harness.doc.byId("composer-reload").click();
+  await click(harness.doc.getElementById("composer-reload"));
   await settle();
   await settle();
-  assert.equal(harness.doc.byId("composer-status").textContent.includes("saved"), false);
+  assert.equal(harness.doc.getElementById("composer-status").textContent.includes("saved"), false);
   pressModEnter(harness);
   await settle();
   await settle();
@@ -2219,7 +2219,7 @@ test("relative draft saves destination, state, placement and anchor, resumes exp
   const first = setup(server, { storage });
   await connect(first);
   await selectRelativeRow(first, "Parent");
-  const view = first.doc.byId("view");
+  const view = first.doc.getElementById("view");
   keydown(first.doc, view, "KeyM", { key: "m" });
   keydown(first.doc, view, "KeyO", { key: "o" });
   await settle();
@@ -2234,9 +2234,9 @@ test("relative draft saves destination, state, placement and anchor, resumes exp
   assert.equal(envelope.drafts[0].fields.placement, "after");
   assert.equal(envelope.drafts[0].fields.anchor_id, "parent");
   assert.equal(envelope.drafts[0].fields.anchor_state, "OPEN");
-  const escape = keydown(first.doc, first.doc.byId("composer-title"), "Escape", { key: "Escape" });
+  const escape = keydown(first.doc, first.doc.getElementById("composer-title"), "Escape", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
-  await first.doc.byId("composer-save-draft").click();
+  await click(first.doc.getElementById("composer-save-draft"));
   await settle();
   assert.equal(first.app.engine.topLayer(), null);
 
@@ -2245,14 +2245,14 @@ test("relative draft saves destination, state, placement and anchor, resumes exp
   await connect(second);
   openViaKey(second);
   await settle();
-  assert.ok(second.doc.byId("composer-resume"));
-  await second.doc.byId("composer-resume").click();
+  assert.ok(second.doc.getElementById("composer-resume"));
+  await click(second.doc.getElementById("composer-resume"));
   await settle();
-  assert.equal(second.doc.byId("composer-title").value, "Draft sibling");
+  assert.equal(second.doc.getElementById("composer-title").value, "Draft sibling");
   assert.equal(second.app.state.composer.relative.placement, "after");
   assert.equal(second.app.state.composer.relative.anchorId, "parent");
   assert.equal(second.app.state.composer.stateValue, "OPEN");
-  assert.equal(second.doc.byId("composer-destination").value, "tasks.org");
+  assert.equal(second.doc.getElementById("composer-destination").value, "tasks.org");
   const before = secondServer.state.contents["tasks.org"];
   pressModEnter(second);
   await settle();
@@ -2276,7 +2276,7 @@ test("relative lost reply never auto-replays, reconciles by confirmed ID after R
   const harness = setup(server, { gates });
   await connect(harness);
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
@@ -2289,23 +2289,23 @@ test("relative lost reply never auto-replays, reconciles by confirmed ID after R
   assert.equal(countSent(harness.client, "node.create"), 1);
   assert.equal(server.state.writes, 1);
   assert.equal(
-    harness.doc.byId("composer-status").textContent,
+    harness.doc.getElementById("composer-status").textContent,
     "We couldn’t confirm the save. Check the file before trying again."
   );
   assert.equal(harness.app.engine.topLayer().kind, "composer");
-  await harness.doc.byId("composer-reload").click();
+  await click(harness.doc.getElementById("composer-reload"));
   await settle();
-  assert.match(harness.doc.byId("composer-status").textContent, /Possible match: tasks\.org:\d+/);
-  assert.match(harness.doc.byId("composer-status").textContent, /already exists/);
-  assert.equal(harness.doc.byId("composer-submit").disabled, true);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /Possible match: tasks\.org:\d+/);
+  assert.match(harness.doc.getElementById("composer-status").textContent, /already exists/);
+  assert.equal(harness.doc.getElementById("composer-submit").disabled, true);
   pressModEnter(harness);
-  await harness.doc.byId("composer-submit").click();
+  await click(harness.doc.getElementById("composer-submit"));
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 1);
   assert.equal(server.state.writes, 1);
   assert.equal((server.state.contents["tasks.org"].match(/Lost sibling/g) || []).length, 1);
-  assert.equal(harness.doc.byId("composer-open-match").hidden, false);
-  await harness.doc.byId("composer-open-match").click();
+  assert.equal(harness.doc.getElementById("composer-open-match").hidden, false);
+  await click(harness.doc.getElementById("composer-open-match"));
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
 });
@@ -2325,12 +2325,12 @@ test("read-only and missing node.create capabilities refuse relative creation wi
   const readOnly = setup(readOnlyServer);
   await connect(readOnly);
   await selectRelativeRow(readOnly, "Existing");
-  const roView = readOnly.doc.byId("view");
+  const roView = readOnly.doc.getElementById("view");
   keydown(readOnly.doc, roView, "KeyM", { key: "m" });
   keydown(readOnly.doc, roView, "KeyO", { key: "o" });
   await settle();
   assert.equal(readOnly.app.engine.topLayer(), null);
-  assert.match(readOnly.doc.byId("announcer").textContent, /read-only|requires node\.create/i);
+  assert.match(readOnly.doc.getElementById("announcer").textContent, /read-only|requires node\.create/i);
   assert.equal(countSent(readOnly.client, "command.preview"), 0);
   assert.equal(countSent(readOnly.client, "node.create"), 0);
   assert.equal(readOnlyServer.state.writes, 0);
@@ -2348,12 +2348,12 @@ test("read-only and missing node.create capabilities refuse relative creation wi
   await paged.app.navigate("/tasks");
   await settle();
   await selectRelativeRow(paged, "Parent");
-  const pagedView = paged.doc.byId("view");
+  const pagedView = paged.doc.getElementById("view");
   keydown(paged.doc, pagedView, "KeyM", { key: "m" });
   keydown(paged.doc, pagedView, "KeyO", { key: "o" });
   await settle();
   assert.equal(paged.app.engine.topLayer(), null);
-  assert.match(paged.doc.byId("announcer").textContent, /node\.create|not available/i);
+  assert.match(paged.doc.getElementById("announcer").textContent, /node\.create|not available/i);
   assert.equal(countSent(paged.client, "command.preview"), 0);
   assert.equal(countSent(paged.client, "node.create"), 0);
   assert.equal(pagedServer.state.writes, 0);
@@ -2370,7 +2370,7 @@ test("Mod+Shift+O from task detail creates a sub-task under the detail task and 
   await settle();
   assert.equal(harness.app.state.detail.model.node.id, "parent");
   const before = server.state.contents["tasks.org"];
-  const detailView = harness.doc.byId("view");
+  const detailView = harness.doc.getElementById("view");
   keydown(harness.doc, detailView, "KeyO", { key: "O", metaKey: true, shiftKey: true });
   await settle();
   assert.ok(harness.app.engine.topLayer());
@@ -2395,8 +2395,8 @@ test("Mod+Shift+O from task detail creates a sub-task under the detail task and 
   assert.equal(harness.app.state.route.kind, "detail");
   assert.equal(harness.app.state.detail.model.node.id, apply.params.id);
   assert.equal(harness.app.state.history.canUndo(), true);
-  assert.match(allText(harness.doc.byId("composer-feedback")), /Created “Detail child” in tasks\.org \(OPEN\)/);
-  const toast = allElements(harness.doc.byId("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast"))[0];
+  assert.match(allText(harness.doc.getElementById("composer-feedback")), /Created “Detail child” in tasks\.org \(OPEN\)/);
+  const toast = allElements(harness.doc.getElementById("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast"))[0];
   assert.ok(toast);
   assert.match(allText(toast), /Created “Detail child”/);
 });
@@ -2408,20 +2408,20 @@ test("relative composer clearing State keeps managed placement and submits node.
   await connect(harness);
   const before = server.state.contents["tasks.org"];
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
-  harness.doc.byId("composer-properties-toggle").click();
+  harness.doc.getElementById("composer-properties-toggle").click();
   await settle();
-  const stateSelect = harness.doc.byId("composer-state");
+  const stateSelect = harness.doc.getElementById("composer-state");
   assert.equal(stateSelect.value, "OPEN");
   assert.match(allText(stateSelect), /Default \(OPEN\)/);
   selectValue(stateSelect, "");
   await settle();
   assert.equal(harness.app.state.composer.stateValue, "");
   assert.equal(harness.app.state.composer.relative.placement, "after");
-  const footer = allText(harness.doc.byId("composer-footer"));
+  const footer = allText(harness.doc.getElementById("composer-footer"));
   assert.match(footer, /Managed task/);
   assert.match(footer, /Position: sibling below “Parent”/);
   assert.match(footer, /Goes to OPEN/);
@@ -2482,7 +2482,7 @@ test("relative create toast never binds a previous undo entry when history canno
   assert.equal(previous.recorded, true);
   assert.equal(harness.app.state.history.canUndo(), true);
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
@@ -2492,9 +2492,9 @@ test("relative create toast never binds a previous undo entry when history canno
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 1);
   assert.equal(harness.app.state.composer, null);
-  assert.equal(allElements(harness.doc.byId("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast")).length, 0);
+  assert.equal(allElements(harness.doc.getElementById("toast-viewport"), (node) => node.classList && node.classList.contains("exp-toast")).length, 0);
   assert.equal(harness.app.state.history.peekUndo().label, "Edit title");
-  assert.match(allText(harness.doc.byId("composer-feedback")), /Created “Unrecorded sibling”/);
+  assert.match(allText(harness.doc.getElementById("composer-feedback")), /Created “Unrecorded sibling”/);
 });
 
 test("relative create outside the current filtered view restores invoking focus and offers Open task", async () => {
@@ -2507,7 +2507,7 @@ test("relative create outside the current filtered view restores invoking focus 
   await harness.app.navigate("/tasks");
   await settle();
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
@@ -2517,9 +2517,9 @@ test("relative create outside the current filtered view restores invoking focus 
   await settle();
   assert.equal(countSent(harness.client, "node.create"), 1);
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.match(allText(harness.doc.byId("composer-feedback")), /Created “Filtered sibling”/);
-  assert.equal(harness.doc.byId("composer-open-task").hidden, false);
-  assert.equal(harness.doc.byId("composer-open-task").textContent, "Open task");
+  assert.match(allText(harness.doc.getElementById("composer-feedback")), /Created “Filtered sibling”/);
+  assert.equal(harness.doc.getElementById("composer-open-task").hidden, false);
+  assert.equal(harness.doc.getElementById("composer-open-task").textContent, "Open task");
   assert.equal(harness.doc.activeElement.classList.contains("node"), true);
   assert.match(allText(harness.doc.activeElement), /Parent/);
   assert.notEqual(harness.doc.activeElement, harness.doc.body);
@@ -2541,12 +2541,12 @@ test("relative creation refuses unmanaged no-ID headlines locally with zero RPCs
   const harness = setup(server);
   await connect(harness);
   await selectRelativeRow(harness, "Unmanaged task");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.match(harness.doc.byId("announcer").textContent, /no Org ID|identified headline/i);
+  assert.match(harness.doc.getElementById("announcer").textContent, /no Org ID|identified headline/i);
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "node.create"), 0);
   assert.equal(server.state.writes, 0);
@@ -2558,16 +2558,16 @@ test("pristine relative composer closes cleanly without draft prompt or local dr
   const harness = setup(server, { storage });
   await connect(harness);
   await selectRelativeRow(harness, "Parent");
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   keydown(harness.doc, view, "KeyM", { key: "m" });
   keydown(harness.doc, view, "KeyO", { key: "o" });
   await settle();
   assert.equal(harness.app.engine.topLayer().kind, "composer");
-  assert.equal(harness.doc.byId("composer-save-draft"), null);
-  keydown(harness.doc, harness.doc.byId("composer-title"), "Escape", { key: "Escape" });
+  assert.equal(harness.doc.getElementById("composer-save-draft"), null);
+  keydown(harness.doc, harness.doc.getElementById("composer-title"), "Escape", { key: "Escape" });
   await settle();
   assert.equal(harness.app.engine.topLayer(), null);
-  assert.equal(harness.doc.byId("modal-root").children.length, 0);
+  assert.equal(harness.doc.getElementById("modal-root").children.length, 0);
   assert.equal(storage.getItem("exponential.web.drafts.vault-1"), null);
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "node.create"), 0);
@@ -2610,7 +2610,7 @@ test("legacy relative drafts derive anchor metadata and capture-only services re
   await connect(harness);
   openViaKey(harness);
   await settle();
-  await harness.doc.byId("composer-resume").click();
+  await click(harness.doc.getElementById("composer-resume"));
   await settle();
   assert.equal(harness.app.state.composer.relative.anchorState, "REVIEW");
   assert.equal(harness.app.state.composer.relative.anchorTerminal, false);
@@ -2648,27 +2648,27 @@ test("legacy relative drafts derive anchor metadata and capture-only services re
   await connect(restricted);
   assert.equal(restricted.app.state.mode, "paged");
   const resumeFromList = allElements(
-    restricted.doc.byId("drafts-list"),
+    restricted.doc.getElementById("drafts-list"),
     (node) => node.getAttribute && node.getAttribute("data-draft-action") === "recover"
   )[0];
   assert.ok(resumeFromList);
-  await resumeFromList.click();
+  await click(resumeFromList);
   await settle();
   assert.equal(restricted.app.engine.topLayer(), null);
-  assert.match(restricted.doc.byId("announcer").textContent, /requires node\.create/);
-  assert.doesNotMatch(restricted.doc.byId("announcer").textContent, /Capture draft resumed/);
+  assert.match(restricted.doc.getElementById("announcer").textContent, /requires node\.create/);
+  assert.doesNotMatch(restricted.doc.getElementById("announcer").textContent, /Capture draft resumed/);
   assert.equal(countSent(restricted.client, "command.preview"), 0);
   assert.equal(countSent(restricted.client, "node.create"), 0);
   // Opening the normal composer and clicking Resume draft must also refuse
   // without mutating the composer or claiming success.
   openViaKey(restricted);
   await settle();
-  const resumeButton = restricted.doc.byId("composer-resume");
+  const resumeButton = restricted.doc.getElementById("composer-resume");
   if (resumeButton) {
-    await resumeButton.click();
+    await click(resumeButton);
     await settle();
   }
   assert.equal(restricted.app.state.composer ? restricted.app.state.composer.relative : null, null);
-  assert.doesNotMatch(restricted.doc.byId("announcer").textContent, /Capture draft resumed/);
+  assert.doesNotMatch(restricted.doc.getElementById("announcer").textContent, /Capture draft resumed/);
   assert.equal(restrictedServer.state.writes, 0);
 });

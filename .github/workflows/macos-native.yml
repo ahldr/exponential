@@ -26,7 +26,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - uses: nix-community/cache-nix-action@v6
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock') }}
+          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.nix', 'flake.lock', 'crates/daemon/web/package-lock.json') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
           gc-max-store-size-macos: 4G
       - name: Expose Nix Rust toolchain for cache key
@@ -43,6 +43,10 @@ jobs:
           nix develop -c cargo --version
       - name: Run native workspace tests outside daemon
         run: nix develop -c cargo test --locked --workspace --exclude exponential-daemon
+      - name: Verify the locked web toolchain
+        run: nix flake check
+      - name: Build workspace
+        run: nix develop -c cargo build --workspace --locked
       - name: Run native daemon tests
         if: always() && !cancelled()
         run: nix develop -c cargo test --locked -p exponential-daemon

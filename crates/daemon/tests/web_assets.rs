@@ -120,22 +120,6 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "id=\"live-assertive\"",
         "aria-live=\"assertive\"",
         "src=\"/boot.js\"",
-        "src=\"/safe-dom.js\"",
-        "src=\"/dates.js\"",
-        "src=\"/fields.js\"",
-        "src=\"/bulk.js\"",
-        "src=\"/signals.js\"",
-        "src=\"/controls.js\"",
-        "src=\"/views.js\"",
-        "src=\"/surfaces.js\"",
-        "src=\"/conflicts.js\"",
-        "src=\"/remap.js\"",
-        "src=\"/dom.js\"",
-        "src=\"/workspace.js\"",
-        "src=\"/dispatcher.js\"",
-        "src=\"/drafts.js\"",
-        "src=\"/history.js\"",
-        "src=\"/composer.js\"",
         "id=\"drafts-section\"",
         "id=\"drafts-list\"",
         "id=\"draft-storage-status\"",
@@ -145,9 +129,6 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
         "id=\"history-redo-reason\"",
         "id=\"history-feedback\"",
         "href=\"/favicon.ico\"",
-        "src=\"/pwa-policy.js\"",
-        "src=\"/pwa.js\"",
-        "src=\"/export.js\"",
         "src=\"/app.js\"",
         "id=\"export-csv\"",
         "id=\"export-markdown\"",
@@ -166,51 +147,10 @@ fn bundled_shell_exposes_landmarks_icons_and_local_assets() {
     ] {
         assert!(html.contains(expected), "shell missing {expected}");
     }
-    assert_eq!(
-        html.matches("src=\"/workspace.js\"").count(),
-        1,
-        "workspace script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/conflicts.js\"").count(),
-        1,
-        "conflicts script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/remap.js\"").count(),
-        1,
-        "remap script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/dispatcher.js\"").count(),
-        1,
-        "dispatcher script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/drafts.js\"").count(),
-        1,
-        "drafts script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/history.js\"").count(),
-        1,
-        "history script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/fields.js\"").count(),
-        1,
-        "fields script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/bulk.js\"").count(),
-        1,
-        "bulk script tag must appear once"
-    );
-    assert_eq!(
-        html.matches("src=\"/composer.js\"").count(),
-        1,
-        "composer script tag must appear once"
-    );
+    assert_eq!(html.matches("<script ").count(), 2);
+    assert!(html.contains("<script src=\"/boot.js\"></script>"));
+    assert!(html.contains("<script src=\"/app.js\" defer></script>"));
+    assert!(!html.contains("/pwa-policy.js"));
     assert!(!html.contains("role=\"application\""));
     assert!(!html.contains("http://"));
     assert!(!html.contains("https://"));
@@ -366,25 +306,7 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
 
     for (path, expected_type) in [
         ("/boot.js", "text/javascript"),
-        ("/safe-dom.js", "text/javascript"),
-        ("/dates.js", "text/javascript"),
-        ("/fields.js", "text/javascript"),
-        ("/bulk.js", "text/javascript"),
-        ("/signals.js", "text/javascript"),
-        ("/controls.js", "text/javascript"),
-        ("/views.js", "text/javascript"),
-        ("/surfaces.js", "text/javascript"),
-        ("/conflicts.js", "text/javascript"),
-        ("/remap.js", "text/javascript"),
-        ("/dom.js", "text/javascript"),
-        ("/workspace.js", "text/javascript"),
-        ("/dispatcher.js", "text/javascript"),
-        ("/drafts.js", "text/javascript"),
-        ("/history.js", "text/javascript"),
-        ("/composer.js", "text/javascript"),
         ("/pwa-policy.js", "text/javascript"),
-        ("/pwa.js", "text/javascript"),
-        ("/export.js", "text/javascript"),
         ("/app.js", "text/javascript"),
     ] {
         let (headers, body) = get(addr, path);
@@ -418,6 +340,48 @@ fn bundled_assets_fonts_and_license_are_served_locally() {
         ] {
             assert!(!source.contains(forbidden), "{path} contains {forbidden}");
         }
+    }
+
+    let (_, bundle) = get(addr, "/app.js");
+    assert_eq!(bundle, include_bytes!(concat!(env!("OUT_DIR"), "/app.js")));
+    assert!(text(&bundle).starts_with("(function(){"));
+    let (headers, notice) = get(addr, "/SOLID-LICENSE.txt");
+    assert_eq!(status(&headers), 200);
+    assert!(headers.contains("text/plain"));
+    assert!(text(&notice).contains("MIT License"));
+    assert!(text(&notice).contains("Ryan Carniato"));
+    for private_path in [
+        "/bulk.js",
+        "/commands.js",
+        "/composer.js",
+        "/conflicts.js",
+        "/controls.js",
+        "/dates.js",
+        "/dispatcher.js",
+        "/dom.js",
+        "/drafts.js",
+        "/export.js",
+        "/fields.js",
+        "/help.js",
+        "/history.js",
+        "/keys.js",
+        "/palette.js",
+        "/pwa.js",
+        "/remap.js",
+        "/safe-dom.js",
+        "/signals.js",
+        "/surfaces.js",
+        "/views.js",
+        "/workspace.js",
+        "/app.js.map",
+        "/app.mjs",
+        "/browser.mjs",
+        "/client.cjs",
+        "/package-lock.json",
+        "/test-fixtures/visual.mjs",
+        "/node_modules/solid-js/package.json",
+    ] {
+        assert_eq!(status(&get(addr, private_path).0), 404, "{private_path}");
     }
 
     for (path, minimum) in [
@@ -723,88 +687,61 @@ fn service_worker_and_asset_version_are_versioned_no_store_and_host_checked() {
 }
 
 #[test]
-fn pwa_policy_and_controller_assets_are_served_with_strict_csp_no_remote_or_unsafe_dom() {
+fn worker_only_policy_is_served_and_the_controller_is_bundled() {
     let (server, _) = web_server();
     let addr = server.local_addr();
-    for (path, expected) in [
-        (
-            "/pwa-policy.js",
-            &[
-                "STATIC_ASSETS",
-                "/manifest.webmanifest",
-                "/icons/icon-maskable-512.png",
-                "/asset-version.json",
-                "classifyRequest",
-                "exponential-shell-",
-            ][..],
-        ),
-        (
-            "/pwa.js",
-            &[
-                "createPwaController",
-                "/asset-version.json",
-                "SERVICE_UNAVAILABLE_MESSAGE",
-                "UPDATE_MESSAGE",
-                "Local service unavailable",
-                "New shell version available",
-                "serviceWorker",
-                "updateViaCache",
-                "GET_VERSION",
-                "SKIP_WAITING",
-                "no-store",
-            ][..],
-        ),
+    let (headers, body) = get(addr, "/pwa-policy.js");
+    assert_eq!(status(&headers), 200);
+    assert!(headers.contains("text/javascript; charset=utf-8"));
+    assert!(headers.contains("no-store"));
+    assert!(headers.contains("nosniff"));
+    assert!(headers.contains("referrer-policy: no-referrer"));
+    assert!(headers.contains("cross-origin-resource-policy: same-origin"));
+    assert!(headers.contains("default-src 'none'"));
+    assert!(headers.contains("worker-src 'self'"));
+    assert!(!headers.contains("unsafe-inline"));
+    let policy = text(&body);
+    for needle in [
+        "STATIC_ASSETS",
+        "/manifest.webmanifest",
+        "/icons/icon-maskable-512.png",
+        "/asset-version.json",
+        "classifyRequest",
+        "exponential-shell-",
+        "\"/api\"",
+        "\"/api/\"",
     ] {
-        let (headers, body) = get(addr, path);
-        assert_eq!(status(&headers), 200, "{path}");
-        assert!(
-            headers.contains("text/javascript; charset=utf-8"),
-            "{path} type"
-        );
-        assert!(headers.contains("no-store"), "{path} no-store");
-        assert!(headers.contains("nosniff"), "{path} nosniff");
-        assert!(headers.contains("referrer-policy: no-referrer"), "{path}");
-        assert!(
-            headers.contains("cross-origin-resource-policy: same-origin"),
-            "{path}"
-        );
-        assert!(headers.contains("default-src 'none'"), "{path} CSP");
-        assert!(headers.contains("worker-src 'self'"), "{path} CSP");
-        assert!(!headers.contains("unsafe-inline"), "{path} CSP");
-        let source = text(&body);
-        for needle in expected {
-            assert!(source.contains(needle), "{path} missing {needle}");
-        }
-        for forbidden in [
-            "http://",
-            "https://",
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-            "eval(",
-            "new Function",
-            "localStorage",
-            "sessionStorage",
-            "indexedDB",
-            "Authorization",
-            "Bearer ",
-        ] {
-            assert!(!source.contains(forbidden), "{path} contains {forbidden}");
-        }
+        assert!(policy.contains(needle), "policy missing {needle}");
     }
-    let (policy_headers, policy_body) = get(addr, "/pwa-policy.js");
-    assert_eq!(status(&policy_headers), 200);
-    let policy = text(&policy_body);
-    assert!(
-        policy.contains("\"/api\""),
-        "policy explicitly excludes API"
-    );
-    assert!(policy.contains("\"/api/"));
-    let (controller_headers, controller_body) = get(addr, "/pwa.js");
-    assert_eq!(status(&controller_headers), 200);
-    let controller = text(&controller_body);
-    assert!(!controller.contains("/api"));
-    assert!(!controller.to_ascii_lowercase().contains("token"));
-    assert!(!controller.contains("caches."));
+    for forbidden in [
+        "http://",
+        "https://",
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+        "localStorage",
+        "sessionStorage",
+        "indexedDB",
+        "Authorization",
+        "Bearer ",
+    ] {
+        assert!(!policy.contains(forbidden), "policy contains {forbidden}");
+    }
+    let (_, bundle) = get(addr, "/app.js");
+    let bundle = text(&bundle);
+    for needle in [
+        "/asset-version.json",
+        "Local service unavailable",
+        "New shell version available",
+        "serviceWorker",
+        "updateViaCache",
+        "GET_VERSION",
+        "SKIP_WAITING",
+        "no-store",
+    ] {
+        assert!(bundle.contains(needle), "bundle missing {needle}");
+    }
 }

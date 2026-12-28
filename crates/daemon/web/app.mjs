@@ -1,48 +1,42 @@
-"use strict";
+import { createRoot, onCleanup } from "solid-js";
+import ExpDom from "./dom.js";
+import Commands from "./commands.js";
+import Keys from "./keys.js";
+import Palette from "./palette.js";
+import Help from "./help.js";
+import Remap from "./remap.js";
+import ExportModule from "./export.js";
+import Conflicts from "./conflicts.js";
+import Workspace from "./workspace.js";
+import Dispatcher from "./dispatcher.js";
+import Drafts from "./drafts.js";
+import History from "./history.js";
+import Fields from "./fields.js";
+import Bulk from "./bulk.js";
+import Composer from "./composer.js";
 
-const ExpDom =
-  typeof module !== "undefined" && module.exports ? require("./dom.js") : window.ExpDom;
-
-const RECONNECT_INTERVAL_MS = 3000;
+export const RECONNECT_INTERVAL_MS = 3000;
 const FILTER_DEBOUNCE_MS = 150;
 const PWA_SERVICE_STATE_EVENT = "exp:pwa-service-state";
 
-const Modules =
-  typeof require === "function"
-    ? {
-        commands: require("./commands.js"),
-        keys: require("./keys.js"),
-        palette: require("./palette.js"),
-        help: require("./help.js"),
-        remap: require("./remap.js"),
-        exportModule: require("./export.js"),
-        conflicts: require("./conflicts.js"),
-        workspace: require("./workspace.js"),
-        dispatcher: require("./dispatcher.js"),
-        drafts: require("./drafts.js"),
-        history: require("./history.js"),
-        fields: require("./fields.js"),
-        bulk: require("./bulk.js"),
-        composer: require("./composer.js"),
-      }
-    : {
-        fields: globalThis.ExpFields,
-        bulk: globalThis.ExponentialBulk,
-        commands: globalThis.ExponentialCommands,
-        keys: globalThis.ExponentialKeys,
-        palette: globalThis.ExponentialPalette,
-        help: globalThis.ExponentialHelp,
-        remap: globalThis.ExponentialRemap,
-        exportModule: globalThis.ExponentialExport,
-        conflicts: globalThis.ExponentialConflicts,
-        workspace: globalThis.ExponentialWorkspace,
-        dispatcher: globalThis.ExponentialDispatcher,
-        drafts: globalThis.ExponentialDrafts,
-        history: globalThis.ExponentialHistory,
-        composer: globalThis.ExponentialComposer,
-      };
+const Modules = {
+  commands: Commands,
+  keys: Keys,
+  palette: Palette,
+  help: Help,
+  remap: Remap,
+  exportModule: ExportModule,
+  conflicts: Conflicts,
+  workspace: Workspace,
+  dispatcher: Dispatcher,
+  drafts: Drafts,
+  history: History,
+  fields: Fields,
+  bulk: Bulk,
+  composer: Composer,
+};
 
-function createCommandHandlerMap(registry, groups) {
+export function createCommandHandlerMap(registry, groups) {
   const handlers = new Map();
   for (const [groupName, entries] of Object.entries(groups || {})) {
     if (!Array.isArray(entries)) {
@@ -68,15 +62,198 @@ function createCommandHandlerMap(registry, groups) {
   return handlers;
 }
 
-function createApp(options) {
+export function createApp(options) {
+  return createRoot((dispose) => mountApp(options, dispose));
+}
+
+class ExpiredConnection extends Error {
+  constructor() {
+    super("connection expired");
+    this.name = "ExpiredConnection";
+    this.expired = true;
+  }
+}
+
+function mountApp(options, dispose) {
   const HistoryApi = Modules.history;
   const HISTORY_UNDO_METHOD = "history" + ".undo";
   const HISTORY_REDO_METHOD = "history" + ".redo";
   const doc = options.document;
   const win = options.window;
   const fetch = options.fetch;
-  const schedule =
-    options.schedule || ((callback, milliseconds) => setInterval(callback, milliseconds));
+  const schedule = options.schedule || win.setInterval.bind(win);
+  const cancelSchedule = options.cancelSchedule || win.clearInterval.bind(win);
+  const startTimeout = options.setTimeout || win.setTimeout.bind(win);
+  const cancelTimeout = options.clearTimeout || win.clearTimeout.bind(win);
+  const timeouts = new Set();
+  const listeners = [];
+  let disposed = false;
+  let connection = 0;
+
+  function listen(target, type, listener, capture = false) {
+    target.addEventListener(type, listener, capture);
+    listeners.push(() => target.removeEventListener?.(type, listener, capture));
+  }
+
+  function scheduleTimeout(callback, milliseconds) {
+    if (disposed) return null;
+    const timer = startTimeout(() => {
+      timeouts.delete(timer);
+      if (!disposed) callback();
+    }, milliseconds);
+    timeouts.add(timer);
+    return timer;
+  }
+
+  function clearScheduledTimeout(timer) {
+    if (timeouts.delete(timer)) cancelTimeout(timer);
+  }
+
+  function currentConnection(id) {
+    return !disposed && connection === id;
+  }
+
+  function assertCurrentConnection(id) {
+    if (!currentConnection(id)) throw new ExpiredConnection();
+  }
+
+  function feedbackCurrent(epoch, feedback) {
+    if (currentConnection(epoch)) return true;
+    return !disposed && Boolean(feedback && feedback.reconciled);
+  }
+
+  function guardFeedback(handler, epoch = connection) {
+    return (feedback) => {
+      if (!feedbackCurrent(epoch, feedback)) return;
+      return handler(feedback);
+    };
+  }
+
+  function guardCallback(callback, epoch = connection) {
+    return (...args) => {
+      if (!currentConnection(epoch)) return undefined;
+      return callback(...args);
+    };
+  }
+
+  function guardRefresh(callback, epoch = connection) {
+    return async (...args) => {
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
+      const result = await callback(...args);
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
+      return result;
+    };
+  }
+
+  function clearConnectionCommandState() {
+    const feedback = state.commandFeedback;
+    const pendingFeedback =
+      !feedback ||
+      ["pending", "saving", "acknowledged"].includes(feedback.phase);
+    if (pendingFeedback) {
+      state.saving = false;
+      state.commandFeedback = null;
+      state.editNotice = "";
+    }
+    if (state.structurePending) {
+      state.structurePending = false;
+      state.structureFeedback = null;
+    }
+    state.historyPending = false;
+    state.lifecyclePending = null;
+    state.boardPending = null;
+    state.treePending = null;
+    state.bulkPending = null;
+    const bulkDialog = state.bulkDialog;
+    if (bulkDialog) {
+      if (bulkDialog.phase === "applying" || bulkDialog.phase === "refreshing") {
+        if (bulkDialog.preview) {
+          bulkDialog.phase = "preview";
+          bulkDialog.savingVisible = false;
+          bulkDialog.refreshing = false;
+          state.modalFocusKey = "bulk:cancel";
+        } else {
+          closeBulkDialog({ restoreFocus: false, closeLayer: true });
+        }
+      } else if (bulkDialog.phase === "previewing") {
+        const action = Modules.bulk ? Modules.bulk.action(bulkDialog.actionId) : null;
+        if (bulkDialog.preview) {
+          bulkDialog.phase = "preview";
+          state.modalFocusKey = "bulk:cancel";
+        } else if (action && action.requiresInput) {
+          bulkDialog.phase = "pick";
+          state.modalFocusKey = "bulk:input";
+        } else {
+          closeBulkDialog({ restoreFocus: false, closeLayer: true });
+        }
+      }
+    }
+    state.selectionBusy = false;
+    if (state.selectionDialog) state.selectionDialog.busy = false;
+    const composer = state.composer;
+    if (composer) {
+      const pending =
+        composer.pending ||
+        composer.acknowledged ||
+        ["pending", "saving", "acknowledged"].includes(composer.phase);
+      if (pending) {
+        composer.pending = false;
+        composer.acknowledged = false;
+        composer.savingVisible = false;
+        if (["pending", "saving", "acknowledged"].includes(composer.phase)) {
+          composer.phase = "idle";
+        }
+      }
+      if (pending || composer.reloading) composer.reloading = false;
+    }
+    for (const [key, entry] of state.fieldFeedback) {
+      if (
+        entry &&
+        ["pending", "saving", "acknowledged"].includes(entry.phase)
+      ) {
+        state.fieldFeedback.delete(key);
+      }
+    }
+    state.reloading = false;
+    state.checking = false;
+  }
+
+  function syncConnectionCommandUi() {
+    syncLifecyclePendingDom();
+    if (state.detail) state.detail.pending = false;
+    syncBoardPendingDom();
+    if (state.composer) {
+      updateComposerUi();
+      syncComposerLayer();
+    }
+    updateAllFieldFeedbackDom();
+    if (state.inlineEditor) syncInlineTitleEditorDom();
+    if (state.bulkDialog) {
+      syncBulkModalPending(false);
+      renderModal();
+      syncBackgroundInert();
+    } else if (state.selectionDialog) {
+      renderModal();
+      syncBackgroundInert();
+    }
+    if (isPaged()) {
+      refreshPagedSelectionDom();
+      renderSelectionToolbar();
+      updatePagedControls();
+    }
+    updateEditPanel();
+    syncEngineState();
+  }
+
+  const shell = Array.from(doc.querySelectorAll("#app-shell, #palette-layer, #help-layer, #announcer"),
+    (node) => [node, node.cloneNode(true)]);
+  const rootElement = doc.documentElement;
+  const rootAttributes = rootElement
+    ? ["data-theme", "data-density", "data-text-size"].map((name) => [
+        name,
+        rootElement.getAttribute(name),
+      ])
+    : [];
   const now = options.now || (() => new Date());
   const confirmExport = typeof options.confirm === "function" ? options.confirm : null;
   const downloadExport =
@@ -87,10 +264,6 @@ function createApp(options) {
           typeof Modules.exportModule.downloadTextFile === "function" &&
           Modules.exportModule.downloadTextFile(payload, { window: win, document: doc })
       ));
-  const scheduleTimeout =
-    options.setTimeout || ((callback, milliseconds) => setTimeout(callback, milliseconds));
-  const clearScheduledTimeout =
-    options.clearTimeout || ((timer) => clearTimeout(timer));
 
   const tokenInput = doc.querySelector("#token");
   const launch = consumeLaunchToken(win);
@@ -1357,6 +1530,7 @@ function createApp(options) {
   }
 
   async function resolveAllSelectionNodes(expectedTotal) {
+    const epoch = connection;
     const source = state.source;
     if (!source || !source.can("paged")) return { ok: false, reason: "No view is loaded." };
     if (state.stale) return { ok: false, reason: "The view is stale; reload before resolving all results." };
@@ -1385,7 +1559,7 @@ function createApp(options) {
       Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50);
     let pages = 0;
     while (cursor) {
-      if (source !== state.source) {
+      if (source !== state.source || !currentConnection(epoch)) {
         return { ok: false, reason: "The connection changed while resolving all results." };
       }
       if (pages > 1000) {
@@ -1403,7 +1577,7 @@ function createApp(options) {
           snapshotRevision: revision || state.snapshotRevision,
         });
       } catch (error) {
-        if (source !== state.source) {
+        if (source !== state.source || !currentConnection(epoch)) {
           return { ok: false, reason: "The connection changed while resolving all results." };
         }
         return {
@@ -1414,7 +1588,7 @@ function createApp(options) {
               : `Could not resolve remaining results: ${error && error.message ? error.message : "request failed"}.`,
         };
       }
-      if (source !== state.source) {
+      if (source !== state.source || !currentConnection(epoch)) {
         return { ok: false, reason: "The connection changed while resolving all results." };
       }
       if (!response || response.unchanged) {
@@ -1459,6 +1633,7 @@ function createApp(options) {
   }
 
   async function performSelectAllResolved(options) {
+    const epoch = connection;
     const config = options || {};
     const workspace = state.workspace;
     const source = state.source;
@@ -1466,7 +1641,11 @@ function createApp(options) {
     if (!workspace) return { kind: "unavailable", reason: "No view is loaded." };
     const total = Math.max(Number(workspace.total) || 0, (workspace.nodes || []).length);
     const resolved = await resolveAllSelectionNodes(total);
-    if (state.source !== source || state.workspace !== workspace) {
+    if (
+      !currentConnection(epoch) ||
+      state.source !== source ||
+      state.workspace !== workspace
+    ) {
       return { kind: "unavailable", reason: "The view or connection changed while resolving all results." };
     }
     if (!resolved.ok) {
@@ -1742,6 +1921,7 @@ function createApp(options) {
 
   async function runBulkPreview(dialog) {
     if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    const id = connection;
     const bulk = Modules.bulk;
     const action = bulk ? bulk.action(dialog.actionId) : null;
     if (!action) return { kind: "disabled", reason: "Bulk action is not registered." };
@@ -1779,6 +1959,7 @@ function createApp(options) {
           });
           return { target, item, preview };
         } catch (error) {
+          if (error instanceof ExpiredConnection) return { target, item: null, expired: true };
           const info =
             error instanceof RpcFailure
               ? { code: error.code, message: error.message, data: error.data || null }
@@ -1791,6 +1972,9 @@ function createApp(options) {
         }
       })
     );
+    if (!currentConnection(id) || previews.some((entry) => entry.expired)) {
+      return { kind: "ignored" };
+    }
     if (state.bulkDialog !== dialog || dialog.token !== token) return { kind: "ignored" };
     const stale = previews.find((entry) => entry.error && entry.error.code === -32003);
     if (stale) {
@@ -1856,7 +2040,7 @@ function createApp(options) {
   }
 
   function handleBulkApplied(dialog, action, result) {
-    if (!dialog || state.bulkDialog !== dialog) return;
+    if (disposed || !dialog || state.bulkDialog !== dialog) return;
     const bulk = Modules.bulk;
     const receipts = bulk.receiptsFromBatch(dialog.targets, result || {});
     dialog.receipts = receipts;
@@ -1904,7 +2088,7 @@ function createApp(options) {
   }
 
   function handleBulkDispatchState(dialog, action, feedback) {
-    if (feedback.reconciled) return;
+    if (disposed || feedback.reconciled) return;
     const phase = feedback.phase;
     const current = state.bulkDialog === dialog;
     if (!current) return;
@@ -2107,6 +2291,8 @@ function createApp(options) {
   }
 
   async function refreshPagedAfterBulk(dialog) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -2123,12 +2309,15 @@ function createApp(options) {
         null;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: route.orgId, key: route.key }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     state.connected = true;
@@ -2283,6 +2472,7 @@ function createApp(options) {
 
   async function applyBulkDialog(dialog) {
     if (!dialog || state.bulkDialog !== dialog) return { kind: "ignored" };
+    const id = connection;
     const reason = bulkPreviewApplyDisabledReason(dialog);
     if (reason) {
       announce(reason);
@@ -2329,13 +2519,16 @@ function createApp(options) {
         retryScope: state.retryScope,
         params: { items },
         actorLabel: "browser-preview",
-        onApplied: ({ result }) => {
+        onApplied: guardCallback(({ result }) => {
           handleBulkApplied(dialog, action, result);
-        },
-        refresh: async () => refreshPagedAfterBulk(dialog),
-        onState: (feedback) => handleBulkDispatchState(dialog, action, feedback),
+        }, id),
+        refresh: guardRefresh(async () => refreshPagedAfterBulk(dialog), id),
+        onState: guardFeedback((feedback) => handleBulkDispatchState(dialog, action, feedback), id),
       });
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(id)) {
+        return { kind: "ignored" };
+      }
       const errorInfo = {
         transport: true,
         message: error && error.message ? error.message : "network error",
@@ -2343,6 +2536,7 @@ function createApp(options) {
       outcome = { kind: "failed", stage: "apply", error: errorInfo };
       handleBulkDispatchState(dialog, action, { phase: "failed", stage: "apply", error: errorInfo });
     }
+    if (!currentConnection(id)) return { kind: "ignored" };
     if (state.bulkPending === pendingRef) state.bulkPending = null;
     syncBulkModalPending(false);
     refreshPagedSelectionDom();
@@ -2962,7 +3156,7 @@ function createApp(options) {
   }
 
   function recordAppliedMutation(commandId, result, options) {
-    if (!result || result.changed === false || !historyStore) return null;
+    if (disposed || !result || result.changed === false || !historyStore) return null;
     const config = options || {};
     const command = registry ? registry.get(commandId) : null;
     const label =
@@ -3632,6 +3826,7 @@ function createApp(options) {
         );
       }
     } catch (error) {
+      if (error instanceof ExpiredConnection) return;
       if (requestId !== state.diagnostics.requestId) return;
       state.diagnostics.loading = false;
       const info = classifyDiagnosticsError(error);
@@ -3701,31 +3896,40 @@ function createApp(options) {
   }
 
   async function rpc(method, params) {
+    const id = connection;
+    assertCurrentConnection(id);
     const body = { jsonrpc: "2.0", method, id: state.nextId };
     state.nextId += 1;
     if (params !== undefined) body.params = params;
     const token = tokenInput ? String(tokenInput.value || "").trim() : "";
-    const response = await fetch("/api", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      cache: "no-store",
-    });
-    if (response.status === 401) {
-      requireReauthentication();
-      throw new RpcFailure(response.status, `HTTP ${response.status}`);
+    try {
+      const response = await fetch("/api", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+        cache: "no-store",
+      });
+      assertCurrentConnection(id);
+      if (response.status === 401) {
+        requireReauthentication();
+        throw new RpcFailure(response.status, `HTTP ${response.status}`);
+      }
+      if (!response.ok) {
+        throw new RpcFailure(response.status, `HTTP ${response.status}`);
+      }
+      const payload = await response.json();
+      assertCurrentConnection(id);
+      if (payload.error) {
+        throw new RpcFailure(payload.error.code, payload.error.message, payload.error.data);
+      }
+      return payload.result;
+    } catch (error) {
+      assertCurrentConnection(id);
+      throw error;
     }
-    if (!response.ok) {
-      throw new RpcFailure(response.status, `HTTP ${response.status}`);
-    }
-    const payload = await response.json();
-    if (payload.error) {
-      throw new RpcFailure(payload.error.code, payload.error.message, payload.error.data);
-    }
-    return payload.result;
   }
 
   function storage() {
@@ -6838,6 +7042,7 @@ function createApp(options) {
       const result = await rpc("mutations.retry_scope");
       state.retryScope = result.retry_scope;
     } catch (error) {
+      if (error instanceof ExpiredConnection) return;
       state.retryScope = null;
     }
   }
@@ -6950,6 +7155,7 @@ function createApp(options) {
   }
 
   async function refreshSnapshot() {
+    const id = connection;
     setTitleFeedback("");
     const snapshot = await rpc("vault.snapshot", { today: localIsoDate() });
     if (
@@ -6968,9 +7174,11 @@ function createApp(options) {
     }
     applySnapshot(snapshot);
     await fetchRetryScope();
+    if (!currentConnection(id)) return false;
     setStale(null);
     if (isConflictsRoute()) {
       await loadDiagnostics({ background: false });
+      if (!currentConnection(id)) return false;
       if (state.connected) setStatus("Connected");
     } else {
       setStatus("Connected");
@@ -6979,6 +7187,12 @@ function createApp(options) {
   }
 
   async function connectToVault() {
+    if (disposed) return;
+    const id = ++connection;
+    commandDispatcher.reset({ preserveSettled: true });
+    clearConnectionCommandState();
+    syncConnectionCommandUi();
+    state.source?.dispose();
     state.attempted = true;
     connectButton.disabled = true;
     reloadButton.disabled = true;
@@ -7036,8 +7250,10 @@ function createApp(options) {
           route = currentLocationRoute();
         }
         await connectPaged(route);
+        if (!currentConnection(id)) return;
         if (vaultEditingAllowed()) {
           await fetchRetryScope();
+          if (!currentConnection(id)) return;
           if (state.mode === "paged" && state.detail && state.detail.model) {
             renderDetailView();
             syncEngineState();
@@ -7051,9 +7267,11 @@ function createApp(options) {
         }
         if (composerOpen()) {
           await loadCaptureFileIndex({ updateComposer: true });
+          if (!currentConnection(id)) return;
           renderModal();
         } else if ((state.drafts || []).some((draft) => draft.kind === "capture")) {
           await loadCaptureFileIndex({ updateComposer: false });
+          if (!currentConnection(id)) return;
           renderDrafts();
         }
         updatePagedControls();
@@ -7091,8 +7309,10 @@ function createApp(options) {
       syncHistoryForVault();
       configureHistoryFromCapabilities();
       await refreshSnapshot();
+      if (!currentConnection(id)) return;
       if (state.route && state.route.kind !== "root") {
         await handleSnapshotRoute({ initial: true });
+        if (!currentConnection(id)) return;
       }
       commandDispatcher.reconcile();
       clearHistoryFeedback();
@@ -7101,6 +7321,7 @@ function createApp(options) {
         vaultLabel.textContent += " · snapshot fallback";
       }
     } catch (error) {
+      if (!currentConnection(id)) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       if (state.snapshot || state.workspace || state.detail) {
@@ -7120,16 +7341,21 @@ function createApp(options) {
       }
       updateEditPanel();
     } finally {
-      connectButton.disabled = false;
-      reloadButton.disabled = !(state.snapshot || state.workspace || state.detail);
-      updatePagedControls();
-      updateShellControls();
+      if (currentConnection(id)) {
+        connectButton.disabled = false;
+        reloadButton.disabled = !(state.snapshot || state.workspace || state.detail);
+        updatePagedControls();
+        updateShellControls();
+        syncConnectionCommandUi();
+      }
     }
   }
 
   async function reloadVault() {
+    const id = connection;
     if (isPaged()) {
       const ok = await reloadCurrentRoute();
+      if (!currentConnection(id)) return false;
       if (ok !== false && state.inlineEditor) {
         state.inlineEditor.shouldFocus = true;
         syncInlineTitleEditorDom();
@@ -7145,11 +7371,14 @@ function createApp(options) {
     setStatus("Reloading…");
     try {
       await rpc("system.ping");
+      if (!currentConnection(id)) return false;
       await refreshSnapshot();
+      if (!currentConnection(id)) return false;
       commandDispatcher.reconcile();
       clearHistoryFeedback();
       if (!composerMutationPending() || composerBlocked()) {
         await syncCaptureStateAfterReload();
+        if (!currentConnection(id)) return false;
       }
       syncEngineState();
       afterFieldReload();
@@ -7158,12 +7387,13 @@ function createApp(options) {
         syncInlineTitleEditorDom();
       }
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(id)) return false;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       setStale("Reload failed; showing the last loaded vault data. It may be stale. Use Reload to retry.");
       updateEditPanel();
     } finally {
-      reloadButton.disabled = !state.snapshot;
+      if (currentConnection(id)) reloadButton.disabled = !state.snapshot;
     }
   }
 
@@ -7193,7 +7423,9 @@ function createApp(options) {
       onReconciled: (feedback) => {
         state.commandFeedback = feedback;
         state.saving = false;
+        state.editNotice = "";
         updateEditPanel();
+        if (state.inlineEditor) syncInlineTitleEditorDom();
       },
       onPending: (feedback) => {
         state.commandFeedback = feedback;
@@ -7273,6 +7505,8 @@ function createApp(options) {
   }
 
   async function refreshPagedAfterTitleEdit(surface, nodeId) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -7289,12 +7523,15 @@ function createApp(options) {
         null;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: nodeId }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     if (
@@ -7314,6 +7551,7 @@ function createApp(options) {
 
   async function saveTitle() {
     if (!state.connected || state.stale || state.saving) return;
+    const epoch = connection;
     const editor = state.inlineEditor;
     const node = editor ? nodeForInlineEditor(editor) : selectedNode();
     const unavailable = titleEditorUnavailableReason(node);
@@ -7387,7 +7625,7 @@ function createApp(options) {
         title,
       },
       actorLabel: "browser-preview",
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         const files =
           Array.isArray(result.files) && result.files.length > 0
             ? result.files
@@ -7407,14 +7645,16 @@ function createApp(options) {
             label: "Edit title",
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (isPaged()) return refreshPagedAfterTitleEdit(surface, nodeId);
         await refreshSnapshot();
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         return state.snapshot;
-      },
-      onState: handleTitleFeedback(nodeId, title, surface),
+      }, epoch),
+      onState: guardFeedback(handleTitleFeedback(nodeId, title, surface), epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.saving = false;
       state.localDrafts.set(nodeId, title);
@@ -7443,11 +7683,13 @@ function createApp(options) {
 
   async function checkPagedConnection() {
     if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
+    const epoch = connection;
     const sourceGuard = state.source;
     state.checking = true;
     try {
       if (!state.connected) {
         await rpc("system.ping");
+        if (!currentConnection(epoch)) return;
         state.connected = true;
         if (state.workspace || state.detail) {
           setStatus("Connected — reload required");
@@ -7467,10 +7709,11 @@ function createApp(options) {
         today: localIsoDate(),
         known_revision: state.snapshotRevision,
       });
-      if (source !== state.source || !result) return;
+      if (source !== state.source || !currentConnection(epoch) || !result) return;
       if (result.unchanged) {
         if (isConflictsRoute()) {
           await loadDiagnostics({ background: true });
+          if (!currentConnection(epoch)) return;
           if (state.connected) setStatus("Connected");
         } else {
           setStatus("Connected");
@@ -7489,6 +7732,7 @@ function createApp(options) {
       }
       setStatus("Connected");
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(epoch)) return;
       if (sourceGuard !== state.source) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
@@ -7502,16 +7746,19 @@ function createApp(options) {
   }
 
   async function checkConnection() {
+    if (disposed) return;
     if (isPaged()) return checkPagedConnection();
     return checkLegacyConnection();
   }
 
   async function checkLegacyConnection() {
     if (state.checking || state.authRequired || !state.attempted || !tokenInput.value.trim()) return;
+    const epoch = connection;
     state.checking = true;
     try {
       if (!state.connected) {
         await rpc("system.ping");
+        if (!currentConnection(epoch)) return;
         state.connected = true;
         if (state.snapshot) {
           setStatus("Connected — reload required");
@@ -7529,6 +7776,7 @@ function createApp(options) {
       if (result.unchanged) {
         if (isConflictsRoute()) {
           await loadDiagnostics({ background: true });
+          if (!currentConnection(epoch)) return;
           if (state.connected) setStatus("Connected");
         } else {
           setStatus("Connected");
@@ -7542,6 +7790,7 @@ function createApp(options) {
       );
       setStatus("Connected — vault changed");
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(epoch)) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       if (state.snapshot) {
@@ -8397,6 +8646,7 @@ function createApp(options) {
   }
 
   function dispatchPointerCommand(commandId, target, args) {
+    if (disposed) return false;
     if (!engine) return undefined;
     const invocation = engine.invoke(commandId, {
       source: "pointer",
@@ -9771,6 +10021,7 @@ function createApp(options) {
     try {
       preview = await rpc("command.preview", { command: method, params });
     } catch (error) {
+      if (error instanceof ExpiredConnection) return { kind: "ignored" };
       state.treePending = null;
       updatePagedControls();
       syncEngineState();
@@ -9882,12 +10133,18 @@ function createApp(options) {
     return performDeleteSubtree(pending);
   }
 
-  function treeFeedbackHandler(kind, info, onConfirmed) {
+  function treeFeedbackHandler(kind, info, onConfirmed, epoch = connection) {
     const label = treeCommandLabel(kind, info.count || 1);
     const done = kind === "delete" ? "Deleted" : "Duplicated";
     const noun = kind === "delete" ? "delete" : "duplicate";
     return (feedback) => {
-      if (feedback && feedback.reconciled) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
+      if (feedback && feedback.reconciled) {
+        setTreePending(null);
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        return;
+      }
       const phase = feedback && feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
         const surface = {
@@ -9988,6 +10245,8 @@ function createApp(options) {
   }
 
   async function refreshAfterTreeDelete(pending) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     state.lastRefreshFailure = null;
     const viewRoute =
@@ -10004,6 +10263,7 @@ function createApp(options) {
       let ok = true;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (state.peekOpen && currentPeekFrame()) {
         const frame = currentPeekFrame();
@@ -10015,6 +10275,7 @@ function createApp(options) {
           closePeek({ restoreFocus: false, closeLayer: false });
         } else {
           const detailOk = await loadPeekDetailFrame(frame, { reload: true });
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
           if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
         }
       }
@@ -10033,6 +10294,7 @@ function createApp(options) {
       state.returnView = null;
       if (selectedId) state.pendingSelectId = selectedId;
       await navigate(targetUrl, { replace: true });
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
       const entries = visibleEntries();
       const restored = selectedId
         ? entries.find((entry) => entry.id === selectedId)
@@ -10058,11 +10320,13 @@ function createApp(options) {
       return state.workspace || true;
     }
     const ok = await reloadCurrentRoute();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
     return true;
   }
 
   async function performDeleteSubtree(pending) {
+    const epoch = connection;
     const label = treeCommandLabel("delete", pending.count);
     let recordedEntryId = null;
     const params = { ...pending.params };
@@ -10075,7 +10339,7 @@ function createApp(options) {
       params,
       actorLabel: "browser-preview",
       preview: false,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         const recorded = recordAppliedMutation(
           pending.method,
           {
@@ -10090,12 +10354,12 @@ function createApp(options) {
           }
         );
         if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterTreeDelete(pending);
         return true;
-      },
-      onState: treeFeedbackHandler("delete", pending, (feedback) => {
+      }, epoch),
+      onState: guardFeedback(treeFeedbackHandler("delete", pending, (feedback) => {
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
         if (unchanged) {
           setLifecycleFeedback("No change; reloaded current vault.", "info");
@@ -10111,8 +10375,9 @@ function createApp(options) {
           count > 1 ? `${count} nodes removed` : "",
           recordedEntryId
         );
-      }),
+      }, epoch), epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       setTreePending(null);
       const message = "We couldn’t confirm the previous delete. Check the file before trying again.";
@@ -10132,6 +10397,7 @@ function createApp(options) {
   }
 
   async function executeDuplicateSubtree(target, config) {
+    const epoch = connection;
     if (titleEditorActive()) {
       const reason = "Finish or cancel the active edit before changing the vault.";
       announce(reason);
@@ -10188,7 +10454,7 @@ function createApp(options) {
       params,
       actorLabel: "browser-preview",
       preview: true,
-      onApplied: ({ result, preview }) => {
+      onApplied: guardCallback(({ result, preview }) => {
         createdId =
           (result && result.new_id) ||
           (preview && preview.new_id) ||
@@ -10205,12 +10471,12 @@ function createApp(options) {
           }
         );
         if (recorded && recorded.recorded && recorded.entry) recordedEntryId = recorded.entry.id;
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterTreeDuplicate(pendingInfo, createdId);
         return true;
-      },
-      onState: treeFeedbackHandler("duplicate", pendingInfo, (feedback) => {
+      }, epoch),
+      onState: guardFeedback(treeFeedbackHandler("duplicate", pendingInfo, (feedback) => {
         const unchanged = Boolean(feedback.result && feedback.result.changed === false);
         if (unchanged) {
           setLifecycleFeedback("No change; reloaded current vault.", "info");
@@ -10230,8 +10496,9 @@ function createApp(options) {
           `${count} ${count === 1 ? "node" : "nodes"} copied${newId ? ` · ${newId}` : ""}`,
           recordedEntryId
         );
-      }),
+      }, epoch), epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       setTreePending(null);
       const message =
@@ -10252,6 +10519,8 @@ function createApp(options) {
   }
 
   async function refreshAfterTreeDuplicate(pending, createdId) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     state.lastRefreshFailure = null;
     const viewRoute =
@@ -10268,9 +10537,11 @@ function createApp(options) {
       let ok = true;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (state.peekOpen && currentPeekFrame()) {
         const detailOk = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         if (!detailOk) closePeek({ restoreFocus: false, closeLayer: false });
       }
       if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
@@ -10298,13 +10569,17 @@ function createApp(options) {
     if (route.kind === "detail" || route.kind === "key") {
       if (createdId) {
         await navigate(Modules.workspace.idPath(createdId), { replace: true });
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
+        restoreLifecycleFocus({ surface: "detail", nodeId: String(createdId) });
         return state.detail || state.workspace || true;
       }
       const ok = await reloadCurrentRoute();
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
       if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
       return true;
     }
     const ok = await reloadCurrentRoute();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
     return true;
   }
@@ -10434,6 +10709,7 @@ function createApp(options) {
   }
 
   async function executeStructureCommand(commandId, target, config) {
+    const epoch = connection;
     if (!registry || !Modules.commands) return undefined;
     if (titleEditorActive()) {
       announce("Finish or cancel title editing before changing structure.");
@@ -10574,8 +10850,14 @@ function createApp(options) {
       syncEngineState();
     };
     const onState = (feedback) => {
+      if (!feedbackCurrent(epoch, feedback)) return;
       state.structureFeedback = feedback;
-      if (feedback.reconciled) return;
+      if (feedback.reconciled) {
+        state.structurePending = false;
+        state.editNotice = "";
+        finish();
+        return;
+      }
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving" || phase === "acknowledged") {
         state.structurePending = true;
@@ -10658,10 +10940,10 @@ function createApp(options) {
       retryScope: state.retryScope,
       params,
       actorLabel: "browser-preview",
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         recordAppliedMutation(commandId, result, { targetId: nodeId, label });
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (isPaged()) {
           const surface = workflowTargetSurface(node);
           await refreshPagedAfterTitleEdit(surface === "view" ? "row" : surface, nodeId);
@@ -10675,11 +10957,13 @@ function createApp(options) {
           return state.workspace || state.detail || true;
         }
         await refreshSnapshot();
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
         restoreSelectionToNodeId(nodeId);
         return state.snapshot;
-      },
+      }, epoch),
       onState,
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.structurePending = false;
       const message = "We couldn’t confirm the previous change. Check the file before trying again.";
@@ -11265,6 +11549,8 @@ function createApp(options) {
   }
 
   async function refreshBoardAfterMove(nodeId, plan) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const beforeColumns = boardMoveColumns();
     const sourceColumn = beforeColumns.find((column) =>
       column.nodes.some((candidate) => String(candidate.id || "") === String(nodeId))
@@ -11276,8 +11562,9 @@ function createApp(options) {
       state.boardMoveRefreshSilent = true;
       try {
         await refreshPagedAfterTitleEdit("row", nodeId);
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       } finally {
-        state.boardMoveRefreshSilent = false;
+        if (currentConnection(epoch)) state.boardMoveRefreshSilent = false;
       }
       const target = currentNodes().find(
         (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
@@ -11304,6 +11591,7 @@ function createApp(options) {
       return { ok: true, movedOut: true };
     }
     await refreshSnapshot();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const target = currentNodes().find(
       (candidate) => candidate && candidate.id && String(candidate.id) === String(nodeId)
     );
@@ -11330,6 +11618,7 @@ function createApp(options) {
   }
 
   async function executeBoardMovePlan(plan, options) {
+    const epoch = connection;
     if (!plan) {
       const reason = "Select a card before moving it.";
       announce(reason);
@@ -11477,6 +11766,13 @@ function createApp(options) {
         });
         finish();
       },
+      onReconciled: () => {
+        settlePending();
+        state.editNotice = "";
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        finish();
+      },
       beforeFailure: (_phase, _feedback, shared) => {
         state.boardPending = null;
         syncBoardPendingDom();
@@ -11494,17 +11790,17 @@ function createApp(options) {
       targetId: nodeId,
       retryScope: state.retryScope,
       actorLabel: "browser-preview",
-      onApplied: ({ result, preview }) => {
+      onApplied: guardCallback(({ result, preview }) => {
         const files = boardHistoryFiles(result, preview);
         recordAppliedMutation(plan.commands[0].method, { ...result, files }, { targetId: nodeId, label });
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         const info = await refreshBoardAfterMove(nodeId, plan);
         if (info && info.movedOut) pendingRef.movedOut = true;
         if (!info || info.ok === false) throw new Error("refresh failed");
         return isPaged() ? state.workspace || true : state.snapshot || true;
-      },
-      onState,
+      }, epoch),
+      onState: guardFeedback(onState, epoch),
     };
     if (plan.commands.length > 1) {
       intent.command = "batch.apply";
@@ -11542,6 +11838,7 @@ function createApp(options) {
         finish();
       }
     }
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.boardPending = null;
       syncBoardPendingDom();
@@ -12483,6 +12780,7 @@ function createApp(options) {
   }
 
   async function executeHistoryStep(direction) {
+    const epoch = connection;
     dismissLifecycleToast();
     clearLifecycleFeedback();
     clearComposerFeedback();
@@ -12514,6 +12812,7 @@ function createApp(options) {
       syncEngineState();
     };
     const onState = (feedback) => {
+      if (!feedbackCurrent(epoch, feedback)) return;
       if (feedback.reconciled) return;
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
@@ -12634,7 +12933,7 @@ function createApp(options) {
       retryScope: state.retryScope,
       params: {},
       actorLabel: "browser-preview",
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         if (!result || result.changed !== false) broadcastVaultChanged();
         const matches = Boolean(
           HistoryApi && HistoryApi.matchesHistoryResponse(entry, result, direction)
@@ -12652,19 +12951,22 @@ function createApp(options) {
         }
         updateHistoryControls();
         syncEngineState();
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (isPaged()) {
           const ok = await reloadCurrentRoute();
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
           if (ok === false) throw new Error("refresh failed");
         } else {
           await refreshSnapshot();
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
         }
         if (!mismatched) restoreHistorySelection(entry);
         return true;
-      },
+      }, epoch),
       onState,
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.historyPending = false;
       const message = `We couldn’t confirm the previous ${direction}. Check the file before trying again.`;
@@ -12922,6 +13224,7 @@ function createApp(options) {
   }
 
   async function lifecycleTargetFromNode(surface, node) {
+    const epoch = connection;
     if (!node || !String(node.id || "").trim()) {
       throw new Error("This item has no Org ID, so it cannot be completed or reopened.");
     }
@@ -12929,6 +13232,7 @@ function createApp(options) {
     const source = state.source;
     if (!source) throw new Error("The task detail could not be loaded for this target.");
     const response = await source.readDetail({ id });
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (!response) throw new Error("The task detail could not be loaded for this target.");
     const model = Modules.workspace.detailToModel(response, localIsoDate());
     if (!model.node || String(model.node.id || "") !== id) {
@@ -13039,6 +13343,8 @@ function createApp(options) {
   }
 
   async function refreshPagedAfterLifecycle(target) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -13055,12 +13361,15 @@ function createApp(options) {
         null;
       if (spec) {
         ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: target.nodeId }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     state.connected = true;
@@ -13140,6 +13449,7 @@ function createApp(options) {
   }
 
   async function performLifecycle(intent, target, resolution, options) {
+    const epoch = connection;
     const config = options || {};
     const method = resolution.command || (intent === "reopen" ? "node.reopen" : "node.complete");
     const verb = intent === "reopen" ? "reopen" : "complete";
@@ -13183,7 +13493,14 @@ function createApp(options) {
       updateLifecyclePendingDom(false, target);
     };
     const onState = (feedback) => {
-      if (feedback.reconciled) return;
+      if (!feedbackCurrent(epoch, feedback)) return;
+      if (feedback.reconciled) {
+        settlePending();
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        syncEngineState();
+        return;
+      }
       const phase = feedback.phase;
       if (phase === "pending" || phase === "saving") {
         state.lifecyclePending = pendingRef;
@@ -13317,7 +13634,7 @@ function createApp(options) {
         retryScope: state.retryScope,
         params,
         actorLabel: "browser-preview",
-        onApplied: ({ result, preview }) => {
+        onApplied: guardCallback(({ result, preview }) => {
           const files =
             Array.isArray(result.files) && result.files.length > 0
               ? result.files
@@ -13339,15 +13656,16 @@ function createApp(options) {
             { ...result, files },
             { targetId: target.nodeId, label }
           );
-        },
-        refresh: async () => refreshPagedAfterLifecycle(target),
-        onState,
+        }, epoch),
+        refresh: guardRefresh(async () => refreshPagedAfterLifecycle(target), epoch),
+        onState: guardFeedback(onState, epoch),
       });
     } finally {
       if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
         settlePending();
       }
     }
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       settlePending();
       const message = `We couldn’t confirm the previous ${verb}. Check the file before trying again.`;
@@ -13365,6 +13683,7 @@ function createApp(options) {
   }
 
   async function executeLifecycleCommand(commandId, intent, config) {
+    const epoch = connection;
     const method = commandId === "node.reopen" ? "node.reopen" : "node.complete";
     const gatingTargetId = (() => {
       if (
@@ -13389,7 +13708,11 @@ function createApp(options) {
     let target;
     try {
       target = await resolveLifecycleTarget();
+      if (!currentConnection(epoch)) return { kind: "expired" };
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(epoch)) {
+        return { kind: "expired" };
+      }
       reportLifecycleError(error && error.message ? error.message : "Could not resolve the task.");
       return { kind: "failed", reason: error && error.message };
     }
@@ -13711,6 +14034,8 @@ function createApp(options) {
   }
 
   async function refreshAfterWorkflowState(node, surface) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     state.lastRefreshFailure = null;
     let ok = true;
@@ -13729,13 +14054,16 @@ function createApp(options) {
           null;
         if (spec) {
           ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+          if (!currentConnection(epoch)) throw new ExpiredConnection();
         }
       } else if (route.kind === "detail" || route.kind === "key") {
         const target = route.kind === "key" ? { key: route.key } : { id: nodeId };
         ok = (await loadDetailTarget(target, { reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (state.peekOpen && currentPeekFrame()) {
         ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+        if (!currentConnection(epoch)) throw new ExpiredConnection();
       }
       if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
       state.connected = true;
@@ -13755,11 +14083,14 @@ function createApp(options) {
       return { ok: true, movedOut: surface === "view" && !stillVisible };
     }
     await refreshSnapshot();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
+    if (disposed) return false;
     if (surface === "view") restoreSelectionToNodeId(nodeId);
     return { ok: true, movedOut: false };
   }
 
   async function executeWorkflowStateChange(node, chosenState, options) {
+    const epoch = connection;
     const stateValue = String(chosenState || "").trim();
     if (!stateValue) {
       const reason = "Choose a workflow state before changing status.";
@@ -13857,6 +14188,12 @@ function createApp(options) {
           historyEntryId: topUndo ? topUndo.id : null,
         });
       },
+      onReconciled: () => {
+        settlePending();
+        clearLifecycleFeedback();
+        if (state.connected) setStatus("Connected");
+        syncEngineState();
+      },
       beforeFailure: (_phase, _feedback, shared) => {
         settlePending();
         setLifecycleFeedback(shared.message, "danger");
@@ -13875,7 +14212,7 @@ function createApp(options) {
         retryScope: state.retryScope,
         params,
         actorLabel: "browser-preview",
-        onApplied: ({ result }) => {
+        onApplied: guardCallback(({ result }) => {
           recordAppliedMutation(
             method,
             {
@@ -13884,19 +14221,20 @@ function createApp(options) {
             },
             { targetId: nodeId, label }
           );
-        },
-        refresh: async () => {
+        }, epoch),
+        refresh: guardRefresh(async () => {
           const info = await refreshAfterWorkflowState(node, surface);
           if (info && info.movedOut) movedOut = true;
           return info && info.ok === false ? false : isPaged() ? state.workspace || state.detail || true : state.snapshot || true;
-        },
-        onState,
+        }, epoch),
+        onState: guardFeedback(onState, epoch),
       });
     } finally {
       if (state.lifecyclePending === pendingRef && !commandDispatcher.isPending(dispatchKey)) {
         settlePending();
       }
     }
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       settlePending();
       const message =
@@ -14903,6 +15241,7 @@ function createApp(options) {
   }
 
   function executeCommand(commandId, target, options) {
+    if (disposed) return false;
     const config = options || {};
     const command = registry ? registry.get(commandId) : null;
     state.commandLog.push({
@@ -15310,7 +15649,9 @@ function createApp(options) {
     if (typeof doc.querySelectorAll !== "function") return;
     const route = state.route;
     const activePath = route
-      ? route.kind === "view"
+      ? isConflictsRoute()
+        ? "/conflicts"
+        : route.kind === "view"
         ? Modules.workspace.builtinRoutePath(route.viewId)
         : route.kind === "my-work"
           ? "/my-work"
@@ -16227,6 +16568,7 @@ function createApp(options) {
   }
 
   async function loadViewQuery(spec, options) {
+    const epoch = connection;
     const config = options || {};
     const reload = Boolean(config.reload);
     const source = state.source;
@@ -16238,7 +16580,7 @@ function createApp(options) {
           filter: state.filterText,
           limit: Modules.workspace.limitFrom(state.capabilities, "view_page_default", 50),
         });
-        if (source !== state.source) return false;
+        if (source !== state.source || !currentConnection(epoch)) return false;
         if (!result) return false;
         if (result.id) state.activeView = result.id;
         state.viewError = null;
@@ -16247,7 +16589,7 @@ function createApp(options) {
         updateEditPanel();
         return true;
       } catch (error) {
-        if (source !== state.source) return false;
+        if (source !== state.source || !currentConnection(epoch)) return false;
         if (Modules.workspace.isSnapshotUnsupported(error)) {
           state.viewError = {
             title: "Unsupported snapshot route",
@@ -16330,7 +16672,7 @@ function createApp(options) {
         limit,
         snapshotRevision: state.snapshotRevision,
       });
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (seq !== state.viewSeq) return false;
       if (!response) return false;
       if (response.unchanged) {
@@ -16361,7 +16703,7 @@ function createApp(options) {
       if (!state.stale) setStale(null);
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (seq !== state.viewSeq) return false;
       if (reload) state.lastRefreshFailure = error;
       state.viewLoading = false;
@@ -16432,6 +16774,7 @@ function createApp(options) {
   }
 
   async function loadMoreView() {
+    const epoch = connection;
     const source = state.source;
     if (
       !source ||
@@ -16456,6 +16799,7 @@ function createApp(options) {
       seq === state.viewSeq &&
       state.loadMoreSeq === token &&
       state.workspace === workspace &&
+      currentConnection(epoch) &&
       `${(state.route && state.route.path) || ""}${(state.route && state.route.search) || ""}` === routeKey;
     try {
       const response = await source.readView(spec, {
@@ -16466,13 +16810,13 @@ function createApp(options) {
         cursor: workspace.nextCursor,
         snapshotRevision: state.snapshotRevision,
       });
-      if (source !== state.source) return;
+      if (source !== state.source || !currentConnection(epoch)) return;
       if (!stillCurrent()) return;
       if (!response || response.unchanged) return;
       applyViewResponse(spec, response, { append: true });
       announce(`Loaded ${response.returned || 0} more; ${state.workspace.returned} of ${state.workspace.total} shown.`);
     } catch (error) {
-      if (source !== state.source) return;
+      if (source !== state.source || !currentConnection(epoch)) return;
       if (!stillCurrent()) return;
       if (Modules.workspace.isMissingMethod(error)) {
         await switchToFallback("Paged read RPCs are unavailable from this service; using the read-only snapshot fallback.");
@@ -16492,7 +16836,7 @@ function createApp(options) {
         setStale("Showing the last loaded vault data; it may be stale. Reconnect and reload before editing.");
       }
     } finally {
-      if (state.loadMoreSeq === token) state.loadingMore = false;
+      if (currentConnection(epoch) && state.loadMoreSeq === token) state.loadingMore = false;
     }
   }
 
@@ -18360,6 +18704,8 @@ function createApp(options) {
   }
 
   async function refreshAfterFieldChange(context) {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     const route = state.route || {};
     let ok = true;
     state.lastRefreshFailure = null;
@@ -18376,11 +18722,14 @@ function createApp(options) {
         (state.workspace && state.workspace.spec) ||
         null;
       if (spec) ok = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     } else if (route.kind === "detail" || route.kind === "key") {
       ok = (await loadDetailTarget({ id: context.nodeId }, { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (state.peekOpen && currentPeekFrame()) {
       ok = (await loadPeekDetailFrame(currentPeekFrame(), { reload: true })) && ok;
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
     }
     if (!ok) throw state.lastRefreshFailure || new Error("refresh failed");
     if (state.fieldEditor) {
@@ -18412,16 +18761,15 @@ function createApp(options) {
     return true;
   }
 
-  function handleFieldFeedback(key, context) {
+  function handleFieldFeedback(key, context, epoch = connection) {
     return (feedback) => {
+      if (!feedbackCurrent(epoch, feedback)) return;
       if (feedback.reconciled) {
         const existing = state.fieldFeedback.get(key);
         if (existing) {
-          state.fieldFeedback.set(key, {
-            ...existing,
-            reconciled: true,
-            reloadRequired: false,
-          });
+          state.fieldFeedback.set(key, reconciledFieldFeedback(existing, key));
+          updateAllFieldFeedbackDom();
+          syncEngineState();
         }
         return;
       }
@@ -18656,6 +19004,7 @@ function createApp(options) {
   }
 
   async function saveFieldEditor() {
+    const epoch = connection;
     const editor = state.fieldEditor;
     if (!editor) return { kind: "noop" };
     if (fieldSavePending()) {
@@ -18761,7 +19110,7 @@ function createApp(options) {
       params,
       actorLabel: "browser-preview",
       preview: true,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         recordAppliedMutation(
           editor.command,
           {
@@ -18773,13 +19122,14 @@ function createApp(options) {
             label: fieldCommandLabel(editor.field),
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterFieldChange(context);
         return true;
-      },
-      onState: handleFieldFeedback(key, context),
+      }, epoch),
+      onState: handleFieldFeedback(key, context, epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     handleBlockedFieldOutcome(key, outcome, context);
     return outcome;
   }
@@ -18853,6 +19203,7 @@ function createApp(options) {
   }
 
   async function toggleChecklistItem(node, item, offset, surface, model) {
+    const epoch = connection;
     const nodeId = itemId(node);
     const key = checklistFeedbackKey(nodeId, offset);
     if (fieldSavePending()) {
@@ -18892,7 +19243,7 @@ function createApp(options) {
       },
       actorLabel: "browser-preview",
       preview: true,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         recordAppliedMutation(
           "node.toggle_checklist",
           {
@@ -18904,13 +19255,14 @@ function createApp(options) {
             label: fieldCommandLabel("checklist"),
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         await refreshAfterFieldChange(context);
         return true;
-      },
-      onState: handleFieldFeedback(key, context),
+      }, epoch),
+      onState: handleFieldFeedback(key, context, epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     handleBlockedFieldOutcome(key, outcome, context);
     return outcome;
   }
@@ -18968,6 +19320,23 @@ function createApp(options) {
     };
   }
 
+  function reconciledFieldFeedback(entry, key) {
+    return {
+      ...entry,
+      phase: "reloaded",
+      pending: false,
+      acknowledged: false,
+      reconciled: true,
+      reloadRequired: false,
+      message:
+        state.fieldEditor && state.fieldEditor.key === (key || entry.key)
+          ? "Latest revision loaded; save again to reapply."
+          : "Reloaded the latest vault; the previous change was not replayed.",
+      reloadOffer: false,
+      copyOffer: false,
+    };
+  }
+
   function afterFieldReload() {
     for (const [key, feedback] of state.fieldFeedback.entries()) {
       if (!feedback) continue;
@@ -18977,17 +19346,7 @@ function createApp(options) {
         feedback.phase === "retry-conflict" ||
         feedback.phase === "refresh-failed"
       ) {
-        state.fieldFeedback.set(key, {
-          ...feedback,
-          phase: "reloaded",
-          pending: false,
-          message:
-            state.fieldEditor && state.fieldEditor.key === key
-              ? "Latest revision loaded; save again to reapply."
-              : "Reloaded the latest vault; the previous change was not replayed.",
-          reloadOffer: false,
-          copyOffer: false,
-        });
+        state.fieldFeedback.set(key, reconciledFieldFeedback(feedback, key));
       }
     }
     if (state.fieldEditor) state.fieldEditor.shouldFocus = true;
@@ -19079,6 +19438,7 @@ function createApp(options) {
   }
 
   async function loadDetailTarget(target, options) {
+    const epoch = connection;
     const config = options || {};
     const reload = Boolean(config.reload);
     const source = state.source;
@@ -19111,7 +19471,7 @@ function createApp(options) {
     }
     try {
       const response = await source.readDetail(target);
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (!detailStillCurrent()) return false;
       state.connected = true;
@@ -19156,7 +19516,7 @@ function createApp(options) {
       }
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!detailStillCurrent()) return false;
       if (reload) state.lastRefreshFailure = error;
       state.detailLoading = false;
@@ -19618,6 +19978,7 @@ function createApp(options) {
 
   async function loadPeekDetailFrame(frame, options) {
     if (!frame) return false;
+    const epoch = connection;
     const source = state.source;
     if (!source || !source.can("detail")) return false;
     const config = options || {};
@@ -19663,7 +20024,7 @@ function createApp(options) {
     }
     try {
       const response = await source.readDetail(params);
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
@@ -19684,7 +20045,7 @@ function createApp(options) {
       renderPagedPeek();
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!state.peekOpen || frame.requestToken !== token || currentPeekFrame() !== frame) {
         return false;
       }
@@ -20338,12 +20699,12 @@ function createApp(options) {
   }
 
   function renderSearchView() {
-    if (view) view.replaceChildren();
     const route = state.route || {};
     const search = state.search;
     const hadSearchFocus = Boolean(doc.activeElement && doc.activeElement.id === "search-input");
     const selectionStart = hadSearchFocus && typeof doc.activeElement.selectionStart === "number" ? doc.activeElement.selectionStart : null;
     const selectionEnd = hadSearchFocus && typeof doc.activeElement.selectionEnd === "number" ? doc.activeElement.selectionEnd : null;
+    if (view) view.replaceChildren();
     setViewMeta(
       "Search",
       search.loading ? "…" : search.q ? String(search.total) : null,
@@ -20555,6 +20916,7 @@ function createApp(options) {
   }
 
   async function runSearch(options) {
+    const epoch = connection;
     const config = options || {};
     const reload = Boolean(config.reload);
     const source = state.source;
@@ -20598,7 +20960,7 @@ function createApp(options) {
     });
     try {
       const response = await source.search(params);
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (seq !== state.search.seq) return false;
       state.connected = true;
@@ -20636,7 +20998,7 @@ function createApp(options) {
       setStatus(state.stale ? "Connected — reload required" : "Connected");
       return true;
     } catch (error) {
-      if (source !== state.source) return false;
+      if (source !== state.source || !currentConnection(epoch)) return false;
       if (seq !== state.search.seq) return false;
       state.search.loading = false;
       if (Modules.workspace.isMissingMethod(error)) {
@@ -20673,6 +21035,7 @@ function createApp(options) {
       state.pagedDiagnosticsError = null;
       return true;
     } catch (error) {
+      if (error instanceof ExpiredConnection) return;
       const message = error instanceof RpcFailure ? error.message : `Disconnected: ${error.message}`;
       if (!reload || !state.pagedDiagnostics) state.pagedDiagnostics = null;
       state.pagedDiagnosticsError = message;
@@ -22528,6 +22891,7 @@ function createApp(options) {
 
   async function loadCaptureFileIndex(options) {
     const config = options || {};
+    const id = connection;
     if (!Modules.composer) return { entries: [], error: null, nodes: [] };
     let entries = null;
     let error = null;
@@ -22546,6 +22910,7 @@ function createApp(options) {
       } else {
         try {
           const result = await rpc("vault.files", { today: localIsoDate() });
+          if (!currentConnection(id)) return { entries: [], error: null, nodes: [] };
           if (result && Array.isArray(result.files)) {
             entries = Modules.composer.fileEntriesFromSnapshot({ files: result.files });
             const metadataRevision =
@@ -22565,6 +22930,9 @@ function createApp(options) {
             entries = [];
           }
         } catch (caught) {
+          if (caught instanceof ExpiredConnection || !currentConnection(id)) {
+            return { entries: [], error: null, nodes: [] };
+          }
           error =
             caught instanceof RpcFailure
               ? caught.message
@@ -23426,12 +23794,16 @@ function createApp(options) {
   }
 
   async function refreshAfterComposer() {
+    const epoch = connection;
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     if (isPaged()) {
       const ok = await reloadCurrentRoute();
+      if (!currentConnection(epoch)) throw new ExpiredConnection();
       if (ok === false) throw state.lastRefreshFailure || new Error("refresh failed");
       return true;
     }
     await refreshSnapshot();
+    if (!currentConnection(epoch)) throw new ExpiredConnection();
     return state.snapshot || true;
   }
 
@@ -23473,7 +23845,7 @@ function createApp(options) {
   }
 
   function handleComposerFeedback(feedback) {
-    if (!composerOpen()) return;
+    if (disposed || !composerOpen()) return;
     if (feedback.reconciled) return;
     const composer = state.composer;
     const phase = feedback.phase;
@@ -23793,6 +24165,7 @@ function createApp(options) {
   }
 
   async function submitComposer(options) {
+    const epoch = connection;
     const config = options || {};
     if (!composerOpen()) return { kind: "no-op" };
     const composer = state.composer;
@@ -23938,7 +24311,7 @@ function createApp(options) {
       params,
       actorLabel: "browser-capture",
       fingerprintKey: mode === "managed" ? `create:${id}` : `capture:${composer.destination}`,
-      onApplied: ({ result }) => {
+      onApplied: guardCallback(({ result }) => {
         const files =
           result && Array.isArray(result.files) && result.files.length > 0
             ? result.files
@@ -23959,8 +24332,8 @@ function createApp(options) {
             label: mode === "managed" ? "Create task" : "Capture task",
           }
         );
-      },
-      refresh: async () => {
+      }, epoch),
+      refresh: guardRefresh(async () => {
         if (
           composer.relative &&
           composer.managedId &&
@@ -23976,9 +24349,10 @@ function createApp(options) {
         }
         const refreshed = await refreshAfterComposer();
         return refreshed;
-      },
-      onState: handleComposerFeedback,
+      }, epoch),
+      onState: guardFeedback(handleComposerFeedback, epoch),
     });
+    if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome && outcome.kind === "blocked") {
       if (composerOpen() && state.composer === composer) {
         composer.pending = false;
@@ -25530,6 +25904,7 @@ function createApp(options) {
   }
 
   async function fetchRevisionProbe() {
+    const epoch = connection;
     const source = state.source;
     if (!source || !source.can("paged")) return;
     try {
@@ -25538,11 +25913,11 @@ function createApp(options) {
         limit: 1,
         today: localIsoDate(),
       });
-      if (source !== state.source || !response) return;
+      if (source !== state.source || !currentConnection(epoch) || !response) return;
       const revision = response.snapshotRevision || response.knownRevision;
       if (revision) state.snapshotRevision = revision;
     } catch (error) {
-      if (source !== state.source) return;
+      if (source !== state.source || !currentConnection(epoch)) return;
       if (Modules.workspace.isMissingMethod(error)) {
         throw error;
       }
@@ -25552,6 +25927,7 @@ function createApp(options) {
 
   async function handleSnapshotRoute(options) {
     const config = options || {};
+    const id = connection;
     if (!state.source) return false;
     const route = currentLocationRoute();
     state.route = route;
@@ -25575,20 +25951,24 @@ function createApp(options) {
       updateActiveNav();
       if (state.search.q.trim()) {
         const ok = await runSearch({ append: false, reload: Boolean(config.reload) });
+        if (!currentConnection(id)) return false;
         if (!config.initial && route.url) rememberLastRoute(route.url);
         return ok;
       }
+      if (!currentConnection(id)) return false;
       if (!config.initial && route.url) rememberLastRoute(route.url);
       return true;
     }
     if (route.kind === "detail") {
       const ok = await loadDetailTarget({ id: route.orgId }, { reload: Boolean(config.reload) });
+      if (!currentConnection(id)) return false;
       updateActiveNav();
       if (!config.initial && route.url) rememberLastRoute(route.url);
       return ok;
     }
     if (route.kind === "key") {
       const ok = await loadDetailTarget({ key: route.key }, { reload: Boolean(config.reload) });
+      if (!currentConnection(id)) return false;
       updateActiveNav();
       if (!config.initial && route.url) rememberLastRoute(route.url);
       return ok;
@@ -25621,6 +26001,7 @@ function createApp(options) {
         return false;
       }
       const ok = await loadViewQuery(spec, { reload: Boolean(config.reload) });
+      if (!currentConnection(id)) return false;
       renderTabs();
       renderView();
       updateEditPanel();
@@ -25653,6 +26034,7 @@ function createApp(options) {
 
   async function handleRoute(options) {
     if (!isPaged()) return handleSnapshotRoute(options);
+    const id = connection;
     const config = options || {};
     clearComposerFeedback();
     if (titleEditorActive() && !config.allowDuringEdit) {
@@ -25772,10 +26154,12 @@ function createApp(options) {
       renderPagedFilterBar();
       renderPagedView();
       await loadDiagnostics({ background: false });
+      if (!currentConnection(id)) return false;
       applyPagedChrome();
     } else if (route.kind === "settings" || route.kind === "views" || route.kind === "inbox" || route.kind === "placeholder" || route.kind === "not-found" || route.kind === "help") {
       state.workspace = null;
       await refreshDiagnostics({ reload });
+      if (!currentConnection(id)) return false;
       applyPagedChrome();
       renderPagedFilterBar();
       renderPagedView();
@@ -25786,6 +26170,7 @@ function createApp(options) {
       renderPagedFilterBar();
       renderPagedView();
     }
+    if (!currentConnection(id)) return false;
     if (isPaged()) renderDrafts();
     updateActiveNav();
     if (!config.initial) rememberLastRoute(route.url);
@@ -25802,6 +26187,7 @@ function createApp(options) {
   }
 
   async function reloadCurrentRoute() {
+    const id = connection;
     if (!isPaged()) return reloadVault();
     setTitleFeedback("");
     clearLifecycleFeedback();
@@ -25820,40 +26206,51 @@ function createApp(options) {
     let readOk = true;
     try {
       await rpc("system.ping");
+      if (!currentConnection(id)) return false;
       state.connected = true;
-        if (vaultEditingAllowed()) {
+      if (vaultEditingAllowed()) {
         await fetchRetryScope();
+        if (!currentConnection(id)) return false;
       }
       if (route.kind !== "conflicts") {
         readOk = (await refreshDiagnostics({ reload: true })) && readOk;
+        if (!currentConnection(id)) return false;
       }
       if (route.kind === "view" || route.kind === "query" || route.kind === "tag" || (route.kind === "my-work" && route.tab !== "activity") || route.kind === "saved-view") {
         const spec = Modules.workspace.routeQuerySpec(route, state.savedViews);
         if (spec) {
           readOk = (await loadViewQuery(spec, { keepSelection: true, reload: true })) && readOk;
+          if (!currentConnection(id)) return false;
           if (state.peekOpen && currentPeekFrame()) {
             const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+            if (!currentConnection(id)) return false;
             if (!detailReloaded) readOk = false;
           }
         }
       } else if (route.kind === "detail") {
         readOk = (await loadDetailTarget({ id: route.orgId }, { reload: true })) && readOk;
+        if (!currentConnection(id)) return false;
         if (state.peekOpen && currentPeekFrame()) {
           const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+          if (!currentConnection(id)) return false;
           if (!detailReloaded) readOk = false;
         }
       } else if (route.kind === "key") {
         readOk = (await loadDetailTarget({ key: route.key }, { reload: true })) && readOk;
+        if (!currentConnection(id)) return false;
         if (state.peekOpen && currentPeekFrame()) {
           const detailReloaded = await loadPeekDetailFrame(currentPeekFrame(), { reload: true });
+          if (!currentConnection(id)) return false;
           if (!detailReloaded) readOk = false;
         }
       } else if (route.kind === "search") {
         state.search.q = route.q || state.search.q;
         state.search.scope = route.scope || "vault";
         readOk = (await runSearch({ append: false, reload: true })) && readOk;
+        if (!currentConnection(id)) return false;
       } else {
         await handleRoute({ reason: "reload", reload: true });
+        if (!currentConnection(id)) return false;
       }
       const routeError = hasPagedRouteError(route);
       const failed = !state.connected || !readOk || Boolean(state.reloadError) || routeError;
@@ -25875,6 +26272,7 @@ function createApp(options) {
       clearHistoryFeedback();
       if (!composerMutationPending() || composerBlocked()) {
         await syncCaptureStateAfterReload();
+        if (!currentConnection(id)) return false;
       }
       syncEngineState();
       afterFieldReload();
@@ -25887,19 +26285,23 @@ function createApp(options) {
       }
       return true;
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(id)) return false;
       state.reloadError = error && error.message ? error.message : "reload failed";
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       setStale("Reload failed; showing the last loaded vault data. It may be stale. Use Reload to retry.");
       return false;
     } finally {
-      state.reloading = false;
-      reloadButton.disabled = false;
-      updatePagedControls();
+      if (currentConnection(id)) {
+        state.reloading = false;
+        reloadButton.disabled = false;
+        updatePagedControls();
+      }
     }
   }
 
   async function switchToFallback(message) {
+    const id = connection;
     if (state.source) state.source.dispose();
     state.source = null;
     if (state.inlineEditor) {
@@ -25924,12 +26326,15 @@ function createApp(options) {
     installDataSource(state.capabilities, { forceSnapshot: true });
     try {
       await rpc("system.ping");
+      if (!currentConnection(id)) return;
       await refreshSnapshot();
+      if (!currentConnection(id)) return;
       if (state.fallbackNotice && vaultLabel) {
         vaultLabel.textContent += " · snapshot fallback";
       }
       setStatus("Connected");
     } catch (error) {
+      if (error instanceof ExpiredConnection || !currentConnection(id)) return;
       state.connected = false;
       setStatus(`Disconnected: ${error.message}`);
       if (state.snapshot) setStale("Showing the last loaded vault data; it may be stale. Use Reload to retry.");
@@ -25938,6 +26343,7 @@ function createApp(options) {
   }
 
   async function connectPaged(route) {
+    const id = connection;
     state.connected = true;
     state.attempted = true;
     loadDevicePreferences();
@@ -25957,13 +26363,16 @@ function createApp(options) {
     if (!viewRoute) {
       try {
         await fetchRevisionProbe();
+        if (!currentConnection(id)) return false;
       } catch (error) {
         // Revision probe is best effort; reads still work without polling.
       }
     }
     let diagnosticsOk = true;
     if (route.kind !== "conflicts") diagnosticsOk = await refreshDiagnostics();
+    if (!currentConnection(id)) return;
     await handleRoute({ initial: true });
+    if (!currentConnection(id)) return false;
     if (state.mode !== "paged") return;
     if (state.connected) {
       const ready =
@@ -26022,12 +26431,12 @@ function createApp(options) {
       focusTarget: (locator) => restoreDomFocus(locator),
       onIndicatorChange: (label) => updateModeIndicator(label),
       schedulePendingHint: (callback, milliseconds) => {
-        const timer = setTimeout(callback, milliseconds);
-        return () => clearTimeout(timer);
+        const timer = scheduleTimeout(callback, milliseconds);
+        return () => clearScheduledTimeout(timer);
       },
     });
     if (paletteInput && typeof paletteInput.addEventListener === "function") {
-      paletteInput.addEventListener("input", () => {
+      listen(paletteInput, "input", () => {
         if (!paletteModel) return;
         const raw = paletteInput.value || "";
         const value =
@@ -26037,10 +26446,10 @@ function createApp(options) {
       });
     }
     if (helpSearch && typeof helpSearch.addEventListener === "function") {
-      helpSearch.addEventListener("input", () => renderHelp(helpSearch.value || ""));
+      listen(helpSearch, "input", () => renderHelp(helpSearch.value || ""));
     }
     if (helpClose && typeof helpClose.addEventListener === "function") {
-      helpClose.addEventListener("click", () => {
+      listen(helpClose, "click", () => {
         if (!engine) return;
         engine.invoke("help.close", {
           source: "pointer",
@@ -26050,7 +26459,7 @@ function createApp(options) {
       });
     }
     if (paletteClose && typeof paletteClose.addEventListener === "function") {
-      paletteClose.addEventListener("click", () => {
+      listen(paletteClose, "click", () => {
         if (!engine) return;
         engine.invoke("palette.close", {
           source: "pointer",
@@ -26109,10 +26518,10 @@ function createApp(options) {
       }
     };
     if (editTitle && typeof editTitle.addEventListener === "function") {
-      editTitle.addEventListener("input", syncEditorDraft);
-      editTitle.addEventListener("keyup", captureInlineEditorSelection);
-      editTitle.addEventListener("select", captureInlineEditorSelection);
-      editTitle.addEventListener("click", captureInlineEditorSelection);
+      listen(editTitle, "input", syncEditorDraft);
+      listen(editTitle, "keyup", captureInlineEditorSelection);
+      listen(editTitle, "select", captureInlineEditorSelection);
+      listen(editTitle, "click", captureInlineEditorSelection);
     }
     domAdapter = Modules.keys.attachDomAdapter({
       document: doc,
@@ -26151,40 +26560,40 @@ function createApp(options) {
   }
 
   if (searchTrigger && typeof searchTrigger.addEventListener === "function") {
-    searchTrigger.addEventListener("click", () => {
+    listen(searchTrigger, "click", () => {
       if (sourceCan("search")) pointerInvoke("search.open");
     });
   }
   if (helpTrigger && typeof helpTrigger.addEventListener === "function") {
-    helpTrigger.addEventListener("click", () => pointerInvoke("help.open"));
+    listen(helpTrigger, "click", () => pointerInvoke("help.open"));
   }
   if (filterToggle && typeof filterToggle.addEventListener === "function") {
-    filterToggle.addEventListener("click", () => {
+    listen(filterToggle, "click", () => {
       if (isPaged()) pointerInvoke("filter.focus");
     });
   }
   if (displayToggle && typeof displayToggle.addEventListener === "function") {
-    displayToggle.addEventListener("click", () => {
+    listen(displayToggle, "click", () => {
       if (isPaged()) pointerInvoke("view.display.open");
     });
   }
   if (layoutListButton && typeof layoutListButton.addEventListener === "function") {
-    layoutListButton.addEventListener("click", () => {
+    listen(layoutListButton, "click", () => {
       if (isPaged()) selectPagedLayout("list");
     });
   }
   if (layoutBoardButton && typeof layoutBoardButton.addEventListener === "function") {
-    layoutBoardButton.addEventListener("click", () => {
+    listen(layoutBoardButton, "click", () => {
       if (isPaged()) selectPagedLayout("board");
     });
   }
   if (viewSearchButton && typeof viewSearchButton.addEventListener === "function") {
-    viewSearchButton.addEventListener("click", () => {
+    listen(viewSearchButton, "click", () => {
       if (sourceCan("search")) pointerInvoke("search.open");
     });
   }
   if (peekToggleButton && typeof peekToggleButton.addEventListener === "function") {
-    peekToggleButton.addEventListener("click", () => {
+    listen(peekToggleButton, "click", () => {
       if (isPaged()) pointerInvoke("peek.toggle");
     });
   }
@@ -26287,7 +26696,7 @@ function createApp(options) {
   }
 
   if (view && typeof view.addEventListener === "function") {
-    view.addEventListener("contextmenu", (event) => {
+    listen(view, "contextmenu", (event) => {
       if (!event || !isPaged() || isConflictsRoute()) return;
       if (modalOverlayOpen()) return;
       const node = contextMenuNodeForTarget(event.target);
@@ -26299,27 +26708,19 @@ function createApp(options) {
   }
 
   if (typeof doc.addEventListener === "function") {
-    doc.addEventListener("keydown", trapModalFocus);
-    doc.addEventListener("keydown", handleGlobalContextMenuShortcut);
-    doc.addEventListener("keydown", trapPeekFocus, true);
-    doc.addEventListener(
-      "pointerdown",
-      () => {
-        clearPostDragClickSuppression();
-      },
-      true
-    );
-    doc.addEventListener(
-      "click",
-      (event) => {
-        if (!state.suppressClickAfterDrag) return;
-        clearPostDragClickSuppression();
-        if (event && typeof event.preventDefault === "function") event.preventDefault();
-        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-      },
-      true
-    );
-    doc.addEventListener("click", (event) => {
+    listen(doc, "keydown", trapModalFocus);
+    listen(doc, "keydown", handleGlobalContextMenuShortcut);
+    listen(doc, "keydown", trapPeekFocus, true);
+    listen(doc, "pointerdown", () => {
+      clearPostDragClickSuppression();
+    }, true);
+    listen(doc, "click", (event) => {
+      if (!state.suppressClickAfterDrag) return;
+      clearPostDragClickSuppression();
+      if (event && typeof event.preventDefault === "function") event.preventDefault();
+      if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+    }, true);
+    listen(doc, "click", (event) => {
       if (!isPaged() || !event || event.defaultPrevented) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       if (typeof event.button === "number" && event.button !== 0) return;
@@ -26335,26 +26736,26 @@ function createApp(options) {
     });
   }
   if (win && typeof win.addEventListener === "function") {
-    win.addEventListener("popstate", () => {
+    listen(win, "popstate", () => {
       if (!isPaged()) return;
       state.forcedLocation = null;
       handleRoute({ reason: "popstate" });
     });
   }
   if (modalRoot && typeof modalRoot.addEventListener === "function") {
-    modalRoot.addEventListener("keydown", trapModalFocus);
+    listen(modalRoot, "keydown", trapModalFocus);
   }
 
-  connectButton.addEventListener("click", connectToVault);
+  listen(connectButton, "click", connectToVault);
   let tokenComposing = false;
   if (tokenInput && typeof tokenInput.addEventListener === "function") {
-    tokenInput.addEventListener("compositionstart", () => {
+    listen(tokenInput, "compositionstart", () => {
       tokenComposing = true;
     });
-    tokenInput.addEventListener("compositionend", () => {
+    listen(tokenInput, "compositionend", () => {
       tokenComposing = false;
     });
-    tokenInput.addEventListener("keydown", (event) => {
+    listen(tokenInput, "keydown", (event) => {
       if (!event || event.key !== "Enter" || event.repeat) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
       if (
@@ -26378,7 +26779,7 @@ function createApp(options) {
       connectToVault();
     });
   }
-  reloadButton.addEventListener("click", () =>
+  listen(reloadButton, "click", () =>
     dispatchPointerCommand(
       "vault.reload",
       { kind: "app", ids: [], viewId: state.activeView, count: 1 },
@@ -26390,7 +26791,7 @@ function createApp(options) {
     [historyRedoButton, "edit.redo", "redo"],
   ]) {
     if (!button || typeof button.addEventListener !== "function") continue;
-    button.addEventListener("click", () => {
+    listen(button, "click", () => {
       const reason = historyDisabledReason(direction);
       if (reason) {
         announce(reason);
@@ -26404,13 +26805,13 @@ function createApp(options) {
       );
     });
   }
-  saveButton.addEventListener("click", () =>
+  listen(saveButton, "click", () =>
     dispatchPointerCommand("node.edit_title", editTitleTarget(), {
       action: "commit",
     })
   );
   if (newTaskButton && typeof newTaskButton.addEventListener === "function") {
-    newTaskButton.addEventListener("click", () => {
+    listen(newTaskButton, "click", () => {
       if (newTaskButton.disabled) return;
       dispatchPointerCommand(
         "node.create",
@@ -26424,7 +26825,7 @@ function createApp(options) {
     [exportMarkdownButton, "view.exportMarkdown"],
   ]) {
     if (!button || typeof button.addEventListener !== "function") continue;
-    button.addEventListener("click", () => {
+    listen(button, "click", () => {
       closeViewMenu({ restoreFocus: true });
       const target = {
         kind: "view",
@@ -26438,21 +26839,21 @@ function createApp(options) {
     });
   }
   if (viewOverflowButton && typeof viewOverflowButton.addEventListener === "function") {
-    viewOverflowButton.addEventListener("click", () => {
+    listen(viewOverflowButton, "click", () => {
       if (state.viewMenuOpen) closeViewMenu({ restoreFocus: true });
       else openViewMenu();
     });
   }
   if (viewMenuExport && typeof viewMenuExport.addEventListener === "function") {
-    viewMenuExport.addEventListener("click", () => {
+    listen(viewMenuExport, "click", () => {
       if (!state.viewMenuOpen) return;
       if (state.viewMenuSubmenu) closeViewExportSubmenu({ restoreFocus: true });
       else openViewExportSubmenu();
     });
   }
   if (typeof doc.addEventListener === "function") {
-    doc.addEventListener("keydown", handleViewMenuKeydown);
-    doc.addEventListener("click", (event) => {
+    listen(doc, "keydown", handleViewMenuKeydown);
+    listen(doc, "click", (event) => {
       if (!state.viewMenuOpen || !event) return;
       const target = event.target;
       if (
@@ -26463,7 +26864,7 @@ function createApp(options) {
       }
       closeViewMenu({ restoreFocus: false });
     });
-    doc.addEventListener("click", (event) => {
+    listen(doc, "click", (event) => {
       if (!state.contextMenu || !event) return;
       if (contextMenuHost && (event.target === contextMenuHost || nodeWithin(event.target, contextMenuHost))) {
         return;
@@ -26472,13 +26873,13 @@ function createApp(options) {
     });
   }
   if (win && typeof win.addEventListener === "function") {
-    win.addEventListener("resize", () => {
+    listen(win, "resize", () => {
       if (state.viewMenuOpen) positionViewMenu();
       if (state.peekOpen) refreshPeekAfterResize();
     });
   }
   if (sidebarToggle && appShell) {
-    sidebarToggle.addEventListener("click", () => {
+    listen(sidebarToggle, "click", () => {
       if (state.compact) {
         if (state.drawerOpen) closeDrawer(true);
         else openDrawer();
@@ -26490,13 +26891,13 @@ function createApp(options) {
     });
   }
   if (sidebar) {
-    sidebar.addEventListener("keydown", trapDrawerFocus);
+    listen(sidebar, "keydown", trapDrawerFocus);
   }
   if (drawerScrim) {
-    drawerScrim.addEventListener("click", () => closeDrawer(true));
+    listen(drawerScrim, "click", () => closeDrawer(true));
   }
   if (typeof doc.addEventListener === "function") {
-    doc.addEventListener("keydown", (event) => {
+    listen(doc, "keydown", (event) => {
       if (event.defaultPrevented) return;
       if (event.key === "Escape" && state.compact && state.drawerOpen) {
         if (typeof event.preventDefault === "function") event.preventDefault();
@@ -26507,7 +26908,7 @@ function createApp(options) {
   if (win.matchMedia && typeof win.matchMedia === "function") {
     const query = win.matchMedia("(max-width: 1023px)");
     if (query && typeof query.addEventListener === "function") {
-      query.addEventListener("change", () => {
+      listen(query, "change", () => {
         if (!detectCompactLayout() && state.drawerOpen) {
           state.drawerOpen = false;
           state.drawerOpener = null;
@@ -26518,24 +26919,19 @@ function createApp(options) {
     }
   }
   if (win && typeof win.addEventListener === "function") {
-    win.addEventListener(PWA_SERVICE_STATE_EVENT, handlePwaServiceState);
+    listen(win, PWA_SERVICE_STATE_EVENT, handlePwaServiceState);
   }
-  if (
-    win &&
-    win.ExponentialPwaController &&
-    win.ExponentialPwaController.state &&
-    typeof win.ExponentialPwaController.state.serviceAvailable === "boolean"
-  ) {
-    state.serviceUnavailable = !win.ExponentialPwaController.state.serviceAvailable;
+  if (typeof options.pwa?.state.serviceAvailable === "boolean") {
+    state.serviceUnavailable = !options.pwa.state.serviceAvailable;
   }
   if (win && typeof win.addEventListener === "function") {
-    win.addEventListener("storage", handleDraftStorageEvent);
+    listen(win, "storage", handleDraftStorageEvent);
   }
   if (win && typeof win.BroadcastChannel === "function") {
     try {
       draftChannel = new win.BroadcastChannel("exponential.web.drafts");
       if (draftChannel && typeof draftChannel.addEventListener === "function") {
-        draftChannel.addEventListener("message", handleDraftBroadcast);
+        listen(draftChannel, "message", handleDraftBroadcast);
       } else if (draftChannel) {
         draftChannel.onmessage = handleDraftBroadcast;
       }
@@ -26550,10 +26946,45 @@ function createApp(options) {
     updateConflictAttention(0);
     renderView();
   }
+  const poll = schedule(checkConnection, RECONNECT_INTERVAL_MS);
+  onCleanup(() => {
+    disposed = true;
+    cancelSchedule(poll);
+    commandDispatcher.dispose();
+    for (const timer of timeouts) cancelTimeout(timer);
+    timeouts.clear();
+    for (const remove of listeners) remove();
+    listeners.length = 0;
+    domAdapter?.detach();
+    teardownDrag(state.drag || state.dragPending);
+    draftChannel?.close?.();
+    draftChannel = null;
+    state.source?.dispose();
+    state.source = null;
+    options.pwa?.stop();
+    tokenInput.value = "";
+    if (contextMenuHost) {
+      if (typeof contextMenuHost.remove === "function") contextMenuHost.remove();
+      else contextMenuHost.parentNode?.removeChild?.(contextMenuHost);
+      contextMenuHost = null;
+    }
+    for (const [node, original] of shell) {
+      const token = original.querySelector("#token");
+      if (token) token.value = "";
+      node.replaceWith(original);
+    }
+    if (rootElement) {
+      for (const [name, value] of rootAttributes) {
+        if (value === null) rootElement.removeAttribute?.(name);
+        else rootElement.setAttribute?.(name, value);
+      }
+    }
+  });
   if (launchToken) connectToVault();
-  schedule(checkConnection, RECONNECT_INTERVAL_MS);
+  options.pwa?.start();
 
   return {
+    dispose,
     state,
     connectToVault,
     reloadVault,
@@ -26575,15 +27006,4 @@ function createApp(options) {
     openDisplayDialog,
     reloadCurrentRoute,
   };
-}
-
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = { RECONNECT_INTERVAL_MS, createApp, createCommandHandlerMap };
-} else {
-  createApp({
-    document,
-    window,
-    fetch: window.fetch.bind(window),
-    schedule: (callback, milliseconds) => setInterval(callback, milliseconds),
-  });
 }

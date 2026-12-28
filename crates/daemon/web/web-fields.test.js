@@ -1,19 +1,23 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
   byClass,
+  click,
+  configureWindow,
   createClock,
   createDocument,
-  domEvent,
+  fire,
   memoryStorage,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+
 const {
   clone,
   createGate,
@@ -55,66 +59,20 @@ const READ_ONLY_FIELD_METHODS = [
 ];
 
 function setup(server, options = {}) {
-  const doc = createDocument();
+  const doc = createDocument(options.pathname || "/");
   const clock = createClock();
   const storage = options.storage || memoryStorage();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        writes: [],
-        async writeText(value) {
-          win.navigator.clipboard.writes.push(String(value));
-        },
-      },
+  const win = configureWindow(doc, {
+    platform: options.platform,
+    storage: storage,
+    retryPrefix: options.retryPrefix || "retry",
+    innerWidth: options.innerWidth,
+    clipboard: {
+      writes: [],
+      async writeText(value) { this.writes.push(String(value)); },
     },
-    localStorage: storage,
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `retry-${retryCounter}`;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
+  });
   const app = createApp({
     document: doc,
     window: win,
@@ -128,15 +86,13 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle();
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function countSent(client, method) {
@@ -147,7 +103,7 @@ function typeInto(doc, input, value) {
   input.value = value;
   input.selectionStart = value.length;
   input.selectionEnd = value.length;
-  input.emit("input", { target: input });
+  fire(input, "input");
 }
 
 function fieldFixture(overrides = {}) {
@@ -581,7 +537,7 @@ async function setupFields(serverOptions = {}, harnessOptions = {}) {
 }
 
 function fieldControl(doc, surface, field) {
-  const root = surface === "peek" ? doc.byId("peek-region") : doc.byId("view");
+  const root = surface === "peek" ? doc.getElementById("peek-region") : doc.getElementById("view");
   return allElements(
     root,
     (node) =>
@@ -593,7 +549,7 @@ function fieldControl(doc, surface, field) {
 }
 
 function fieldEditorInput(doc, surface, field) {
-  const root = surface === "peek" ? doc.byId("peek-region") : doc.byId("view");
+  const root = surface === "peek" ? doc.getElementById("peek-region") : doc.getElementById("view");
   return allElements(
     root,
     (node) =>
@@ -617,7 +573,7 @@ function fieldEditorInput(doc, surface, field) {
 }
 
 function checklistButton(doc, surface, offset) {
-  const root = surface === "peek" ? doc.byId("peek-region") : doc.byId("view");
+  const root = surface === "peek" ? doc.getElementById("peek-region") : doc.getElementById("view");
   const item = allElements(
     root,
     (node) =>
@@ -632,8 +588,8 @@ test("detail fields render editable controls and commit priority through preview
   const gates = [];
   const harness = await setupFields({}, { gates });
   const { doc, app } = harness;
-  const view = doc.byId("view");
-  const main = doc.byId("main-content");
+  const view = doc.getElementById("view");
+  const main = doc.getElementById("main-content");
   main.scrollTop = 44;
   assert.ok(allText(view).includes("Paged task"));
   const trigger = fieldControl(doc, "detail", "priority");
@@ -648,7 +604,7 @@ test("detail fields render editable controls and commit priority through preview
   assert.ok(check);
   assert.equal(check.getAttribute("aria-checked"), "false");
 
-  await trigger.click();
+  await click(trigger);
   await settle();
   assert.equal(app.engine.topLayer().kind, "editor");
   assert.equal(app.state.fieldEditor.field, "priority");
@@ -657,13 +613,13 @@ test("detail fields render editable controls and commit priority through preview
   assert.equal(input.tagName, "SELECT");
   assert.equal(doc.activeElement, input);
   input.value = "high";
-  input.emit("change", { target: input });
+  fire(input, "change");
 
   const previewGate = createGate("command.preview", "before");
   const applyGate = createGate("node.set_priority", "after");
   const refreshGate = createGate("node.detail", "before");
   gates.push(previewGate, applyGate, refreshGate);
-  const save = byClass(doc.byId("view"), "exp-field-save")[0];
+  const save = byClass(doc.getElementById("view"), "exp-field-save")[0];
   assert.ok(save);
   save.click();
   save.click();
@@ -673,7 +629,7 @@ test("detail fields render editable controls and commit priority through preview
   assert.equal(input.readOnly, true);
   assert.equal(doc.activeElement, input);
   input.value = "low";
-  input.emit("change", { target: input });
+  fire(input, "change");
   assert.equal(app.state.fieldEditor.draft, "high");
   assert.equal(input.value, "high");
   assert.equal(allText(view).includes("Saving…"), false);
@@ -703,7 +659,7 @@ test("detail fields render editable controls and commit priority through preview
   });
   assert.equal(harness.server.state.field.priority, "A");
   assert.equal(harness.server.state.writes, 1);
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   assert.equal(countSent(harness.client, "node.set_priority"), 1);
   assert.equal(harness.server.state.writes, 1);
@@ -712,7 +668,7 @@ test("detail fields render editable controls and commit priority through preview
   await refreshGate.entered;
   assert.equal(countSent(harness.client, "node.detail"), 2);
   assert.match(allText(view), /Save accepted; refreshing the current vault/);
-  assert.equal(doc.byId("announcer").textContent.includes("Saved"), false);
+  assert.equal(doc.getElementById("announcer").textContent.includes("Saved"), false);
   refreshGate.release();
   await settle();
   await settle();
@@ -720,7 +676,7 @@ test("detail fields render editable controls and commit priority through preview
   assert.equal(app.state.fieldEditor, null);
   assert.equal(app.engine.getLayers().length, 0);
   assert.ok(allText(view).includes("High"));
-  assert.equal(doc.byId("announcer").textContent, "Saved.");
+  assert.equal(doc.getElementById("announcer").textContent, "Saved.");
   assert.equal(harness.server.state.field.priority, "A");
   assert.equal(doc.activeElement, fieldControl(doc, "detail", "priority"));
   assert.equal(main.scrollTop, 44);
@@ -733,15 +689,15 @@ test("detail fields render editable controls and commit priority through preview
 test("Peek fields commit tags, dates, effort, energy and checklist with shared commands and preserve focus/scroll", async () => {
   const harness = await setupFields({}, { pathname: "/tasks" });
   const { doc, app } = harness;
-  const view = doc.byId("view");
-  const main = doc.byId("main-content");
+  const view = doc.getElementById("view");
+  const main = doc.getElementById("main-content");
   main.scrollTop = 44;
   const peekButton = byClass(view, "exp-row-peek")[0];
-  await peekButton.click();
+  await click(peekButton);
   await settle();
   await settle();
   assert.equal(app.state.peekOpen, true);
-  const peek = doc.byId("peek-region");
+  const peek = doc.getElementById("peek-region");
   const body = allElements(peek, (node) => node.classList && node.classList.contains("exp-peek-body"))[0];
   body.scrollTop = 30;
   assert.ok(allText(peek).includes("#home"));
@@ -749,7 +705,7 @@ test("Peek fields commit tags, dates, effort, energy and checklist with shared c
   assert.ok(allText(peek).includes("0:45"));
   const tagsTrigger = fieldControl(doc, "peek", "tags");
   assert.ok(tagsTrigger);
-  await tagsTrigger.click();
+  await click(tagsTrigger);
   await settle();
   const tagsInput = fieldEditorInput(doc, "peek", "tags");
   assert.ok(tagsInput);
@@ -776,12 +732,12 @@ test("Peek fields commit tags, dates, effort, energy and checklist with shared c
 
   // Deadline through pointer save button, with quick date normalization.
   const deadlineTrigger = fieldControl(doc, "peek", "deadline");
-  await deadlineTrigger.click();
+  await click(deadlineTrigger);
   await settle();
   const deadlineInput = fieldEditorInput(doc, "peek", "deadline");
   typeInto(doc, deadlineInput, "2027-01-05");
   const save = byClass(peek, "exp-field-save")[0];
-  await save.click();
+  await click(save);
   await settle();
   await settle();
   const deadlineApply = harness.server.state.calls.find((call) => call.method === "node.set_deadline");
@@ -790,12 +746,12 @@ test("Peek fields commit tags, dates, effort, energy and checklist with shared c
 
   // Energy select and effort input.
   const energyTrigger = fieldControl(doc, "peek", "energy");
-  await energyTrigger.click();
+  await click(energyTrigger);
   await settle();
   const energyInput = fieldEditorInput(doc, "peek", "energy");
   energyInput.value = "low";
-  energyInput.emit("change", { target: energyInput });
-  await byClass(peek, "exp-field-save")[0].click();
+  fire(energyInput, "change");
+  await click(byClass(peek, "exp-field-save")[0]);
   await settle();
   await settle();
   const energyApply = harness.server.state.calls.find((call) => call.method === "node.set_energy");
@@ -803,7 +759,7 @@ test("Peek fields commit tags, dates, effort, energy and checklist with shared c
   assert.ok(allText(peek).includes("Low"));
 
   const effortTrigger = fieldControl(doc, "peek", "effort");
-  await effortTrigger.click();
+  await click(effortTrigger);
   await settle();
   const effortInput = fieldEditorInput(doc, "peek", "effort");
   typeInto(doc, effortInput, "1:30");
@@ -837,11 +793,11 @@ test("Peek fields commit tags, dates, effort, energy and checklist with shared c
 test("body notes editor commits Mod+Enter, cancels with draft retention, and body unsupported reason disables edit", async () => {
   const harness = await setupFields({}, { storage: memoryStorage() });
   const { doc, app } = harness;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const edit = byClass(view, "exp-field-edit")[0];
   assert.ok(edit);
   assert.equal(edit.disabled, false);
-  await edit.click();
+  await click(edit);
   await settle();
   assert.equal(app.engine.topLayer().kind, "editor");
   assert.equal(app.engine.topLayer().data.multiline, true);
@@ -867,7 +823,7 @@ test("body notes editor commits Mod+Enter, cancels with draft retention, and bod
 
   // Dirty cancel keeps a draft and next open recovers it.
   const editAgain = byClass(view, "exp-field-edit")[0];
-  await editAgain.click();
+  await click(editAgain);
   await settle();
   const textarea2 = fieldEditorInput(doc, "detail", "body");
   typeInto(doc, textarea2, "Draft only body");
@@ -877,20 +833,20 @@ test("body notes editor commits Mod+Enter, cancels with draft retention, and bod
   assert.equal(harness.server.state.field.bodyText, "Updated body\n- [ ] first\n");
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_body"), 1);
-  assert.match(doc.byId("announcer").textContent, /draft saved locally/i);
+  assert.match(doc.getElementById("announcer").textContent, /draft saved locally/i);
   assert.equal(doc.activeElement, byClass(view, "exp-field-edit")[0]);
   const editThird = byClass(view, "exp-field-edit")[0];
-  await editThird.click();
+  await click(editThird);
   await settle();
   const textarea3 = fieldEditorInput(doc, "detail", "body");
   assert.equal(textarea3.value, "Draft only body");
-  assert.match(doc.byId("announcer").textContent, /Recovered local draft/);
+  assert.match(doc.getElementById("announcer").textContent, /Recovered local draft/);
 
   const unsupported = await setupFields({ field: { bodyEditable: false, bodyReason: "unsupported Org edit: existing body has comments" } });
-  const disabledEdit = byClass(unsupported.doc.byId("view"), "exp-field-edit")[0];
+  const disabledEdit = byClass(unsupported.doc.getElementById("view"), "exp-field-edit")[0];
   assert.ok(disabledEdit.disabled);
-  assert.ok(allText(unsupported.doc.byId("view")).includes("existing body has comments"));
-  await disabledEdit.click();
+  assert.ok(allText(unsupported.doc.getElementById("view")).includes("existing body has comments"));
+  await click(disabledEdit);
   await settle();
   assert.equal(countSent(unsupported.client, "command.preview"), 0);
   assert.equal(countSent(unsupported.client, "node.edit_body"), 0);
@@ -900,34 +856,34 @@ test("stale field drafts are retained, require explicit Reload, and reapply with
   const harness = await setupFields();
   const { doc, app, server } = harness;
   const trigger = fieldControl(doc, "detail", "priority");
-  await trigger.click();
+  await click(trigger);
   await settle();
   const input = fieldEditorInput(doc, "detail", "priority");
   input.value = "high";
-  input.emit("change", { target: input });
+  fire(input, "change");
   server.bumpExternal((field) => {
     field.priority = "C";
   });
-  const save = byClass(doc.byId("view"), "exp-field-save")[0];
-  await save.click();
+  const save = byClass(doc.getElementById("view"), "exp-field-save")[0];
+  await click(save);
   await settle();
   await settle();
   assert.equal(countSent(harness.client, "node.set_priority"), 0);
   assert.equal(app.state.stale, true);
-  assert.match(doc.byId("stale").textContent, /This file changed\. Your draft is here/);
+  assert.match(doc.getElementById("stale").textContent, /This file changed\. Your draft is here/);
   assert.equal(app.state.fieldEditor.draft, "high");
   assert.equal(server.state.field.priority, "C");
-  assert.ok(allText(doc.byId("view")).includes("This file changed. Your draft is here."));
-  const reload = byClass(doc.byId("view"), "exp-field-reload").find((button) => !button.hidden);
+  assert.ok(allText(doc.getElementById("view")).includes("This file changed. Your draft is here."));
+  const reload = byClass(doc.getElementById("view"), "exp-field-reload").find((button) => !button.hidden);
   assert.ok(reload);
-  assert.ok(byClass(doc.byId("view"), "exp-field-copy").some((button) => !button.hidden));
-  await reload.click();
+  assert.ok(byClass(doc.getElementById("view"), "exp-field-copy").some((button) => !button.hidden));
+  await click(reload);
   await settle();
   await settle();
   assert.equal(app.state.stale, false);
   assert.equal(app.state.fieldEditor.draft, "high");
-  assert.ok(allText(doc.byId("view")).includes("Latest revision loaded; save again to reapply."));
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  assert.ok(allText(doc.getElementById("view")).includes("Latest revision loaded; save again to reapply."));
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   const apply = harness.client.sent.filter((entry) => entry.method === "node.set_priority");
@@ -942,37 +898,37 @@ test("uncertain field responses keep drafts, block replay until explicit Reload,
   const failures = [{ method: "node.set_priority", transport: true, message: "connection reset" }];
   const harness = await setupFields({}, { failures });
   const { doc, app, server } = harness;
-  await fieldControl(doc, "detail", "priority").click();
+  await click(fieldControl(doc, "detail", "priority"));
   await settle();
   const input = fieldEditorInput(doc, "detail", "priority");
   input.value = "high";
-  input.emit("change", { target: input });
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  fire(input, "change");
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   assert.equal(app.state.stale, true);
   assert.equal(app.state.connected, false);
   assert.equal(app.state.fieldEditor.draft, "high");
   assert.equal(server.state.field.priority, "B");
-  assert.ok(allText(doc.byId("view")).includes("We couldn’t confirm the save. Check the file before trying again."));
+  assert.ok(allText(doc.getElementById("view")).includes("We couldn’t confirm the save. Check the file before trying again."));
   const before = harness.client.sent.length;
   await app.checkConnection();
   await settle();
   assert.equal(harness.client.sent.length, before + 1);
   assert.equal(harness.client.sent[before].method, "system.ping");
   // Blocked resubmit while uncertain.
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   assert.equal(countSent(harness.client, "node.set_priority"), 1);
   // Explicit Reload reconciles; explicit reapply reuses the retry key for identical intent.
-  const reload = byClass(doc.byId("view"), "exp-field-reload").find((button) => !button.hidden);
+  const reload = byClass(doc.getElementById("view"), "exp-field-reload").find((button) => !button.hidden);
   assert.ok(reload);
-  await reload.click();
+  await click(reload);
   await settle();
   await settle();
   assert.equal(app.state.connected, true);
   assert.equal(app.state.fieldEditor.draft, "high");
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   const applies = harness.client.sent.filter((entry) => entry.method === "node.set_priority");
@@ -982,9 +938,59 @@ test("uncertain field responses keep drafts, block replay until explicit Reload,
   assert.equal(app.state.fieldEditor, null);
 });
 
+test("paged field reconnect after closing the uncertain editor reconciles preserved feedback and unlocks the field", async () => {
+  const failures = [{ method: "node.set_priority", transport: true, message: "connection reset" }];
+  const harness = await setupFields({}, { failures });
+  const { doc, app, server } = harness;
+  await click(fieldControl(doc, "detail", "priority"));
+  await settle();
+  const input = fieldEditorInput(doc, "detail", "priority");
+  input.value = "high";
+  fire(input, "change");
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
+  await settle();
+  await settle();
+  assert.equal(app.state.stale, true);
+  assert.equal(app.state.fieldFeedback.get("task-paged:priority").phase, "uncertain");
+  assert.ok(allText(doc.getElementById("view")).includes("We couldn’t confirm the save. Check the file before trying again."));
+
+  await click(doc.getElementById("connect"));
+  await settle();
+  assert.equal(app.state.stale, true);
+  assert.equal(app.state.fieldEditor.field, "priority");
+  assert.equal(app.state.fieldFeedback.get("task-paged:priority").phase, "uncertain");
+
+  const cancel = byClass(doc.getElementById("view"), "exp-field-cancel")[0];
+  assert.ok(cancel);
+  await click(cancel);
+  await settle();
+  assert.equal(app.state.fieldEditor, null);
+
+  await click(doc.getElementById("connect"));
+  await settle();
+  assert.equal(app.state.connected, true);
+  assert.equal(app.state.stale, false);
+  const feedback = app.state.fieldFeedback.get("task-paged:priority");
+  assert.ok(feedback);
+  assert.equal(feedback.phase, "reloaded");
+  assert.equal(feedback.reconciled, true);
+  assert.equal(feedback.reloadOffer, false);
+  assert.equal(feedback.reloadRequired, false);
+  assert.equal(feedback.message, "Reloaded the latest vault; the previous change was not replayed.");
+  const viewText = allText(doc.getElementById("view"));
+  assert.ok(viewText.includes("Reloaded the latest vault; the previous change was not replayed."));
+  assert.equal(viewText.includes("We couldn’t confirm the save."), false);
+  assert.equal(
+    byClass(doc.getElementById("view"), "exp-field-reload").some((button) => !button.hidden),
+    false
+  );
+  assert.equal(countSent(harness.client, "node.set_priority"), 1);
+  assert.equal(server.state.writes, 0);
+});
+
 test("read-only and missing-capability fields are disabled with explicit reasons and zero writes", async () => {
   const readOnly = await setupFields({ editing: false });
-  const roView = readOnly.doc.byId("view");
+  const roView = readOnly.doc.getElementById("view");
   assert.ok(allText(roView).includes("Vault is read-only; field editing is unavailable and no changes were written."), allText(roView));
   const roEdit = byClass(roView, "exp-field-edit")[0];
   assert.equal(roEdit.getAttribute("aria-describedby"), "detail-description-reason");
@@ -1001,9 +1007,9 @@ test("read-only and missing-capability fields are disabled with explicit reasons
   assert.equal(roCheck.disabled, true);
   assert.equal(roCheck.getAttribute("aria-describedby"), "detail-checklist-reason");
   assert.ok(allText(roView).includes("Vault is read-only; checklist toggling is unavailable and no changes were written."));
-  await roCheck.click();
+  await click(roCheck);
   await settle();
-  readOnly.doc.byId("view");
+  readOnly.doc.getElementById("view");
   keydown(readOnly.doc, roView, "KeyP", { key: "p" });
   keydown(readOnly.doc, roView, "KeyI", { key: "i" });
   await settle();
@@ -1024,7 +1030,7 @@ test("read-only and missing-capability fields are disabled with explicit reasons
     "command.preview",
   ];
   const limited = await setupFields({ methods: limitedMethods });
-  const limView = limited.doc.byId("view");
+  const limView = limited.doc.getElementById("view");
   assert.equal(fieldControl(limited.doc, "detail", "priority").disabled, false);
   assert.equal(fieldControl(limited.doc, "detail", "energy").disabled, true);
   assert.ok(allText(limView).includes("Unsupported: this service does not provide node.set_energy."));
@@ -1038,7 +1044,7 @@ test("read-only and missing-capability fields are disabled with explicit reasons
 test("keyboard shortcuts open and IME/composition does not leak into field editors", async () => {
   const harness = await setupFields();
   const { doc, app } = harness;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyP", { key: "p" });
   await settle();
   assert.equal(app.state.fieldEditor.field, "priority");
@@ -1065,7 +1071,7 @@ test("keyboard shortcuts open and IME/composition does not leak into field edito
   assert.equal(app.state.fieldEditor, null);
 
   // IME composition suppresses commit and shortcuts until compositionend.
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   const effortInput = fieldEditorInput(doc, "detail", "effort");
   typeInto(doc, effortInput, "1:30");
@@ -1075,14 +1081,14 @@ test("keyboard shortcuts open and IME/composition does not leak into field edito
     isComposing: true,
   });
   assert.equal(composingCommit.defaultPrevented, false);
-  doc.emit("compositionstart", { target: effortInput });
+  fire(effortInput, "compositionstart");
   keydown(doc, effortInput, "Enter", { key: "Enter", metaKey: true });
   keydown(doc, effortInput, "KeyK", { key: "k", metaKey: true });
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(app.state.fieldEditor.field, "effort");
   assert.equal(app.paletteModel.getState().open, false);
-  doc.emit("compositionend", { target: effortInput });
+  fire(effortInput, "compositionend");
   const committed = keydown(doc, effortInput, "Enter", { key: "Enter" });
   assert.equal(committed.defaultPrevented, true);
   await settle();
@@ -1095,7 +1101,7 @@ test("field drafts persist locally after debounce and restore across reload with
   const storage = memoryStorage();
   const harness = await setupFields({}, { storage });
   const { doc, app, clock } = harness;
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   const input = fieldEditorInput(doc, "detail", "effort");
   typeInto(doc, input, "2:00");
@@ -1113,42 +1119,42 @@ test("field drafts persist locally after debounce and restore across reload with
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(app.state.fieldEditor, null);
   // Reopening recovers from session/storage.
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   assert.equal(fieldEditorInput(doc, "detail", "effort").value, "2:00");
   // A restarted page with the same vault storage hydrates the field draft.
   const restarted = await setupFields({}, { storage });
-  await fieldControl(restarted.doc, "detail", "effort").click();
+  await click(fieldControl(restarted.doc, "detail", "effort"));
   await settle();
   assert.equal(fieldEditorInput(restarted.doc, "detail", "effort").value, "2:00");
-  assert.match(restarted.doc.byId("announcer").textContent, /Recovered local draft/);
+  assert.match(restarted.doc.getElementById("announcer").textContent, /Recovered local draft/);
 });
 
 test("lost reply after write keeps draft and reconciles through preview no-op without a second apply", async () => {
   const harness = await setupFields({ loseApplyOnce: true });
   const { doc, app, server } = harness;
-  await fieldControl(doc, "detail", "priority").click();
+  await click(fieldControl(doc, "detail", "priority"));
   await settle();
   const input = fieldEditorInput(doc, "detail", "priority");
   input.value = "high";
-  input.emit("change", { target: input });
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  fire(input, "change");
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   assert.equal(server.state.field.priority, "A");
   assert.equal(app.state.stale, true);
   assert.equal(app.state.connected, false);
   assert.equal(app.state.fieldEditor.draft, "high");
-  assert.ok(allText(doc.byId("view")).includes("We couldn’t confirm the save. Check the file before trying again."));
-  const reload = byClass(doc.byId("view"), "exp-field-reload").find((button) => !button.hidden);
-  await reload.click();
+  assert.ok(allText(doc.getElementById("view")).includes("We couldn’t confirm the save. Check the file before trying again."));
+  const reload = byClass(doc.getElementById("view"), "exp-field-reload").find((button) => !button.hidden);
+  await click(reload);
   await settle();
   await settle();
   assert.equal(app.state.stale, false);
   assert.equal(app.state.connected, true);
   assert.equal(app.state.fieldEditor.draft, "high");
-  assert.ok(allText(doc.byId("view")).includes("Latest revision loaded; save again to reapply."));
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  assert.ok(allText(doc.getElementById("view")).includes("Latest revision loaded; save again to reapply."));
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   const applies = harness.client.sent.filter((entry) => entry.method === "node.set_priority");
@@ -1158,26 +1164,26 @@ test("lost reply after write keeps draft and reconciles through preview no-op wi
   assert.equal(previews[1].params.params.expected_revisions["paged.org"], "file-rev-paged-2");
   assert.equal(app.state.fieldEditor, null);
   assert.equal(app.state.stale, false);
-  assert.equal(allText(doc.byId("view")).includes("No change; reloaded current vault."), true);
+  assert.equal(allText(doc.getElementById("view")).includes("No change; reloaded current vault."), true);
   assert.equal(server.state.writes, 1);
 });
 
 test("field validation and pointer cancel keep drafts and prevent stale writes", async () => {
   const harness = await setupFields();
   const { doc, app, server } = harness;
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   let input = fieldEditorInput(doc, "detail", "effort");
   typeInto(doc, input, "1:75");
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 0);
   assert.equal(countSent(harness.client, "node.set_effort"), 0);
   assert.equal(input.getAttribute("aria-invalid"), "true");
-  assert.ok(allText(doc.byId("view")).includes("Effort minutes must be between 00 and 59."));
+  assert.ok(allText(doc.getElementById("view")).includes("Effort minutes must be between 00 and 59."));
   assert.equal(app.state.fieldEditor.draft, "1:75");
-  const cancel = byClass(doc.byId("view"), "exp-field-cancel")[0];
-  await cancel.click();
+  const cancel = byClass(doc.getElementById("view"), "exp-field-cancel")[0];
+  await click(cancel);
   await settle();
   assert.equal(app.state.fieldEditor, null);
   assert.equal(app.engine.getLayers().length, 0);
@@ -1186,7 +1192,7 @@ test("field validation and pointer cancel keep drafts and prevent stale writes",
   assert.equal(countSent(harness.client, "node.set_effort"), 0);
   assert.equal(server.state.writes, 0);
   // Reopen recovers the cancelled draft in session.
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   input = fieldEditorInput(doc, "detail", "effort");
   assert.equal(input.value, "1:75");
@@ -1197,28 +1203,28 @@ test("field validation and pointer cancel keep drafts and prevent stale writes",
   assert.equal(doc.activeElement, fieldControl(doc, "detail", "effort"));
 
   // Invalid tags are rejected inline; inherited tags remain out of the draft.
-  await fieldControl(doc, "detail", "tags").click();
+  await click(fieldControl(doc, "detail", "tags"));
   await settle();
   const tagsInput = fieldEditorInput(doc, "detail", "tags");
   typeInto(doc, tagsInput, "ok, bad|tag");
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 0);
-  assert.ok(allText(doc.byId("view")).includes("Invalid tag"));
+  assert.ok(allText(doc.getElementById("view")).includes("Invalid tag"));
   assert.equal(app.state.fieldEditor.draft, "ok, bad|tag");
   keydown(doc, tagsInput, "Escape", { key: "Escape" });
   await settle();
   assert.equal(server.state.field.localTags.join(","), "ops");
 
   // Invalid date remains inline and does not clear or write.
-  await fieldControl(doc, "detail", "deadline").click();
+  await click(fieldControl(doc, "detail", "deadline"));
   await settle();
   const dateInput = fieldEditorInput(doc, "detail", "deadline");
   typeInto(doc, dateInput, "next tuesday");
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 0);
-  assert.ok(allText(doc.byId("view")).includes("Enter YYYY-MM-DD"));
+  assert.ok(allText(doc.getElementById("view")).includes("Enter YYYY-MM-DD"));
   keydown(doc, dateInput, "Escape", { key: "Escape" });
   await settle();
 });
@@ -1226,14 +1232,14 @@ test("field validation and pointer cancel keep drafts and prevent stale writes",
 test("Peek body editor commits and checklist stale state requires explicit Reload", async () => {
   const harness = await setupFields({}, { pathname: "/tasks" });
   const { doc, app, server } = harness;
-  const view = doc.byId("view");
-  await byClass(view, "exp-row-peek")[0].click();
+  const view = doc.getElementById("view");
+  await click(byClass(view, "exp-row-peek")[0]);
   await settle();
   await settle();
-  const peek = doc.byId("peek-region");
+  const peek = doc.getElementById("peek-region");
   const edit = byClass(peek, "exp-field-edit")[0];
   assert.ok(edit);
-  await edit.click();
+  await click(edit);
   await settle();
   const textarea = fieldEditorInput(doc, "peek", "body");
   assert.ok(textarea);
@@ -1253,7 +1259,7 @@ test("Peek body editor commits and checklist stale state requires explicit Reloa
     field.checklists[0].state = "unchecked";
   });
   const check = checklistButton(doc, "peek", 120);
-  await check.click();
+  await click(check);
   await settle();
   await settle();
   assert.equal(app.state.stale, true);
@@ -1262,12 +1268,12 @@ test("Peek body editor commits and checklist stale state requires explicit Reloa
   assert.equal(checklistButton(doc, "peek", 120).getAttribute("aria-checked"), "false");
   const reload = byClass(peek, "exp-field-reload").find((button) => !button.hidden);
   assert.ok(reload);
-  await reload.click();
+  await click(reload);
   await settle();
   await settle();
   assert.equal(app.state.stale, false);
   assert.ok(allText(peek).includes("Reloaded the latest vault; the previous change was not replayed."));
-  await checklistButton(doc, "peek", 120).click();
+  await click(checklistButton(doc, "peek", 120));
   await settle();
   await settle();
   assert.equal(server.state.field.checklists[0].state, "checked");
@@ -1277,10 +1283,10 @@ test("Peek body editor commits and checklist stale state requires explicit Reloa
 test("read-only Peek and file-level nodes disable fields with reasons and zero RPCs", async () => {
   const readOnlyPeek = await setupFields({ editing: false }, { pathname: "/tasks" });
   const doc = readOnlyPeek.doc;
-  await byClass(doc.byId("view"), "exp-row-peek")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-row-peek")[0]);
   await settle();
   await settle();
-  const peek = doc.byId("peek-region");
+  const peek = doc.getElementById("peek-region");
   assert.ok(allText(peek).includes("Vault is read-only; field editing is unavailable and no changes were written."));
   for (const field of ["priority", "tags", "scheduled", "deadline", "effort", "energy"]) {
     const trigger = fieldControl(doc, "peek", field);
@@ -1293,7 +1299,7 @@ test("read-only Peek and file-level nodes disable fields with reasons and zero R
   assert.ok(check);
   assert.equal(check.disabled, true);
   assert.equal(check.getAttribute("aria-describedby"), "peek-checklist-reason");
-  await check.click();
+  await click(check);
   keydown(doc, peek, "KeyP", { key: "p" });
   keydown(doc, peek, "KeyT", { key: "t" });
   await settle();
@@ -1301,7 +1307,7 @@ test("read-only Peek and file-level nodes disable fields with reasons and zero R
   assert.equal(countSent(readOnlyPeek.client, "node.toggle_checklist"), 0);
 
   const fileLevel = await setupFields({ fileLevel: true });
-  const view = fileLevel.doc.byId("view");
+  const view = fileLevel.doc.getElementById("view");
   assert.ok(allText(view).includes("Field editing requires a task headline; file-level nodes are read-only."));
   assert.equal(fieldControl(fileLevel.doc, "detail", "priority").disabled, true);
   assert.ok(allText(view).includes("Checklist toggling requires a task headline; file-level nodes are read-only."));
@@ -1335,14 +1341,14 @@ test("Peek renders an empty description section with Edit description and no Sho
     { field: { bodyText: "", bodyEditable: true } },
     { pathname: "/tasks" }
   );
-  await byClass(harness.doc.byId("view"), "exp-row-peek")[0].click();
+  await click(byClass(harness.doc.getElementById("view"), "exp-row-peek")[0]);
   await settle();
   await settle();
-  const region = harness.doc.byId("peek-region");
+  const region = harness.doc.getElementById("peek-region");
   const editButton = byClass(region, "exp-field-edit")[0];
   assert.ok(editButton);
   assert.equal(editButton.disabled, false);
-  await editButton.click();
+  await click(editButton);
   await settle();
   const textarea = fieldEditorInput(harness.doc, "peek", "body");
   assert.ok(textarea);
@@ -1359,7 +1365,7 @@ test("Peek renders an empty description section with Edit description and no Sho
 test("palette over a field editor returns focus to its input and Esc keeps the field edit open", async () => {
   const harness = await setupFields();
   const { doc, app } = harness;
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   const input = fieldEditorInput(doc, "detail", "effort");
   assert.ok(doc.activeElement === input, "field input focused before palette");
@@ -1371,8 +1377,8 @@ test("palette over a field editor returns focus to its input and Esc keeps the f
   assert.equal(paletteLayer.returnTarget.fieldTrigger, "effort");
   assert.equal(paletteLayer.returnTarget.fieldSurface, "detail");
   assert.equal(paletteLayer.returnTarget.nodeId, "task-paged");
-  assert.ok(doc.activeElement === doc.byId("palette-input"), "palette input focused");
-  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  assert.ok(doc.activeElement === doc.getElementById("palette-input"), "palette input focused");
+  keydown(doc, doc.getElementById("palette-input"), "Escape", { key: "Escape" });
   await settle();
   assert.equal(app.paletteModel.getState().open, false);
   assert.equal(app.state.fieldEditor.field, "effort");
@@ -1387,34 +1393,31 @@ test("palette over a field editor returns focus to its input and Esc keeps the f
 test("field editor blocks popstate route changes on detail and Peek with draft preservation", async () => {
   const harness = await setupFields();
   const { doc, app, win } = harness;
-  await fieldControl(doc, "detail", "priority").click();
+  await click(fieldControl(doc, "detail", "priority"));
   await settle();
   const input = fieldEditorInput(doc, "detail", "priority");
   input.value = "high";
-  input.emit("change", { target: input });
-  win.location.pathname = "/tasks";
-  win.location.search = "";
-  win.location.href = "http://127.0.0.1:4321/tasks";
-  win.emit("popstate", {});
+  fire(input, "change");
+  win.history.replaceState(null, "", "/tasks");
+  fire(win, "popstate");
   await settle();
   assert.equal(app.state.route.path, "/tasks/task-paged");
   assert.equal(win.location.pathname, "/tasks/task-paged");
   assert.equal(app.state.fieldEditor.draft, "high");
   assert.equal(app.engine.topLayer().kind, "editor");
-  assert.match(doc.byId("announcer").textContent, /Finish or cancel field editing/);
+  assert.match(doc.getElementById("announcer").textContent, /Finish or cancel field editing/);
   assert.equal(countSent(harness.client, "command.preview"), 0);
 
   const peekRun = await setupFields({}, { pathname: "/tasks" });
-  await byClass(peekRun.doc.byId("view"), "exp-row-peek")[0].click();
+  await click(byClass(peekRun.doc.getElementById("view"), "exp-row-peek")[0]);
   await settle();
   await settle();
-  await fieldControl(peekRun.doc, "peek", "effort").click();
+  await click(fieldControl(peekRun.doc, "peek", "effort"));
   await settle();
   const peekInput = fieldEditorInput(peekRun.doc, "peek", "effort");
   typeInto(peekRun.doc, peekInput, "2:00");
-  peekRun.win.location.pathname = "/board";
-  peekRun.win.location.href = "http://127.0.0.1:4321/board";
-  peekRun.win.emit("popstate", {});
+  peekRun.win.history.replaceState(null, "", "/board");
+  fire(peekRun.win, "popstate");
   await settle();
   assert.equal(peekRun.app.state.route.path, "/tasks");
   assert.equal(peekRun.win.location.pathname, "/tasks");
@@ -1449,19 +1452,19 @@ test("field-capable service without node.edit_title fetches retry scope and edit
   assert.ok(harness.client.sent.some((entry) => entry.method === "mutations.retry_scope"));
   const priority = fieldControl(doc, "detail", "priority");
   assert.equal(priority.disabled, false);
-  await priority.click();
+  await click(priority);
   await settle();
   const input = fieldEditorInput(doc, "detail", "priority");
   input.value = "high";
-  input.emit("change", { target: input });
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  fire(input, "change");
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   assert.equal(harness.server.state.field.priority, "A");
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
-  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  keydown(doc, doc.getElementById("view"), "KeyE", { key: "e" });
   await settle();
-  assert.match(doc.byId("announcer").textContent, /Title editing is unsupported|node.edit_title/);
+  assert.match(doc.getElementById("announcer").textContent, /Title editing is unsupported|node.edit_title/);
   assert.equal(app.state.inlineEditor, null);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
 });
@@ -1480,7 +1483,7 @@ test("scheduled and deadline commands are gated by their advertised methods", as
   ];
   const deadlineOnly = await setupFields({ methods: [...base, "node.set_deadline"] });
   const doc = deadlineOnly.doc;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   assert.equal(fieldControl(doc, "detail", "deadline").disabled, false);
   const scheduled = fieldControl(doc, "detail", "scheduled");
   assert.equal(scheduled.disabled, true);
@@ -1488,7 +1491,7 @@ test("scheduled and deadline commands are gated by their advertised methods", as
   keydown(doc, view, "KeyS", { key: "S", shiftKey: true });
   await settle();
   assert.equal(deadlineOnly.app.state.fieldEditor, null);
-  assert.match(doc.byId("announcer").textContent, /not available/i);
+  assert.match(doc.getElementById("announcer").textContent, /not available/i);
   const direct = limitedCommand("node.schedule", deadlineOnly);
   assert.equal(direct.kind, "unavailable");
   assert.equal(deadlineOnly.app.state.fieldEditor, null);
@@ -1502,8 +1505,8 @@ test("scheduled and deadline commands are gated by their advertised methods", as
   const scheduledOnly = await setupFields({ methods: [...base, "node.set_scheduled"] });
   assert.equal(fieldControl(scheduledOnly.doc, "detail", "scheduled").disabled, false);
   assert.equal(fieldControl(scheduledOnly.doc, "detail", "deadline").disabled, true);
-  assert.ok(allText(scheduledOnly.doc.byId("view")).includes("Unsupported: this service does not provide node.set_deadline."));
-  keydown(scheduledOnly.doc, scheduledOnly.doc.byId("view"), "KeyS", { key: "S", shiftKey: true });
+  assert.ok(allText(scheduledOnly.doc.getElementById("view")).includes("Unsupported: this service does not provide node.set_deadline."));
+  keydown(scheduledOnly.doc, scheduledOnly.doc.getElementById("view"), "KeyS", { key: "S", shiftKey: true });
   await settle();
   assert.equal(scheduledOnly.app.state.fieldEditor.field, "scheduled");
 });
@@ -1512,15 +1515,15 @@ test("failed apply resets select value and keeps the submitted draft without a m
   const failures = [{ method: "node.set_priority", code: -32602, message: "priority refused" }];
   const harness = await setupFields({}, { failures });
   const { doc, app } = harness;
-  await fieldControl(doc, "detail", "priority").click();
+  await click(fieldControl(doc, "detail", "priority"));
   await settle();
   const input = fieldEditorInput(doc, "detail", "priority");
   input.value = "high";
-  input.emit("change", { target: input });
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  fire(input, "change");
+  byClass(doc.getElementById("view"), "exp-field-save")[0].click();
   assert.equal(app.state.fieldEditor.draft, "high");
   input.value = "low";
-  input.emit("change", { target: input });
+  fire(input, "change");
   assert.equal(app.state.fieldEditor.draft, "high");
   assert.equal(input.value, "high");
   await settle();
@@ -1529,9 +1532,9 @@ test("failed apply resets select value and keeps the submitted draft without a m
   assert.equal(app.state.fieldEditor.draft, "high");
   assert.equal(input.value, "high");
   assert.equal(app.state.stale, false);
-  assert.ok(allText(doc.byId("view")).includes("Save refused: priority refused"));
+  assert.ok(allText(doc.getElementById("view")).includes("Save refused: priority refused"));
   app.state.fieldEditor.shouldFocus = true;
-  await byClass(doc.byId("view"), "exp-field-save")[0].click();
+  await click(byClass(doc.getElementById("view"), "exp-field-save")[0]);
   await settle();
   await settle();
   assert.equal(harness.server.state.field.priority, "A");
@@ -1552,7 +1555,7 @@ function limitedCommand(commandId, harness) {
 
 function paletteCommandRow(doc, text) {
   return allElements(
-    doc.byId("palette-listbox"),
+    doc.getElementById("palette-listbox"),
     (node) =>
       node &&
       node.classList &&
@@ -1562,20 +1565,20 @@ function paletteCommandRow(doc, text) {
 }
 
 async function runPaletteQuery(doc, query) {
-  const paletteInput = doc.byId("palette-input");
+  const paletteInput = doc.getElementById("palette-input");
   paletteInput.value = query;
-  paletteInput.emit("input", { target: paletteInput });
+  fire(paletteInput, "input");
   await settle();
   const row = paletteCommandRow(doc, query);
   assert.ok(row, `palette row for ${query}`);
-  await row.click();
+  await click(row);
   await settle();
 }
 
 test("palette commands that open a field editor keep focus on the new field input", async () => {
   const harness = await setupFields();
   const { doc, app } = harness;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   assert.ok(view);
   for (const [query, field] of [
     ["Set energy", "energy"],
@@ -1589,7 +1592,7 @@ test("palette commands that open a field editor keep focus on the new field inpu
     const input = fieldEditorInput(doc, "detail", field);
     assert.ok(input, `field input for ${field}`);
     assert.ok(doc.activeElement === input, `${query} focus stays on field input`);
-    assert.notEqual(doc.activeElement, doc.byId("view-title"));
+    assert.notEqual(doc.activeElement, doc.getElementById("view-title"));
     assert.equal(app.engine.topLayer().kind, "editor");
     keydown(doc, input, "Escape", { key: "Escape" });
     await settle();
@@ -1600,7 +1603,7 @@ test("palette commands that open a field editor keep focus on the new field inpu
 test("palette refused command or reload while editing a field keeps focus in the field input", async () => {
   const harness = await setupFields();
   const { doc, app } = harness;
-  await fieldControl(doc, "detail", "effort").click();
+  await click(fieldControl(doc, "detail", "effort"));
   await settle();
   let input = fieldEditorInput(doc, "detail", "effort");
   typeInto(doc, input, "1:45");
@@ -1613,7 +1616,7 @@ test("palette refused command or reload while editing a field keeps focus in the
   assert.equal(doc.activeElement, input);
   assert.equal(input.value, "1:45");
   assert.equal(app.engine.topLayer().kind, "editor");
-  assert.match(doc.byId("announcer").textContent, /Finish or cancel the active field edit/);
+  assert.match(doc.getElementById("announcer").textContent, /Finish or cancel the active field edit/);
 
   // Command-line :reload while the field editor is open refreshes without stealing focus.
   app.executeCommand(
@@ -1622,10 +1625,10 @@ test("palette refused command or reload while editing a field keeps focus in the
     { source: "key", args: {} }
   );
   await settle();
-  const paletteInput = doc.byId("palette-input");
+  const paletteInput = doc.getElementById("palette-input");
   assert.ok(doc.activeElement === paletteInput);
   paletteInput.value = ":reload";
-  paletteInput.emit("input", { target: paletteInput });
+  fire(paletteInput, "input");
   await settle();
   keydown(doc, paletteInput, "Enter", { key: "Enter" });
   for (let index = 0; index < 30 && app.state.reloading; index += 1) await settle();
@@ -1636,16 +1639,16 @@ test("palette refused command or reload while editing a field keeps focus in the
   assert.ok(input);
   assert.equal(input.value, "1:45");
   assert.ok(doc.activeElement === input, "reload keeps focus in the field input");
-  assert.notEqual(doc.activeElement, doc.byId("view-title"));
+  assert.notEqual(doc.activeElement, doc.getElementById("view-title"));
   assert.equal(app.engine.topLayer().kind, "editor");
 });
 
 test("title retry-scope refusal names retry_scope and combined editing labels include fields", async () => {
   const harness = await setupFields();
   const { doc, app } = harness;
-  assert.match(doc.byId("vault-label").textContent, /title editing/);
-  assert.match(doc.byId("vault-label").textContent, /field editing/);
-  assert.match(doc.byId("new-task").getAttribute("title"), /title editing and field editing/);
+  assert.match(doc.getElementById("vault-label").textContent, /title editing/);
+  assert.match(doc.getElementById("vault-label").textContent, /field editing/);
+  assert.match(doc.getElementById("new-task").getAttribute("title"), /title editing and field editing/);
 
   const methods = [
     "system.capabilities",
@@ -1664,11 +1667,11 @@ test("title retry-scope refusal names retry_scope and combined editing labels in
   );
   await settle();
   assert.match(
-    missingRetry.doc.byId("announcer").textContent,
+    missingRetry.doc.getElementById("announcer").textContent,
     /retry_scope/
   );
   assert.equal(
-    missingRetry.doc.byId("announcer").textContent.includes(
+    missingRetry.doc.getElementById("announcer").textContent.includes(
       "does not provide node.edit_title"
     ),
     false
@@ -1680,7 +1683,7 @@ test("title retry-scope refusal names retry_scope and combined editing labels in
 test("pending writes block field, checklist and title edits with named reasons and zero RPCs", async () => {
   const harness = await setupFields();
   const { doc, app, client } = harness;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const target = {
     kind: "nodes",
     ids: ["task-paged"],
@@ -1707,19 +1710,19 @@ test("pending writes block field, checklist and title edits with named reasons a
 
     app.executeCommand("node.set_priority", target, { source: "key", args: {} });
     await settle();
-    assert.match(doc.byId("announcer").textContent, pattern, `field ${key}`);
+    assert.match(doc.getElementById("announcer").textContent, pattern, `field ${key}`);
     assert.equal(app.state.fieldEditor, null, `field ${key}`);
 
     const check = checklistButton(doc, "detail", 120);
     assert.ok(check, `checklist ${key}`);
-    await check.click();
+    await click(check);
     await settle();
-    assert.match(doc.byId("announcer").textContent, pattern, `checklist ${key}`);
+    assert.match(doc.getElementById("announcer").textContent, pattern, `checklist ${key}`);
 
     if (checkTitle) {
       app.executeCommand("node.edit_title", target, { source: "key", args: {} });
       await settle();
-      assert.match(doc.byId("announcer").textContent, pattern, `title ${key}`);
+      assert.match(doc.getElementById("announcer").textContent, pattern, `title ${key}`);
       assert.equal(app.state.inlineEditor, null, `title ${key}`);
     }
     assert.equal(countSent(client, "command.preview"), previews, `${key} preview`);
@@ -1736,11 +1739,11 @@ test("pending writes block field, checklist and title edits with named reasons a
   app.state.fieldFeedback.set("probe", { pending: true });
   app.executeCommand("node.set_priority", target, { source: "key", args: {} });
   await settle();
-  assert.match(doc.byId("announcer").textContent, /Wait for the current field save to finish/);
+  assert.match(doc.getElementById("announcer").textContent, /Wait for the current field save to finish/);
   const fieldSaveCheck = checklistButton(doc, "detail", 120);
-  await fieldSaveCheck.click();
+  await click(fieldSaveCheck);
   await settle();
-  assert.match(doc.byId("announcer").textContent, /Save in progress; wait for the result before saving\./);
+  assert.match(doc.getElementById("announcer").textContent, /Save in progress; wait for the result before saving\./);
   app.state.fieldFeedback.clear();
 
   const bulkPrevious = app.state.bulkPending;

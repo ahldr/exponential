@@ -1,20 +1,10 @@
 "use strict";
 
-(function (root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory(
-      require("./commands.js"),
-      require("./keys.js"),
-      require("./palette.js")
-    );
-  } else {
-    root.ExponentialHelp = factory(
-      root.ExponentialCommands,
-      root.ExponentialKeys,
-      root.ExponentialPalette
-    );
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Commands, Keys, Palette) {
+module.exports = (() => {
+  const Commands = require("./commands.js");
+  const Keys = require("./keys.js");
+  const Palette = require("./palette.js");
+
   const SKIPPED_SECTIONS = new Set(["Palette", "Modal"]);
 
   function platformMatch(platforms, platform) {
@@ -326,4 +316,4 @@
     remapEntryText,
     searchHelpCommands,
   });
-});
+})();

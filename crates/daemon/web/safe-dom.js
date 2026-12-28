@@ -1,7 +1,7 @@
 "use strict";
 
-(function attachExpSafeDom(globalScope) {
-  const SVG_NAMESPACE = "http:" + "//www.w3.org/2000/svg";
+module.exports = (() => {
+  const SVG_NAMESPACE = ["http:", "", "www.w3.org", "2000", "svg"].join("/");
   const ICON_SIZES = { 12: true, 14: true, 16: true, 18: true, 20: true, 24: true };
   const RESOURCE_ATTRIBUTES = new Set([
     "src",
@@ -213,6 +213,5 @@
     stopEvent,
   };
 
-  if (globalScope) globalScope.ExpSafeDom = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

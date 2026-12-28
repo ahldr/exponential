@@ -564,3 +564,139 @@ test("dispatcher falls back to direct apply once when command.preview is not reg
   assert.deepEqual(calls.map((call) => call.method), ["node.edit_title"]);
   assert.equal(dispatcher.hasPreviewSupport(), false);
 });
+
+test("dispatcher treats expired connection failures as ignored without uncertain state or retry", async () => {
+  const expired = () => {
+    const error = new Error("connection expired");
+    error.name = "ExpiredConnection";
+    error.expired = true;
+    return error;
+  };
+  for (const stage of ["preview", "apply", "refresh"]) {
+    const calls = [];
+    const states = [];
+    let refreshCalls = 0;
+    let applied = 0;
+    const dispatcher = createCommandDispatcher({
+      rpc: async (method) => {
+        calls.push(method);
+        if (stage === "preview" && method === "command.preview") throw expired();
+        if (method === "command.preview") return { command: "node.edit_title", changed: true };
+        if (stage === "apply" && method === "node.edit_title") throw expired();
+        return { changed: true, revision: "rev-2" };
+      },
+      createRetryKey: () => "key-1",
+    });
+    const outcome = await dispatcher.dispatch({
+      command: "node.edit_title",
+      targetId: "task-1",
+      retryScope: "scope-1",
+      params: { id: "task-1", expected_revision: "rev-1", title: "Draft" },
+      onApplied: () => {
+        applied += 1;
+      },
+      refresh: async () => {
+        refreshCalls += 1;
+        if (stage === "refresh") throw expired();
+        return true;
+      },
+      onState: (feedback) => states.push(feedback.phase),
+    });
+    assert.equal(outcome.kind, "expired", stage);
+    assert.equal(dispatcher.hasRetry("node.edit_title:task-1"), false, `${stage} retry`);
+    assert.equal(states.includes("uncertain"), false, `${stage} uncertain emit`);
+    assert.equal(states.includes("failed"), false, `${stage} failed emit`);
+    assert.equal(states.includes("refresh-failed"), false, `${stage} refresh-failed emit`);
+    assert.equal(states.includes("confirmed"), false, `${stage} confirmed emit`);
+    assert.equal(refreshCalls, stage === "preview" || stage === "apply" ? 0 : 1, stage);
+    assert.equal(applied, stage === "apply" || stage === "preview" ? 0 : 1, stage);
+    if (stage === "preview") {
+      assert.deepEqual(calls, ["command.preview"]);
+    } else if (stage === "apply") {
+      assert.deepEqual(calls, ["command.preview", "node.edit_title"]);
+    } else {
+      assert.deepEqual(calls, ["command.preview", "node.edit_title"]);
+    }
+    dispatcher.reset();
+    assert.equal(dispatcher.isPending(), false, `${stage} reset clears pending`);
+  }
+});
+
+test("dispatcher reset clears in-flight state and old results while preserving settled uncertain retry keys", async () => {
+  let calls = [];
+  let gateResolve;
+  let mode = "uncertain";
+  let retryCounter = 0;
+  const states = [];
+  const dispatcher = createCommandDispatcher({
+    rpc: async (method, params) => {
+      calls.push({ method, params });
+      if (method === "command.preview") return { command: "node.edit_title", changed: true };
+      if (mode === "uncertain") throw new TypeError("network error");
+      if (mode === "pending" && method === "node.edit_title") {
+        await new Promise((resolve) => {
+          gateResolve = resolve;
+        });
+        return { changed: true, revision: "rev-2" };
+      }
+      return { changed: true };
+    },
+    createRetryKey: () => `key-${(retryCounter += 1)}`,
+    savingDelayMs: 0,
+  });
+  const retryIntent = {
+    command: "node.edit_title",
+    targetId: "task-retry",
+    retryScope: "scope-1",
+    params: { id: "task-retry", expected_revision: "rev-1", title: "Draft" },
+    refresh: async () => true,
+  };
+  const uncertain = await dispatcher.dispatch(retryIntent);
+  assert.equal(uncertain.kind, "uncertain");
+  assert.equal(dispatcher.hasRetry("node.edit_title:task-retry"), true);
+  dispatcher.reconcile();
+
+  mode = "pending";
+  calls = [];
+  const pending = dispatcher.dispatch({
+    command: "node.edit_title",
+    targetId: "task-inflight",
+    retryScope: "scope-1",
+    params: { id: "task-inflight", expected_revision: "rev-1", title: "Pending" },
+    refresh: async () => true,
+    onState: (state) => states.push(state.phase),
+  });
+  await settle();
+  assert.equal(calls[1].method, "node.edit_title");
+  assert.equal(dispatcher.isPending("node.edit_title:task-inflight"), true);
+  assert.equal(dispatcher.isPending(), true);
+
+  dispatcher.reset({ preserveSettled: true });
+  assert.equal(dispatcher.isPending(), false);
+  assert.equal(dispatcher.getState("node.edit_title:task-inflight"), null);
+  assert.equal(dispatcher.hasRetry("node.edit_title:task-retry"), true);
+  assert.equal(dispatcher.hasRetry("node.edit_title:task-inflight"), false);
+
+  gateResolve();
+  const expired = await pending;
+  assert.equal(expired.kind, "expired");
+  assert.equal(states.includes("acknowledged"), false);
+  assert.equal(states.includes("confirmed"), false);
+  assert.equal(states.includes("uncertain"), false);
+  assert.equal(states.includes("failed"), false);
+
+  mode = "confirmed";
+  calls = [];
+  const fresh = await dispatcher.dispatch({
+    command: "node.edit_title",
+    targetId: "task-fresh",
+    retryScope: "scope-1",
+    params: { id: "task-fresh", expected_revision: "rev-1", title: "Fresh" },
+    refresh: async () => true,
+  });
+  assert.equal(fresh.kind, "confirmed");
+  assert.equal(calls.map((call) => call.method).join(","), "command.preview,node.edit_title");
+
+  dispatcher.dispose();
+  assert.equal(dispatcher.hasRetry("node.edit_title:task-retry"), false);
+});

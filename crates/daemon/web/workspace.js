@@ -1,12 +1,6 @@
 "use strict";
 
-(function (root, factory) {
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = factory();
-  } else {
-    root.ExponentialWorkspace = factory();
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+module.exports = (() => {
   const BUILTIN_VIEWS = Object.freeze({
     inbox: Object.freeze({
       id: "inbox",
@@ -3421,4 +3415,4 @@
     errorDetailText,
     diagnosticsSummary,
   });
-});
+})();

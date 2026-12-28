@@ -3,7 +3,12 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { test } = require("node:test");
+const { test } = require("./test-helpers/test.js");
+const {
+  createDocument,
+  fire,
+  press,
+} = require("./test-helpers/dom.js");
 
 const Commands = require("./commands.js");
 const Keys = require("./keys.js");
@@ -1288,88 +1293,49 @@ test("generated help shows effective bindings, disabled reasons, remap entry, co
 });
 
 test("DOM adapter converts events, composes with IME, detaches and respects native controls", () => {
-  const listeners = new Map();
-  const doc = {
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    removeEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      listeners.set(type, list.filter((entry) => entry !== listener));
-    },
-    emit(type, event) {
-      for (const listener of listeners.get(type) || []) listener(event);
-    },
-  };
+  const doc = createDocument();
   const harness = createHarness();
   const adapter = Keys.attachDomAdapter({ document: doc, engine: harness.engine });
   assert.equal(adapter.attached, true);
 
-  function domEvent(target, code, extras = {}) {
-    const event = {
-      target,
-      code,
-      key: extras.key || "",
-      keyCode: extras.keyCode || 0,
-      ctrlKey: Boolean(extras.ctrlKey),
-      metaKey: Boolean(extras.metaKey),
-      altKey: Boolean(extras.altKey),
-      shiftKey: Boolean(extras.shiftKey),
-      isComposing: Boolean(extras.isComposing),
-      defaultPrevented: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      getModifierState: extras.getModifierState,
-    };
-    return event;
-  }
-
-  const optionTarget = { tagName: "DIV" };
-  const j = domEvent(optionTarget, "KeyJ");
-  doc.emit("keydown", j);
+  const host = doc.getElementById("view");
+  const optionTarget = doc.createElement("div");
+  const inputTarget = doc.createElement("input");
+  const buttonTarget = doc.createElement("button");
+  host.append(optionTarget, inputTarget, buttonTarget);
+  const j = press(optionTarget, "KeyJ");
   assert.equal(j.defaultPrevented, true);
   assert.equal(harness.sent[0].commandId, "motion.next");
-  const unmatched = domEvent(optionTarget, "KeyQ");
-  doc.emit("keydown", unmatched);
+  const unmatched = press(optionTarget, "KeyQ");
   assert.equal(unmatched.defaultPrevented, false);
 
-  const inputTarget = { tagName: "INPUT" };
-  const typed = domEvent(inputTarget, "KeyJ");
-  doc.emit("keydown", typed);
+  const typed = press(inputTarget, "KeyJ");
   assert.equal(typed.defaultPrevented, false);
   assert.equal(harness.sent.length, 1);
 
-  const buttonTarget = { tagName: "BUTTON" };
-  const nativeSpace = domEvent(buttonTarget, "Space");
-  doc.emit("keydown", nativeSpace);
+  const nativeSpace = press(buttonTarget, "Space");
   assert.equal(nativeSpace.defaultPrevented, false);
-  const paletteButton = domEvent(buttonTarget, "KeyK", { metaKey: true });
-  doc.emit("keydown", paletteButton);
+  const paletteButton = press(buttonTarget, "KeyK", { metaKey: true });
   assert.equal(paletteButton.defaultPrevented, true);
   assert.equal(harness.sent[harness.sent.length - 1].commandId, "palette.open");
   harness.engine.closeLayer({ restoreFocus: false });
 
   const beforeComposition = harness.sent.length;
-  doc.emit("compositionstart", {});
+  fire(doc, "compositionstart");
   for (const [code, extras] of [
     ["Enter", {}],
     ["Escape", {}],
     ["KeyJ", { isComposing: true }],
     ["KeyK", { metaKey: true, isComposing: true }],
   ]) {
-    const event = domEvent(optionTarget, code, extras);
-    doc.emit("keydown", event);
+    const event = press(optionTarget, code, extras);
     assert.equal(event.defaultPrevented, false);
   }
-  doc.emit("compositionupdate", {});
-  doc.emit("compositionend", {});
+  fire(doc, "compositionupdate");
+  fire(doc, "compositionend");
   assert.equal(harness.sent.length, beforeComposition);
 
-  const composedKey229 = domEvent(optionTarget, "Enter", { keyCode: 229 });
-  doc.emit("keydown", composedKey229);
+  const composedKey229 = press(optionTarget, "Enter", { keyCode: 229 });
   assert.equal(composedKey229.defaultPrevented, false);
   assert.equal(harness.sent.length, beforeComposition);
 
@@ -1389,8 +1355,7 @@ test("DOM adapter converts events, composes with IME, detaches and respects nati
   assert.equal(Keys.defaultIsNativeControl({ tagName: "DIV" }), false);
 
   adapter.detach();
-  const afterDetach = domEvent(optionTarget, "KeyJ");
-  doc.emit("keydown", afterDetach);
+  const afterDetach = press(optionTarget, "KeyJ");
   assert.equal(afterDetach.defaultPrevented, false);
   assert.equal(harness.sent.length, beforeComposition);
 });
@@ -1998,45 +1963,17 @@ test("pending prefixes and counts clear on active/selection/invoke, editable foc
 });
 
 test("DOM adapter focusin and input events clear pending sequences and counts", () => {
-  const listeners = new Map();
-  const doc = {
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    removeEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      listeners.set(type, list.filter((entry) => entry !== listener));
-    },
-    emit(type, event) {
-      for (const listener of listeners.get(type) || []) listener(event);
-    },
-  };
+  const doc = createDocument();
   const harness = createHarness();
   Keys.attachDomAdapter({ document: doc, engine: harness.engine });
-  const target = { tagName: "DIV" };
-  doc.emit("keydown", {
-    target,
-    code: "KeyG",
-    key: "g",
-    keyCode: 71,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-  });
+  const target = doc.getElementById("view");
+  press(target, "KeyG", { key: "g" });
   assert.equal(harness.engine.getPending().tokens.length, 1);
-  doc.emit("focusin", { target });
+  doc.getElementById("main-content").focus();
   assert.equal(harness.engine.getPending().tokens.length, 0);
-  doc.emit("keydown", {
-    target,
-    code: "Digit4",
-    key: "4",
-    keyCode: 52,
-    preventDefault() {},
-  });
+  press(target, "Digit4", { key: "4" });
   assert.equal(harness.engine.getPending().count, 4);
-  doc.emit("input", { target });
+  fire(target, "input");
   assert.equal(harness.engine.getPending().count, 0);
 });
 

@@ -239,7 +239,7 @@ fn bundled_assets_require_the_exact_host_and_forbid_embedding() {
     assert!(response.contains("no-store"));
     let script = request(addr, "GET", "/app.js", &format!("Host: {addr}\r\n"), "");
     assert_eq!(status(&script), 200);
-    assert!(script.contains("fetch(\"/api\""));
+    assert!(script.contains("\"/api\""));
     let stylesheet = request(addr, "GET", "/app.css", &format!("Host: {addr}\r\n"), "");
     assert_eq!(status(&stylesheet), 200);
     assert!(stylesheet.contains("text/css"));
@@ -927,7 +927,6 @@ fn browser_assets_expose_views_disconnect_and_safe_dom_handling() {
         "Stale edit conflict",
         "No matching items.",
         "textContent",
-        "createApp",
     ] {
         assert!(script.contains(expected), "missing {expected}");
     }
@@ -942,67 +941,45 @@ fn key_engine_assets_are_served_with_strict_csp_and_no_inline_execution() {
     let addr = server.local_addr();
     let html = request(addr, "GET", "/", &format!("Host: {addr}\r\n"), "");
     assert_eq!(status(&html), 200);
-    for asset in [
-        "commands.js",
-        "keys.js",
-        "palette.js",
-        "help.js",
-        "remap.js",
-        "dispatcher.js",
-        "drafts.js",
-        "history.js",
-        "composer.js",
-        "app.js",
+    assert!(html.contains("<script src=\"/app.js\" defer></script>"));
+    let response = request(
+        addr,
+        "GET",
+        "/app.js",
+        &format!("Host: {addr}\r\nOrigin: http://{addr}\r\n"),
+        "",
+    );
+    assert_eq!(status(&response), 200);
+    assert!(response.contains("text/javascript"));
+    assert!(response.contains("no-store"));
+    assert!(response.contains("script-src 'self'"));
+    for needle in [
+        "palette.open",
+        "edit.undo",
+        "node.edit_title",
+        "node.create",
+        "help.open",
+    ] {
+        assert!(response.contains(needle), "bundle missing {needle}");
+    }
+    let (_, body) = response.split_once("\r\n\r\n").unwrap();
+    for forbidden in [
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+        "http://",
+        "https://",
+        "accesskey",
+        "sourceMappingURL",
     ] {
         assert!(
-            html.contains(&format!("src=\"/{asset}\"")),
-            "missing script {asset}"
+            !body.contains(forbidden),
+            "bundle must not contain {forbidden}"
         );
     }
-    for (path, needle) in [
-        ("/dispatcher.js", "createCommandDispatcher"),
-        ("/drafts.js", "createDraftStore"),
-        ("/history.js", "createHistory"),
-        ("/composer.js", "createComposerApi"),
-        ("/commands.js", "SHARED_DOMAIN_COMMANDS"),
-        ("/keys.js", "createKeyEngine"),
-        ("/palette.js", "createPaletteModel"),
-        ("/help.js", "buildHelpModel"),
-        ("/remap.js", "loadPersistedKeymap"),
-    ] {
-        let response = request(addr, "GET", path, &format!("Host: {addr}\r\n"), "");
-        assert_eq!(status(&response), 200);
-        assert!(response.contains("text/javascript"));
-        assert!(response.contains("no-store"));
-        assert!(response.contains("script-src 'self'"));
-        assert!(response.contains(needle), "{path} missing {needle}");
-        for forbidden in [
-            "innerHTML",
-            "outerHTML",
-            "insertAdjacentHTML",
-            "document.write",
-            "eval(",
-            "new Function",
-            "http://",
-            "https://",
-            "accesskey",
-        ] {
-            assert!(
-                !response.contains(forbidden),
-                "{path} must not contain {forbidden}"
-            );
-        }
-    }
-    assert_eq!(
-        status(&request(
-            addr,
-            "GET",
-            "/keys.js",
-            &format!("Host: {addr}\r\nOrigin: http://{addr}\r\n"),
-            ""
-        )),
-        200
-    );
 }
 
 #[test]

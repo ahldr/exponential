@@ -1,17 +1,20 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
-
-const { createApp, RECONNECT_INTERVAL_MS } = require("./app.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allText,
   byClass,
+  click,
+  configureWindow,
   createClock,
   createDocument,
-  domEvent,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp, RECONNECT_INTERVAL_MS } = require("./test-helpers/client.js");
+
 const {
   clone,
   createGate,
@@ -30,20 +33,9 @@ function setup(server, options = {}) {
   const doc = createDocument();
   const clock = createClock();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
-  const prefix = options.retryPrefix || "retry";
-  const win = {
-    navigator: { platform: "MacIntel" },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `${prefix}-${retryCounter}`;
-      },
-    },
-  };
   const app = createApp({
     document: doc,
-    window: win,
+    window: configureWindow(doc, { platform: options.platform, retryPrefix: options.retryPrefix || "retry" }),
     fetch: client.fetch,
     schedule: (callback, milliseconds) => {
       assert.equal(milliseconds, RECONNECT_INTERVAL_MS);
@@ -57,20 +49,20 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
 }
 
 async function selectTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Outline");
+  const tab = Array.from(harness.doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Outline");
   assert.ok(tab, "missing Outline tab");
-  await tab.click();
-  const node = byClass(harness.doc.byId("view"), "node")[0];
+  await click(tab);
+  const node = byClass(harness.doc.getElementById("view"), "node")[0];
   assert.ok(node, "missing task row");
-  await node.click();
-  assert.equal(harness.doc.byId("edit-panel").hidden, false);
+  await click(node);
+  assert.equal(harness.doc.getElementById("edit-panel").hidden, false);
 }
 
 function countSent(client, method) {
@@ -78,9 +70,7 @@ function countSent(client, method) {
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, { repeat: Boolean(extras.repeat), ...extras });
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 test("title submit previews first, shows delayed pending once, suppresses duplicate submits and confirms only after refresh", async () => {
@@ -89,31 +79,31 @@ test("title submit previews first, shows delayed pending once, suppresses duplic
   const harness = setup(server, { gates });
   await connect(harness);
   await selectTask(harness);
-  harness.doc.byId("edit-title").value = "Beta";
+  harness.doc.getElementById("edit-title").value = "Beta";
   const previewGate = createGate("command.preview", "before");
   const applyGate = createGate("node.edit_title", "after");
   gates.push(previewGate, applyGate);
 
-  const firstClick = harness.doc.byId("save-title").click();
+  const firstClick = click(harness.doc.getElementById("save-title"));
   await previewGate.entered;
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
-  assert.equal(harness.doc.byId("save-title").disabled, true);
-  assert.equal(harness.doc.byId("save-title").getAttribute("data-pending"), "true");
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "true");
-  assert.notEqual(harness.doc.byId("edit-status").textContent, "Saving…");
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
-  assert.equal(allText(harness.doc.byId("view")).includes("Beta"), false);
+  assert.equal(harness.doc.getElementById("save-title").disabled, true);
+  assert.equal(harness.doc.getElementById("save-title").getAttribute("data-pending"), "true");
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "true");
+  assert.notEqual(harness.doc.getElementById("edit-status").textContent, "Saving…");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
+  assert.equal(allText(harness.doc.getElementById("view")).includes("Beta"), false);
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
 
   harness.clock.advance(299);
-  assert.notEqual(harness.doc.byId("edit-status").textContent, "Saving…");
+  assert.notEqual(harness.doc.getElementById("edit-status").textContent, "Saving…");
   harness.clock.advance(1);
-  assert.equal(harness.doc.byId("edit-status").textContent, "Saving…");
-  assert.equal(harness.doc.byId("save-title").disabled, true);
+  assert.equal(harness.doc.getElementById("edit-status").textContent, "Saving…");
+  assert.equal(harness.doc.getElementById("save-title").disabled, true);
 
   previewGate.release();
   await applyGate.entered;
@@ -133,21 +123,21 @@ test("title submit previews first, shows delayed pending once, suppresses duplic
     actor_label: "browser-preview",
   });
   assert.equal(server.state.snapshot.nodes[0].title, "Beta");
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
-  assert.equal(harness.doc.byId("edit-status").textContent, "Saving…");
-  assert.notEqual(harness.doc.byId("announcer").textContent, "Saved.");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
+  assert.equal(harness.doc.getElementById("edit-status").textContent, "Saving…");
+  assert.notEqual(harness.doc.getElementById("announcer").textContent, "Saved.");
 
   const refreshGate = createGate("vault.snapshot", "before");
   gates.push(refreshGate);
   applyGate.release();
   await refreshGate.entered;
-  assert.match(harness.doc.byId("edit-status").textContent, /^Save accepted; refreshing/);
-  assert.equal(harness.doc.byId("edit-status").textContent.includes("Save confirmed"), false);
-  assert.equal(harness.doc.byId("edit-status").textContent.includes("Saved"), false);
-  assert.equal(harness.doc.byId("save-title").disabled, true);
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "true");
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
-  assert.notEqual(harness.doc.byId("announcer").textContent, "Saved.");
+  assert.match(harness.doc.getElementById("edit-status").textContent, /^Save accepted; refreshing/);
+  assert.equal(harness.doc.getElementById("edit-status").textContent.includes("Save confirmed"), false);
+  assert.equal(harness.doc.getElementById("edit-status").textContent.includes("Saved"), false);
+  assert.equal(harness.doc.getElementById("save-title").disabled, true);
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "true");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
+  assert.notEqual(harness.doc.getElementById("announcer").textContent, "Saved.");
   assert.equal(harness.app.state.commandFeedback.phase, "acknowledged");
   assert.equal(harness.app.state.commandFeedback.refreshing, true);
   assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
@@ -157,13 +147,13 @@ test("title submit previews first, shows delayed pending once, suppresses duplic
   await settle();
   assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
   assert.equal(harness.app.state.commandFeedback.refreshing, false);
-  assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
-  assert.equal(harness.doc.byId("edit-title").value, "Beta");
-  assert.ok(harness.doc.byId("edit-status").textContent.includes("Saved"));
-  assert.equal(harness.doc.byId("announcer").textContent, "Saved.");
-  assert.equal(harness.doc.byId("save-title").disabled, false);
-  assert.equal(harness.doc.byId("save-title").getAttribute("data-pending"), "false");
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "false");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Beta"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Beta");
+  assert.ok(harness.doc.getElementById("edit-status").textContent.includes("Saved"));
+  assert.equal(harness.doc.getElementById("announcer").textContent, "Saved.");
+  assert.equal(harness.doc.getElementById("save-title").disabled, false);
+  assert.equal(harness.doc.getElementById("save-title").getAttribute("data-pending"), "false");
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "false");
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(harness.clock.pending(), 0);
@@ -178,49 +168,49 @@ test("two tabs: stale preview leaves the draft, sends zero apply and requires ex
   await selectTask(tabA);
   await selectTask(tabB);
 
-  tabB.doc.byId("edit-title").value = "From B";
-  await tabB.doc.byId("save-title").click();
+  tabB.doc.getElementById("edit-title").value = "From B";
+  await click(tabB.doc.getElementById("save-title"));
   await settle();
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
   assert.equal(server.state.writes, 1);
   assert.equal(countSent(tabB.client, "node.edit_title"), 1);
 
-  tabA.doc.byId("edit-title").value = "From A";
-  await tabA.doc.byId("save-title").click();
+  tabA.doc.getElementById("edit-title").value = "From A";
+  await click(tabA.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(tabA.client, "command.preview"), 1);
   assert.equal(countSent(tabA.client, "node.edit_title"), 0);
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
-  assert.equal(tabA.doc.byId("edit-status").textContent, "This file changed. Your draft is here.");
-  assert.equal(tabA.doc.byId("status").textContent, "Connected — stale edit conflict");
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("edit-status").textContent, "This file changed. Your draft is here.");
+  assert.equal(tabA.doc.getElementById("status").textContent, "Connected — stale edit conflict");
   assert.equal(
-    tabA.doc.byId("live-assertive").textContent,
+    tabA.doc.getElementById("live-assertive").textContent,
     "This file changed. Your draft is here."
   );
-  assert.equal(tabA.doc.byId("stale").hidden, false);
-  assert.ok(tabA.doc.byId("stale").textContent.includes("Stale edit conflict"));
-  assert.ok(allText(tabA.doc.byId("view")).includes("Alpha"));
-  assert.equal(tabA.doc.byId("save-title").disabled, true);
+  assert.equal(tabA.doc.getElementById("stale").hidden, false);
+  assert.ok(tabA.doc.getElementById("stale").textContent.includes("Stale edit conflict"));
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("Alpha"));
+  assert.equal(tabA.doc.getElementById("save-title").disabled, true);
 
   await tabA.app.checkConnection();
   await settle();
   assert.equal(countSent(tabA.client, "node.edit_title"), 0);
 
-  await tabA.doc.byId("reload").click();
+  await click(tabA.doc.getElementById("reload"));
   await settle();
-  assert.equal(tabA.doc.byId("status").textContent, "Connected");
-  assert.equal(tabA.doc.byId("stale").hidden, true);
-  assert.ok(allText(tabA.doc.byId("view")).includes("From B"));
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
-  assert.equal(tabA.doc.byId("edit-title").disabled, false);
-  assert.equal(tabA.doc.byId("save-title").disabled, false);
+  assert.equal(tabA.doc.getElementById("status").textContent, "Connected");
+  assert.equal(tabA.doc.getElementById("stale").hidden, true);
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("From B"));
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("edit-title").disabled, false);
+  assert.equal(tabA.doc.getElementById("save-title").disabled, false);
   assert.equal(tabA.app.state.commandFeedback.reconciled, true);
   assert.equal(tabA.app.state.commandFeedback.reloadRequired, false);
   assert.equal(tabA.app.state.commandFeedback.phase, "stale");
   assert.equal(countSent(tabA.client, "node.edit_title"), 0);
 
-  await tabA.doc.byId("save-title").click();
+  await click(tabA.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(tabA.client, "node.edit_title"), 1);
   const retryKeys = tabA.client.sent
@@ -228,9 +218,9 @@ test("two tabs: stale preview leaves the draft, sends zero apply and requires ex
     .map((entry) => entry.params.retry_key);
   assert.deepEqual(retryKeys, ["retry-A-1"]);
   assert.equal(server.state.snapshot.nodes[0].title, "From A");
-  assert.ok(allText(tabA.doc.byId("view")).includes("From A"));
-  assert.ok(tabA.doc.byId("edit-status").textContent.includes("Saved"));
-  assert.equal(tabA.doc.byId("stale").hidden, true);
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("From A"));
+  assert.ok(tabA.doc.getElementById("edit-status").textContent.includes("Saved"));
+  assert.equal(tabA.doc.getElementById("stale").hidden, true);
 });
 
 test("two tabs: a delayed apply racing another tab's write returns stale, keeps draft and never replays", async () => {
@@ -243,18 +233,18 @@ test("two tabs: a delayed apply racing another tab's write returns stale, keeps 
   await selectTask(tabA);
   await selectTask(tabB);
 
-  tabA.doc.byId("edit-title").value = "From A";
-  const saveA = tabA.doc.byId("save-title").click();
+  tabA.doc.getElementById("edit-title").value = "From A";
+  const saveA = click(tabA.doc.getElementById("save-title"));
   await applyGate.entered;
   assert.equal(countSent(tabA.client, "command.preview"), 1);
   assert.equal(countSent(tabA.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 0);
 
-  tabB.doc.byId("edit-title").value = "From B";
-  await tabB.doc.byId("save-title").click();
+  tabB.doc.getElementById("edit-title").value = "From B";
+  await click(tabB.doc.getElementById("save-title"));
   await settle();
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
-  assert.equal(tabB.doc.byId("edit-status").textContent.includes("Saved"), true);
+  assert.equal(tabB.doc.getElementById("edit-status").textContent.includes("Saved"), true);
 
   applyGate.release();
   await saveA;
@@ -262,26 +252,26 @@ test("two tabs: a delayed apply racing another tab's write returns stale, keeps 
   assert.equal(countSent(tabA.client, "node.edit_title"), 1);
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
   assert.equal(tabA.app.state.commandFeedback.phase, "stale");
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
-  assert.equal(tabA.doc.byId("edit-status").textContent, "This file changed. Your draft is here.");
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("edit-status").textContent, "This file changed. Your draft is here.");
   assert.equal(
-    tabA.doc.byId("live-assertive").textContent,
+    tabA.doc.getElementById("live-assertive").textContent,
     "This file changed. Your draft is here."
   );
-  assert.ok(tabA.doc.byId("stale").textContent.includes("Stale edit conflict"));
-  assert.ok(allText(tabA.doc.byId("view")).includes("Alpha"));
+  assert.ok(tabA.doc.getElementById("stale").textContent.includes("Stale edit conflict"));
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("Alpha"));
 
   await tabA.app.checkConnection();
-  await tabA.doc.byId("save-title").click();
+  await click(tabA.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(tabA.client, "node.edit_title"), 1);
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
 
-  await tabA.doc.byId("reload").click();
+  await click(tabA.doc.getElementById("reload"));
   await settle();
-  assert.ok(allText(tabA.doc.byId("view")).includes("From B"));
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
-  assert.equal(tabA.doc.byId("stale").hidden, true);
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("From B"));
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("stale").hidden, true);
   assert.equal(tabA.app.state.commandFeedback.reconciled, true);
   assert.equal(tabA.app.state.commandFeedback.reloadRequired, false);
 });
@@ -292,57 +282,57 @@ test("lost reply after write stays uncertain, keeps draft, sends zero reconnect 
   const harness = setup(server, { retryPrefix: "retry", gates: [loseGate] });
   await connect(harness);
   await selectTask(harness);
-  harness.doc.byId("edit-title").value = "Draft";
+  harness.doc.getElementById("edit-title").value = "Draft";
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "Draft");
   assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(
-    harness.doc.byId("edit-status").textContent,
+    harness.doc.getElementById("edit-status").textContent,
     "We couldn’t confirm the save. Check the file before trying again."
   );
   assert.equal(
-    harness.doc.byId("live-assertive").textContent,
+    harness.doc.getElementById("live-assertive").textContent,
     "We couldn’t confirm the save. Check the file before trying again."
   );
-  assert.ok(harness.doc.byId("stale").textContent.includes("outcome is uncertain"));
-  assert.match(harness.doc.byId("status").textContent, /^Disconnected:/);
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
-  assert.equal(harness.doc.byId("save-title").disabled, true);
+  assert.ok(harness.doc.getElementById("stale").textContent.includes("outcome is uncertain"));
+  assert.match(harness.doc.getElementById("status").textContent, /^Disconnected:/);
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
+  assert.equal(harness.doc.getElementById("save-title").disabled, true);
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await harness.app.checkConnection();
   await harness.app.checkConnection();
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
-  assert.equal(harness.doc.byId("stale").hidden, false);
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("stale").hidden, false);
 
-  await harness.doc.byId("reload").click();
+  await click(harness.doc.getElementById("reload"));
   await settle();
-  assert.equal(harness.doc.byId("status").textContent, "Connected");
-  assert.equal(harness.doc.byId("stale").hidden, true);
-  assert.ok(allText(harness.doc.byId("view")).includes("Draft"));
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("status").textContent, "Connected");
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Draft"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
-  assert.equal(harness.doc.byId("save-title").disabled, false);
+  assert.equal(harness.doc.getElementById("save-title").disabled, false);
   assert.equal(harness.app.state.commandFeedback.reconciled, true);
   assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 2);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
-  assert.ok(harness.doc.byId("edit-status").textContent.includes("No change"));
-  assert.equal(harness.doc.byId("announcer").textContent, "No change.");
+  assert.ok(harness.doc.getElementById("edit-status").textContent.includes("No change"));
+  assert.equal(harness.doc.getElementById("announcer").textContent, "No change.");
 });
 
 test("transport failure before write blocks automatic replay, preserves draft and reuses the retry key only on explicit resubmit", async () => {
@@ -351,9 +341,9 @@ test("transport failure before write blocks automatic replay, preserves draft an
   const harness = setup(server, { retryPrefix: "retry", gates: [failGate] });
   await connect(harness);
   await selectTask(harness);
-  harness.doc.byId("edit-title").value = "Draft";
+  harness.doc.getElementById("edit-title").value = "Draft";
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
@@ -361,34 +351,34 @@ test("transport failure before write blocks automatic replay, preserves draft an
   assert.equal(server.state.writes, 0);
   assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
   assert.equal(
-    harness.doc.byId("edit-status").textContent,
+    harness.doc.getElementById("edit-status").textContent,
     "We couldn’t confirm the save. Check the file before trying again."
   );
   assert.equal(
-    harness.doc.byId("live-assertive").textContent,
+    harness.doc.getElementById("live-assertive").textContent,
     "We couldn’t confirm the save. Check the file before trying again."
   );
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
   const firstRetryKey = harness.client.sent.find((entry) => entry.method === "node.edit_title").params
     .retry_key;
   assert.equal(firstRetryKey, "retry-1");
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await harness.app.checkConnection();
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
 
-  await harness.doc.byId("reload").click();
+  await click(harness.doc.getElementById("reload"));
   await settle();
-  assert.equal(harness.doc.byId("stale").hidden, true);
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   const applyCalls = harness.client.sent.filter((entry) => entry.method === "node.edit_title");
   assert.equal(applyCalls.length, 2);
@@ -397,9 +387,9 @@ test("transport failure before write blocks automatic replay, preserves draft an
   assert.equal(server.state.calls.filter((call) => call.method === "node.edit_title").length, 1);
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "Draft");
-  assert.ok(allText(harness.doc.byId("view")).includes("Draft"));
-  assert.ok(harness.doc.byId("edit-status").textContent.includes("Saved"));
-  assert.equal(harness.doc.byId("announcer").textContent, "Saved.");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Draft"));
+  assert.ok(harness.doc.getElementById("edit-status").textContent.includes("Saved"));
+  assert.equal(harness.doc.getElementById("announcer").textContent, "Saved.");
   assert.equal(harness.clock.pending(), 0);
 });
 
@@ -409,25 +399,25 @@ test("keyboard Enter and Mod-Enter repeated submits send one preview and one app
   const harness = setup(server, { gates });
   await connect(harness);
   await selectTask(harness);
-  const view = harness.doc.byId("view");
+  const view = harness.doc.getElementById("view");
   view.focus();
   const editEvent = keydown(harness.doc, view, "KeyE", { key: "e" });
   assert.equal(editEvent.defaultPrevented, true);
   assert.equal(harness.app.engine.topLayer().kind, "editor");
-  assert.equal(harness.doc.activeElement, harness.doc.byId("edit-title"));
-  harness.doc.byId("edit-title").value = "Beta";
+  assert.equal(harness.doc.activeElement, harness.doc.getElementById("edit-title"));
+  harness.doc.getElementById("edit-title").value = "Beta";
 
   const previewGate = createGate("command.preview", "before");
   const applyGate = createGate("node.edit_title", "after");
   gates.push(previewGate, applyGate);
-  const editTitle = harness.doc.byId("edit-title");
+  const editTitle = harness.doc.getElementById("edit-title");
   const firstEnter = keydown(harness.doc, editTitle, "Enter", { key: "Enter" });
   assert.equal(firstEnter.defaultPrevented, true);
   await previewGate.entered;
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
-  assert.equal(harness.doc.byId("save-title").getAttribute("data-pending"), "true");
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "true");
+  assert.equal(harness.doc.getElementById("save-title").getAttribute("data-pending"), "true");
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "true");
 
   for (let index = 0; index < 3; index += 1) {
     keydown(harness.doc, editTitle, "Enter", { key: "Enter" });
@@ -435,29 +425,29 @@ test("keyboard Enter and Mod-Enter repeated submits send one preview and one app
   }
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
-  assert.equal(harness.doc.byId("save-title").getAttribute("data-pending"), "true");
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "true");
+  assert.equal(harness.doc.getElementById("save-title").getAttribute("data-pending"), "true");
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "true");
 
   harness.clock.advance(300);
-  assert.equal(harness.doc.byId("edit-status").textContent, "Saving…");
+  assert.equal(harness.doc.getElementById("edit-status").textContent, "Saving…");
   previewGate.release();
   await applyGate.entered;
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
 
   const refreshGate = createGate("vault.snapshot", "before");
   gates.push(refreshGate);
   applyGate.release();
   await refreshGate.entered;
-  assert.match(harness.doc.byId("edit-status").textContent, /^Save accepted; refreshing/);
+  assert.match(harness.doc.getElementById("edit-status").textContent, /^Save accepted; refreshing/);
   for (let index = 0; index < 3; index += 1) {
     keydown(harness.doc, editTitle, "Enter", { key: "Enter" });
     keydown(harness.doc, editTitle, "Enter", { key: "Enter", metaKey: true });
   }
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "true");
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "true");
 
   refreshGate.release();
   await settle();
@@ -465,9 +455,9 @@ test("keyboard Enter and Mod-Enter repeated submits send one preview and one app
   assert.equal(harness.app.state.commandFeedback.phase, "confirmed");
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
-  assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
-  assert.equal(harness.doc.byId("announcer").textContent, "Saved.");
-  assert.equal(harness.doc.byId("edit-panel").getAttribute("aria-busy"), "false");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Beta"));
+  assert.equal(harness.doc.getElementById("announcer").textContent, "Saved.");
+  assert.equal(harness.doc.getElementById("edit-panel").getAttribute("aria-busy"), "false");
 });
 
 test("blocked outcome shows feedback and reconnect refresh reconciles uncertain state", async () => {
@@ -476,8 +466,8 @@ test("blocked outcome shows feedback and reconnect refresh reconciles uncertain 
   const harness = setup(server, { retryPrefix: "retry", gates: [failGate] });
   await connect(harness);
   await selectTask(harness);
-  harness.doc.byId("edit-title").value = "Draft";
-  await harness.doc.byId("save-title").click();
+  harness.doc.getElementById("edit-title").value = "Draft";
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(harness.app.state.commandFeedback.phase, "uncertain");
   assert.equal(countSent(harness.client, "command.preview"), 1);
@@ -490,28 +480,28 @@ test("blocked outcome shows feedback and reconnect refresh reconciles uncertain 
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(
-    harness.doc.byId("edit-status").textContent,
+    harness.doc.getElementById("edit-status").textContent,
     "We couldn’t confirm the previous save. Check the file before trying again."
   );
   assert.equal(
-    harness.doc.byId("live-assertive").textContent,
+    harness.doc.getElementById("live-assertive").textContent,
     "We couldn’t confirm the previous save. Check the file before trying again."
   );
-  assert.equal(harness.doc.byId("stale").hidden, false);
-  assert.ok(harness.doc.byId("stale").textContent.includes("outcome is uncertain"));
+  assert.equal(harness.doc.getElementById("stale").hidden, false);
+  assert.ok(harness.doc.getElementById("stale").textContent.includes("outcome is uncertain"));
 
-  await harness.doc.byId("connect").click();
+  await click(harness.doc.getElementById("connect"));
   await settle();
-  assert.equal(harness.doc.byId("status").textContent, "Connected");
-  assert.equal(harness.doc.byId("stale").hidden, true);
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("status").textContent, "Connected");
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.get("task-1"), "Draft");
-  assert.equal(harness.doc.byId("save-title").disabled, false);
+  assert.equal(harness.doc.getElementById("save-title").disabled, false);
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.calls.filter((call) => call.method === "node.edit_title").length, 0);
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   const applyCalls = harness.client.sent.filter((entry) => entry.method === "node.edit_title");
   assert.equal(applyCalls.length, 2);
@@ -521,7 +511,7 @@ test("blocked outcome shows feedback and reconnect refresh reconciles uncertain 
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "Draft");
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
-  assert.equal(harness.doc.byId("announcer").textContent, "Saved.");
+  assert.equal(harness.doc.getElementById("announcer").textContent, "Saved.");
 });
 
 test("suppressed dispatcher outcome preserves pending state and announces progress", async () => {
@@ -530,16 +520,16 @@ test("suppressed dispatcher outcome preserves pending state and announces progre
   const harness = setup(server, { gates: [previewGate] });
   await connect(harness);
   await selectTask(harness);
-  harness.doc.byId("edit-title").value = "Beta";
-  const firstClick = harness.doc.byId("save-title").click();
+  harness.doc.getElementById("edit-title").value = "Beta";
+  const firstClick = click(harness.doc.getElementById("save-title"));
   await previewGate.entered;
-  assert.equal(harness.doc.byId("save-title").getAttribute("data-pending"), "true");
+  assert.equal(harness.doc.getElementById("save-title").getAttribute("data-pending"), "true");
   harness.app.state.saving = false;
   const suppressed = await harness.app.saveTitle();
   assert.equal(suppressed.kind, "suppressed");
   assert.equal(harness.app.state.saving, true);
-  assert.equal(harness.doc.byId("announcer").textContent, "A save is already in progress.");
-  assert.equal(harness.doc.byId("save-title").getAttribute("data-pending"), "true");
+  assert.equal(harness.doc.getElementById("announcer").textContent, "A save is already in progress.");
+  assert.equal(harness.doc.getElementById("save-title").getAttribute("data-pending"), "true");
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 0);
   previewGate.release();
@@ -554,7 +544,7 @@ test("acknowledged refresh failure offers reload without claiming success or rep
   const harness = setup(server);
   await connect(harness);
   await selectTask(harness);
-  harness.doc.byId("edit-title").value = "Beta";
+  harness.doc.getElementById("edit-title").value = "Beta";
   harness.client.failures.push({
     method: "vault.snapshot",
     code: -32602,
@@ -573,24 +563,24 @@ test("acknowledged refresh failure offers reload without claiming success or rep
   assert.equal(harness.app.state.commandFeedback.refreshing, false);
   assert.equal(harness.app.state.commandFeedback.reloadRequired, true);
   assert.equal(harness.app.state.connected, true);
-  assert.equal(harness.doc.byId("status").textContent, "Connected — reload failed");
-  assert.equal(harness.doc.byId("stale").hidden, false);
+  assert.equal(harness.doc.getElementById("status").textContent, "Connected — reload failed");
+  assert.equal(harness.doc.getElementById("stale").hidden, false);
   assert.ok(
-    harness.doc.byId("stale").textContent.includes(
+    harness.doc.getElementById("stale").textContent.includes(
       "Save completed, but reloading the vault failed. Reload before editing."
     )
   );
   assert.equal(
-    harness.doc.byId("live-assertive").textContent,
+    harness.doc.getElementById("live-assertive").textContent,
     "Save completed, but reloading the vault failed."
   );
-  assert.equal(harness.doc.byId("edit-title").value, "Beta");
-  assert.ok(allText(harness.doc.byId("view")).includes("Alpha"));
-  assert.equal(harness.doc.byId("edit-status").textContent.includes("Saved"), false);
-  assert.notEqual(harness.doc.byId("announcer").textContent, "Saved.");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Beta");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Alpha"));
+  assert.equal(harness.doc.getElementById("edit-status").textContent.includes("Saved"), false);
+  assert.notEqual(harness.doc.getElementById("announcer").textContent, "Saved.");
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
   assert.equal(harness.app.state.history.undoCount(), 1);
-  assert.equal(harness.doc.byId("save-title").disabled, true);
+  assert.equal(harness.doc.getElementById("save-title").disabled, true);
 
   await harness.app.checkConnection();
   await settle();
@@ -598,12 +588,12 @@ test("acknowledged refresh failure offers reload without claiming success or rep
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
 
-  await harness.doc.byId("reload").click();
+  await click(harness.doc.getElementById("reload"));
   await settle();
-  assert.equal(harness.doc.byId("status").textContent, "Connected");
-  assert.equal(harness.doc.byId("stale").hidden, true);
-  assert.ok(allText(harness.doc.byId("view")).includes("Beta"));
-  assert.equal(harness.doc.byId("edit-title").value, "Beta");
+  assert.equal(harness.doc.getElementById("status").textContent, "Connected");
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Beta"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Beta");
   assert.equal(countSent(harness.client, "command.preview"), 1);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
@@ -611,10 +601,10 @@ test("acknowledged refresh failure offers reload without claiming success or rep
   assert.equal(harness.app.state.commandFeedback.reloadRequired, false);
   assert.equal(harness.app.state.commandFeedback.phase, "refresh-failed");
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(countSent(harness.client, "command.preview"), 2);
   assert.equal(countSent(harness.client, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
-  assert.ok(harness.doc.byId("edit-status").textContent.includes("No change"));
+  assert.ok(harness.doc.getElementById("edit-status").textContent.includes("No change"));
 });

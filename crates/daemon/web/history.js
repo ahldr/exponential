@@ -1,13 +1,6 @@
 "use strict";
 
-(function exposeHistory(root, factory) {
-  const api = factory();
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = api;
-  } else {
-    root.ExponentialHistory = api;
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function createHistoryApi() {
+module.exports = (() => {
   const DEFAULT_MAX_ENTRIES = 200;
   const DEFAULT_MAX_BYTES = 20 * 1024 * 1024;
   const EVICTED_DELETE_WARNING =
@@ -418,4 +411,4 @@
     matchesHistoryResponse,
     changedPathsFromError,
   });
-});
+})();

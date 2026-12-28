@@ -1,18 +1,22 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
-
-const { createApp } = require("./app.js");
+const { test } = require("./test-helpers/test.js");
 const {
   allElements,
   allText,
   byClass,
+  click,
+  configureWindow,
   createClock,
   createDocument,
+  fire,
   memoryStorage,
   settle,
 } = require("./test-helpers/dom.js");
+
+const { createApp } = require("./test-helpers/client.js");
+
 const {
   clone,
   createMockServer,
@@ -65,45 +69,13 @@ function setup(server, options = {}) {
       this.writes.push(String(value));
     },
   };
-  let retryCounter = 0;
-  const prefix = options.retryPrefix || "retry";
-  const winListeners = new Map();
-  const win = {
-    navigator: { platform: "MacIntel", clipboard },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `${prefix}-${retryCounter}`;
-      },
-    },
-    addEventListener(type, listener) {
-      const list = winListeners.get(type) || [];
-      list.push(listener);
-      winListeners.set(type, list);
-    },
-    removeEventListener(type, listener) {
-      const list = winListeners.get(type) || [];
-      winListeners.set(
-        type,
-        list.filter((entry) => entry !== listener)
-      );
-    },
-    dispatchEvent(event) {
-      for (const listener of (winListeners.get(event.type) || []).slice()) listener(event);
-      return true;
-    },
-  };
-  if (options.storageAccessThrows) {
-    Object.defineProperty(win, "localStorage", {
-      configurable: true,
-      get() {
-        throw new Error("storage access denied");
-      },
-    });
-  } else {
-    win.localStorage = storage;
-  }
-  if (options.bus) win.BroadcastChannel = options.bus.Channel;
+  const win = configureWindow(doc, {
+    storage,
+    storageAccessThrows: options.storageAccessThrows,
+    BroadcastChannel: options.bus?.Channel,
+    retryPrefix: options.retryPrefix || "retry",
+    clipboard,
+  });
   const app = createApp({
     document: doc,
     window: win,
@@ -120,21 +92,21 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle();
 }
 
 async function selectTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Outline");
+  const tab = Array.from(harness.doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Outline");
   assert.ok(tab, "missing Outline tab");
-  await tab.click();
-  const node = byClass(harness.doc.byId("view"), "node")[0];
+  await click(tab);
+  const node = byClass(harness.doc.getElementById("view"), "node")[0];
   assert.ok(node, "missing task row");
-  await node.click();
-  assert.equal(harness.doc.byId("edit-panel").hidden, false);
+  await click(node);
+  assert.equal(harness.doc.getElementById("edit-panel").hidden, false);
 }
 
 async function openEditor(harness) {
@@ -147,9 +119,9 @@ async function openEditor(harness) {
 }
 
 function typeTitle(harness, value) {
-  const input = harness.doc.byId("edit-title");
+  const input = harness.doc.getElementById("edit-title");
   input.value = value;
-  input.emit("input", { target: input });
+  fire(input, "input");
 }
 
 function storedEnvelope(storage, key = DRAFT_KEY) {
@@ -174,7 +146,7 @@ function countCalls(server, method) {
 
 function draftButton(doc, action) {
   return allElements(
-    doc.byId("drafts-list"),
+    doc.getElementById("drafts-list"),
     (element) =>
       typeof element.getAttribute === "function" &&
       element.getAttribute("data-draft-action") === action
@@ -191,11 +163,11 @@ test("edit drafts debounce 300 ms, store only non-empty text locally and never w
   typeTitle(harness, "Draft title");
   assert.equal(harness.clock.pending(), 1);
   assert.equal(harness.storage.getItem(DRAFT_KEY), null);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
 
   harness.clock.advance(299);
   assert.equal(harness.storage.getItem(DRAFT_KEY), null);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
   harness.clock.advance(1);
 
   const envelope = storedEnvelope(harness.storage);
@@ -225,8 +197,8 @@ test("edit drafts debounce 300 ms, store only non-empty text locally and never w
   assert.equal(countCalls(server, "node.edit_title"), 0);
   assert.equal(server.state.writes, 0);
 
-  assert.equal(harness.doc.byId("drafts-section").hidden, false);
-  const text = allText(harness.doc.byId("drafts-list"));
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, false);
+  const text = allText(harness.doc.getElementById("drafts-list"));
   assert.match(text, /Draft title/);
   assert.match(text, /Draft saved locally/);
   assert.ok(draftButton(harness.doc, "recover"));
@@ -235,7 +207,7 @@ test("edit drafts debounce 300 ms, store only non-empty text locally and never w
   typeTitle(harness, "");
   assert.equal(harness.clock.pending(), 0);
   assert.equal(harness.storage.getItem(DRAFT_KEY), null);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
   assert.equal(server.state.writes, 0);
 });
@@ -256,13 +228,13 @@ test("saved drafts recover across reload and restart, then expire after seven da
   server = createServer(makeSnapshot());
   const restarted = setup(server, { storage, now: () => new Date(currentTime) });
   await connect(restarted);
-  assert.equal(restarted.doc.byId("drafts-section").hidden, false);
-  assert.match(allText(restarted.doc.byId("drafts-list")), /Recover me/);
+  assert.equal(restarted.doc.getElementById("drafts-section").hidden, false);
+  assert.match(allText(restarted.doc.getElementById("drafts-list")), /Recover me/);
   assert.equal(restarted.app.state.localDrafts.get("task-1"), "Recover me");
   await selectTask(restarted);
   await openEditor(restarted);
-  assert.equal(restarted.doc.byId("edit-title").value, "Recover me");
-  assert.match(restarted.doc.byId("edit-status").textContent, /Recovered local draft/);
+  assert.equal(restarted.doc.getElementById("edit-title").value, "Recover me");
+  assert.match(restarted.doc.getElementById("edit-status").textContent, /Recovered local draft/);
   assert.equal(countCalls(server, "node.edit_title"), 0);
   assert.equal(server.state.writes, 0);
 
@@ -271,11 +243,11 @@ test("saved drafts recover across reload and restart, then expire after seven da
   const expired = setup(server, { storage, now: () => new Date(currentTime) });
   await connect(expired);
   assert.equal(expired.app.state.drafts.length, 0);
-  assert.equal(expired.doc.byId("drafts-section").hidden, true);
+  assert.equal(expired.doc.getElementById("drafts-section").hidden, true);
   assert.equal(storage.getItem(DRAFT_KEY), null);
   await selectTask(expired);
   await openEditor(expired);
-  assert.equal(expired.doc.byId("edit-title").value, "Alpha");
+  assert.equal(expired.doc.getElementById("edit-title").value, "Alpha");
   assert.equal(server.state.writes, 0);
 });
 
@@ -296,12 +268,12 @@ test("external edit marks a draft stale with compare, copy and never auto-applie
   await harness.app.checkConnection();
   await settle();
   assert.equal(harness.app.state.stale, true);
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.get("task-1"), "Draft");
   assert.equal(storedEnvelope(harness.storage).drafts[0].base_revisions["TODO.org"], "file-rev-1");
-  assert.equal(harness.doc.byId("drafts-section").hidden, false);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, false);
   const staleItem = allElements(
-    harness.doc.byId("drafts-list"),
+    harness.doc.getElementById("drafts-list"),
     (element) => element.getAttribute && element.getAttribute("data-draft-stale") === "true"
   )[0];
   assert.ok(staleItem, "stale draft marker");
@@ -313,9 +285,9 @@ test("external edit marks a draft stale with compare, copy and never auto-applie
   assert.equal(server.state.writes, 0);
 
   const callsBeforeCompare = server.state.calls.length;
-  await draftButton(harness.doc, "compare").click();
-  assert.equal(harness.doc.byId("draft-compare").hidden, false);
-  const compareText = allText(harness.doc.byId("draft-compare"));
+  await click(draftButton(harness.doc, "compare"));
+  assert.equal(harness.doc.getElementById("draft-compare").hidden, false);
+  const compareText = allText(harness.doc.getElementById("draft-compare"));
   assert.match(compareText, /Draft/);
   assert.match(compareText, /Alpha/);
   assert.match(compareText, /TODO\.org: draft file-rev-1/);
@@ -323,28 +295,28 @@ test("external edit marks a draft stale with compare, copy and never auto-applie
   assert.equal(server.state.calls.length, callsBeforeCompare);
   assert.equal(server.state.writes, 0);
 
-  await draftButton(harness.doc, "copy").click();
+  await click(draftButton(harness.doc, "copy"));
   await settle();
   assert.deepEqual(harness.clipboard.writes, ["Draft"]);
-  assert.equal(harness.doc.byId("announcer").textContent, "Draft text copied.");
+  assert.equal(harness.doc.getElementById("announcer").textContent, "Draft text copied.");
 
-  await harness.doc.byId("reload").click();
+  await click(harness.doc.getElementById("reload"));
   await settle();
   assert.equal(harness.app.state.stale, false);
-  assert.ok(allText(harness.doc.byId("view")).includes("External"));
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.ok(allText(harness.doc.getElementById("view")).includes("External"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.get("task-1"), "Draft");
   assert.equal(storedEnvelope(harness.storage).drafts[0].base_revisions["TODO.org"], "file-rev-1");
   assert.equal(countCalls(server, "node.edit_title"), 0);
   assert.equal(server.state.writes, 0);
 
-  assert.equal(harness.doc.byId("draft-compare").hidden, false);
-  const refreshedCompare = allText(harness.doc.byId("draft-compare"));
+  assert.equal(harness.doc.getElementById("draft-compare").hidden, false);
+  const refreshedCompare = allText(harness.doc.getElementById("draft-compare"));
   assert.match(refreshedCompare, /Current authoritative title/);
   assert.match(refreshedCompare, /External/);
   assert.match(refreshedCompare, /draft file-rev-1 · current file-rev-2/);
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   const previewCalls = server.state.calls.filter((call) => call.method === "command.preview");
   const applyCalls = server.state.calls.filter((call) => call.method === "node.edit_title");
@@ -354,10 +326,10 @@ test("external edit marks a draft stale with compare, copy and never auto-applie
   assert.equal(applyCalls[0].params.title, "Draft");
   assert.equal(server.state.snapshot.nodes[0].title, "Draft");
   assert.equal(server.state.writes, 1);
-  assert.ok(allText(harness.doc.byId("view")).includes("Draft"));
+  assert.ok(allText(harness.doc.getElementById("view")).includes("Draft"));
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
   assert.equal(harness.storage.getItem(DRAFT_KEY), null);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
 });
 
 test("stale preview keeps stored draft and editor content across explicit reload and resubmit", async () => {
@@ -374,19 +346,19 @@ test("stale preview keeps stored draft and editor content across explicit reload
     revision: "file-rev-2",
     snapshotRevision: "snap-2",
   });
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(countCalls(server, "command.preview"), 1);
   assert.equal(countCalls(server, "node.edit_title"), 0);
   assert.equal(harness.app.state.commandFeedback.phase, "stale");
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.get("task-1"), "Draft");
   assert.equal(storedEnvelope(harness.storage).drafts[0].content, "Draft");
   assert.equal(storedEnvelope(harness.storage).drafts[0].base_revisions["TODO.org"], "file-rev-1");
-  assert.equal(harness.doc.byId("edit-status").textContent, "This file changed. Your draft is here.");
-  assert.equal(harness.doc.byId("drafts-section").hidden, false);
+  assert.equal(harness.doc.getElementById("edit-status").textContent, "This file changed. Your draft is here.");
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, false);
   const staleItem = allElements(
-    harness.doc.byId("drafts-list"),
+    harness.doc.getElementById("drafts-list"),
     (element) => element.getAttribute && element.getAttribute("data-draft-stale") === "true"
   )[0];
   assert.ok(staleItem);
@@ -394,21 +366,21 @@ test("stale preview keeps stored draft and editor content across explicit reload
   assert.equal(draftButton(harness.doc, "recover"), undefined);
   assert.equal(server.state.writes, 0);
 
-  await harness.doc.byId("reload").click();
+  await click(harness.doc.getElementById("reload"));
   await settle();
-  assert.equal(harness.doc.byId("stale").hidden, true);
-  assert.ok(allText(harness.doc.byId("view")).includes("External"));
-  assert.equal(harness.doc.byId("edit-title").value, "Draft");
+  assert.equal(harness.doc.getElementById("stale").hidden, true);
+  assert.ok(allText(harness.doc.getElementById("view")).includes("External"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Draft");
   assert.equal(harness.app.state.localDrafts.get("task-1"), "Draft");
   assert.equal(storedEnvelope(harness.storage).drafts[0].base_revisions["TODO.org"], "file-rev-1");
 
-  await harness.doc.byId("save-title").click();
+  await click(harness.doc.getElementById("save-title"));
   await settle();
   assert.equal(countCalls(server, "node.edit_title"), 1);
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "Draft");
   assert.equal(harness.storage.getItem(DRAFT_KEY), null);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
 });
 
 test("discarding a stale draft removes it locally and leaves the vault unchanged", async () => {
@@ -427,14 +399,14 @@ test("discarding a stale draft removes it locally and leaves the vault unchanged
   await harness.app.checkConnection();
   await settle();
   assert.equal(harness.app.state.stale, true);
-  assert.equal(harness.doc.byId("drafts-section").hidden, false);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, false);
 
-  await draftButton(harness.doc, "discard").click();
+  await click(draftButton(harness.doc, "discard"));
   await settle();
   assert.equal(harness.storage.getItem(DRAFT_KEY), null);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
   assert.equal(harness.app.state.localDrafts.has("task-1"), false);
-  assert.equal(harness.doc.byId("edit-title").value, "Alpha");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Alpha");
   assert.equal(server.state.snapshot.nodes[0].title, "External");
   assert.equal(server.state.writes, 0);
   assert.equal(countCalls(server, "node.edit_title"), 0);
@@ -456,42 +428,42 @@ test("multi-tab writes invalidate a stale draft without overwriting the dirty ed
   typeTitle(tabA, "From A");
   tabA.clock.advance(300);
   assert.equal(storedEnvelope(storage).drafts[0].content, "From A");
-  assert.equal(tabB.doc.byId("drafts-section").hidden, false);
-  assert.match(allText(tabB.doc.byId("drafts-list")), /From A/);
+  assert.equal(tabB.doc.getElementById("drafts-section").hidden, false);
+  assert.match(allText(tabB.doc.getElementById("drafts-list")), /From A/);
   assert.equal(server.state.writes, 0);
 
   typeTitle(tabB, "From B");
-  await tabB.doc.byId("save-title").click();
+  await click(tabB.doc.getElementById("save-title"));
   await settle();
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "From A");
   assert.equal(countCalls(server, "node.edit_title"), 1);
 
   await tabA.app.checkConnection();
   await settle();
   assert.equal(tabA.app.state.stale, true);
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "From A");
   const restored = storedEnvelope(storage);
   assert.equal(restored.drafts.length, 1);
   assert.equal(restored.drafts[0].content, "From A");
   assert.deepEqual(restored.drafts[0].base_revisions, { "TODO.org": "file-rev-1" });
-  assert.equal(tabA.doc.byId("drafts-section").hidden, false);
+  assert.equal(tabA.doc.getElementById("drafts-section").hidden, false);
   assert.ok(draftButton(tabA.doc, "compare"));
   assert.equal(draftButton(tabA.doc, "recover"), undefined);
   assert.equal(server.state.writes, 1);
 
-  await tabA.doc.byId("reload").click();
+  await click(tabA.doc.getElementById("reload"));
   await settle();
-  assert.ok(allText(tabA.doc.byId("view")).includes("From B"));
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("From B"));
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "From A");
   assert.equal(storedEnvelope(storage).drafts[0].content, "From A");
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
   assert.equal(server.state.writes, 1);
-  assert.equal(tabA.doc.byId("drafts-section").hidden, false);
+  assert.equal(tabA.doc.getElementById("drafts-section").hidden, false);
   assert.ok(draftButton(tabA.doc, "compare"));
   assert.equal(draftButton(tabA.doc, "recover"), undefined);
 });
@@ -507,16 +479,16 @@ test("storage events refresh drafts across tabs only when non-empty", async () =
   await openEditor(tabA);
   typeTitle(tabA, "Cross-tab");
   tabA.clock.advance(300);
-  assert.equal(tabB.doc.byId("drafts-section").hidden, true);
+  assert.equal(tabB.doc.getElementById("drafts-section").hidden, true);
 
-  tabB.win.dispatchEvent({ type: "storage", key: DRAFT_KEY });
-  assert.equal(tabB.doc.byId("drafts-section").hidden, false);
-  assert.match(allText(tabB.doc.byId("drafts-list")), /Cross-tab/);
+  fire(tabB.win, "storage", { key: DRAFT_KEY });
+  assert.equal(tabB.doc.getElementById("drafts-section").hidden, false);
+  assert.match(allText(tabB.doc.getElementById("drafts-list")), /Cross-tab/);
 
-  await draftButton(tabA.doc, "discard").click();
+  await click(draftButton(tabA.doc, "discard"));
   assert.equal(storage.getItem(DRAFT_KEY), null);
-  tabB.win.dispatchEvent({ type: "storage", key: DRAFT_KEY });
-  assert.equal(tabB.doc.byId("drafts-section").hidden, true);
+  fire(tabB.win, "storage", { key: DRAFT_KEY });
+  assert.equal(tabB.doc.getElementById("drafts-section").hidden, true);
   assert.equal(server.state.writes, 0);
 });
 
@@ -538,31 +510,31 @@ test("multi-tab save events re-persist a dirty draft before reload without polli
   assert.equal(storedEnvelope(storage).drafts[0].content, "From A");
 
   typeTitle(tabB, "From B");
-  await tabB.doc.byId("save-title").click();
+  await click(tabB.doc.getElementById("save-title"));
   await settle();
   assert.equal(server.state.writes, 1);
   assert.equal(server.state.snapshot.nodes[0].title, "From B");
   assert.equal(countCalls(server, "node.edit_title"), 1);
   assert.equal(tabA.app.state.stale, true);
-  assert.match(tabA.doc.byId("stale").textContent, /changed in another tab/);
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
+  assert.match(tabA.doc.getElementById("stale").textContent, /changed in another tab/);
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "From A");
   const afterEvents = storedEnvelope(storage);
   assert.equal(afterEvents.drafts.length, 1);
   assert.equal(afterEvents.drafts[0].content, "From A");
   assert.deepEqual(afterEvents.drafts[0].base_revisions, { "TODO.org": "file-rev-1" });
-  assert.equal(tabA.doc.byId("drafts-section").hidden, false);
-  assert.match(allText(tabA.doc.byId("drafts-list")), /From A/);
+  assert.equal(tabA.doc.getElementById("drafts-section").hidden, false);
+  assert.match(allText(tabA.doc.getElementById("drafts-list")), /From A/);
 
-  await tabA.doc.byId("reload").click();
+  await click(tabA.doc.getElementById("reload"));
   await settle();
-  assert.ok(allText(tabA.doc.byId("view")).includes("From B"));
-  assert.equal(tabA.doc.byId("edit-title").value, "From A");
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("From B"));
+  assert.equal(tabA.doc.getElementById("edit-title").value, "From A");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "From A");
   assert.equal(storedEnvelope(storage).drafts[0].content, "From A");
-  assert.equal(tabA.doc.byId("drafts-section").hidden, false);
+  assert.equal(tabA.doc.getElementById("drafts-section").hidden, false);
   const staleItem = allElements(
-    tabA.doc.byId("drafts-list"),
+    tabA.doc.getElementById("drafts-list"),
     (element) => element.getAttribute && element.getAttribute("data-draft-stale") === "true"
   )[0];
   assert.ok(staleItem);
@@ -570,8 +542,8 @@ test("multi-tab save events re-persist a dirty draft before reload without polli
 
   const restarted = setup(server, { storage, bus, retryPrefix: "restart" });
   await connect(restarted);
-  assert.equal(restarted.doc.byId("drafts-section").hidden, false);
-  assert.match(allText(restarted.doc.byId("drafts-list")), /From A/);
+  assert.equal(restarted.doc.getElementById("drafts-section").hidden, false);
+  assert.match(allText(restarted.doc.getElementById("drafts-list")), /From A/);
   assert.equal(server.state.writes, 1);
 });
 
@@ -587,12 +559,12 @@ test("discarding a stored draft keeps a newer dirty editor draft and persists it
   assert.equal(storedEnvelope(storage).drafts[0].content, "Older draft");
 
   typeTitle(harness, "Newer draft");
-  await draftButton(harness.doc, "discard").click();
-  assert.equal(harness.doc.byId("edit-title").value, "Newer draft");
+  await click(draftButton(harness.doc, "discard"));
+  assert.equal(harness.doc.getElementById("edit-title").value, "Newer draft");
   assert.equal(harness.app.state.localDrafts.get("task-1"), "Newer draft");
   assert.equal(harness.app.state.editBases.has("task-1"), true);
   assert.equal(storage.getItem(DRAFT_KEY), null);
-  assert.match(harness.doc.byId("announcer").textContent, /newer editor draft kept/);
+  assert.match(harness.doc.getElementById("announcer").textContent, /newer editor draft kept/);
 
   harness.clock.advance(300);
   assert.equal(storedEnvelope(storage).drafts[0].content, "Newer draft");
@@ -623,9 +595,9 @@ test("switching vault identity clears session draft and base state before loadin
   assert.equal(harness.app.state.localDrafts.size, 0);
   assert.equal(harness.app.state.editBases.size, 0);
   assert.equal(harness.app.state.drafts.length, 0);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
-  assert.equal(harness.doc.byId("edit-title").value, "Other title");
-  assert.equal(harness.doc.byId("edit-title").value.includes("Vault one draft"), false);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("edit-title").value, "Other title");
+  assert.equal(harness.doc.getElementById("edit-title").value.includes("Vault one draft"), false);
   assert.ok(storedEnvelope(storage, "exponential.web.drafts.vault-1"));
   assert.equal(storage.getItem("exponential.web.drafts.vault-2"), null);
 
@@ -637,7 +609,7 @@ test("switching vault identity clears session draft and base state before loadin
   assert.deepEqual(second.drafts[0].base_revisions, { "TODO.org": "file-rev-other" });
   const first = storedEnvelope(storage, "exponential.web.drafts.vault-1");
   assert.equal(first.drafts[0].content, "Vault one draft");
-  assert.match(allText(harness.doc.byId("drafts-list")), /Vault two draft/);
+  assert.match(allText(harness.doc.getElementById("drafts-list")), /Vault two draft/);
 });
 
 test("stored drafts with missing base revisions or missing targets are stale and never recoverable", async () => {
@@ -667,17 +639,17 @@ test("stored drafts with missing base revisions or missing targets are stale and
   const server = createServer(makeSnapshot());
   const harness = setup(server, { storage });
   await connect(harness);
-  assert.equal(harness.doc.byId("drafts-section").hidden, false);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, false);
   const staleItems = allElements(
-    harness.doc.byId("drafts-list"),
+    harness.doc.getElementById("drafts-list"),
     (element) => element.getAttribute && element.getAttribute("data-draft-stale") === "true"
   );
   assert.equal(staleItems.length, 2);
   assert.equal(draftButton(harness.doc, "recover"), undefined);
-  assert.equal(allElements(harness.doc.byId("drafts-list"), (el) => el.getAttribute && el.getAttribute("data-draft-action") === "compare").length, 2);
-  assert.equal(allElements(harness.doc.byId("drafts-list"), (el) => el.getAttribute && el.getAttribute("data-draft-action") === "copy").length, 2);
-  assert.equal(allElements(harness.doc.byId("drafts-list"), (el) => el.getAttribute && el.getAttribute("data-draft-action") === "discard").length, 2);
-  const text = allText(harness.doc.byId("drafts-list"));
+  assert.equal(allElements(harness.doc.getElementById("drafts-list"), (el) => el.getAttribute && el.getAttribute("data-draft-action") === "compare").length, 2);
+  assert.equal(allElements(harness.doc.getElementById("drafts-list"), (el) => el.getAttribute && el.getAttribute("data-draft-action") === "copy").length, 2);
+  assert.equal(allElements(harness.doc.getElementById("drafts-list"), (el) => el.getAttribute && el.getAttribute("data-draft-action") === "discard").length, 2);
+  const text = allText(harness.doc.getElementById("drafts-list"));
   assert.match(text, /Based on an older revision/);
   assert.equal(text.includes("Draft saved locally"), false);
   assert.equal(server.state.writes, 0);
@@ -698,9 +670,9 @@ test("typing after a clean editor reload uses the accepted snapshot revision as 
     revision: "file-rev-2",
     snapshotRevision: "snap-2",
   });
-  await harness.doc.byId("reload").click();
+  await click(harness.doc.getElementById("reload"));
   await settle();
-  assert.equal(harness.doc.byId("edit-title").value, "External");
+  assert.equal(harness.doc.getElementById("edit-title").value, "External");
   assert.equal(harness.app.state.editBases.has("task-1"), false);
 
   typeTitle(harness, "Fresh after reload");
@@ -709,12 +681,12 @@ test("typing after a clean editor reload uses the accepted snapshot revision as 
   assert.equal(draft.content, "Fresh after reload");
   assert.deepEqual(draft.base_revisions, { "TODO.org": "file-rev-2" });
   const item = allElements(
-    harness.doc.byId("drafts-list"),
+    harness.doc.getElementById("drafts-list"),
     (element) => element.getAttribute && element.getAttribute("data-draft-id")
   )[0];
   assert.equal(item.getAttribute("data-draft-stale"), "false");
-  assert.match(allText(harness.doc.byId("drafts-list")), /Draft saved locally/);
-  assert.equal(allText(harness.doc.byId("drafts-list")).includes("older revision"), false);
+  assert.match(allText(harness.doc.getElementById("drafts-list")), /Draft saved locally/);
+  assert.equal(allText(harness.doc.getElementById("drafts-list")).includes("older revision"), false);
 });
 
 test("cancelled dirty title copy reflects whether the draft reached device storage", async () => {
@@ -732,11 +704,11 @@ test("cancelled dirty title copy reflects whether the draft reached device stora
     { source: "key", args: {} }
   );
   assert.equal(harness.clock.pending(), 0);
-  assert.equal(harness.doc.byId("edit-title").value, "Alpha");
+  assert.equal(harness.doc.getElementById("edit-title").value, "Alpha");
   assert.equal(storedEnvelope(storage).drafts[0].content, "Cancel draft");
-  assert.match(harness.doc.byId("edit-status").textContent, /Draft saved locally/);
-  assert.equal(harness.doc.byId("announcer").textContent, "Edit cancelled; draft saved locally.");
-  assert.equal(harness.doc.byId("draft-storage-status").hidden, true);
+  assert.match(harness.doc.getElementById("edit-status").textContent, /Draft saved locally/);
+  assert.equal(harness.doc.getElementById("announcer").textContent, "Edit cancelled; draft saved locally.");
+  assert.equal(harness.doc.getElementById("draft-storage-status").hidden, true);
   assert.equal(server.state.writes, 0);
   assert.equal(countCalls(server, "node.edit_title"), 0);
 });
@@ -747,10 +719,10 @@ test("corrupt draft storage is untouched on read and surfaced, then explicit dra
   const server = createServer(makeSnapshot());
   const harness = setup(server, { storage });
   await connect(harness);
-  assert.equal(harness.doc.byId("drafts-section").hidden, true);
-  assert.equal(harness.doc.byId("draft-storage-status").hidden, false);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, true);
+  assert.equal(harness.doc.getElementById("draft-storage-status").hidden, false);
   assert.equal(
-    harness.doc.byId("draft-storage-status").textContent,
+    harness.doc.getElementById("draft-storage-status").textContent,
     "Stored local drafts could not be read and were left untouched; saving a new draft will replace them."
   );
   assert.equal(storage.getItem(DRAFT_KEY), "{broken");
@@ -765,8 +737,8 @@ test("corrupt draft storage is untouched on read and surfaced, then explicit dra
   const envelope = storedEnvelope(storage);
   assert.equal(envelope.drafts[0].content, "Fresh draft");
   assert.equal(envelope.drafts[0].base_revisions["TODO.org"], "file-rev-1");
-  assert.equal(harness.doc.byId("draft-storage-status").hidden, true);
-  assert.equal(harness.doc.byId("drafts-section").hidden, false);
+  assert.equal(harness.doc.getElementById("draft-storage-status").hidden, true);
+  assert.equal(harness.doc.getElementById("drafts-section").hidden, false);
   assert.equal(server.state.writes, 0);
   assert.equal(countCalls(server, "node.edit_title"), 0);
 });
@@ -776,36 +748,36 @@ test("unavailable or throwing localStorage falls back to session drafts, surface
   await connect(blocked);
   await selectTask(blocked);
   await openEditor(blocked);
-  assert.equal(blocked.doc.byId("draft-storage-status").hidden, false);
-  assert.match(blocked.doc.byId("draft-storage-status").textContent, /unavailable/);
-  assert.equal(blocked.doc.byId("drafts-section").hidden, true);
+  assert.equal(blocked.doc.getElementById("draft-storage-status").hidden, false);
+  assert.match(blocked.doc.getElementById("draft-storage-status").textContent, /unavailable/);
+  assert.equal(blocked.doc.getElementById("drafts-section").hidden, true);
   typeTitle(blocked, "Session draft");
   blocked.clock.advance(300);
   assert.equal(blocked.app.state.localDrafts.get("task-1"), "Session draft");
-  assert.equal(blocked.doc.byId("drafts-section").hidden, true);
+  assert.equal(blocked.doc.getElementById("drafts-section").hidden, true);
   await blocked.app.executeCommand(
     "editor.cancel",
     { kind: "editor", ids: ["task-1"], count: 1 },
     { source: "key", args: {} }
   );
-  assert.equal(blocked.doc.byId("edit-title").value, "Alpha");
-  assert.match(blocked.doc.byId("edit-status").textContent, /Draft kept in this session/);
-  assert.equal(blocked.doc.byId("announcer").textContent, "Edit cancelled; draft kept in this session.");
+  assert.equal(blocked.doc.getElementById("edit-title").value, "Alpha");
+  assert.match(blocked.doc.getElementById("edit-status").textContent, /Draft kept in this session/);
+  assert.equal(blocked.doc.getElementById("announcer").textContent, "Edit cancelled; draft kept in this session.");
   assert.equal(blocked.app.state.localDrafts.get("task-1"), "Session draft");
   if (blocked.app.engine.topLayer() && blocked.app.engine.topLayer().kind === "editor") {
     blocked.app.engine.closeLayer({ restoreFocus: false });
   }
   await openEditor(blocked);
-  assert.equal(blocked.doc.byId("edit-title").value, "Session draft");
-  assert.match(blocked.doc.byId("edit-status").textContent, /Recovered local draft/);
-  blocked.doc.byId("edit-title").value = "Explicit session save";
-  blocked.doc.byId("edit-title").emit("input", { target: blocked.doc.byId("edit-title") });
-  await blocked.doc.byId("save-title").click();
+  assert.equal(blocked.doc.getElementById("edit-title").value, "Session draft");
+  assert.match(blocked.doc.getElementById("edit-status").textContent, /Recovered local draft/);
+  blocked.doc.getElementById("edit-title").value = "Explicit session save";
+  fire(blocked.doc.getElementById("edit-title"), "input");
+  await click(blocked.doc.getElementById("save-title"));
   await settle();
   assert.equal(blocked.server.state.writes, 1);
   assert.equal(blocked.server.state.snapshot.nodes[0].title, "Explicit session save");
   assert.equal(blocked.app.state.localDrafts.has("task-1"), false);
-  assert.equal(blocked.doc.byId("drafts-section").hidden, true);
+  assert.equal(blocked.doc.getElementById("drafts-section").hidden, true);
 
   const throwingStorage = {
     getItem() {
@@ -821,22 +793,22 @@ test("unavailable or throwing localStorage falls back to session drafts, surface
   const server = createServer(makeSnapshot());
   const throwing = setup(server, { storage: throwingStorage });
   await connect(throwing);
-  assert.equal(throwing.doc.byId("draft-storage-status").hidden, false);
-  assert.match(throwing.doc.byId("draft-storage-status").textContent, /unavailable/);
+  assert.equal(throwing.doc.getElementById("draft-storage-status").hidden, false);
+  assert.match(throwing.doc.getElementById("draft-storage-status").textContent, /unavailable/);
   assert.equal(server.state.writes, 0);
   await selectTask(throwing);
   await openEditor(throwing);
   typeTitle(throwing, "Throw fallback");
   throwing.clock.advance(300);
   assert.equal(throwing.app.state.localDrafts.get("task-1"), "Throw fallback");
-  assert.equal(throwing.doc.byId("draft-storage-status").hidden, false);
+  assert.equal(throwing.doc.getElementById("draft-storage-status").hidden, false);
   await throwing.app.executeCommand(
     "editor.cancel",
     { kind: "editor", ids: ["task-1"], count: 1 },
     { source: "key", args: {} }
   );
-  assert.match(throwing.doc.byId("edit-status").textContent, /Draft kept in this session/);
-  assert.equal(throwing.doc.byId("announcer").textContent, "Edit cancelled; draft kept in this session.");
+  assert.match(throwing.doc.getElementById("edit-status").textContent, /Draft kept in this session/);
+  assert.equal(throwing.doc.getElementById("announcer").textContent, "Edit cancelled; draft kept in this session.");
   assert.equal(throwing.app.state.localDrafts.get("task-1"), "Throw fallback");
   assert.equal(server.state.writes, 0);
   assert.equal(countCalls(server, "command.preview"), 0);
@@ -867,7 +839,7 @@ test("BroadcastChannel vault markers require exact identity, carry no vault cont
     sender.postMessage(message);
     await settle();
     assert.equal(tabA.app.state.stale, false, JSON.stringify(message));
-    assert.equal(tabA.doc.byId("edit-title").value, "Local draft", JSON.stringify(message));
+    assert.equal(tabA.doc.getElementById("edit-title").value, "Local draft", JSON.stringify(message));
     assert.equal(tabA.app.state.localDrafts.get("task-1"), "Local draft", JSON.stringify(message));
     assert.equal(storedEnvelope(storage).drafts[0].content, "Local draft", JSON.stringify(message));
     assert.equal(server.state.calls.length, callsBefore, JSON.stringify(message));
@@ -880,7 +852,7 @@ test("BroadcastChannel vault markers require exact identity, carry no vault cont
   await selectTask(tabB);
   await openEditor(tabB);
   typeTitle(tabB, "From B");
-  await tabB.doc.byId("save-title").click();
+  await click(tabB.doc.getElementById("save-title"));
   await settle();
   await settle();
   const markers = received.filter((message) => message && message.type === "vault-changed");
@@ -896,10 +868,10 @@ test("BroadcastChannel vault markers require exact identity, carry no vault cont
     assert.equal(serialized.includes("TestVault"), false);
   }
   assert.equal(tabA.app.state.stale, true);
-  assert.match(tabA.doc.byId("stale").textContent, /changed in another tab/);
-  assert.equal(tabA.doc.byId("edit-title").value, "Local draft");
+  assert.match(tabA.doc.getElementById("stale").textContent, /changed in another tab/);
+  assert.equal(tabA.doc.getElementById("edit-title").value, "Local draft");
   assert.equal(tabA.app.state.localDrafts.get("task-1"), "Local draft");
   assert.equal(storedEnvelope(storage).drafts[0].content, "Local draft");
   assert.equal(server.state.writes, 1);
-  assert.ok(allText(tabA.doc.byId("view")).includes("From B") === false);
+  assert.ok(allText(tabA.doc.getElementById("view")).includes("From B") === false);
 });

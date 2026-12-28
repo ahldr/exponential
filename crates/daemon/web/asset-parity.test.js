@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
+const vm = require("node:vm");
 const zlib = require("node:zlib");
 
 const policy = require("./pwa-policy.js");
@@ -24,17 +25,16 @@ function extractStaticAssets(source) {
   for (const match of block.matchAll(/StaticAsset\s*\{([^}]*)\}/g)) {
     const entry = match[1];
     const pathMatch = /\bpath:\s*"([^"]+)"/.exec(entry);
-    const bodyMatch = /include_bytes!\("([^"]+)"\)/.exec(entry);
     assert.ok(pathMatch, "STATIC_ASSETS entry missing path");
-    assert.ok(bodyMatch, `STATIC_ASSETS entry ${pathMatch[1]} missing include_bytes`);
     const assetPath = pathMatch[1];
     assert.ok(assetPath.startsWith("/"), `${assetPath} is root-relative`);
-    assert.equal(
-      bodyMatch[1],
-      `../web/${assetPath.slice(1)}`,
-      `STATIC_ASSETS body path for ${assetPath}`
-    );
-    const bodyFile = path.resolve(path.join(DAEMON_DIR, "src"), bodyMatch[1]);
+    const bodyFile = assetPath === "/app.js"
+      ? path.join(process.env.EXP_WEB_BUILD, "app.js")
+      : path.join(WEB_DIR, assetPath.slice(1));
+    const include = assetPath === "/app.js"
+      ? 'include_bytes!(concat!(env!("OUT_DIR"), "/app.js"))'
+      : `include_bytes!("../web/${assetPath.slice(1)}")`;
+    assert.ok(entry.includes(include), `STATIC_ASSETS body path for ${assetPath}`);
     assert.ok(fs.existsSync(bodyFile), `STATIC_ASSETS file missing for ${assetPath}`);
     assets.push(assetPath);
   }
@@ -85,13 +85,31 @@ test("served assets, PWA allowlist, shell references and perf probe list stay co
     assert.ok(policy.isAllowedStaticPath(reference), `${reference} is missing from the PWA allowlist`);
   }
   assert.deepEqual(
-    [...scripts].sort(),
+    scripts,
+    ["/boot.js", "/app.js"],
+    "only boot and the bundle belong in the page"
+  );
+  assert.ok(html.indexOf('<script src="/boot.js"></script>') < html.indexOf('<link rel="stylesheet"'));
+  assert.ok(html.includes('<script src="/app.js" defer></script>'));
+  const workerImports = [...readDaemonFile("web/sw.js").matchAll(/importScripts\("([^"]+)"\)/g)]
+    .map((match) => match[1]);
+  assert.deepEqual(workerImports, ["/pwa-policy.js"]);
+  assert.deepEqual(
+    [...scripts, ...workerImports].sort(),
     webAssets.filter((asset) => asset.endsWith(".js")).sort(),
-    "index.html loads every bundled script asset exactly once"
+    "all served JavaScript is a page asset or worker dependency"
   );
   for (const linked of ["/manifest.webmanifest", "/icons/icon.svg", "/favicon.ico", "/app.css"]) {
     assert.ok(links.includes(linked), `index.html missing link ${linked}`);
   }
+});
+
+test("the built app is one minified classic script with no module loads or maps", () => {
+  const bundle = fs.readFileSync(path.join(process.env.EXP_WEB_BUILD, "app.js"), "utf8");
+  assert.doesNotThrow(() => new vm.Script(bundle, { filename: "/app.js" }));
+  assert.match(bundle, /^\(function\(\)\{/);
+  assert.doesNotMatch(bundle, /\bimport\s*\(|sourceMappingURL|node_modules|jsdom/);
+  assert.doesNotMatch(bundle, /https?:\/\//);
 });
 
 const WOFF2_TAGS = [

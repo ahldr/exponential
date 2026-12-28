@@ -1,9 +1,8 @@
-"use strict";
+import ExpDom from "../dom.js";
 
 (async function renderVisualFixture() {
   try {
   const doc = document;
-  const ExpDom = window.ExpDom;
   const params = new URLSearchParams(window.location.search);
   const mode = params.get("mode") || "list";
   const theme = params.get("theme") || "dark";

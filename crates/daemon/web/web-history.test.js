@@ -1,21 +1,25 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
+const { test } = require("./test-helpers/test.js");
+const {
+  allText,
+  byClass,
+  click,
+  configureWindow,
+  createClock,
+  createDocument,
+  fire,
+  press,
+  settle,
+} = require("./test-helpers/dom.js");
 
-const { createApp } = require("./app.js");
+const { createApp } = require("./test-helpers/client.js");
 const Commands = require("./commands.js");
 const Keys = require("./keys.js");
 const Palette = require("./palette.js");
 const Help = require("./help.js");
-const {
-  allText,
-  byClass,
-  createClock,
-  createDocument,
-  domEvent,
-  settle,
-} = require("./test-helpers/dom.js");
+
 const {
   createGate,
   createGatedClient,
@@ -517,50 +521,15 @@ function createServer(options = {}) {
 }
 
 function setup(server, options = {}) {
-  const doc = createDocument();
+  const doc = createDocument(options.pathname || "/");
   const clock = createClock();
   const client = createGatedClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname: options.pathname || "/",
-    search: "",
-    href: `http://127.0.0.1:4321${options.pathname || "/"}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: { platform: options.platform || "MacIntel" },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `${options.retryPrefix || "retry"}-${retryCounter}`;
-      },
-    },
-    location,
-    history: {
-      pushState(state, title, url) {
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
+  const win = configureWindow(doc, {
+    platform: options.platform,
+    storage: options.storage,
+    retryPrefix: options.retryPrefix || "retry",
+    innerWidth: options.innerWidth,
+  });
   const app = createApp({
     document: doc,
     window: win,
@@ -574,15 +543,13 @@ function setup(server, options = {}) {
 }
 
 async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
   await settle(24);
 }
 
 function keydown(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  doc.emit("keydown", event);
-  return event;
+  return press(target, code, extras);
 }
 
 function countSent(server, method) {
@@ -591,50 +558,50 @@ function countSent(server, method) {
 
 function typeInto(doc, input, value) {
   input.value = value;
-  input.emit("input", { target: input });
+  fire(input, "input");
 }
 
 async function selectOutlineTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Outline");
+  const tab = Array.from(harness.doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Outline");
   assert.ok(tab, "missing Outline tab");
-  await tab.click();
+  await click(tab);
   await settle(24);
-  const node = byClass(harness.doc.byId("view"), "node")[0];
+  const node = byClass(harness.doc.getElementById("view"), "node")[0];
   assert.ok(node, "missing task row");
-  await node.click();
+  await click(node);
   await settle(24);
 }
 
 async function editFallbackTitle(harness, title) {
   const doc = harness.doc;
-  const node = byClass(doc.byId("view"), "node")[0];
+  const node = byClass(doc.getElementById("view"), "node")[0];
   assert.ok(node, "missing task row");
-  await node.click();
+  await click(node);
   await settle(24);
-  doc.byId("edit-title").value = title;
-  await doc.byId("save-title").click();
+  doc.getElementById("edit-title").value = title;
+  await click(doc.getElementById("save-title"));
   await settle(24);
   await settle(24);
 }
 
 function rowForPaged(doc) {
-  return byClass(doc.byId("view"), "exp-list-row")[0] || doc.byId("view");
+  return byClass(doc.getElementById("view"), "exp-list-row")[0] || doc.getElementById("view");
 }
 
 async function editPagedTitle(harness, title) {
   const doc = harness.doc;
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const row = rowForPaged(doc);
   const open = byClass(row, "node")[0];
   assert.ok(open, "missing paged row node");
-  await open.click();
+  await click(open);
   await settle(24);
   keydown(doc, view, "KeyE", { key: "e" });
   await settle(24);
   assert.equal(harness.app.engine.topLayer().kind, "editor");
-  const input = doc.byId("edit-title");
+  const input = doc.getElementById("edit-title");
   typeInto(doc, input, title);
   keydown(doc, input, "Enter", { key: "Enter" });
   await settle(24);
@@ -649,30 +616,30 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   await connect(harness);
   await selectOutlineTask(harness);
 
-  assert.equal(doc.byId("history-undo").disabled, false);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
-  assert.equal(doc.byId("history-undo").getAttribute("aria-describedby"), "history-undo-reason");
-  assert.equal(doc.byId("history-undo").getAttribute("title"), "Nothing to undo.");
-  assert.equal(doc.byId("history-undo-reason").textContent, "Nothing to undo.");
-  assert.equal(doc.byId("history-redo").disabled, false);
-  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "true");
-  assert.equal(doc.byId("history-redo-reason").textContent, "Nothing to redo.");
+  assert.equal(doc.getElementById("history-undo").disabled, false);
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-describedby"), "history-undo-reason");
+  assert.equal(doc.getElementById("history-undo").getAttribute("title"), "Nothing to undo.");
+  assert.equal(doc.getElementById("history-undo-reason").textContent, "Nothing to undo.");
+  assert.equal(doc.getElementById("history-redo").disabled, false);
+  assert.equal(doc.getElementById("history-redo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-redo-reason").textContent, "Nothing to redo.");
 
   await editFallbackTitle(harness, "Beta");
   assert.equal(server.state.title, "Beta");
   assert.equal(app.state.history.undoCount(), 1);
-  assert.equal(doc.byId("history-undo").disabled, false);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
-  assert.match(doc.byId("history-undo").getAttribute("title"), /Undo \(⌘Z\)/);
-  assert.match(doc.byId("history-undo-reason").textContent, /Undo \(⌘Z\)/);
-  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-undo").disabled, false);
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "false");
+  assert.match(doc.getElementById("history-undo").getAttribute("title"), /Undo \(⌘Z\)/);
+  assert.match(doc.getElementById("history-undo-reason").textContent, /Undo \(⌘Z\)/);
+  assert.equal(doc.getElementById("history-redo").getAttribute("aria-disabled"), "true");
 
   await editFallbackTitle(harness, "Gamma");
   assert.equal(server.state.title, "Gamma");
   assert.equal(app.state.history.undoCount(), 2);
 
   const snapshotsBeforeUndo = countSent(server, "vault.snapshot");
-  const undoEvent = keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  const undoEvent = keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   assert.equal(undoEvent.defaultPrevented, true);
   await settle(24);
   await settle(24);
@@ -686,30 +653,30 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   assert.ok(countSent(server, "vault.snapshot") > snapshotsBeforeUndo);
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.history.redoCount(), 1);
-  assert.equal(doc.byId("history-feedback").hidden, false);
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "success");
-  assert.equal(doc.byId("announcer").textContent, "Undid Edit title.");
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
-  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "false");
+  assert.equal(doc.getElementById("history-feedback").hidden, false);
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "success");
+  assert.equal(doc.getElementById("announcer").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "false");
+  assert.equal(doc.getElementById("history-redo").getAttribute("aria-disabled"), "false");
   assert.equal(app.state.selectedKey, "TODO.org\u000010");
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
   assert.equal(app.state.history.undoCount(), 0);
   assert.equal(app.state.history.redoCount(), 2);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
-  assert.equal(doc.byId("history-undo").getAttribute("title"), "Nothing to undo.");
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-undo").getAttribute("title"), "Nothing to undo.");
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Beta");
   assert.equal(countSent(server, "history.redo"), 1);
-  assert.equal(doc.byId("history-feedback").textContent, "Redid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").textContent, "Redid Edit title.");
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.history.redoCount(), 1);
 
@@ -717,12 +684,12 @@ test("fallback multi-step undo/redo restores titles and revisions, clears redo o
   assert.equal(server.state.title, "Delta");
   assert.equal(app.state.history.undoCount(), 2);
   assert.equal(app.state.history.redoCount(), 0);
-  assert.equal(doc.byId("history-redo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-redo").getAttribute("aria-disabled"), "true");
   const redoBefore = countSent(server, "history.redo");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
   await settle(24);
   assert.equal(countSent(server, "history.redo"), redoBefore);
-  assert.equal(doc.byId("announcer").textContent, "Nothing to redo.");
+  assert.equal(doc.getElementById("announcer").textContent, "Nothing to redo.");
   assert.equal(server.state.title, "Delta");
 });
 
@@ -742,26 +709,26 @@ test("undo refusal names changed paths, marks stale, keeps history and writes no
   const writesBefore = server.state.writes;
   const snapshotsBefore = countSent(server, "vault.snapshot");
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.writes, writesBefore);
   assert.equal(countSent(server, "vault.snapshot"), snapshotsBefore);
   assert.equal(app.state.stale, true);
-  assert.match(doc.byId("stale").textContent, /Undo refused; files changed externally: TODO\.org/);
-  assert.match(doc.byId("history-feedback").textContent, /Undo refused; files changed externally: TODO\.org/);
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "danger");
-  assert.match(doc.byId("live-assertive").textContent, /Undo refused; files changed externally: TODO\.org/);
+  assert.match(doc.getElementById("stale").textContent, /Undo refused; files changed externally: TODO\.org/);
+  assert.match(doc.getElementById("history-feedback").textContent, /Undo refused; files changed externally: TODO\.org/);
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "danger");
+  assert.match(doc.getElementById("live-assertive").textContent, /Undo refused; files changed externally: TODO\.org/);
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(server.state.undo.length, 1);
 
   const undoBefore = countSent(server, "history.undo");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   assert.equal(countSent(server, "history.undo"), undoBefore);
-  assert.match(doc.byId("announcer").textContent, /stale/);
+  assert.match(doc.getElementById("announcer").textContent, /stale/);
 
-  await doc.byId("reload").click();
+  await click(doc.getElementById("reload"));
   await settle(24);
   await settle(24);
   assert.equal(app.state.stale, false);
@@ -773,7 +740,7 @@ test("undo refusal names changed paths, marks stale, keeps history and writes no
   await connect(redoHarness);
   await selectOutlineTask(redoHarness);
   await editFallbackTitle(redoHarness, "Beta");
-  keydown(redoHarness.doc, redoHarness.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(redoHarness.doc, redoHarness.doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(redoServer.state.title, "Alpha");
@@ -782,7 +749,7 @@ test("undo refusal names changed paths, marks stale, keeps history and writes no
   redoServer.state.revisionCounter += 1;
   redoServer.state.revision = revision(redoServer.state.revisionCounter, 150);
   const redoWritesBefore = redoServer.state.writes;
-  keydown(redoHarness.doc, redoHarness.doc.byId("view"), "KeyZ", {
+  keydown(redoHarness.doc, redoHarness.doc.getElementById("view"), "KeyZ", {
     key: "z",
     metaKey: true,
     shiftKey: true,
@@ -790,8 +757,8 @@ test("undo refusal names changed paths, marks stale, keeps history and writes no
   await settle(24);
   await settle(24);
   assert.equal(redoServer.state.writes, redoWritesBefore);
-  assert.match(redoHarness.doc.byId("stale").textContent, /Redo refused; files changed externally: TODO\.org/);
-  assert.match(redoHarness.doc.byId("history-feedback").textContent, /Redo refused; files changed externally: TODO\.org/);
+  assert.match(redoHarness.doc.getElementById("stale").textContent, /Redo refused; files changed externally: TODO\.org/);
+  assert.match(redoHarness.doc.getElementById("history-feedback").textContent, /Redo refused; files changed externally: TODO\.org/);
   assert.equal(redoHarness.app.state.history.redoCount(), 1);
   assert.equal(redoServer.state.redo.length, 1);
 });
@@ -829,9 +796,9 @@ test("multi-file undo refusal names every changed path and changes zero bytes", 
   assert.equal(outcome.kind, "stale");
   assert.equal(server.state.writes, writesBefore);
   assert.equal(countSent(server, "vault.snapshot"), snapshotsBefore);
-  assert.match(doc.byId("stale").textContent, /files changed externally: a\.org, b\.org/);
-  assert.match(doc.byId("history-feedback").textContent, /a\.org, b\.org/);
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "danger");
+  assert.match(doc.getElementById("stale").textContent, /files changed externally: a\.org, b\.org/);
+  assert.match(doc.getElementById("history-feedback").textContent, /a\.org, b\.org/);
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "danger");
   assert.equal(server.state.undo.length, 1);
   assert.equal(app.state.history.undoCount(), 1);
 });
@@ -864,21 +831,21 @@ test("two tabs sharing service history detect another tab's undo without popping
   server.state.snapshotCounter += 1;
 
   app.state.selectedKey = null;
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Beta");
-  assert.equal(doc.byId("history-feedback").textContent, "Undid a change made in another tab.");
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid a change made in another tab.");
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.history.redoCount(), 0);
   assert.equal(server.state.undo.length, 1);
   assert.equal(app.state.selectedKey, null);
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
   assert.equal(app.state.history.undoCount(), 0);
   assert.equal(app.state.history.redoCount(), 1);
   assert.equal(app.state.selectedKey, "TODO.org\u000010");
@@ -893,58 +860,58 @@ test("paged undo/redo refreshes view.query and restores selection; read-only and
   await editPagedTitle(harness, "Paged renamed");
   assert.equal(server.state.title, "Paged renamed");
   assert.equal(app.state.history.undoCount(), 1);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "false");
 
   const queriesBefore = countSent(server, "view.query");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Paged task");
   assert.equal(countSent(server, "history.undo"), 1);
   assert.ok(countSent(server, "view.query") > queriesBefore);
-  assert.ok(allText(doc.byId("view")).includes("Paged task"));
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.ok(allText(doc.getElementById("view")).includes("Paged task"));
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
   assert.equal(app.state.history.redoCount(), 1);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   assert.equal(app.state.selectedKey, "paged.org\u000010");
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true, shiftKey: true });
   await settle(24);
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Paged renamed");
-  assert.ok(allText(doc.byId("view")).includes("Paged renamed"));
-  assert.equal(doc.byId("history-feedback").textContent, "Redid Edit title.");
+  assert.ok(allText(doc.getElementById("view")).includes("Paged renamed"));
+  assert.equal(doc.getElementById("history-feedback").textContent, "Redid Edit title.");
 
   const readOnlyServer = createServer({ paged: true, editing: false, undoCapability: false });
   const readOnly = setup(readOnlyServer, { pathname: "/tasks" });
   await connect(readOnly);
-  assert.equal(readOnly.doc.byId("history-undo").disabled, false);
-  assert.equal(readOnly.doc.byId("history-undo").getAttribute("aria-disabled"), "true");
-  assert.equal(readOnly.doc.byId("history-undo").getAttribute("title"), "Vault is read-only.");
-  assert.equal(readOnly.doc.byId("history-undo-reason").textContent, "Vault is read-only.");
-  keydown(readOnly.doc, readOnly.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(readOnly.doc.getElementById("history-undo").disabled, false);
+  assert.equal(readOnly.doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(readOnly.doc.getElementById("history-undo").getAttribute("title"), "Vault is read-only.");
+  assert.equal(readOnly.doc.getElementById("history-undo-reason").textContent, "Vault is read-only.");
+  keydown(readOnly.doc, readOnly.doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
-  assert.match(readOnly.doc.byId("announcer").textContent, /Vault is read-only/);
+  assert.match(readOnly.doc.getElementById("announcer").textContent, /Vault is read-only/);
   assert.equal(countSent(readOnlyServer, "history.undo"), 0);
 
   const noHistoryServer = createServer({ paged: true, undoCapability: false });
   const noHistory = setup(noHistoryServer, { pathname: "/tasks" });
   await connect(noHistory);
-  assert.equal(noHistory.doc.byId("history-undo").disabled, false);
-  assert.equal(noHistory.doc.byId("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(noHistory.doc.getElementById("history-undo").disabled, false);
+  assert.equal(noHistory.doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
   assert.equal(
-    noHistory.doc.byId("history-undo").getAttribute("title"),
+    noHistory.doc.getElementById("history-undo").getAttribute("title"),
     "Undo is not available from this service yet."
   );
   assert.equal(
-    noHistory.doc.byId("history-undo-reason").textContent,
+    noHistory.doc.getElementById("history-undo-reason").textContent,
     "Undo is not available from this service yet."
   );
-  keydown(noHistory.doc, noHistory.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(noHistory.doc, noHistory.doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
-  assert.match(noHistory.doc.byId("announcer").textContent, /not available from this service/);
+  assert.match(noHistory.doc.getElementById("announcer").textContent, /not available from this service/);
   assert.equal(countSent(noHistoryServer, "history.undo"), 0);
 });
 
@@ -956,13 +923,13 @@ test("Windows/Linux uses Ctrl+Y for redo, never intercepts Ctrl+R, and editable 
   await selectOutlineTask(harness);
   await editFallbackTitle(harness, "Beta");
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", ctrlKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", ctrlKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
   assert.equal(countSent(server, "history.undo"), 1);
 
-  const redo = keydown(doc, doc.byId("view"), "KeyY", { key: "y", ctrlKey: true });
+  const redo = keydown(doc, doc.getElementById("view"), "KeyY", { key: "y", ctrlKey: true });
   assert.equal(redo.defaultPrevented, true);
   await settle(24);
   await settle(24);
@@ -971,12 +938,12 @@ test("Windows/Linux uses Ctrl+Y for redo, never intercepts Ctrl+R, and editable 
 
   const callsBefore = server.state.calls.length;
   const logBefore = app.state.commandLog.length;
-  const reloadKey = keydown(doc, doc.byId("view"), "KeyR", { key: "r", ctrlKey: true });
+  const reloadKey = keydown(doc, doc.getElementById("view"), "KeyR", { key: "r", ctrlKey: true });
   assert.equal(reloadKey.defaultPrevented, false);
   assert.equal(server.state.calls.length, callsBefore);
   assert.equal(app.state.commandLog.length, logBefore);
 
-  const composing = keydown(doc, doc.byId("view"), "KeyZ", {
+  const composing = keydown(doc, doc.getElementById("view"), "KeyZ", {
     key: "z",
     metaKey: true,
     isComposing: true,
@@ -984,13 +951,13 @@ test("Windows/Linux uses Ctrl+Y for redo, never intercepts Ctrl+R, and editable 
   assert.equal(composing.defaultPrevented, false);
   assert.equal(countSent(server, "history.undo"), 1);
 
-  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  keydown(doc, doc.getElementById("view"), "KeyE", { key: "e" });
   await settle(24);
   assert.equal(app.engine.topLayer().kind, "editor");
-  const editableUndo = keydown(doc, doc.byId("edit-title"), "KeyZ", { key: "z", metaKey: true });
+  const editableUndo = keydown(doc, doc.getElementById("edit-title"), "KeyZ", { key: "z", metaKey: true });
   assert.equal(editableUndo.defaultPrevented, false);
   assert.equal(countSent(server, "history.undo"), 1);
-  keydown(doc, doc.byId("edit-title"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("edit-title"), "Escape", { key: "Escape" });
   await settle(24);
 });
 
@@ -1015,29 +982,29 @@ test("history eviction warns when a delete can no longer be undone", async () =>
   });
   await editFallbackTitle(harness, "Beta");
   assert.equal(app.state.history.undoCount(), 1);
-  assert.equal(doc.byId("history-feedback").hidden, false);
-  assert.equal(doc.byId("history-feedback").textContent, "A deleted item can no longer be undone because history was evicted.");
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "warning");
-  assert.match(doc.byId("live-assertive").textContent, /deleted item can no longer be undone/);
+  assert.equal(doc.getElementById("history-feedback").hidden, false);
+  assert.equal(doc.getElementById("history-feedback").textContent, "A deleted item can no longer be undone because history was evicted.");
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "warning");
+  assert.match(doc.getElementById("live-assertive").textContent, /deleted item can no longer be undone/);
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
   assert.equal(app.state.history.undoCount(), 0);
   assert.equal(
-    doc.byId("history-feedback").textContent,
+    doc.getElementById("history-feedback").textContent,
     "Undid Edit title. A deleted item can no longer be undone because history was evicted."
   );
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "warning");
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
-  assert.match(doc.byId("history-undo").getAttribute("title"), /deleted item can no longer be undone/);
-  assert.match(doc.byId("history-undo-reason").textContent, /deleted item can no longer be undone/);
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "warning");
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
+  assert.match(doc.getElementById("history-undo").getAttribute("title"), /deleted item can no longer be undone/);
+  assert.match(doc.getElementById("history-undo-reason").textContent, /deleted item can no longer be undone/);
   const callsBefore = server.state.calls.length;
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   assert.equal(server.state.calls.length, callsBefore);
-  assert.match(doc.byId("announcer").textContent, /deleted item can no longer be undone/);
+  assert.match(doc.getElementById("announcer").textContent, /deleted item can no longer be undone/);
 });
 
 test("oversized delete warning is accessible and included in disabled undo reasons", async () => {
@@ -1060,27 +1027,27 @@ test("oversized delete warning is accessible and included in disabled undo reaso
     },
     { label: "Delete large task", delete: true }
   );
-  assert.equal(doc.byId("history-feedback").hidden, false);
+  assert.equal(doc.getElementById("history-feedback").hidden, false);
   assert.equal(
-    doc.byId("history-feedback").textContent,
+    doc.getElementById("history-feedback").textContent,
     "A deleted item can no longer be undone because it exceeds the history limit."
   );
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "warning");
-  assert.equal(doc.byId("history-undo").disabled, false);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "warning");
+  assert.equal(doc.getElementById("history-undo").disabled, false);
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
   assert.equal(
-    doc.byId("history-undo").getAttribute("title"),
+    doc.getElementById("history-undo").getAttribute("title"),
     "Nothing to undo; a deleted item can no longer be undone because it exceeds the history limit."
   );
   assert.equal(
-    doc.byId("history-undo-reason").textContent,
+    doc.getElementById("history-undo-reason").textContent,
     "Nothing to undo; a deleted item can no longer be undone because it exceeds the history limit."
   );
   const callsBefore = server.state.calls.length;
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   assert.equal(server.state.calls.length, callsBefore);
-  assert.match(doc.byId("announcer").textContent, /exceeds the history limit/);
+  assert.match(doc.getElementById("announcer").textContent, /exceeds the history limit/);
 });
 
 test("delayed undo transport suppresses duplicates and uncertain history stays blocked until explicit reload", async () => {
@@ -1094,15 +1061,15 @@ test("delayed undo transport suppresses duplicates and uncertain history stays b
 
   const gate = createGate("history.undo", "before");
   gates.push(gate);
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await gate.entered;
   assert.equal(harness.sent.filter((call) => call.method === "history.undo").length, 1);
   assert.equal(server.state.title, "Beta");
-  assert.equal(doc.byId("history-undo").disabled, false);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
-  assert.equal(doc.byId("history-undo").getAttribute("title"), "Undo is already in progress.");
-  assert.equal(doc.byId("history-undo-reason").textContent, "Undo is already in progress.");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(doc.getElementById("history-undo").disabled, false);
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-undo").getAttribute("title"), "Undo is already in progress.");
+  assert.equal(doc.getElementById("history-undo-reason").textContent, "Undo is already in progress.");
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   assert.equal(harness.sent.filter((call) => call.method === "history.undo").length, 1);
   gate.release();
@@ -1116,35 +1083,35 @@ test("delayed undo transport suppresses duplicates and uncertain history stays b
   assert.equal(app.state.history.undoCount(), 1);
   const failure = createGate("history.undo", "fail-before");
   gates.push(failure);
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await failure.entered;
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Gamma");
   assert.equal(app.state.history.undoCount(), 1);
   assert.equal(app.state.stale, true);
-  assert.equal(doc.byId("history-feedback").textContent, "We couldn’t confirm the undo. Check the file before trying again.");
-  assert.equal(doc.byId("history-feedback").getAttribute("data-kind"), "danger");
-  assert.match(doc.byId("live-assertive").textContent, /We couldn’t confirm the undo/);
+  assert.equal(doc.getElementById("history-feedback").textContent, "We couldn’t confirm the undo. Check the file before trying again.");
+  assert.equal(doc.getElementById("history-feedback").getAttribute("data-kind"), "danger");
+  assert.match(doc.getElementById("live-assertive").textContent, /We couldn’t confirm the undo/);
   const callsBefore = server.state.calls.length;
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   assert.equal(server.state.calls.length, callsBefore);
-  assert.match(doc.byId("announcer").textContent, /Not connected|Reload|stale/);
+  assert.match(doc.getElementById("announcer").textContent, /Not connected|Reload|stale/);
 
-  await doc.byId("reload").click();
+  await click(doc.getElementById("reload"));
   await settle(24);
   await settle(24);
   assert.equal(app.state.stale, false);
   assert.equal(app.state.history.undoCount(), 1);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "false");
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
   assert.equal(harness.sent.filter((call) => call.method === "history.undo").length, 3);
   assert.equal(app.state.history.redoCount(), 1);
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
 });
 
 test("global undo and redo shortcuts resolve from focused board cards and topbar controls on mac and Windows/Linux", async () => {
@@ -1153,13 +1120,13 @@ test("global undo and redo shortcuts resolve from focused board cards and topbar
   await connect(mac);
   await selectOutlineTask(mac);
   await editFallbackTitle(mac, "Beta");
-  const boardTab = mac.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
+  const boardTab = Array.from(mac.doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Board");
   assert.ok(boardTab);
-  await boardTab.click();
+  await click(boardTab);
   await settle(24);
-  const card = byClass(mac.doc.byId("view"), "exp-board-card")[0];
+  const card = byClass(mac.doc.getElementById("view"), "exp-board-card")[0];
   assert.ok(card && card.tagName === "BUTTON");
   card.focus();
   assert.equal(mac.doc.activeElement, card);
@@ -1170,7 +1137,7 @@ test("global undo and redo shortcuts resolve from focused board cards and topbar
   assert.equal(macServer.state.title, "Alpha");
   assert.equal(countSent(macServer, "history.undo"), 1);
 
-  const redoButton = mac.doc.byId("history-redo");
+  const redoButton = mac.doc.getElementById("history-redo");
   assert.equal(redoButton.disabled, false);
   assert.equal(redoButton.getAttribute("aria-disabled"), "false");
   redoButton.focus();
@@ -1191,12 +1158,12 @@ test("global undo and redo shortcuts resolve from focused board cards and topbar
   await connect(linux);
   await selectOutlineTask(linux);
   await editFallbackTitle(linux, "Beta");
-  const linuxBoardTab = linux.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
-  await linuxBoardTab.click();
+  const linuxBoardTab = Array.from(linux.doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Board");
+  await click(linuxBoardTab);
   await settle(24);
-  const linuxCard = byClass(linux.doc.byId("view"), "exp-board-card")[0];
+  const linuxCard = byClass(linux.doc.getElementById("view"), "exp-board-card")[0];
   assert.ok(linuxCard && linuxCard.tagName === "BUTTON");
   linuxCard.focus();
   const linuxUndo = keydown(linux.doc, linuxCard, "KeyZ", { key: "z", ctrlKey: true });
@@ -1204,12 +1171,14 @@ test("global undo and redo shortcuts resolve from focused board cards and topbar
   await settle(24);
   await settle(24);
   assert.equal(linuxServer.state.title, "Alpha");
-  const linuxRedoFromCard = keydown(linux.doc, linuxCard, "KeyY", { key: "y", ctrlKey: true });
+  const restoredCard = byClass(linux.doc.getElementById("view"), "exp-board-card")[0];
+  restoredCard.focus();
+  const linuxRedoFromCard = keydown(linux.doc, restoredCard, "KeyY", { key: "y", ctrlKey: true });
   assert.equal(linuxRedoFromCard.defaultPrevented, true);
   await settle(24);
   await settle(24);
   assert.equal(linuxServer.state.title, "Beta");
-  const linuxUndoButton = linux.doc.byId("history-undo");
+  const linuxUndoButton = linux.doc.getElementById("history-undo");
   linuxUndoButton.focus();
   assert.equal(linux.doc.activeElement, linuxUndoButton);
   const linuxUndoFromButton = keydown(linux.doc, linuxUndoButton, "KeyZ", {
@@ -1220,7 +1189,7 @@ test("global undo and redo shortcuts resolve from focused board cards and topbar
   await settle(24);
   await settle(24);
   assert.equal(linuxServer.state.title, "Alpha");
-  const linuxRedoButton = linux.doc.byId("history-redo");
+  const linuxRedoButton = linux.doc.getElementById("history-redo");
   linuxRedoButton.focus();
   const linuxRedoFromButton = keydown(linux.doc, linuxRedoButton, "KeyY", {
     key: "y",
@@ -1237,31 +1206,31 @@ test("disabled history controls stay focusable, expose reasons through aria-desc
   const server = createServer();
   const harness = setup(server);
   const { doc, app } = harness;
-  const undoButton = doc.byId("history-undo");
+  const undoButton = doc.getElementById("history-undo");
   assert.equal(undoButton.disabled, false);
   assert.equal(undoButton.getAttribute("aria-disabled"), "true");
   assert.equal(undoButton.getAttribute("aria-describedby"), "history-undo-reason");
-  assert.equal(doc.byId("history-undo-reason").textContent, "Not connected to the local service.");
+  assert.equal(doc.getElementById("history-undo-reason").textContent, "Not connected to the local service.");
   assert.equal(undoButton.getAttribute("title"), "Not connected to the local service.");
   undoButton.focus();
   assert.equal(doc.activeElement, undoButton);
-  await undoButton.click();
-  assert.equal(doc.byId("announcer").textContent, "Not connected to the local service.");
+  await click(undoButton);
+  assert.equal(doc.getElementById("announcer").textContent, "Not connected to the local service.");
   assert.equal(countSent(server, "history.undo"), 0);
 
   await connect(harness);
   assert.equal(undoButton.getAttribute("aria-disabled"), "true");
-  assert.equal(doc.byId("history-undo-reason").textContent, "Nothing to undo.");
-  await undoButton.click();
-  assert.equal(doc.byId("announcer").textContent, "Nothing to undo.");
+  assert.equal(doc.getElementById("history-undo-reason").textContent, "Nothing to undo.");
+  await click(undoButton);
+  assert.equal(doc.getElementById("announcer").textContent, "Nothing to undo.");
   assert.equal(countSent(server, "history.undo"), 0);
 
   await selectOutlineTask(harness);
   await editFallbackTitle(harness, "Beta");
   assert.equal(undoButton.getAttribute("aria-disabled"), "false");
-  assert.match(doc.byId("history-undo-reason").textContent, /Undo \(⌘Z\)/);
+  assert.match(doc.getElementById("history-undo-reason").textContent, /Undo \(⌘Z\)/);
   undoButton.focus();
-  await undoButton.click();
+  await click(undoButton);
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
@@ -1291,10 +1260,10 @@ test("missing-file and comma-path refusals name only the changed or unavailable 
   );
   await settle(24);
   assert.equal(missingOutcome.kind, "stale");
-  assert.match(missing.doc.byId("stale").textContent, /files changed externally: missing\.org\./);
-  assert.equal(missing.doc.byId("stale").textContent.includes("present.org"), false);
-  assert.match(missing.doc.byId("history-feedback").textContent, /missing\.org/);
-  assert.equal(missing.doc.byId("history-feedback").textContent.includes("present.org"), false);
+  assert.match(missing.doc.getElementById("stale").textContent, /files changed externally: missing\.org\./);
+  assert.equal(missing.doc.getElementById("stale").textContent.includes("present.org"), false);
+  assert.match(missing.doc.getElementById("history-feedback").textContent, /missing\.org/);
+  assert.equal(missing.doc.getElementById("history-feedback").textContent.includes("present.org"), false);
 
   const commaServer = createServer();
   const comma = setup(commaServer);
@@ -1319,10 +1288,10 @@ test("missing-file and comma-path refusals name only the changed or unavailable 
   await settle(24);
   assert.equal(commaOutcome.kind, "stale");
   assert.match(
-    comma.doc.byId("history-feedback").textContent,
+    comma.doc.getElementById("history-feedback").textContent,
     /files changed externally: dir\/a,b\.org\. Nothing was changed\./
   );
-  assert.equal(comma.doc.byId("history-feedback").textContent.includes("other.org"), false);
+  assert.equal(comma.doc.getElementById("history-feedback").textContent.includes("other.org"), false);
 });
 
 test("held history step blocks title edits and saving until the step finishes", async () => {
@@ -1335,24 +1304,24 @@ test("held history step blocks title edits and saving until the step finishes", 
   await editFallbackTitle(harness, "Beta");
   const gate = createGate("history.undo", "before");
   gates.push(gate);
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await gate.entered;
   assert.equal(app.state.historyPending, true);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "true");
-  assert.equal(doc.byId("history-undo-reason").textContent, "Undo is already in progress.");
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "true");
+  assert.equal(doc.getElementById("history-undo-reason").textContent, "Undo is already in progress.");
   const callsBefore = server.state.calls.length;
   const sentBefore = harness.sent.length;
-  doc.byId("edit-title").value = "Concurrent";
+  doc.getElementById("edit-title").value = "Concurrent";
   await app.saveTitle();
   await settle(24);
   assert.equal(server.state.calls.length, callsBefore);
   assert.equal(harness.sent.length, sentBefore);
-  assert.match(doc.byId("edit-status").textContent, /active undo\/redo step/);
-  assert.match(doc.byId("announcer").textContent, /active undo\/redo step/);
-  const editKey = keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  assert.match(doc.getElementById("edit-status").textContent, /active undo\/redo step/);
+  assert.match(doc.getElementById("announcer").textContent, /active undo\/redo step/);
+  const editKey = keydown(doc, doc.getElementById("view"), "KeyE", { key: "e" });
   assert.equal(editKey.defaultPrevented, true);
   assert.equal(app.engine.topLayer(), null);
-  assert.match(doc.byId("announcer").textContent, /active undo\/redo step/);
+  assert.match(doc.getElementById("announcer").textContent, /active undo\/redo step/);
   assert.equal(server.state.title, "Beta");
   gate.release();
   await settle(24);
@@ -1377,13 +1346,13 @@ test("minimal node.edit_title response shape still records history from captured
   assert.equal(entry.files[0].before_revision, revision(1));
   assert.equal(entry.files[0].after_revision, server.state.revision);
   assert.equal(entry.undo_token, null);
-  assert.equal(doc.byId("history-undo").getAttribute("aria-disabled"), "false");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  assert.equal(doc.getElementById("history-undo").getAttribute("aria-disabled"), "false");
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
   assert.equal(countSent(server, "history.undo"), 1);
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
 });
 
 test("uncertain history retry keys are scoped per entry and new mutations clear history retry state", async () => {
@@ -1396,7 +1365,7 @@ test("uncertain history retry keys are scoped per entry and new mutations clear 
   await editFallbackTitle(harness, "Beta");
   const lost = createGate("history.undo", "lose-after");
   gates.push(lost);
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await lost.entered;
   await settle(24);
   await settle(24);
@@ -1407,7 +1376,7 @@ test("uncertain history retry keys are scoped per entry and new mutations clear 
     .at(-1).params.retry_key;
   assert.equal(server.state.ledger.has(firstKey), true);
 
-  await doc.byId("reload").click();
+  await click(doc.getElementById("reload"));
   await settle(24);
   await settle(24);
   assert.equal(app.state.stale, false);
@@ -1416,7 +1385,7 @@ test("uncertain history retry keys are scoped per entry and new mutations clear 
   assert.equal(app.state.history.undoCount(), 2);
   assert.equal(app.state.history.redoCount(), 0);
 
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   const undoParams = server.state.calls
@@ -1425,7 +1394,7 @@ test("uncertain history retry keys are scoped per entry and new mutations clear 
   assert.equal(undoParams.length, 2);
   assert.notEqual(undoParams[1], firstKey);
   assert.equal(server.state.title, "Alpha");
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
   assert.equal(app.state.history.undoCount(), 1);
 });
 
@@ -1436,22 +1405,22 @@ test("active inline editor blocks history commands and keeps native text undo", 
   await connect(harness);
   await selectOutlineTask(harness);
   await editFallbackTitle(harness, "Beta");
-  keydown(doc, doc.byId("view"), "KeyE", { key: "e" });
+  keydown(doc, doc.getElementById("view"), "KeyE", { key: "e" });
   await settle(24);
   assert.equal(app.engine.topLayer().kind, "editor");
-  const undoButton = doc.byId("history-undo");
+  const undoButton = doc.getElementById("history-undo");
   assert.equal(undoButton.disabled, false);
   assert.equal(undoButton.getAttribute("aria-disabled"), "true");
   assert.equal(undoButton.getAttribute("title"), "Finish or cancel the active edit before changing history.");
   assert.equal(
-    doc.byId("history-undo-reason").textContent,
+    doc.getElementById("history-undo-reason").textContent,
     "Finish or cancel the active edit before changing history."
   );
-  await undoButton.click();
+  await click(undoButton);
   await settle(24);
   assert.equal(countSent(server, "history.undo"), 0);
-  assert.match(doc.byId("announcer").textContent, /active edit/);
-  const nativeUndo = keydown(doc, doc.byId("edit-title"), "KeyZ", { key: "z", metaKey: true });
+  assert.match(doc.getElementById("announcer").textContent, /active edit/);
+  const nativeUndo = keydown(doc, doc.getElementById("edit-title"), "KeyZ", { key: "z", metaKey: true });
   assert.equal(nativeUndo.defaultPrevented, false);
   assert.equal(app.engine.getContext().editorActive, true);
   assert.equal(
@@ -1467,11 +1436,11 @@ test("active inline editor blocks history commands and keeps native text undo", 
     }).reason,
     "Finish or cancel the active edit before changing history."
   );
-  keydown(doc, doc.byId("edit-title"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("edit-title"), "Escape", { key: "Escape" });
   await settle(24);
   assert.equal(app.engine.topLayer(), null);
   assert.equal(undoButton.getAttribute("aria-disabled"), "false");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   assert.equal(server.state.title, "Alpha");
@@ -1485,27 +1454,27 @@ test("native-control undo shortcuts stay suppressed inside palette, help and mod
   await connect(harness);
   await selectOutlineTask(harness);
   await editFallbackTitle(harness, "Beta");
-  keydown(doc, doc.byId("view"), "KeyK", { key: "k", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyK", { key: "k", metaKey: true });
   await settle(24);
-  assert.equal(doc.byId("palette-layer").hidden, false);
-  const paletteClose = doc.byId("palette-close");
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
+  const paletteClose = doc.getElementById("palette-close");
   paletteClose.focus();
   const paletteUndo = keydown(doc, paletteClose, "KeyZ", { key: "z", metaKey: true });
   assert.equal(paletteUndo.defaultPrevented, false);
   assert.equal(countSent(server, "history.undo"), 0);
-  keydown(doc, doc.byId("palette-input"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("palette-input"), "Escape", { key: "Escape" });
   await settle(24);
-  assert.equal(doc.byId("palette-layer").hidden, true);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
 
-  keydown(doc, doc.byId("view"), "Slash", { key: "?", shiftKey: true });
+  keydown(doc, doc.getElementById("view"), "Slash", { key: "?", shiftKey: true });
   await settle(24);
-  assert.equal(doc.byId("help-layer").hidden, false);
-  const helpClose = doc.byId("help-close");
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  const helpClose = doc.getElementById("help-close");
   helpClose.focus();
   const helpUndo = keydown(doc, helpClose, "KeyZ", { key: "z", metaKey: true });
   assert.equal(helpUndo.defaultPrevented, false);
   assert.equal(countSent(server, "history.undo"), 0);
-  keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("help-search"), "Escape", { key: "Escape" });
   await settle(24);
 
   harness.app.engine.openLayer({
@@ -1514,15 +1483,15 @@ test("native-control undo shortcuts stay suppressed inside palette, help and mod
     returnTarget: null,
     data: {},
   });
-  const modalTarget = doc.byId("reload");
+  const modalTarget = doc.getElementById("reload");
   modalTarget.focus();
   const modalUndo = keydown(doc, modalTarget, "KeyZ", { key: "z", metaKey: true });
   assert.equal(modalUndo.defaultPrevented, false);
   assert.equal(countSent(server, "history.undo"), 0);
   harness.app.engine.closeLayer({ restoreFocus: false });
 
-  doc.byId("view").focus();
-  const normalUndo = keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  doc.getElementById("view").focus();
+  const normalUndo = keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   assert.equal(normalUndo.defaultPrevented, true);
   await settle(24);
   await settle(24);
@@ -1537,13 +1506,13 @@ test("new mutations clear transient history feedback while keeping eviction warn
   await connect(harness);
   await selectOutlineTask(harness);
   await editFallbackTitle(harness, "Beta");
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
-  assert.equal(doc.byId("history-feedback").hidden, false);
-  assert.equal(doc.byId("history-feedback").textContent, "Undid Edit title.");
+  assert.equal(doc.getElementById("history-feedback").hidden, false);
+  assert.equal(doc.getElementById("history-feedback").textContent, "Undid Edit title.");
   await editFallbackTitle(harness, "Gamma");
-  assert.equal(doc.byId("history-feedback").hidden, true);
+  assert.equal(doc.getElementById("history-feedback").hidden, true);
 });
 
 test("uncertain history retry keys are verified against refreshed revisions before reuse across tabs", async () => {
@@ -1555,7 +1524,7 @@ test("uncertain history retry keys are verified against refreshed revisions befo
   await editFallbackTitle(tabA, "Beta");
   const lost = createGate("history.undo", "lose-after");
   gates.push(lost);
-  keydown(tabA.doc, tabA.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(tabA.doc, tabA.doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await lost.entered;
   await settle(24);
   await settle(24);
@@ -1571,11 +1540,11 @@ test("uncertain history retry keys are verified against refreshed revisions befo
   await editFallbackTitle(tabB, "Gamma");
   assert.equal(server.state.title, "Gamma");
 
-  await tabA.doc.byId("reload").click();
+  await click(tabA.doc.getElementById("reload"));
   await settle(24);
   await settle(24);
   assert.equal(tabA.app.state.stale, false);
-  keydown(tabA.doc, tabA.doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(tabA.doc, tabA.doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   const undoKeys = server.state.calls
@@ -1584,7 +1553,7 @@ test("uncertain history retry keys are verified against refreshed revisions befo
   assert.equal(undoKeys.length, 2);
   assert.notEqual(undoKeys[1], firstKey);
   assert.equal(server.state.title, "Alpha");
-  assert.equal(tabA.doc.byId("history-feedback").textContent, "Undid a change made in another tab.");
+  assert.equal(tabA.doc.getElementById("history-feedback").textContent, "Undid a change made in another tab.");
   assert.equal(tabA.app.state.history.undoCount(), 1);
 });
 
@@ -1598,14 +1567,14 @@ test("oversized unrecorded changed mutations still forget the history retry key"
   await editFallbackTitle(harness, "Beta");
   const lost = createGate("history.undo", "lose-after");
   gates.push(lost);
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await lost.entered;
   await settle(24);
   await settle(24);
   const firstKey = server.state.calls
     .filter((call) => call.method === "history.undo")
     .at(-1).params.retry_key;
-  await doc.byId("reload").click();
+  await click(doc.getElementById("reload"));
   await settle(24);
   await settle(24);
   const oversized = app.recordAppliedMutation(
@@ -1624,7 +1593,7 @@ test("oversized unrecorded changed mutations still forget the history retry key"
   );
   assert.equal(oversized.recorded, false);
   assert.equal(app.state.history.undoCount(), 1);
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   const undoKeys = server.state.calls
@@ -1633,7 +1602,7 @@ test("oversized unrecorded changed mutations still forget the history retry key"
   assert.equal(undoKeys.length, 2);
   assert.notEqual(undoKeys[1], firstKey);
   assert.equal(
-    doc.byId("history-feedback").textContent,
+    doc.getElementById("history-feedback").textContent,
     "Nothing to undo; the service history has no matching entry."
   );
   assert.equal(app.state.history.undoCount(), 0);
@@ -1651,7 +1620,7 @@ test("remapping Mod+Z away from edit.undo stays off native controls and dispatch
   assert.equal(added.ok, true);
   assert.equal(added.functional, true);
 
-  const undoButton = doc.byId("history-undo");
+  const undoButton = doc.getElementById("history-undo");
   undoButton.focus();
   const logBefore = app.state.commandLog.length;
   const fromButton = keydown(doc, undoButton, "KeyZ", { key: "z", metaKey: true });
@@ -1660,12 +1629,12 @@ test("remapping Mod+Z away from edit.undo stays off native controls and dispatch
   assert.equal(server.state.title, "Beta");
   assert.equal(countSent(server, "history.undo"), 0);
 
-  const boardTab = doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
-  await boardTab.click();
+  const boardTab = Array.from(doc
+    .getElementById("tabs")
+    .children).find((button) => button.textContent === "Board");
+  await click(boardTab);
   await settle(24);
-  const card = byClass(doc.byId("view"), "exp-board-card")[0];
+  const card = byClass(doc.getElementById("view"), "exp-board-card")[0];
   assert.ok(card);
   card.focus();
   const cardLogBefore = app.state.commandLog.length;
@@ -1676,22 +1645,22 @@ test("remapping Mod+Z away from edit.undo stays off native controls and dispatch
     app.state.commandLog[app.state.commandLog.length - 1].commandId,
     "help.open"
   );
-  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
   assert.equal(server.state.title, "Beta");
   assert.equal(countSent(server, "history.undo"), 0);
-  keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
+  keydown(doc, doc.getElementById("help-search"), "Escape", { key: "Escape" });
   await settle(24);
-  assert.equal(doc.byId("help-layer").hidden, true);
+  assert.equal(doc.getElementById("help-layer").hidden, true);
 
   const viewLogBefore = app.state.commandLog.length;
-  const fromView = keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  const fromView = keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   assert.equal(fromView.defaultPrevented, true);
   assert.equal(app.state.commandLog.length, viewLogBefore + 1);
   assert.equal(
     app.state.commandLog[app.state.commandLog.length - 1].commandId,
     "help.open"
   );
-  assert.equal(doc.byId("help-layer").hidden, false);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
   assert.equal(countSent(server, "history.undo"), 0);
 });
 
@@ -1704,7 +1673,7 @@ test("paged reload refreshes a replaced retry scope before history and editing r
   await editPagedTitle(harness, "Paged renamed");
   assert.equal(app.state.history.undoCount(), 1);
   server.state.retryScope = "scope-2";
-  await doc.byId("reload").click();
+  await click(doc.getElementById("reload"));
   await settle(24);
   await settle(24);
   await settle(24);
@@ -1713,7 +1682,7 @@ test("paged reload refreshes a replaced retry scope before history and editing r
     harness.sent.filter((call) => call.method === "mutations.retry_scope").length >= 2,
     true
   );
-  keydown(doc, doc.byId("view"), "KeyZ", { key: "z", metaKey: true });
+  keydown(doc, doc.getElementById("view"), "KeyZ", { key: "z", metaKey: true });
   await settle(24);
   await settle(24);
   await settle(24);

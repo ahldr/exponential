@@ -247,6 +247,7 @@ impl Drop for DriverProcess {
 fn run_driver(args: &[&str], timeout: Duration) -> Result<DriverOutput, String> {
     let mut command = Command::new("node");
     command
+        .env("EXP_WEB_BUILD", env!("OUT_DIR"))
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

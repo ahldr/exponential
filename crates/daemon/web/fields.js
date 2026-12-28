@@ -1,10 +1,7 @@
 "use strict";
 
-(function attachExpFields(globalScope) {
-  const dates =
-    typeof module !== "undefined" && module.exports
-      ? require("./dates.js")
-      : globalScope.ExpDates;
+module.exports = (() => {
+  const dates = require("./dates.js");
 
   const FIELD_LABELS = Object.freeze({
     priority: "Priority",
@@ -268,6 +265,5 @@
     validateBody,
     validateFieldDraft,
   };
-  if (globalScope) globalScope.ExpFields = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

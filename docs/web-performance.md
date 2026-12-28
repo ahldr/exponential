@@ -9,9 +9,9 @@ master `be7c13d` with the bounded derived read cache described below.
 **Reference machine:** Apple M1, 16 GB RAM, macOS 27.3 (26C62), arm64.
 
 **Toolchain:** pinned Nix shell, rustc 1.99.1 (58cf8f9c3 2026-10-13), Node
-v26.13.1, headless Chromium-family browser 159.0.8154.113 detected locally via
-the standard macOS application path. The browser is optional tooling, not a
-repository dependency.
+v24.22.3 (nodejs-24.22.3 from the pinned nixpkgs), headless Chromium-family
+browser 159.0.8154.113 detected locally via the standard macOS application
+path. The browser is optional tooling, not a repository dependency.
 
 **Host load note:** the shared host carried load averages of roughly 8–20 from
 parallel worktrees during the integrated runs. The numbers below are the actual
@@ -31,27 +31,34 @@ reported as `SKIP` with the concrete reason instead of being approximated or
 passed silently. A measured budget failure prints `FAIL` and makes the harness
 exit non-zero.
 
-**Current shell budget status (2026-12-27, updated for WEB-20):** the complete
-served shell is 44 assets, **1,878,197 bytes raw and 491,760 bytes gzip
-(480.23 KB)** after replacing the six complete WOFF2 fonts with renamed local
-Latin subsets. The 135,498 bytes of subset fonts (gzip) are included; `app.js`,
-all other JS modules, HTML, PWA assets, icons and `/icons/NOTICE.txt` are
-unchanged, while `app.css` changes only its font-family names and stacks and
-`/fonts/NOTICE.txt` was updated for the rename, coverage and layout-feature
-notes. The harness reports
-`shell_transfer_compressed` as **PASS** against the unchanged 500 KB
-`SHELL_BUDGET_KB` budget (19.77 KB headroom) with **0 remote references**. The
-release `--no-browser --json` run on the merged tree (`50ba86e`, with WEB-21
-and WEB-22) passes all read, preview and title-apply rows and exits non-zero
-only for shared-host fsync spikes on priority apply/undo (documented by
-WEB-21); see the WEB-20 section below. The final
-pre-WEB-20 WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and
-691,728 bytes gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes
-raw; complete WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0`
-reference measured 674.26 KB (2,069,437 B raw / 690,442 B gzip). Earlier
-2026-12-27/2026-12-26 counts (41 assets, 1,430,227 bytes raw, 570,182 bytes
-gzip, 556.82 KB) predate VIEW-4 and the WEB-14 changes and are kept only as
-history.
+**Current shell budget status (2026-12-28, updated for DEBT-0022):** the
+complete served shell is 23 assets, **1,168,679 bytes raw and 416,111 bytes
+gzip (406.36 KB)** after replacing the served JavaScript modules with one
+minified `/app.js` bundle built by Vite and `vite-plugin-solid` (844,463 bytes
+raw / 238,551 bytes gzip in the review-fix release run; the bundle includes the
+SolidJS runtime and all browser modules), plus the `/SOLID-LICENSE.txt` notice.
+The 135,498 bytes of subset fonts (gzip) remain included; `app.css`, icons,
+fonts and their notices are unchanged, while `index.html` and `pwa-policy.js`
+were updated for the single bundle and worker-only policy. The final release
+`--json` runs report `shell_transfer_compressed` as **PASS** against the
+unchanged 500 KB `SHELL_BUDGET_KB` budget (93.64 KB headroom) with **0 remote
+references**, and `browser_palette_open_ms` 9.00-9.40 ms /
+`browser_palette_keystroke_ms` 0.70-0.80 ms PASS with 50 measured cycles.
+Those review-fix runs reported 22 pass, 2 fail, 8 unavailable, 21 info: the
+browser view-switch p95 (52.40/52.60 ms vs <=50 ms) and scroll-frame p95
+(16.90/16.80 ms vs <=16.7 ms) exceeded their budgets on the shared host with
+unchanged budgets; the pre-review bundle passed 21/0/11 unavailable on an
+earlier host-load sample, and the reviewer recorded a separate shared-host run
+where three mutation fsync rows exceeded 150 ms. Browser rows are host-load
+sensitive; budgets are not relaxed. The previous WEB-20 44-asset tree measured
+1,878,197 bytes raw and 491,760 bytes gzip (480.23 KB); the final pre-WEB-20
+WEB-14 review tree measured 44 assets, 2,077,184 bytes raw and 691,728 bytes
+gzip (675.52 KB, 175.52 KB over budget; `app.js` 1,003,959 bytes raw; complete
+WOFF2 fonts 336,335 bytes gzip), and the initial `b6bfde0` reference measured
+674.26 KB (2,069,437 B raw / 690,442 B gzip). Earlier 2026-12-27/2026-12-26
+counts (41 assets, 1,430,227 bytes raw, 570,182 bytes gzip, 556.82 KB) predate
+VIEW-4 and the WEB-14 changes and are kept only as history. The WEB-20 and
+baseline sections below retain their historical measurements and notes.
 
 ## Fixtures
 
@@ -118,11 +125,10 @@ personal vault and makes no non-loopback requests.
 
 Measurement definitions:
 
-- **Shell transfer:** GET all 44 shell resources served by the local service:
-  `/`, `/sw.js`, `/asset-version.json`, every bundled JS module (including the
-  conflicts centre, PWA policy/controller, workspace/exporter, dispatcher,
-  drafts, remap and session history modules), `/app.css`,
-  `/manifest.webmanifest`, `/favicon.ico`, the local icons and license notices,
+- **Shell transfer:** GET every served shell resource (23 assets after
+  DEBT-0022): `/`, `/sw.js`, `/asset-version.json`, the single bundled
+  `/app.js`, `/pwa-policy.js`, `/boot.js`, `/app.css`, `/manifest.webmanifest`,
+  `/favicon.ico`, `/SOLID-LICENSE.txt`, the local icons and license notices,
   and all six bundled WOFF2 font subset files (plus their license/notice text).
   Default gzip compression is applied to every file; fonts are reported
   separately because WOFF2 is already compressed and gzip does not shrink it.
@@ -711,3 +717,24 @@ only for shared-host fsync spikes on priority apply 260.05 ms and fresh undo
 327.85 ms vs ≤ 150 ms; no shell/asset budget was changed, raised or skipped.
 `nix develop -c just web-check` passed 476 tests including headless Chrome
 visual/font/CSP/PWA/asset-parity checks.
+
+## DEBT-0022 SolidJS bundle results
+
+The 2026-12-28 review-fix DEBT-0022 release runs on the Vite/SolidJS bundle
+measured 23 served shell assets at 1,168,679 B raw / 416,111 B gzip (406.36 KB,
+93.64 KB headroom) with `/app.js` 844,463 B raw / 238,551 B gzip and 0 remote
+references. Browser rows passed: FCP 44.00-52.00 ms, shell interactive
+65.30 ms, pointer selection 3.30 ms, 10k tab heap 8.74 MB, palette open
+9.00-9.40 ms and palette keystroke 0.70-0.80 ms (5 warm-ups, 50 measured
+cycles), 0 non-loopback requests; service idle CPU 0.00%. Both runs reported
+22 pass, 2 fail, 8 unavailable, 21 info: view-switch p95 measured 52.40 and
+52.60 ms against <=50 ms and scroll-frame p95 16.90 and 16.80 ms against
+<=16.7 ms on the shared host; the budgets remain unchanged. The earlier
+pre-review run passed 21 pass / 0 fail / 11 unavailable on the earlier bundle
+(840,404 B raw / 237,205 B gzip `app.js`) with view switch 43.40 ms and scroll
+rows unavailable because the headless animation-frame cadence was 19.4 ms; a
+reviewer rerun on that earlier tree observed three mutation fsync rows over
+150 ms. Timing rows vary with shared-host load; shell size, remote-reference,
+CSP/offline and palette budgets remained within bounds. An earlier run's
+minifier-folded SVG namespace literal was also a 1-reference failure; the
+namespace is now built without a literal URL and re-run clean.

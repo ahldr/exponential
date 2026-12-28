@@ -1,13 +1,23 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
+const { test } = require("./test-helpers/test.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  click,
+  configureWindow,
+  createDocument,
+  fire,
+  press,
+} = require("./test-helpers/dom.js");
 
 const Commands = require("./commands.js");
 const Keys = require("./keys.js");
 const Help = require("./help.js");
 const Remap = require("./remap.js");
-const { createApp } = require("./app.js");
+const { createApp } = require("./test-helpers/client.js");
 
 function memoryStorage() {
   const map = new Map();
@@ -461,218 +471,6 @@ test("searches generated shortcut help by command, key, alias and context", () =
   );
 });
 
-class FakeElement {
-  constructor(tagName, id, doc) {
-    this.tagName = tagName.toUpperCase();
-    this.id = id || "";
-    this.doc = doc;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.checked = false;
-    this.hidden = false;
-    this.disabled = false;
-    this.type = "";
-    this.rows = 0;
-    this.files = null;
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.classList = {
-      add: (...classes) => {
-        const current = this.className ? this.className.split(" ") : [];
-        for (const name of classes) {
-          if (!current.includes(name)) current.push(name);
-        }
-        this.className = current.join(" ");
-      },
-      contains: (name) => this.className.split(" ").includes(name),
-    };
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") this.id = text;
-    if (name === "hidden") this.hidden = true;
-    if (name === "disabled") this.disabled = true;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "hidden") this.hidden = false;
-    if (name === "disabled") this.disabled = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(type, list.filter((entry) => entry !== listener));
-  }
-
-  focus() {
-    if (this.doc) this.doc.activeElement = this;
-  }
-
-  async click() {
-    for (const listener of this.listeners.get("click") || []) {
-      await listener({
-        type: "click",
-        target: this,
-        stopPropagation() {
-          this.stopped = true;
-        },
-      });
-    }
-  }
-
-  emit(type, event) {
-    for (const listener of this.listeners.get(type) || []) listener(event);
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-      ["view", "div", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["modal-root", "div", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["announcer", "p", {}],
-    ]) {
-      const element = new FakeElement(tag, id, this);
-      Object.assign(element, initial);
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    return new FakeElement(tagName, "", this);
-  }
-
-  addEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    list.push(listener);
-    this.listeners.set(type, list);
-  }
-
-  removeEventListener(type, listener) {
-    const list = this.listeners.get(type) || [];
-    this.listeners.set(type, list.filter((entry) => entry !== listener));
-  }
-
-  emit(type, event) {
-    for (const listener of this.listeners.get(type) || []) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function byClass(node, className) {
-  return allElements(node, (element) => (element.className || "").split(/\s+/).includes(className));
-}
-
-function findByAttr(node, name, value) {
-  return allElements(
-    node,
-    (element) => typeof element.getAttribute === "function" && element.getAttribute(name) === value
-  );
-}
-
-function findId(doc, id) {
-  return (
-    doc.byId(id) ||
-    allElements(doc.byId("modal-root"), (node) => node.id === id)[0] ||
-    allElements(doc.byId("help-content"), (node) => node.id === id)[0] ||
-    allElements(doc.byId("view"), (node) => node.id === id)[0] ||
-    null
-  );
-}
-
 function snapshot() {
   return {
     vault: "TestVault",
@@ -780,45 +578,14 @@ function createServer() {
   };
 }
 
-function domEvent(target, code, extras = {}) {
-  return {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-    stopPropagation() {},
-  };
-}
-
 async function setup(options = {}) {
-  const doc = new FakeDocument();
+  const doc = createDocument();
   const server = createServer();
   const storage = options.storage || memoryStorage();
   const downloads = [];
-  let retry = 0;
   const app = createApp({
     document: doc,
-    window: {
-      navigator: { platform: "MacIntel" },
-      localStorage: storage,
-      crypto: {
-        randomUUID: () => {
-          retry += 1;
-          return `retry-${retry}`;
-        },
-      },
-    },
+    window: configureWindow(doc, { storage, retryPrefix: "retry" }),
     fetch: server.fetch,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
@@ -827,29 +594,18 @@ async function setup(options = {}) {
       return true;
     },
   });
-  doc.byId("token").value = "secret-token";
-  await doc.byId("connect").click();
-  doc.activeElement = doc.byId("view");
+  doc.getElementById("token").value = "secret-token";
+  await click(doc.getElementById("connect"));
+  doc.getElementById("view").focus();
   return { doc, server, app, storage, downloads };
 }
 
-function dispatchKey(doc, target, code, extras = {}) {
-  const event = domEvent(target, code, extras);
-  doc.emit("keydown", event);
-  let node = target;
-  while (node && node !== doc) {
-    if (typeof node.emit === "function") node.emit("keydown", event);
-    node = node.parentNode || null;
-  }
-  return event;
-}
-
 function keydown(doc, target, code, extras = {}) {
-  return dispatchKey(doc, target, code, extras);
+  return press(target, code, extras);
 }
 
 function dialog(doc) {
-  return byClass(doc.byId("modal-root"), "exp-keymap-dialog")[0] || null;
+  return byClass(doc.getElementById("modal-root"), "exp-keymap-dialog")[0] || null;
 }
 
 async function flush() {
@@ -858,60 +614,60 @@ async function flush() {
 }
 
 async function openKeymapEditor(doc, app) {
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   const event = keydown(doc, view, "Slash", { shiftKey: true, key: "?" });
   assert.equal(event.defaultPrevented, true);
-  const remapButton = findByAttr(doc.byId("help-content"), "id", "help-remap-open")[0] ||
-    allElements(doc.byId("help-content"), (node) => node.id === "help-remap-open")[0];
+  const remapButton = doc.getElementById("help-content").querySelector("#help-remap-open") ||
+    allElements(doc.getElementById("help-content"), (node) => node.id === "help-remap-open")[0];
   assert.ok(remapButton);
-  await remapButton.click();
+  await click(remapButton);
   assert.ok(dialog(doc));
   return dialog(doc);
 }
 
 test("app opens shortcut editor from help/palette, traps focus, inerts background and restores focus on Esc", async () => {
   const { doc, app } = await setup();
-  const view = doc.byId("view");
+  const view = doc.getElementById("view");
   keydown(doc, view, "KeyJ", { key: "j" });
   const activeNode = doc.activeElement;
   keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
-  const paletteInput = doc.byId("palette-input");
+  const paletteInput = doc.getElementById("palette-input");
   paletteInput.value = "edit keyboard shortcuts";
-  paletteInput.emit("input", { target: paletteInput });
-  const text = allText(doc.byId("palette-listbox"));
+  fire(paletteInput, "input");
+  const text = allText(doc.getElementById("palette-listbox"));
   assert.match(text, /Edit keyboard shortcuts/);
   keydown(doc, paletteInput, "Enter", { key: "Enter" });
   assert.ok(dialog(doc));
   assert.equal(doc.activeElement.id, "keymap-search");
-  assert.equal(doc.byId("palette-layer").hidden, true);
-  assert.notEqual(doc.byId("view").getAttribute("inert"), null);
-  assert.equal(doc.byId("modal-root").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("palette-layer").hidden, true);
+  assert.notEqual(doc.getElementById("view").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("modal-root").getAttribute("inert"), null);
   keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
   assert.equal(dialog(doc), null);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   keydown(doc, view, "Slash", { shiftKey: true, key: "?" });
-  assert.equal(doc.byId("help-layer").hidden, false);
-  assert.equal(doc.activeElement, doc.byId("help-search"));
-  const remapButton = allElements(doc.byId("help-content"), (node) => node.id === "help-remap-open")[0];
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  assert.equal(doc.activeElement, doc.getElementById("help-search"));
+  const remapButton = allElements(doc.getElementById("help-content"), (node) => node.id === "help-remap-open")[0];
   assert.ok(remapButton);
-  await remapButton.click();
+  await click(remapButton);
   assert.ok(dialog(doc));
   assert.equal(doc.activeElement.id, "keymap-search");
-  assert.equal(doc.byId("help-layer").getAttribute("inert"), "");
-  assert.notEqual(doc.byId("view").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("help-layer").getAttribute("inert"), "");
+  assert.notEqual(doc.getElementById("view").getAttribute("inert"), null);
 
-  const targetSearch = findId(doc, "keymap-search");
+  const targetSearch = doc.getElementById("keymap-search");
   keydown(doc, targetSearch, "Escape", { key: "Escape" });
   assert.equal(dialog(doc), null);
-  assert.equal(doc.byId("help-layer").hidden, false);
-  assert.equal(doc.byId("help-layer").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  assert.equal(doc.getElementById("help-layer").getAttribute("inert"), null);
   assert.equal(doc.activeElement, remapButton);
-  assert.notEqual(doc.byId("view").getAttribute("inert"), null);
+  assert.notEqual(doc.getElementById("view").getAttribute("inert"), null);
 
-  keydown(doc, doc.byId("help-search"), "Escape", { key: "Escape" });
-  assert.equal(doc.byId("help-layer").hidden, true);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  keydown(doc, doc.getElementById("help-search"), "Escape", { key: "Escape" });
+  assert.equal(doc.getElementById("help-layer").hidden, true);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   assert.notEqual(doc.activeElement, doc.body);
   assert.notEqual(doc.activeElement, activeNode);
@@ -920,33 +676,31 @@ test("app opens shortcut editor from help/palette, traps focus, inerts backgroun
 test("app command search opens a binding editor, confirms shadows with a focus-trapped keyboard dialog and resolves conflicts", async () => {
   const { doc, app } = await setup();
   const editor = await openKeymapEditor(doc, app);
-  const search = findId(doc, "keymap-search");
+  const search = doc.getElementById("keymap-search");
   search.value = "complete task";
-  search.emit("input", { target: search });
+  fire(search, "input");
   assert.match(allText(dialog(doc)), /Complete task/);
-  const down = domEvent(search, "ArrowDown", { key: "ArrowDown" });
-  search.emit("keydown", down);
+  const down = press(search, "ArrowDown", { key: "ArrowDown" });
   assert.equal(down.defaultPrevented, true);
-  const enter = domEvent(search, "Enter", { key: "Enter" });
-  search.emit("keydown", enter);
+  const enter = press(search, "Enter", { key: "Enter" });
   assert.equal(enter.defaultPrevented, true);
-  assert.ok(byClass(doc.byId("modal-root"), "exp-keymap-dialog").length > 0);
+  assert.ok(byClass(doc.getElementById("modal-root"), "exp-keymap-dialog").length > 0);
   assert.equal(doc.activeElement.id, "keymap-binding-chord");
 
-  const chord = findId(doc, "keymap-binding-chord");
+  const chord = doc.getElementById("keymap-binding-chord");
   chord.value = "Mod+K";
-  chord.emit("input", { target: chord });
-  const scope = findId(doc, "keymap-binding-scope");
+  fire(chord, "input");
+  const scope = doc.getElementById("keymap-binding-scope");
   scope.value = "task";
-  scope.emit("change", { target: scope });
-  await findId(doc, "keymap-binding-save").click();
+  fire(scope, "change");
+  await click(doc.getElementById("keymap-binding-save"));
   assert.ok(dialog(doc));
-  assert.match(allText(doc.byId("modal-root")), /Shadow existing shortcut/);
+  assert.match(allText(doc.getElementById("modal-root")), /Shadow existing shortcut/);
   assert.equal(doc.activeElement.id, "keymap-confirm-cancel");
-  assert.equal(doc.byId("view").getAttribute("inert"), "");
+  assert.equal(doc.getElementById("view").getAttribute("inert"), "");
 
-  const cancel = findId(doc, "keymap-confirm-cancel");
-  const accept = findId(doc, "keymap-confirm-accept");
+  const cancel = doc.getElementById("keymap-confirm-cancel");
+  const accept = doc.getElementById("keymap-confirm-accept");
   cancel.focus();
   let tab = keydown(doc, cancel, "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
@@ -955,57 +709,57 @@ test("app command search opens a binding editor, confirms shadows with a focus-t
   assert.equal(tab.defaultPrevented, true);
   assert.equal(doc.activeElement.id, "keymap-confirm-cancel");
   keydown(doc, cancel, "Escape", { key: "Escape" });
-  assert.equal(findId(doc, "keymap-binding-save").id, "keymap-binding-save");
+  assert.equal(doc.getElementById("keymap-binding-save").id, "keymap-binding-save");
   assert.equal(doc.activeElement.id, "keymap-binding-save");
-  assert.equal(doc.byId("modal-root").children.length > 0, true);
+  assert.equal(doc.getElementById("modal-root").children.length > 0, true);
 
-  await findId(doc, "keymap-binding-save").click();
+  await click(doc.getElementById("keymap-binding-save"));
   assert.equal(doc.activeElement.id, "keymap-confirm-cancel");
-  await findId(doc, "keymap-confirm-accept").click();
-  assert.equal(findId(doc, "keymap-search").id, "keymap-search");
+  await click(doc.getElementById("keymap-confirm-accept"));
+  assert.equal(doc.getElementById("keymap-search").id, "keymap-search");
   assert.equal(doc.activeElement.id, "keymap-search");
-  assert.match(allText(doc.byId("modal-root")), /Session changes are not saved to this device yet/);
-  const conflictRow = byClass(doc.byId("modal-root"), "exp-keymap-conflict")[0];
+  assert.match(allText(doc.getElementById("modal-root")), /Session changes are not saved to this device yet/);
+  const conflictRow = byClass(doc.getElementById("modal-root"), "exp-keymap-conflict")[0];
   assert.ok(conflictRow);
   assert.match(allText(conflictRow), /Complete task/);
   assert.match(allText(conflictRow), /shadows Open command palette/);
-  assert.equal(byClass(doc.byId("modal-root"), "exp-keymap-conflict").length, 1);
+  assert.equal(byClass(doc.getElementById("modal-root"), "exp-keymap-conflict").length, 1);
 
   const resolutionButtons = allElements(conflictRow, (node) => node.tagName === "BUTTON");
   const remove = resolutionButtons.find((button) => /Remove .*Complete task/.test(button.textContent));
   assert.ok(remove);
-  await remove.click();
-  assert.equal(byClass(doc.byId("modal-root"), "exp-keymap-conflict").length, 0);
-  assert.match(allText(doc.byId("modal-root")), /No binding conflicts/);
+  await click(remove);
+  assert.equal(byClass(doc.getElementById("modal-root"), "exp-keymap-conflict").length, 0);
+  assert.match(allText(doc.getElementById("modal-root")), /No binding conflicts/);
   assert.ok(app.keymap.bindingsForCommand("node.complete").some((binding) => binding.chord === "x"));
   assert.equal(
     app.keymap.bindingsForCommand("node.complete").some((binding) => binding.chord === "Mod+K"),
     false
   );
 
-  const context = findId(doc, "keymap-context");
+  const context = doc.getElementById("keymap-context");
   context.value = "task";
-  context.emit("change", { target: context });
+  fire(context, "change");
   assert.equal(doc.activeElement.id, "keymap-context");
-  assert.match(doc.byId("announcer").textContent, /Task detail & Peek shortcuts/);
-  assert.match(allText(doc.byId("modal-root")), /Task detail & Peek/);
+  assert.match(doc.getElementById("announcer").textContent, /Task detail & Peek shortcuts/);
+  assert.match(allText(doc.getElementById("modal-root")), /Task detail & Peek/);
 });
 
 test("app import/export dialogs validate with preview, apply to session only, save device-locally, revert and reset", async () => {
   const { doc, app, storage, downloads } = await setup();
   await openKeymapEditor(doc, app);
-  assert.match(allText(findId(doc, "keymap-status")), /Using default shortcuts/);
+  assert.match(allText(doc.getElementById("keymap-status")), /Using default shortcuts/);
 
-  await findId(doc, "keymap-import").click();
+  await click(doc.getElementById("keymap-import"));
   assert.equal(doc.activeElement.id, "keymap-import-text");
-  await findId(doc, "keymap-import-preview").click();
-  assert.match(allText(byClass(doc.byId("modal-root"), "exp-keymap-dialog")[0]), /Paste keymap JSON/);
+  await click(doc.getElementById("keymap-import-preview"));
+  assert.match(allText(byClass(doc.getElementById("modal-root"), "exp-keymap-dialog")[0]), /Paste keymap JSON/);
 
-  const textArea = findId(doc, "keymap-import-text");
+  const textArea = doc.getElementById("keymap-import-text");
   textArea.value = "{broken";
-  textArea.emit("input", { target: textArea });
-  await findId(doc, "keymap-import-preview").click();
-  assert.match(allText(doc.byId("modal-root")), /Invalid JSON/);
+  fire(textArea, "input");
+  await click(doc.getElementById("keymap-import-preview"));
+  assert.match(allText(doc.getElementById("modal-root")), /Invalid JSON/);
   assert.equal(doc.activeElement.id, "keymap-import-text");
 
   const registry = Commands.createRegistry();
@@ -1017,66 +771,66 @@ test("app import/export dialogs validate with preview, apply to session only, sa
     { commandId: "task.moveArea", chord: "Mod+W", scope: "global" },
   ];
   textArea.value = JSON.stringify(docValue);
-  textArea.emit("input", { target: textArea });
-  await findId(doc, "keymap-import-preview").click();
-  assert.match(allText(doc.byId("modal-root")), /Import preview/);
-  assert.match(allText(doc.byId("modal-root")), /Custom bindings: 2/);
-  assert.match(allText(doc.byId("modal-root")), /Reserved by the browser/);
-  assert.match(allText(doc.byId("modal-root")), /Saved as non-functional/);
+  fire(textArea, "input");
+  await click(doc.getElementById("keymap-import-preview"));
+  assert.match(allText(doc.getElementById("modal-root")), /Import preview/);
+  assert.match(allText(doc.getElementById("modal-root")), /Custom bindings: 2/);
+  assert.match(allText(doc.getElementById("modal-root")), /Reserved by the browser/);
+  assert.match(allText(doc.getElementById("modal-root")), /Saved as non-functional/);
   assert.equal(doc.activeElement.getAttribute("data-focus-key"), "keymap-heading");
-  const previewCancel = findId(doc, "keymap-preview-cancel");
-  const previewApply = findId(doc, "keymap-import-apply");
+  const previewCancel = doc.getElementById("keymap-preview-cancel");
+  const previewApply = doc.getElementById("keymap-import-apply");
   previewCancel.focus();
   const tab = keydown(doc, previewCancel, "Tab", { key: "Tab" });
   assert.equal(tab.defaultPrevented, true);
   assert.equal(doc.activeElement.id, "keymap-import-apply");
-  await previewCancel.click();
+  await click(previewCancel);
   assert.equal(doc.activeElement.id, "keymap-import-preview");
-  await findId(doc, "keymap-import-preview").click();
-  await findId(doc, "keymap-import-apply").click();
+  await click(doc.getElementById("keymap-import-preview"));
+  await click(doc.getElementById("keymap-import-apply"));
   assert.equal(doc.activeElement.id, "keymap-search");
-  assert.match(allText(doc.byId("modal-root")), /Imported 2 custom bindings into this session/);
+  assert.match(allText(doc.getElementById("modal-root")), /Imported 2 custom bindings into this session/);
   assert.equal(
     app.keymap.bindingsForCommand("task.moveArea").some((binding) => binding.chord === "Mod+W" && !binding.functional),
     true
   );
   assert.equal(storage.getItem("exponential.web.keymap.TestVault"), null);
 
-  await findId(doc, "keymap-export").click();
+  await click(doc.getElementById("keymap-export"));
   assert.equal(downloads.length, 1);
   assert.equal(downloads[0].filename, "exponential-keymap.json");
   const exported = JSON.parse(downloads[0].text);
   assert.equal(exported.custom.length, 2);
 
-  await findId(doc, "keymap-save").click();
-  assert.match(allText(findId(doc, "keymap-status")), /Saved keyboard shortcuts on this device/);
+  await click(doc.getElementById("keymap-save"));
+  assert.match(allText(doc.getElementById("keymap-status")), /Saved keyboard shortcuts on this device/);
   const stored = JSON.parse(storage.getItem("exponential.web.keymap.TestVault"));
   assert.equal(stored.schema, "exponential.web.keymap");
   assert.equal(stored.document.custom.length, 2);
 
-  await findId(doc, "keymap-import").click();
-  const textArea2 = findId(doc, "keymap-import-text");
+  await click(doc.getElementById("keymap-import"));
+  const textArea2 = doc.getElementById("keymap-import-text");
   textArea2.value = JSON.stringify({ ...docValue, custom: [{ commandId: "task.moveGoal", chord: "Mod+Shift+G", scope: "global" }] });
-  textArea2.emit("input", { target: textArea2 });
-  await findId(doc, "keymap-import-preview").click();
-  await findId(doc, "keymap-import-apply").click();
+  fire(textArea2, "input");
+  await click(doc.getElementById("keymap-import-preview"));
+  await click(doc.getElementById("keymap-import-apply"));
   assert.equal(app.keymap.bindingsForCommand("task.moveArea").some((binding) => binding.chord === "Mod+W"), false);
-  await findId(doc, "keymap-revert").click();
-  assert.match(allText(findId(doc, "keymap-status")), /Reverted to the shortcut map saved on this device/);
+  await click(doc.getElementById("keymap-revert"));
+  assert.match(allText(doc.getElementById("keymap-status")), /Reverted to the shortcut map saved on this device/);
   assert.equal(
     app.keymap.bindingsForCommand("task.moveArea").some((binding) => binding.chord === "Mod+W" && !binding.functional),
     true
   );
 
-  await findId(doc, "keymap-reset-all").click();
-  assert.match(allText(doc.byId("modal-root")), /Reset all keyboard shortcuts/);
+  await click(doc.getElementById("keymap-reset-all"));
+  assert.match(allText(doc.getElementById("modal-root")), /Reset all keyboard shortcuts/);
   assert.equal(doc.activeElement.id, "keymap-confirm-cancel");
-  await findId(doc, "keymap-confirm-cancel").click();
+  await click(doc.getElementById("keymap-confirm-cancel"));
   assert.equal(doc.activeElement.id, "keymap-reset-all");
-  await findId(doc, "keymap-reset-all").click();
-  await findId(doc, "keymap-confirm-accept").click();
+  await click(doc.getElementById("keymap-reset-all"));
+  await click(doc.getElementById("keymap-confirm-accept"));
   assert.equal(doc.activeElement.id, "keymap-search");
-  assert.match(allText(findId(doc, "keymap-status")), /Reset all keyboard shortcuts/);
+  assert.match(allText(doc.getElementById("keymap-status")), /Reset all keyboard shortcuts/);
   assert.equal(storage.getItem("exponential.web.keymap.TestVault"), null);
   assert.equal(app.keymap.bindingsForCommand("task.moveArea").some((binding) => binding.chord === "Mod+W"), false);
   assert.equal(app.keymap.isSingleKeyNavigationEnabled(), true);
@@ -1086,19 +840,18 @@ test("app preferences survive reload in vault-keyed storage and migrate legacy p
   const storage = memoryStorage();
   const first = await setup({ storage });
   await openKeymapEditor(first.doc, first.app);
-  const search = findId(first.doc, "keymap-search");
+  const search = first.doc.getElementById("keymap-search");
   search.value = "move to goal";
-  search.emit("input", { target: search });
-  const enter = domEvent(search, "Enter", { key: "Enter" });
-  search.emit("keydown", enter);
-  const chord = findId(first.doc, "keymap-binding-chord");
+  fire(search, "input");
+  const enter = press(search, "Enter", { key: "Enter" });
+  const chord = first.doc.getElementById("keymap-binding-chord");
   chord.value = "Mod+Shift+G";
-  chord.emit("input", { target: chord });
-  await findId(first.doc, "keymap-binding-save").click();
-  assert.match(allText(first.doc.byId("modal-root")), /Session changes are not saved/);
-  await findId(first.doc, "keymap-save").click();
-  await findId(first.doc, "keymap-dialog-close").click();
-  assert.equal(byClass(first.doc.byId("modal-root"), "exp-keymap-dialog").length, 0);
+  fire(chord, "input");
+  await click(first.doc.getElementById("keymap-binding-save"));
+  assert.match(allText(first.doc.getElementById("modal-root")), /Session changes are not saved/);
+  await click(first.doc.getElementById("keymap-save"));
+  await click(first.doc.getElementById("keymap-dialog-close"));
+  assert.equal(byClass(first.doc.getElementById("modal-root"), "exp-keymap-dialog").length, 0);
 
   const second = await setup({ storage });
   assert.ok(
@@ -1125,7 +878,7 @@ test("app preferences survive reload in vault-keyed storage and migrate legacy p
 test("dialog text inputs and IME composition never trigger shortcuts or remap commands", async () => {
   const { doc, app } = await setup();
   await openKeymapEditor(doc, app);
-  const search = findId(doc, "keymap-search");
+  const search = doc.getElementById("keymap-search");
   search.focus();
   const logBefore = app.state.commandLog.length;
   for (const [code, extras] of [
@@ -1141,7 +894,7 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
   assert.equal(app.state.commandLog.length, logBefore);
   assert.ok(dialog(doc));
 
-  doc.emit("compositionstart", {});
+  fire(doc, "compositionstart");
   for (const [code, extras] of [
     ["Enter", { key: "Enter", isComposing: true }],
     ["ArrowDown", { key: "ArrowDown", isComposing: true }],
@@ -1157,10 +910,10 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
     assert.equal(event.defaultPrevented, false, `${code}:${extras.key}`);
   }
   assert.ok(dialog(doc));
-  assert.equal(findId(doc, "keymap-binding-chord"), null);
+  assert.equal(doc.getElementById("keymap-binding-chord"), null);
   assert.equal(doc.activeElement, search);
-  assert.equal(findId(doc, "keymap-search"), search);
-  doc.emit("compositionend", {});
+  assert.equal(doc.getElementById("keymap-search"), search);
+  fire(doc, "compositionend");
   assert.equal(app.state.commandLog.length, logBefore);
   assert.ok(dialog(doc));
   assert.equal(doc.activeElement, search);
@@ -1173,7 +926,7 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
     const event = keydown(doc, search, code, extras);
     assert.equal(event.defaultPrevented, false, `${code}:composed`);
   }
-  assert.equal(findId(doc, "keymap-binding-chord"), null);
+  assert.equal(doc.getElementById("keymap-binding-chord"), null);
   assert.equal(doc.activeElement, search);
 
   const activeBeforeModifiers = search.getAttribute("aria-activedescendant");
@@ -1189,7 +942,7 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
     const event = keydown(doc, search, code, extras);
     assert.equal(event.defaultPrevented, false, `${code} with modifiers`);
     assert.equal(search.getAttribute("aria-activedescendant"), activeBeforeModifiers);
-    assert.equal(findId(doc, "keymap-binding-chord"), null);
+    assert.equal(doc.getElementById("keymap-binding-chord"), null);
   }
 
   const dead = keydown(doc, search, "Backquote", { key: "Dead" });
@@ -1200,13 +953,13 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
   keydown(doc, search, "Backquote", { key: "Dead" });
   const deadEnter = keydown(doc, search, "Enter", { key: "Enter" });
   assert.equal(deadEnter.defaultPrevented, false);
-  assert.equal(findId(doc, "keymap-binding-chord"), null);
+  assert.equal(doc.getElementById("keymap-binding-chord"), null);
 
   const altGraphDown = keydown(doc, search, "ArrowDown", {
     key: "ArrowDown",
     ctrlKey: true,
     altKey: true,
-    getModifierState: (name) => name === "AltGraph",
+    modifierAltGraph: true,
   });
   assert.equal(altGraphDown.defaultPrevented, false);
   assert.equal(search.getAttribute("aria-activedescendant"), activeBeforeModifiers);
@@ -1214,23 +967,23 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
     key: "Enter",
     ctrlKey: true,
     altKey: true,
-    getModifierState: (name) => name === "AltGraph",
+    modifierAltGraph: true,
   });
   assert.equal(altGraphEnter.defaultPrevented, false);
-  assert.equal(findId(doc, "keymap-binding-chord"), null);
+  assert.equal(doc.getElementById("keymap-binding-chord"), null);
 
   const composedEnter = keydown(doc, search, "KeyJ", { key: "Enter" });
   assert.equal(composedEnter.defaultPrevented, false);
-  assert.equal(findId(doc, "keymap-binding-chord"), null);
+  assert.equal(doc.getElementById("keymap-binding-chord"), null);
   assert.equal(doc.activeElement, search);
 
   const arrow = keydown(doc, search, "ArrowDown", { key: "ArrowDown" });
   assert.equal(arrow.defaultPrevented, true);
-  assert.equal(findId(doc, "keymap-binding-chord"), null);
-  search.emit("input", { target: search });
+  assert.equal(doc.getElementById("keymap-binding-chord"), null);
+  fire(search, "input");
   const enter = keydown(doc, search, "Enter", { key: "Enter" });
   assert.equal(enter.defaultPrevented, true);
-  const chord = findId(doc, "keymap-binding-chord");
+  const chord = doc.getElementById("keymap-binding-chord");
   assert.ok(chord);
   const beforeChord = app.state.commandLog.length;
   chord.focus();
@@ -1247,7 +1000,7 @@ test("dialog text inputs and IME composition never trigger shortcuts or remap co
   const escape = keydown(doc, chord, "Escape", { key: "Escape" });
   assert.equal(escape.defaultPrevented, true);
   assert.match(doc.activeElement.id, /^keymap-edit-/);
-  assert.ok(findId(doc, "keymap-search"));
+  assert.ok(doc.getElementById("keymap-search"));
 });
 
 test("corrupt saved map blocks overwrite, reports honest status and revert, and clears on reset", async () => {
@@ -1260,31 +1013,31 @@ test("corrupt saved map blocks overwrite, reports honest status and revert, and 
   storage.setItem("exponential.web.keymap.TestVault", corruptRaw);
   const { doc, app } = await setup({ storage });
   await openKeymapEditor(doc, app);
-  let statusText = allText(findId(doc, "keymap-status"));
+  let statusText = allText(doc.getElementById("keymap-status"));
   assert.match(statusText, /could not be loaded/);
   assert.match(statusText, /Reset all clears/);
-  assert.equal(findId(doc, "keymap-save").disabled, true);
-  assert.notEqual(findId(doc, "keymap-save").getAttribute("disabled"), null);
+  assert.equal(doc.getElementById("keymap-save").disabled, true);
+  assert.notEqual(doc.getElementById("keymap-save").getAttribute("disabled"), null);
 
-  const search = findId(doc, "keymap-search");
+  const search = doc.getElementById("keymap-search");
   search.value = "move to goal";
-  search.emit("input", { target: search });
+  fire(search, "input");
   keydown(doc, search, "Enter", { key: "Enter" });
-  const chord = findId(doc, "keymap-binding-chord");
+  const chord = doc.getElementById("keymap-binding-chord");
   chord.value = "Mod+Shift+G";
-  chord.emit("input", { target: chord });
-  await findId(doc, "keymap-binding-save").click();
-  statusText = allText(findId(doc, "keymap-status"));
+  fire(chord, "input");
+  await click(doc.getElementById("keymap-binding-save"));
+  statusText = allText(doc.getElementById("keymap-status"));
   assert.match(statusText, /could not be loaded/);
   assert.match(statusText, /Session changes are not saved/);
   assert.equal(storage.getItem("exponential.web.keymap.TestVault"), corruptRaw);
-  assert.equal(findId(doc, "keymap-save").disabled, true);
-  await findId(doc, "keymap-save").click();
+  assert.equal(doc.getElementById("keymap-save").disabled, true);
+  await click(doc.getElementById("keymap-save"));
   assert.equal(storage.getItem("exponential.web.keymap.TestVault"), corruptRaw);
-  assert.match(doc.byId("announcer").textContent, /invalid/i);
+  assert.match(allText(doc.getElementById("keymap-status")), /could not be loaded/i);
 
-  await findId(doc, "keymap-revert").click();
-  statusText = allText(findId(doc, "keymap-status"));
+  await click(doc.getElementById("keymap-revert"));
+  statusText = allText(doc.getElementById("keymap-status"));
   assert.match(statusText, /could not be read/i);
   assert.match(statusText, /could not be loaded/);
   assert.equal(storage.getItem("exponential.web.keymap.TestVault"), corruptRaw);
@@ -1293,24 +1046,24 @@ test("corrupt saved map blocks overwrite, reports honest status and revert, and 
     false
   );
 
-  await findId(doc, "keymap-reset-all").click();
-  await findId(doc, "keymap-confirm-accept").click();
+  await click(doc.getElementById("keymap-reset-all"));
+  await click(doc.getElementById("keymap-confirm-accept"));
   assert.equal(storage.getItem("exponential.web.keymap.TestVault"), null);
-  statusText = allText(findId(doc, "keymap-status"));
+  statusText = allText(doc.getElementById("keymap-status"));
   assert.match(statusText, /Reset all keyboard shortcuts/);
-  assert.equal(findId(doc, "keymap-save").disabled, false);
+  assert.equal(doc.getElementById("keymap-save").disabled, false);
 });
 
 test("per-command reset handles partially unmapped two-binding commands in the list and binding editor", async () => {
   const { doc, app } = await setup();
   await openKeymapEditor(doc, app);
-  const search = findId(doc, "keymap-search");
+  const search = doc.getElementById("keymap-search");
   search.value = "open settings";
-  search.emit("input", { target: search });
+  fire(search, "input");
   keydown(doc, search, "Enter", { key: "Enter" });
-  assert.ok(findId(doc, "keymap-binding-chord"));
+  assert.ok(doc.getElementById("keymap-binding-chord"));
   const rows = allElements(
-    doc.byId("modal-root"),
+    doc.getElementById("modal-root"),
     (node) => (node.className || "").split(/\s+/).includes("exp-keymap-binding-row")
   );
   assert.equal(rows.length, 2);
@@ -1318,33 +1071,33 @@ test("per-command reset handles partially unmapped two-binding commands in the l
   assert.ok(partialRow);
   const remove = allElements(partialRow, (node) => node.tagName === "BUTTON")[0];
   assert.ok(remove);
-  await remove.click();
+  await click(remove);
   let bindings = app.keymap.bindingsForCommand("settings.open");
   assert.equal(bindings.some((binding) => binding.chord === "g s"), false);
   assert.equal(bindings.some((binding) => binding.chord === "Mod+,"), true);
-  const resetDefaults = findId(doc, "keymap-binding-reset");
+  const resetDefaults = doc.getElementById("keymap-binding-reset");
   assert.ok(resetDefaults);
-  await resetDefaults.click();
+  await click(resetDefaults);
   bindings = app.keymap.bindingsForCommand("settings.open");
   assert.equal(bindings.some((binding) => binding.chord === "g s"), true);
-  assert.equal(findId(doc, "keymap-binding-reset"), null);
+  assert.equal(doc.getElementById("keymap-binding-reset"), null);
 
-  const chord = findId(doc, "keymap-binding-chord");
+  const chord = doc.getElementById("keymap-binding-chord");
   chord.focus();
   keydown(doc, chord, "Escape", { key: "Escape" });
-  const rootSearch = findId(doc, "keymap-search");
+  const rootSearch = doc.getElementById("keymap-search");
   assert.ok(rootSearch);
   assert.equal(app.keymap.unmapChord("g s", { scope: "global" }).ok, true);
   rootSearch.value = "open settings";
-  rootSearch.emit("input", { target: rootSearch });
+  fire(rootSearch, "input");
   const resetButton = allElements(
-    doc.byId("modal-root"),
+    doc.getElementById("modal-root"),
     (node) =>
       node.tagName === "BUTTON" &&
       node.getAttribute("aria-label") === "Reset shortcuts for Open settings"
   )[0];
   assert.ok(resetButton);
-  await resetButton.click();
+  await click(resetButton);
   assert.ok(app.keymap.bindingsForCommand("settings.open").some((binding) => binding.chord === "g s"));
 });
 
@@ -1363,21 +1116,21 @@ test("reset reports saved-map removal failures honestly", async () => {
   };
   const { doc, app } = await setup({ storage: throwing });
   await openKeymapEditor(doc, app);
-  await findId(doc, "keymap-reset-all").click();
-  await findId(doc, "keymap-confirm-accept").click();
-  assert.match(allText(findId(doc, "keymap-status")), /could not be removed/);
+  await click(doc.getElementById("keymap-reset-all"));
+  await click(doc.getElementById("keymap-confirm-accept"));
+  assert.match(allText(doc.getElementById("keymap-status")), /could not be removed/);
   assert.ok(storage.getItem("exponential.web.keymap.TestVault"));
   const prefs = app.state.keymapPrefs;
   assert.equal(prefs.persisted, true);
   assert.equal(prefs.loaded, true);
   assert.ok(prefs.savedDocument);
-  await findId(doc, "keymap-dialog-close").click();
+  await click(doc.getElementById("keymap-dialog-close"));
   assert.equal(dialog(doc), null);
-  const remapButton = allElements(doc.byId("help-content"), (node) => node.id === "help-remap-open")[0];
+  const remapButton = allElements(doc.getElementById("help-content"), (node) => node.id === "help-remap-open")[0];
   assert.ok(remapButton);
-  await remapButton.click();
+  await click(remapButton);
   assert.ok(dialog(doc));
-  const reopenedStatus = allText(findId(doc, "keymap-status"));
+  const reopenedStatus = allText(doc.getElementById("keymap-status"));
   assert.match(reopenedStatus, /could not be removed/);
   assert.equal(/Using default shortcuts|Saved on this device/.test(reopenedStatus), false);
   assert.equal(app.state.keymapPrefs.persisted, true);
@@ -1411,14 +1164,14 @@ test("reset reports saved-map removal failures honestly", async () => {
       .some((binding) => binding.chord === "Mod+Shift+G")
   );
   await openKeymapEditor(revertSetup.doc, revertSetup.app);
-  const search = findId(revertSetup.doc, "keymap-search");
+  const search = revertSetup.doc.getElementById("keymap-search");
   search.value = "move to area";
-  search.emit("input", { target: search });
+  fire(search, "input");
   keydown(revertSetup.doc, search, "Enter", { key: "Enter" });
-  const chord = findId(revertSetup.doc, "keymap-binding-chord");
+  const chord = revertSetup.doc.getElementById("keymap-binding-chord");
   chord.value = "Mod+Shift+A";
-  chord.emit("input", { target: chord });
-  await findId(revertSetup.doc, "keymap-binding-save").click();
+  fire(chord, "input");
+  await click(revertSetup.doc.getElementById("keymap-binding-save"));
   assert.ok(
     revertSetup.app.keymap
       .bindingsForCommand("task.moveArea")
@@ -1430,7 +1183,7 @@ test("reset reports saved-map removal failures honestly", async () => {
   const savedSnapshot = revertPrefs.savedDocument;
   assert.ok(savedSnapshot);
   flaky.failRead = true;
-  await findId(revertSetup.doc, "keymap-revert").click();
+  await click(revertSetup.doc.getElementById("keymap-revert"));
   assert.ok(
     revertSetup.app.keymap
       .bindingsForCommand("task.moveArea")
@@ -1440,16 +1193,16 @@ test("reset reports saved-map removal failures honestly", async () => {
   assert.equal(revertPrefs.loaded, true);
   assert.equal(revertPrefs.savedDocument, savedSnapshot);
   assert.ok(revertPrefs.storageWarning);
-  assert.match(allText(findId(revertSetup.doc, "keymap-status")), /Could not read saved shortcuts/);
-  await findId(revertSetup.doc, "keymap-dialog-close").click();
+  assert.match(allText(revertSetup.doc.getElementById("keymap-status")), /Could not read saved shortcuts/);
+  await click(revertSetup.doc.getElementById("keymap-dialog-close"));
   assert.equal(dialog(revertSetup.doc), null);
   const revertRemapButton = allElements(
-    revertSetup.doc.byId("help-content"),
+    revertSetup.doc.getElementById("help-content"),
     (node) => node.id === "help-remap-open"
   )[0];
-  await revertRemapButton.click();
+  await click(revertRemapButton);
   assert.ok(dialog(revertSetup.doc));
-  const revertReopenedStatus = allText(findId(revertSetup.doc, "keymap-status"));
+  const revertReopenedStatus = allText(revertSetup.doc.getElementById("keymap-status"));
   assert.match(revertReopenedStatus, /Could not read saved shortcuts/);
   assert.match(revertReopenedStatus, /saved state were kept/);
   assert.equal(revertPrefs.persisted, true);
@@ -1522,67 +1275,35 @@ function createPagedServer() {
 }
 
 async function setupPaged(path) {
-  const doc = new FakeDocument();
+  const doc = createDocument(path);
   const server = createPagedServer();
   const storage = memoryStorage();
-  const location = {
-    origin: "http://127.0.0.1:1234",
-    pathname: path,
-    search: "",
-    href: path,
-  };
-  const history = {
-    pushState(stateValue, title, url) {
-      const index = url.indexOf("?");
-      location.pathname = index < 0 ? url : url.slice(0, index);
-      location.search = index < 0 ? "" : url.slice(index);
-    },
-    replaceState(stateValue, title, url) {
-      const index = url.indexOf("?");
-      location.pathname = index < 0 ? url : url.slice(0, index);
-      location.search = index < 0 ? "" : url.slice(index);
-    },
-  };
-  let retry = 0;
   const app = createApp({
     document: doc,
-    window: {
-      location,
-      history,
-      localStorage: storage,
-      navigator: { platform: "MacIntel" },
-      crypto: {
-        randomUUID: () => {
-          retry += 1;
-          return `retry-${retry}`;
-        },
-      },
-      matchMedia: () => ({ matches: false, addEventListener() {} }),
-      addEventListener() {},
-    },
+    window: configureWindow(doc, { storage, retryPrefix: "retry" }),
     fetch: server.fetch,
     schedule: () => ({ cancel() {} }),
     now: () => new Date(2026, 11, 23, 12, 0, 0),
     download: () => true,
   });
-  doc.byId("token").value = "secret-token";
-  await doc.byId("connect").click();
+  doc.getElementById("token").value = "secret-token";
+  await click(doc.getElementById("connect"));
   await flush();
   return { doc, app, server, storage };
 }
 
 test("settings shortcut button opens the editor and Esc restores focus to settings-keymap-open", async () => {
   const { doc, app } = await setupPaged("/settings");
-  const openButton = findId(doc, "settings-keymap-open");
+  const openButton = doc.getElementById("settings-keymap-open");
   assert.ok(openButton);
   openButton.focus();
-  await openButton.click();
+  await click(openButton);
   assert.ok(dialog(doc));
   assert.equal(doc.activeElement.id, "keymap-search");
-  assert.notEqual(doc.byId("view").getAttribute("inert"), null);
+  assert.notEqual(doc.getElementById("view").getAttribute("inert"), null);
   keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
   assert.equal(dialog(doc), null);
-  assert.equal(doc.byId("view").getAttribute("inert"), null);
+  assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.equal(doc.activeElement, openButton);
   assert.equal(app.engine.topLayer(), null);
 });

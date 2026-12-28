@@ -67,9 +67,12 @@ under the bundled SIL Open Font License and notice in
 `/fonts/`), applies dark/light and comfortable/dense preference tokens before
 first paint from device-local preferences, and exposes reusable CSP-safe DOM
 primitives split by responsibility (`safe-dom`, `dates`, `signals`, `controls`,
-`views`, `surfaces`, with `/dom.js` as the combined facade) for task rows, board
+`views`, `surfaces`, with `dom.js` as the combined facade) for task rows, board
 columns, detail/peek, pickers, command palette, toasts, banners and state
-surfaces. `workspace.js` holds the pure route, query-parameter, filter, display,
+surfaces. These modules and the SolidJS runtime are compiled into the single
+embedded `/app.js` bundle by Vite and `vite-plugin-solid`; `browser.mjs`
+auto-starts the injectable `app.mjs::createApp` with idempotent disposal.
+`workspace.js` holds the pure route, query-parameter, filter, display,
 focus-grouping, detail/peek, snippet-range and saved-view helpers.
 `dispatcher.js` is the shared revision-checked command dispatcher: it previews
 before applying, suppresses duplicate sends, delays the `Saving…` label by
@@ -161,8 +164,9 @@ rendered through text nodes and allowlisted links, never markup.
 
 The optional PWA shell is a progressive enhancement over the same loopback
 origin: `/manifest.webmanifest` and the original, neutral, MIT-licensed icons
-under `/icons/` describe the standalone shell, and `/pwa-policy.js`, `/pwa.js`
-and `/sw.js` implement registration and a static-only service worker. The
+under `/icons/` describe the standalone shell; `/pwa-policy.js` is the worker
+dependency, `/sw.js` implements the static-only service worker, and the PWA
+controller (`pwa.js`) is bundled into `/app.js`. The
 worker allowlist is exact and local: it caches only the bundled shell HTML,
 JavaScript, CSS, WOFF2 fonts, manifest and icons in a cache named for the
 server's content-derived `/asset-version.json` version. It never intercepts or
@@ -306,8 +310,8 @@ coordination bytes, never includes the token or device-local state, and bounds
 rows/bytes/cell size. Columns, escaping, Markdown layout, limits and remaining
 limitations are documented in [`docs/web-export.md`](../../docs/web-export.md).
 
-The read-only conflict centre at `/conflicts` (sidebar **Conflicts**, bundled
-asset `/conflicts.js`) renders `diagnostics.list` findings with path:line and
+The read-only conflict centre at `/conflicts` (sidebar **Conflicts**, rendered
+from the bundled `/app.js`, source `conflicts.js`) renders `diagnostics.list` findings with path:line and
 byte-range locations, server guidance, category grouping, deduped attention
 counts and loading/empty/error/stale/disconnected states. It lists Git conflict
 markers, sync conflict copies, every duplicate ID/`EXP_KEY` location, unsupported
@@ -340,10 +344,13 @@ reconnect and requires explicit Reload and resubmit. See
 [`docs/web-feedback.md`](../../docs/web-feedback.md).
 
 Browser asset checks can be run with `just web-check` (or
-`nix develop -c just web-check`), which runs `node --check` on every JavaScript
-and MJS file and fixture under `crates/daemon/web/` and `node --test` on every
-`*.test.js` and `*.test.mjs` suite there, including the asset-parity test that
-keeps `web.rs`, `pwa-policy.js`, `index.html` and the perf probe list aligned.
+`nix develop -c just web-check`), which builds the Vite/SolidJS app, test-client
+and visual bundles into `target/web-check`, runs `node --check` on every
+JavaScript and MJS file and fixture under `crates/daemon/web/` (excluding
+`node_modules`) and runs `node --test` on every `*.test.js` and `*.test.mjs`
+suite there, including the asset-parity test that keeps `web.rs`,
+`pwa-policy.js`, `index.html` and the perf probe list aligned (the build script
+is covered by Cargo rerun inputs and flake checks).
 `perf_browser.test.mjs` covers the opt-in performance browser probe's startup,
 timeout, signal and cleanup paths; see
 [web performance](../../docs/web-performance.md).
@@ -378,8 +385,9 @@ displayed/selection ordering and the explicit download adapter; see
 [`docs/web-export.md`](../../docs/web-export.md). The conflict-centre tests
 cover diagnostics normalization/rendering, all states, safe text-only output
 and zero write commands; see [`docs/web-conflicts.md`](../../docs/web-conflicts.md).
-The Node rules/component/workspace tests drive `createApp`, `workspace.js` and
-the DOM primitives with minimal DOM/fetch harnesses, checking shell states, S1
+The Node rules/component/workspace tests drive the Vite-built `client.cjs`
+`createApp` in fresh jsdom documents from `index.html` with injected fetch,
+clock and storage doubles, checking shell states, S1
 paged routes/views/detail/peek/search/filter/display/saved
 views/diagnostics/stale/disconnect/fallback/empty/error states, zero mutation
 calls, keyboard/focus behavior, DOM safety, design tokens, contrast and
@@ -490,12 +498,12 @@ return HTTP 204. JSON responses, notifications and error statuses carry
 `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Authentication
 is per request, so `auth.authenticate` is not available over HTTP. Error
 envelopes and method registration otherwise match the TCP protocol below.
-Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/dom.js`, `/workspace.js`,
-`/dispatcher.js`, `/drafts.js`, `/history.js`, `/fields.js`, `/bulk.js`, `/composer.js`, `/export.js`, `/conflicts.js` and the shell
-modules, `/commands.js`, `/keys.js`, `/palette.js`, `/help.js`, `/remap.js`,
-`/pwa-policy.js`, `/pwa.js`, `/sw.js`, `/asset-version.json`,
-`/manifest.webmanifest`, `/icons/`, `/favicon.ico` and the local fonts) are
-bundled in the daemon binary.
+Assets (`/`, `/app.js`, `/app.css`, `/boot.js`, `/pwa-policy.js`, `/sw.js`,
+`/asset-version.json`, `/manifest.webmanifest`, `/SOLID-LICENSE.txt`, `/icons/`,
+`/favicon.ico` and the local fonts and notices) are bundled in the daemon
+binary. `/app.js` is built from `web/browser.mjs` and the local JavaScript
+modules by the pinned Vite/SolidJS toolchain into Cargo `OUT_DIR`; the test-only
+`client.cjs`/`visual.js` builds are never served.
 
 `VaultViews::open(vault, editing)` registers `vault.snapshot` plus the bounded
 read methods `system.capabilities`, `vault.files`, `view.query`, `node.detail`,

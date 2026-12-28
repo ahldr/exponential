@@ -1,6 +1,6 @@
 "use strict";
 
-(function attachExpDates(globalScope) {
+module.exports = (() => {
   function pad2(value) {
     return String(value).padStart(2, "0");
   }
@@ -63,6 +63,5 @@
   }
 
   const api = { parseIsoDate, isoFromUtcDate, addDaysIso, parseDateQuickValue };
-  if (globalScope) globalScope.ExpDates = api;
-  if (typeof module !== "undefined" && module.exports) module.exports = api;
-})(typeof window !== "undefined" ? window : globalThis);
+  return api;
+})();

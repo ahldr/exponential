@@ -17,7 +17,11 @@ behavior; use the [web map](../crates/daemon/web/MAP.md) to locate current code.
   `crates/daemon/web/package.json` with `package-lock.json`. The locked flake
   provides Node and materializes npm dependencies with `importNpmLock`,
   including the toolchain's platform-specific dependencies. Check license,
-  maintenance, target/browser support and scope when choosing the pins.
+  maintenance, target/browser support and scope when choosing the pins. The
+  `package.json` override pins `parse5` 8.1.1 for
+  `babel-plugin-jsx-dom-expressions` (whose declared range is `^7.1.2`) so the
+  JSX transform and `jsdom` 31 share one maintained parser release in the
+  lockfile; the JSX build and DOM suites pass on the pinned Node v24.22.3.
 - Use one production client entry with Vite and `vite-plugin-solid`, emitting
   one minified `app.js` (an IIFE suffices). No dynamic chunks, inline scripts,
   emitted source maps, CDN, or dev server. Bundle dependencies by explicit

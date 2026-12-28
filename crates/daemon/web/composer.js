@@ -1,13 +1,6 @@
 "use strict";
 
-(function exposeComposer(root, factory) {
-  const api = factory();
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = api;
-  } else {
-    root.ExponentialComposer = api;
-  }
-})(typeof globalThis !== "undefined" ? globalThis : this, function createComposerApi() {
+module.exports = (() => {
   const DEFAULT_CAPTURE_PATH = "inbox.org";
   const DEFAULT_MANAGED_STATE = "INBOX";
   const PRIORITIES = Object.freeze([
@@ -520,4 +513,4 @@
     formatAge,
     resumeSummary,
   });
-});
+})();

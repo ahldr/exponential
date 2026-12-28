@@ -38,8 +38,11 @@ test *args:
 
 # Check browser scripts and run deterministic web tests (Chrome visual tests skip if unavailable).
 web-check:
-    nix develop -c sh -c 'find crates/daemon/web -type f \( -name "*.js" -o -name "*.mjs" \) -print0 | xargs -0 -n1 node --check'
-    nix develop -c sh -c 'node --test crates/daemon/web/*.test.js crates/daemon/web/*.test.mjs'
+    nix develop -c sh -eu -c '\
+      find crates/daemon/web -name node_modules -prune -o -type f \( -name "*.js" -o -name "*.mjs" \) -print0 | xargs -0 -n1 node --check; \
+      export EXP_WEB_BUILD="$PWD/target/web-check"; \
+      node crates/daemon/web/build-web.mjs "$EXP_WEB_BUILD" app client visual; \
+      node --test crates/daemon/web/*.test.js crates/daemon/web/*.test.mjs'
 
 # Run the workspace checks without modifying source files.
 check: fmt-check build lint test web-check
