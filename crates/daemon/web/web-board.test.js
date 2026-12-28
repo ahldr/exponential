@@ -6,574 +6,31 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const { createApp } = require("./app.js");
-const Surfaces = require("./surfaces.js");
+const {
+  allElements,
+  allText,
+  byClass,
+  createClock,
+  createDocument,
+  domEvent,
+  settle,
+} = require("./test-helpers/dom.js");
+const {
+  clone,
+  createGate,
+  createGatedClient,
+  createMockServer,
+  makeCommandPreview,
+  makeFileRecord,
+  makeNode,
+  makeNodeDetail,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
-class FakeElement {
-  constructor(tagName, id = "") {
-    this.tagName = tagName.toUpperCase();
-    this.id = id;
-    this.className = "";
-    this.textContent = "";
-    this.value = "";
-    this.hidden = false;
-    this._disabled = false;
-    this.readOnly = false;
-    this.type = "";
-    this.attributes = new Map();
-    this.children = [];
-    this.listeners = new Map();
-    this.ownerDocument = null;
-    this.parentNode = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.selectionDirection = "none";
-    const element = this;
-    this.classList = {
-      add(...classes) {
-        const current = element.className ? element.className.split(/\s+/).filter(Boolean) : [];
-        for (const name of classes) if (name && !current.includes(name)) current.push(name);
-        element.className = current.join(" ");
-      },
-      remove(...classes) {
-        element.className = element.className
-          .split(/\s+/)
-          .filter((name) => name && !classes.includes(name))
-          .join(" ");
-      },
-      contains(name) {
-        return element.className.split(/\s+/).includes(name);
-      },
-    };
-  }
-
-  get disabled() {
-    return Boolean(this._disabled);
-  }
-
-  set disabled(value) {
-    const next = Boolean(value);
-    const becameDisabled = next && !this._disabled;
-    this._disabled = next;
-    if (
-      becameDisabled &&
-      this.ownerDocument &&
-      this.ownerDocument.activeElement === this
-    ) {
-      this.ownerDocument.activeElement = this.ownerDocument.body;
-    }
-  }
-
-  focus() {
-    if (this.ownerDocument) this.ownerDocument.activeElement = this;
-  }
-
-  setSelectionRange(start, end, direction) {
-    this.selectionStart = start;
-    this.selectionEnd = end;
-    if (direction) this.selectionDirection = direction;
-  }
-
-  setAttribute(name, value) {
-    const text = String(value);
-    this.attributes.set(name, text);
-    if (name === "id") {
-      this.id = text;
-      if (this.ownerDocument && this.ownerDocument.elements) {
-        this.ownerDocument.elements.set(this.id, this);
-      }
-    }
-    if (name === "class") this.className = text;
-    if (name === "disabled") this.disabled = true;
-    if (name === "hidden") this.hidden = true;
-    if (name === "value") this.value = text;
-  }
-
-  getAttribute(name) {
-    return this.attributes.has(name) ? this.attributes.get(name) : null;
-  }
-
-  hasAttribute(name) {
-    return this.attributes.has(name);
-  }
-
-  removeAttribute(name) {
-    this.attributes.delete(name);
-    if (name === "disabled") this.disabled = false;
-    if (name === "hidden") this.hidden = false;
-  }
-
-  append(...nodes) {
-    for (const node of nodes) {
-      if (node && typeof node === "object") node.parentNode = this;
-      this.children.push(node);
-    }
-  }
-
-  replaceChildren(...nodes) {
-    this.children = [];
-    this.append(...nodes);
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    this.listeners.set(
-      type,
-      listeners.filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, extra = {}) {
-    const event = {
-      type,
-      target: this,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-      ...extra,
-    };
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-    return event;
-  }
-
-  async click() {
-    const event = {
-      type: "click",
-      target: this,
-      button: 0,
-      metaKey: false,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: false,
-      defaultPrevented: false,
-      stopped: false,
-      preventDefault() {
-        this.defaultPrevented = true;
-      },
-      stopPropagation() {
-        this.stopped = true;
-      },
-    };
-    for (const listener of (this.listeners.get("click") || []).slice()) await listener(event);
-    return event;
-  }
-
-  set innerHTML(value) {
-    throw new Error(`innerHTML is forbidden: ${value}`);
-  }
-
-  get innerHTML() {
-    throw new Error("innerHTML is forbidden");
-  }
-
-  set outerHTML(value) {
-    throw new Error(`outerHTML is forbidden: ${value}`);
-  }
-
-  insertAdjacentHTML() {
-    throw new Error("insertAdjacentHTML is forbidden");
-  }
-}
-
-class FakeDocument {
-  constructor() {
-    this.elements = new Map();
-    this.listeners = new Map();
-    this.activeElement = null;
-    this.body = new FakeElement("body");
-    this.body.ownerDocument = this;
-    for (const [id, tag, initial] of [
-      ["token", "input", { value: "" }],
-      ["connect", "button", {}],
-      ["reload", "button", { disabled: true }],
-      ["status", "p", { textContent: "Not connected" }],
-      ["stale", "p", { hidden: true }],
-      ["vault-label", "p", {}],
-      ["tabs", "div", {}],
-      ["view-title", "h2", {}],
-      ["view-query", "p", {}],
-      ["view", "div", {}],
-      ["filter-bar", "div", { hidden: true }],
-      ["main-content", "main", {}],
-      ["edit-panel", "section", { hidden: true }],
-      ["selection-label", "p", {}],
-      ["edit-title", "input", {}],
-      ["save-title", "button", {}],
-      ["edit-status", "p", {}],
-      ["commands", "ul", {}],
-      ["app-shell", "div", {}],
-      ["connection-pill", "div", {}],
-      ["banner-region", "div", {}],
-      ["title-feedback", "p", { hidden: true }],
-      ["connection-gate", "section", { hidden: false }],
-      ["sidebar", "nav", {}],
-      ["sidebar-toggle", "button", {}],
-      ["drawer-scrim", "div", { hidden: true }],
-      ["new-task", "button", { disabled: true }],
-      ["new-task-reason", "span", {}],
-      ["conflicts-nav", "a", {}],
-      ["conflicts-count", "span", { hidden: true }],
-      ["view-count", "span", {}],
-      ["export-csv", "button", { disabled: true }],
-      ["export-markdown", "button", { disabled: true }],
-      ["peek-region", "div", {}],
-      ["peek-toggle", "button", {}],
-      ["modal-root", "div", {}],
-      ["toast-viewport", "div", {}],
-      ["announcer", "p", {}],
-      ["live-polite", "div", {}],
-      ["live-assertive", "div", {}],
-      ["drafts-section", "section", { hidden: true }],
-      ["drafts-list", "ul", {}],
-      ["draft-compare", "div", { hidden: true }],
-      ["draft-storage-status", "p", { hidden: true }],
-      ["history-feedback", "p", { hidden: true }],
-      ["history-undo", "button", {}],
-      ["history-redo", "button", {}],
-      ["history-undo-reason", "span", {}],
-      ["history-redo-reason", "span", {}],
-      ["palette-layer", "div", { hidden: true }],
-      ["palette-input", "input", {}],
-      ["palette-listbox", "ul", {}],
-      ["palette-footer", "div", {}],
-      ["palette-close", "button", {}],
-      ["palette-status", "p", {}],
-      ["help-layer", "div", { hidden: true }],
-      ["help-search", "input", {}],
-      ["help-content", "div", {}],
-      ["help-close", "button", {}],
-      ["mode-indicator", "p", { textContent: "NORMAL" }],
-    ]) {
-      const element = new FakeElement(tag, id);
-      Object.assign(element, initial);
-      element.ownerDocument = this;
-      this.elements.set(id, element);
-    }
-  }
-
-  querySelector(selector) {
-    const id = selector.startsWith("#") ? selector.slice(1) : selector;
-    return this.elements.get(id) || null;
-  }
-
-  createElement(tagName) {
-    const element = new FakeElement(tagName);
-    element.ownerDocument = this;
-    return element;
-  }
-
-  addEventListener(type, listener) {
-    const listeners = this.listeners.get(type) || [];
-    listeners.push(listener);
-    this.listeners.set(type, listeners);
-  }
-
-  removeEventListener(type, listener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) || []).filter((entry) => entry !== listener)
-    );
-  }
-
-  emit(type, event) {
-    for (const listener of (this.listeners.get(type) || []).slice()) listener(event);
-  }
-
-  byId(id) {
-    return this.elements.get(id);
-  }
-}
-
-function allElements(node, predicate, found = []) {
-  if (node && typeof node === "object") {
-    if (predicate(node)) found.push(node);
-    for (const child of node.children || []) allElements(child, predicate, found);
-  }
-  return found;
-}
-
-function byClass(node, className) {
-  return allElements(node, (element) => element.classList && element.classList.contains(className));
-}
-
-function allText(node) {
-  if (typeof node === "string") return node;
-  if (!node) return "";
-  let text = node.textContent || "";
-  for (const child of node.children || []) text += allText(child);
-  return text;
-}
-
-function rpcResponse(result) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", result: clone(result), id: 1 };
-    },
-  };
-}
-
-function rpcError(code, message, data) {
-  return {
-    ok: true,
-    status: 200,
-    async json() {
-      return { jsonrpc: "2.0", error: { code, message, ...(data ? { data } : {}) }, id: 1 };
-    },
-  };
-}
-
-function createGate(method, mode) {
-  let enter;
-  let release;
-  const entered = new Promise((resolve) => {
-    enter = resolve;
-  });
-  const released = new Promise((resolve) => {
-    release = resolve;
-  });
-  return { method, mode, used: false, entered, released, enter, release };
-}
-
-function createClient(server, options = {}) {
-  const gates = options.gates || [];
-  const failures = options.failures || [];
-  const sent = [];
-  return {
-    sent,
-    failures,
-    async fetch(url, init) {
-      const request = JSON.parse(init.body);
-      sent.push({ method: request.method, params: request.params ? clone(request.params) : null });
-      const failure = failures.find((entry) => entry.method === request.method && !entry.used);
-      if (failure) {
-        failure.used = true;
-        if (failure.afterWrite) {
-          await server.handle(request);
-          throw new Error(failure.message || "network error");
-        }
-        if (failure.status) {
-          return {
-            ok: false,
-            status: failure.status,
-            async json() {
-              return {};
-            },
-          };
-        }
-        if (failure.transport) throw new Error(failure.message || "network error");
-        return rpcError(failure.code, failure.message, failure.data);
-      }
-      const gate = gates.find((entry) => entry.method === request.method && !entry.used);
-      if (gate) gate.used = true;
-      if (gate && gate.mode === "before") {
-        gate.enter();
-        await gate.released;
-      }
-      if (gate && gate.mode === "after") {
-        const response = await server.handle(request);
-        gate.enter();
-        await gate.released;
-        return response;
-      }
-      return server.handle(request);
-    },
-  };
-}
-
-function createClock() {
-  let now = 0;
-  let nextTimer = 1;
-  const tasks = new Map();
-  return {
-    setTimeout(callback, milliseconds) {
-      const id = nextTimer;
-      nextTimer += 1;
-      tasks.set(id, { callback, at: now + Math.max(0, Number(milliseconds) || 0) });
-      return id;
-    },
-    clearTimeout(id) {
-      tasks.delete(id);
-    },
-    advance(milliseconds) {
-      now += milliseconds;
-      const due = Array.from(tasks.entries())
-        .filter(([, task]) => task.at <= now)
-        .sort((left, right) => left[1].at - right[1].at);
-      for (const [id, task] of due) {
-        if (!tasks.has(id)) continue;
-        tasks.delete(id);
-        task.callback();
-      }
-    },
-  };
-}
-
-function memoryStorage() {
-  const data = new Map();
-  return {
-    data,
-    getItem(key) {
-      return data.has(key) ? data.get(key) : null;
-    },
-    setItem(key, value) {
-      data.set(key, String(value));
-    },
-    removeItem(key) {
-      data.delete(key);
-    },
-  };
-}
-
-async function settle() {
-  for (let index = 0; index < 16; index += 1) await Promise.resolve();
-}
-
-function setup(server, options = {}) {
-  const doc = new FakeDocument();
-  const clock = createClock();
-  const client = createClient(server, options);
-  let retryCounter = 0;
-  const listeners = new Map();
-  const historyCalls = [];
-  const pathname = options.pathname || "/";
-  const location = {
-    origin: "http://127.0.0.1:4321",
-    pathname,
-    search: "",
-    href: `http://127.0.0.1:4321${pathname}`,
-  };
-  const updateLocation = (url) => {
-    const text = String(url);
-    const index = text.indexOf("?");
-    location.pathname = index < 0 ? text : text.slice(0, index);
-    location.search = index < 0 ? "" : text.slice(index);
-    location.href = `${location.origin}${text}`;
-  };
-  const win = {
-    navigator: {
-      platform: "MacIntel",
-      clipboard: {
-        writes: [],
-        async writeText(value) {
-          win.navigator.clipboard.writes.push(value);
-        },
-      },
-    },
-    crypto: {
-      randomUUID: () => {
-        retryCounter += 1;
-        return `retry-${retryCounter}`;
-      },
-    },
-    location,
-    historyCalls,
-    history: {
-      pushState(state, title, url) {
-        historyCalls.push({ type: "pushState", url });
-        updateLocation(url);
-      },
-      replaceState(state, title, url) {
-        historyCalls.push({ type: "replaceState", url });
-        updateLocation(url);
-      },
-    },
-    addEventListener(type, listener) {
-      const list = listeners.get(type) || [];
-      list.push(listener);
-      listeners.set(type, list);
-    },
-    emit(type, event) {
-      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
-    },
-  };
-  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
-  if (options.storage) win.localStorage = options.storage;
-  const app = createApp({
-    document: doc,
-    window: win,
-    fetch: client.fetch,
-    schedule: () => ({ callback: () => {} }),
-    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
-    clearTimeout: (id) => clock.clearTimeout(id),
-    now: () => new Date(2026, 11, 27, 12, 0, 0),
-  });
-  return { doc, app, client, clock, win };
-}
-
-async function connect(harness) {
-  harness.doc.byId("token").value = "secret-token";
-  await harness.doc.byId("connect").click();
-  await settle();
-}
-
-async function selectOutlineTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Outline");
-  assert.ok(tab, "missing Outline tab");
-  await tab.click();
-  const node = byClass(harness.doc.byId("view"), "node")[0];
-  assert.ok(node, "missing task row");
-  await node.click();
-}
-
-async function selectBoardTask(harness) {
-  const tab = harness.doc
-    .byId("tabs")
-    .children.find((button) => button.textContent === "Board");
-  assert.ok(tab, "missing Board tab");
-  await tab.click();
-  const card = byClass(harness.doc.byId("view"), "exp-board-card")[0];
-  assert.ok(card, "missing board card");
-  await card.click();
-}
-
-function keydown(doc, target, code, extras = {}) {
-  const event = {
-    type: "keydown",
-    target,
-    code,
-    key: extras.key || "",
-    keyCode: extras.keyCode || 0,
-    ctrlKey: Boolean(extras.ctrlKey),
-    metaKey: Boolean(extras.metaKey),
-    altKey: Boolean(extras.altKey),
-    shiftKey: Boolean(extras.shiftKey),
-    repeat: Boolean(extras.repeat),
-    isComposing: Boolean(extras.isComposing),
-    defaultPrevented: false,
-    preventDefault() {
-      this.defaultPrevented = true;
-    },
-    getModifierState: extras.getModifierState,
-  };
-  doc.emit("keydown", event);
-  return event;
-}
-
-function countSent(client, method) {
-  return client.sent.filter((entry) => entry.method === method).length;
-}
-
-
-function clone(value) {
-  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function node(overrides) {
-  return {
+function boardNode(overrides) {
+  return makeNode({
     path: "a.org",
     line: 1,
     byte_start: 0,
@@ -597,24 +54,24 @@ function node(overrides) {
     archived: false,
     epic: "",
     ...overrides,
-  };
+  });
 }
 
 function makeBoardNodes(options = {}) {
   const ranks = options.ranks || {};
   const tags = options.tags || {};
   return [
-    node({ id: "w1", path: "a.org", title: "Alpha", keyword: "OPEN", rank: ranks.w1 === undefined ? "A" : ranks.w1, exp_key: "W-1", line: 2, byte_start: 0, tags: tags.w1 || [] }),
-    node({ id: "w2", path: "a.org", title: "Hidden", keyword: "OPEN", rank: ranks.w2 === undefined ? "C" : ranks.w2, exp_key: "W-2", line: 6, byte_start: 100, tags: tags.w2 || [] }),
-    node({ id: "w3", path: "a.org", title: "Gamma", keyword: "OPEN", rank: ranks.w3 === undefined ? "E" : ranks.w3, exp_key: "W-3", line: 10, byte_start: 200, tags: tags.w3 || [] }),
-    node({ id: "w4", path: "a.org", title: "Beta", keyword: "WORK", rank: ranks.w4 === undefined ? "M" : ranks.w4, exp_key: "W-4", line: 14, byte_start: 300, tags: tags.w4 || [] }),
-    node({ id: "w5", path: "a.org", title: "Delta", keyword: "WORK", rank: ranks.w5 === undefined ? "N" : ranks.w5, exp_key: "W-5", line: 18, byte_start: 400, tags: tags.w5 || [] }),
-    node({ id: "o1", path: "b.org", title: "Other", keyword: "OPEN", rank: ranks.o1 === undefined ? "Z" : ranks.o1, exp_key: "O-1", line: 2, byte_start: 0, tags: tags.o1 || [] }),
+    boardNode({ id: "w1", path: "a.org", title: "Alpha", keyword: "OPEN", rank: ranks.w1 === undefined ? "A" : ranks.w1, exp_key: "W-1", line: 2, byte_start: 0, tags: tags.w1 || [] }),
+    boardNode({ id: "w2", path: "a.org", title: "Hidden", keyword: "OPEN", rank: ranks.w2 === undefined ? "C" : ranks.w2, exp_key: "W-2", line: 6, byte_start: 100, tags: tags.w2 || [] }),
+    boardNode({ id: "w3", path: "a.org", title: "Gamma", keyword: "OPEN", rank: ranks.w3 === undefined ? "E" : ranks.w3, exp_key: "W-3", line: 10, byte_start: 200, tags: tags.w3 || [] }),
+    boardNode({ id: "w4", path: "a.org", title: "Beta", keyword: "WORK", rank: ranks.w4 === undefined ? "M" : ranks.w4, exp_key: "W-4", line: 14, byte_start: 300, tags: tags.w4 || [] }),
+    boardNode({ id: "w5", path: "a.org", title: "Delta", keyword: "WORK", rank: ranks.w5 === undefined ? "N" : ranks.w5, exp_key: "W-5", line: 18, byte_start: 400, tags: tags.w5 || [] }),
+    boardNode({ id: "o1", path: "b.org", title: "Other", keyword: "OPEN", rank: ranks.o1 === undefined ? "Z" : ranks.o1, exp_key: "O-1", line: 2, byte_start: 0, tags: tags.o1 || [] }),
   ];
 }
 
 function createBoardServer(options = {}) {
-  const state = {
+  let state = {
     nodes: makeBoardNodes(options),
     files: [
       {
@@ -638,69 +95,59 @@ function createBoardServer(options = {}) {
     ],
     snapshotRev: 1,
     editing: options.editing !== false,
-    calls: [],
-    ledger: new Map(),
     undo: [],
     redo: [],
-    previews: 0,
   };
-  const revisionOf = (path) => {
-    const file = state.files.find((entry) => entry.path === path);
-    return `file-rev-${path}-${file ? file.rev : 0} (${file ? file.bytes : 0} bytes)`;
-  };
-  const bumpRevision = (path) => {
-    const file = state.files.find((entry) => entry.path === path);
+  function revisionOf(filePath) {
+    const file = state.files.find((entry) => entry.path === filePath);
+    return `file-rev-${filePath}-${file ? file.rev : 0} (${file ? file.bytes : 0} bytes)`;
+  }
+  function bumpRevision(filePath) {
+    const file = state.files.find((entry) => entry.path === filePath);
     if (file) {
       file.rev += 1;
       file.bytes += 7;
     }
     state.snapshotRev += 1;
-    return revisionOf(path);
-  };
-  const nodeById = (id) => state.nodes.find((item) => item.id === id) || null;
-  const fileForPath = (path) => state.files.find((item) => item.path === path) || null;
-  const declaredStates = (path) => {
-    const file = fileForPath(path);
+    return revisionOf(filePath);
+  }
+  function nodeById(id) {
+    return state.nodes.find((item) => item.id === id) || null;
+  }
+  function fileForPath(filePath) {
+    return state.files.find((item) => item.path === filePath) || null;
+  }
+  function fileRecordFor(filePath) {
+    const file = fileForPath(filePath);
+    return makeFileRecord(filePath, revisionOf(filePath), {
+      capture_state: file ? file.capture_state : null,
+      active_states: file ? file.active_states : [],
+      terminal_states: file ? file.terminal_states : [],
+      workflow_supported: file ? file.workflow_supported : false,
+    });
+  }
+  function declaredStates(filePath) {
+    const file = fileForPath(filePath);
     if (!file || !file.workflow_supported) return null;
     return [...file.active_states, ...file.terminal_states];
-  };
-  const isTerminalState = (path, keyword) => {
-    const file = fileForPath(path);
+  }
+  function isTerminalState(filePath, keyword) {
+    const file = fileForPath(filePath);
     return Boolean(file && file.terminal_states.includes(keyword));
-  };
-  const columns = () => {
-    const labels = [];
-    for (const file of state.files) {
-      for (const keyword of [...file.active_states, ...file.terminal_states]) {
-        if (!labels.includes(keyword)) labels.push(keyword);
-      }
-    }
-    return labels.map((label) => {
-      const nodes = state.nodes
-        .filter((item) => item.keyword === label)
-        .sort((left, right) => {
-          const lr = left.rank === null || left.rank === undefined ? null : String(left.rank);
-          const rr = right.rank === null || right.rank === undefined ? null : String(right.rank);
-          if (lr !== null && rr !== null && lr !== rr) return lr < rr ? -1 : 1;
-          if (lr !== null && rr === null) return -1;
-          if (lr === null && rr !== null) return 1;
-          if (left.path !== right.path) return left.path < right.path ? -1 : 1;
-          return left.byte_start - right.byte_start;
-        });
-      return { label, total: nodes.length, nodes };
-    });
-  };
-  const captures = () => ({
-    nodes: clone(state.nodes),
-    files: clone(state.files),
-    snapshotRev: state.snapshotRev,
-  });
-  const restore = (snapshot) => {
+  }
+  function captures() {
+    return {
+      nodes: clone(state.nodes),
+      files: clone(state.files),
+      snapshotRev: state.snapshotRev,
+    };
+  }
+  function restore(snapshot) {
     state.nodes = clone(snapshot.nodes);
     state.files = clone(snapshot.files);
     state.snapshotRev = snapshot.snapshotRev;
-  };
-  const validateState = (item, keyword) => {
+  }
+  function validateState(item, keyword) {
     const declared = declaredStates(item.path);
     if (declared === null) return "file has an unsupported workflow declaration";
     if (!declared.includes(keyword)) {
@@ -710,8 +157,8 @@ function createBoardServer(options = {}) {
       return "invalid workflow transition";
     }
     return null;
-  };
-  const mutate = (method, params, baseRevisions) => {
+  }
+  function mutate(method, params, baseRevisions) {
     const item = nodeById(params.id);
     if (!item) return { error: { code: -32602, message: `unknown node id ${params.id}` } };
     const expected = params.expected_revisions || {};
@@ -801,162 +248,248 @@ function createBoardServer(options = {}) {
       };
     }
     return { error: { code: -32602, message: `unregistered command method ${method}` } };
-  };
-  const validateEnvelope = (params) => {
+  }
+  function validateEnvelope(params) {
     if (params.retry_scope !== "scope-board") return { code: -32004, message: "retry scope does not match" };
     if (typeof params.retry_key !== "string" || !params.retry_key) {
       return { code: -32602, message: "retry_key is required" };
     }
     return null;
-  };
-  const recordUndo = (before) => {
+  }
+  function recordUndo(before) {
     const entry = { before, after: captures() };
     state.undo.push(entry);
     state.redo = [];
     return `undo-${state.undo.length}`;
-  };
-  async function handle(request) {
-    state.calls.push({ method: request.method, params: request.params ? clone(request.params) : null });
+  }
+  function applyBoardMutation(request, sharedState) {
+    if (!sharedState.editing) return rpcError(-32011, "read-only vault");
     const params = request.params || {};
-    switch (request.method) {
-      case "system.ping":
-        return rpcResponse({ status: "ok" });
-      case "system.commands":
-        return rpcResponse({
-          commands: [
-            "node.create",
-            "inbox.capture",
-            "node.set_workflow_state",
-            "node.set_parent",
-            "node.set_rank",
-            "relationship.add",
-            "node.edit_title",
-            "node.archive",
-            "node.delete",
-          ],
-        });
-      case "system.capabilities":
-        return rpcResponse({
-          protocol_version: 1,
-          vault: "BoardVault",
-          vault_id: "vault-board",
-          editing: state.editing,
-          previews: state.editing,
-          undo: state.editing,
-          methods: [
-            "system.capabilities",
-            "system.commands",
-            "system.ping",
-            "view.query",
-            "node.detail",
-            "search.query",
-            "diagnostics.list",
-            "changes.poll",
-            ...(state.editing
-              ? [
-                  "mutations.retry_scope",
-                  "node.edit_title",
-                  "node.set_workflow_state",
-                  "node.set_rank",
-                  "node.set_parent",
-                  "node.complete",
-                  "node.reopen",
-                  "command.preview",
-                  "batch.apply",
-                  "history.undo",
-                  "history.redo",
-                ]
-              : []),
-          ],
-          limits: { view_page_default: 50, history_entries: 200, history_bytes: 20 * 1024 * 1024 },
-        });
-      case "mutations.retry_scope":
-        if (!state.editing) return rpcError(-32601, "method not found");
-        return rpcResponse({ retry_scope: "scope-board" });
-      case "diagnostics.list":
-        return rpcResponse({ vault: "BoardVault", coordination_checked: true, count: 0, diagnostics: [] });
-      case "changes.poll":
-        return rpcResponse({ events: [], cursor: "cursor-1", resync_required: false });
-      case "node.detail": {
-        const item = nodeById(params.id || params.key);
-        if (!item) return rpcError(-32009, `node id not found: ${params.id || params.key}`);
-        const file = fileForPath(item.path) || {
-          path: item.path,
-          revision: revisionOf(item.path),
-          capture_state: null,
-          active_states: [],
-          terminal_states: [],
-          workflow_supported: false,
-        };
-        return rpcResponse({
-          vault: "BoardVault",
-          node: clone(item),
-          file: {
-            path: file.path,
-            revision: revisionOf(item.path),
-            capture_state: file.capture_state,
-            active_states: file.active_states.slice(),
-            terminal_states: file.terminal_states.slice(),
-            workflow_supported: file.workflow_supported,
-          },
-          location: {
-            path: item.path,
-            line: item.line,
-            byte_start: item.byte_start,
-            byte_end: item.byte_end,
-            level: item.level,
-          },
-          span: {
-            byte_start: item.byte_start,
-            byte_end: item.byte_end,
-            subtree_byte_start: item.byte_start,
-            subtree_byte_end: item.byte_end,
-          },
-          body: {
-            byte_start: item.byte_start,
-            byte_end: item.byte_end,
-            line_start: item.line,
-            line_end: item.line,
-            length_bytes: 0,
-            text: "Body text",
-            editable: true,
-            reason: null,
-          },
-          tags: Array.isArray(item.tags) ? item.tags.slice() : [],
-          local_tags: Array.isArray(item.tags) ? item.tags.slice() : [],
-          inherited_tags: [],
-          properties: [],
-          planning: [],
-          checklists: [
-            {
-              state: "unchecked",
-              text: "Checklist item",
-              line: item.line + 1,
-              offset: 0,
-              byte_start: 0,
-              byte_end: 10,
-              marker_byte_start: 0,
-              marker_byte_end: 3,
-            },
-          ],
-          relations: { outgoing: [], incoming: [] },
-          activity: [],
-          activity_recorded: false,
-          workflow: {
-            supported: file.workflow_supported,
-            declaration: "#+TODO: OPEN WORK | SHIPPED",
-            active: file.workflow_supported ? file.active_states.slice() : [],
-            terminal: file.workflow_supported ? file.terminal_states.slice() : [],
-          },
-          lifecycle: { habit: false, repeating: false },
-          children: [],
-          open_subtasks: 0,
-          diagnostics: [],
-          truncated: false,
-        });
+    const invalidEnvelope = validateEnvelope(params);
+    if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);
+    const fingerprint = JSON.stringify({ method: request.method, params });
+    const prior = sharedState.ledger.get(params.retry_key);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) return rpcError(-32004, "retry key already used for a different request");
+      return rpcResponse(prior.result);
+    }
+    const before = captures();
+    const outcome = mutate(request.method, params, null);
+    if (outcome.error) return rpcError(outcome.error.code, outcome.error.message, outcome.error.data);
+    let result = outcome.result;
+    if (outcome.changed) result = { ...result, undo_token: recordUndo(before) };
+    else result = { ...result, undo_token: null };
+    sharedState.ledger.set(params.retry_key, { fingerprint, result });
+    return rpcResponse(result);
+  }
+  function applyBatch(request, sharedState) {
+    if (!sharedState.editing) return rpcError(-32011, "read-only vault");
+    const params = request.params || {};
+    const invalidEnvelope = validateEnvelope(params);
+    if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);
+    if (!Array.isArray(params.items) || params.items.length === 0 || params.items.length > 64) {
+      return rpcError(-32602, "batch.apply requires 1 to 64 items");
+    }
+    const normalized = JSON.stringify({ method: "batch.apply", params });
+    const prior = sharedState.ledger.get(params.retry_key);
+    if (prior) {
+      if (prior.fingerprint !== normalized) return rpcError(-32004, "retry key already used for a different request");
+      return rpcResponse(prior.result);
+    }
+    const baseRevisions = {};
+    for (const file of state.files) baseRevisions[file.path] = revisionOf(file.path);
+    const before = captures();
+    const results = [];
+    let changed = false;
+    let stopped = false;
+    for (let index = 0; index < params.items.length; index += 1) {
+      const item = params.items[index];
+      if (stopped) {
+        results.push({ index, method: item.method, status: "skipped", reason: "stopped after revision conflict" });
+        continue;
       }
-      case "view.query": {
-        let nodes = clone(state.nodes);
+      if (!["node.set_workflow_state", "node.set_rank"].includes(item.method)) {
+        results.push({ index, method: item.method, status: "rejected", error: { code: -32602, message: "unregistered command method" } });
+        continue;
+      }
+      const outcome = mutate(item.method, item.params || {}, baseRevisions);
+      if (outcome.error) {
+        results.push({ index, method: item.method, status: "rejected", error: outcome.error });
+        if (outcome.error.code === -32003) stopped = true;
+        continue;
+      }
+      if (outcome.changed) changed = true;
+      results.push({ index, method: item.method, status: "applied", changed: outcome.changed, result: outcome.result });
+    }
+    let undoToken = null;
+    if (changed) undoToken = recordUndo(before);
+    const result = {
+      changed,
+      stopped,
+      results,
+      actor: "shared-rpc-credential",
+      actor_label: params.actor_label || null,
+      undo_token: undoToken,
+    };
+    sharedState.ledger.set(params.retry_key, { fingerprint: normalized, result });
+    return rpcResponse(result);
+  }
+  function historyStep(undo, params, sharedState) {
+    if (!sharedState.editing) return rpcError(-32011, "read-only vault");
+    const invalidEnvelope = validateEnvelope(params);
+    if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);
+    const entry = undo ? state.undo.pop() : state.redo.pop();
+    if (!entry) return rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
+    const beforeSide = undo ? entry.before : entry.after;
+    const afterSide = undo ? entry.after : entry.before;
+    const current = captures();
+    if (JSON.stringify(current.nodes) !== JSON.stringify(afterSide.nodes)) {
+      if (undo) state.undo.push(entry);
+      else state.redo.push(entry);
+      return rpcError(-32003, "files changed externally: a.org", { paths: ["a.org"] });
+    }
+    const preRevision = new Map(
+      afterSide.files.map((file) => [file.path, revisionOf(file.path)])
+    );
+    restore(beforeSide);
+    if (undo) state.redo.push(entry);
+    else state.undo.push(entry);
+    const files = afterSide.files
+      .map((file) => ({
+        path: file.path,
+        before_revision: preRevision.get(file.path),
+        after_revision: revisionOf(file.path),
+        changed: true,
+      }))
+      .filter((file) => file.before_revision !== file.after_revision);
+    return rpcResponse({
+      changed: true,
+      files,
+      actor: "shared-rpc-credential",
+      actor_label: params.actor_label || null,
+    });
+  }
+  function previewBoardCommand(request, sharedState) {
+    if (!sharedState.editing) return rpcError(-32601, "method not found");
+    const params = request.params || {};
+    const command = params.command;
+    const body = params.params || {};
+    if (!["node.set_workflow_state", "node.set_rank", "node.set_parent"].includes(command)) {
+      return rpcError(-32602, "unregistered command method");
+    }
+    if ("retry_scope" in body || "retry_key" in body) {
+      return rpcError(-32602, "preview must not contain a retry envelope");
+    }
+    const item = nodeById(body.id);
+    if (!item) return rpcError(-32602, `unknown node id ${body.id}`);
+    const expected = body.expected_revisions || {};
+    if (expected[item.path] !== revisionOf(item.path)) {
+      return rpcError(-32003, `files changed externally: ${item.path}`, { paths: [item.path] });
+    }
+    let changed;
+    let extras = { id: item.id };
+    if (command === "node.set_parent") {
+      const parent = nodeById(body.parent);
+      if (!parent) return rpcError(-32602, `unknown parent id ${body.parent}`);
+      if (parent.id === item.id) return rpcError(-32602, "node cannot be its own parent");
+      if (parent.path !== item.path) return rpcError(-32602, "parent must be in the same file");
+      changed = item.parent_id !== parent.id;
+      extras = { id: item.id, parent: parent.id };
+    } else if (command === "node.set_workflow_state") {
+      const invalid = validateState(item, body.state);
+      if (invalid) return rpcError(-32602, invalid);
+      changed = item.keyword !== body.state;
+      extras = { id: item.id };
+    } else {
+      if (typeof body.rank !== "string" || !/^[0-9A-Za-z]{1,64}$/.test(body.rank)) {
+        return rpcError(-32602, "rank must be 1-64 ASCII alphanumeric bytes");
+      }
+      changed = item.rank !== body.rank;
+      extras = { id: item.id };
+    }
+    const file = fileForPath(item.path);
+    const revision = revisionOf(item.path);
+    return rpcResponse(
+      makeCommandPreview(
+        command,
+        [
+          {
+            path: item.path,
+            revision,
+            after_revision: changed ? `preview-after-${item.path}-${(file ? file.rev : 0) + 1}` : revision,
+            changed,
+            hunks: [],
+          },
+        ],
+        extras
+      )
+    );
+  }
+  const methods = [
+    "system.capabilities",
+    "system.commands",
+    "system.ping",
+    "view.query",
+    "node.detail",
+    "search.query",
+    "diagnostics.list",
+    "changes.poll",
+  ];
+  if (state.editing) {
+    methods.push(
+      "mutations.retry_scope",
+      "node.edit_title",
+      "node.set_workflow_state",
+      "node.set_rank",
+      "node.set_parent",
+      "node.complete",
+      "node.reopen",
+      "command.preview",
+      "batch.apply",
+      "history.undo",
+      "history.redo"
+    );
+  }
+  const snapshot = makeSnapshot({
+    vault: "BoardVault",
+    snapshotRevision: "snap-1",
+    today: "2026-12-27",
+    path: "a.org",
+    files: state.files.map((file) => ({
+      path: file.path,
+      revision: revisionOf(file.path),
+      capture_state: file.capture_state,
+      active_states: file.active_states,
+      terminal_states: file.terminal_states,
+      workflow_supported: file.workflow_supported,
+    })),
+    nodes: state.nodes,
+    views: [],
+  });
+  const server = createMockServer(snapshot, {
+    commands: [
+      "node.create",
+      "inbox.capture",
+      "node.set_workflow_state",
+      "node.set_parent",
+      "node.set_rank",
+      "relationship.add",
+      "node.edit_title",
+      "node.archive",
+      "node.delete",
+    ],
+    retryScope: "scope-board",
+    capabilities: {
+      vault: "BoardVault",
+      vault_id: "vault-board",
+      editing: state.editing,
+      methods,
+      limits: { view_page_default: 50, history_entries: 200, history_bytes: 20 * 1024 * 1024 },
+    },
+    handlers: {
+      "view.query": (request, sharedState) => {
+        const params = request.params || {};
+        let nodes = clone(sharedState.nodes);
         const query = params.query || "kind:task archived:false";
         if (params.query) {
           if (params.query.includes("ZeroMatch")) {
@@ -969,7 +502,7 @@ function createBoardServer(options = {}) {
             nodes = nodes.filter((item) => item.keyword === "OPEN");
           }
         }
-        const labels = [...new Set(state.files.flatMap((file) => [...file.active_states, ...file.terminal_states]))];
+        const labels = [...new Set(sharedState.files.flatMap((file) => [...file.active_states, ...file.terminal_states]))];
         const groups = labels.map((label) => {
           const groupNodes = nodes
             .filter((item) => item.keyword === label)
@@ -985,22 +518,15 @@ function createBoardServer(options = {}) {
           return { label, total: groupNodes.length, nodes: groupNodes };
         });
         const flat = nodes;
-        const files = state.files.map((file) => ({
-          path: file.path,
-          revision: revisionOf(file.path),
-          capture_state: file.capture_state,
-          active_states: file.active_states.slice(),
-          terminal_states: file.terminal_states.slice(),
-          workflow_supported: file.workflow_supported,
-        }));
+        const files = sharedState.files.map((file) => fileRecordFor(file.path));
         const response = {
           view: params.view || null,
           label: "Board",
           layout: options.flatFiltered && params.query ? null : "board",
           query,
           today: "2026-12-27",
-          known_revision: `snap-${state.snapshotRev}`,
-          snapshot_revision: `snap-${state.snapshotRev}`,
+          known_revision: `snap-${sharedState.snapshotRev}`,
+          snapshot_revision: `snap-${sharedState.snapshotRev}`,
           files,
           total: flat.length,
           offset: 0,
@@ -1024,197 +550,152 @@ function createBoardServer(options = {}) {
           });
         }
         return rpcResponse(response);
-      }
-      case "command.preview": {
-        const command = params.command;
-        const body = params.params || {};
-        if (!["node.set_workflow_state", "node.set_rank", "node.set_parent"].includes(command)) {
-          return rpcError(-32602, "unregistered command method");
-        }
-        if ("retry_scope" in body || "retry_key" in body) {
-          return rpcError(-32602, "preview must not contain a retry envelope");
-        }
-        state.previews += 1;
-        const item = nodeById(body.id);
-        if (!item) return rpcError(-32602, `unknown node id ${body.id}`);
-        const expected = body.expected_revisions || {};
-        if (expected[item.path] !== revisionOf(item.path)) {
-          return rpcError(-32003, `files changed externally: ${item.path}`, { paths: [item.path] });
-        }
-        if (command === "node.set_parent") {
-          const parent = nodeById(body.parent);
-          if (!parent) return rpcError(-32602, `unknown parent id ${body.parent}`);
-          if (parent.id === item.id) return rpcError(-32602, "node cannot be its own parent");
-          if (parent.path !== item.path) return rpcError(-32602, "parent must be in the same file");
-          const changed = item.parent_id !== parent.id;
-          return rpcResponse({
-            command,
-            changed,
-            id: item.id,
-            parent: parent.id,
-            files: [
-              {
-                path: item.path,
-                revision: revisionOf(item.path),
-                after_revision: changed ? `preview-after-${item.path}-${state.files.find((f) => f.path === item.path).rev + 1}` : revisionOf(item.path),
-                changed,
-                hunks: [],
-              },
-            ],
-          });
-        }
-        if (command === "node.set_workflow_state") {
-          const invalid = validateState(item, body.state);
-          if (invalid) return rpcError(-32602, invalid);
-          const changed = item.keyword !== body.state;
-          return rpcResponse({
-            command,
-            changed,
-            id: item.id,
-            files: [
-              {
-                path: item.path,
-                revision: revisionOf(item.path),
-                after_revision: changed ? `preview-after-${item.path}-${state.files.find((f) => f.path === item.path).rev + 1}` : revisionOf(item.path),
-                changed,
-                hunks: [],
-              },
-            ],
-          });
-        }
-        if (typeof body.rank !== "string" || !/^[0-9A-Za-z]{1,64}$/.test(body.rank)) {
-          return rpcError(-32602, "rank must be 1-64 ASCII alphanumeric bytes");
-        }
-        const changed = item.rank !== body.rank;
-        return rpcResponse({
-          command,
-          changed,
-          id: item.id,
-          files: [
-            {
-              path: item.path,
-              revision: revisionOf(item.path),
-              after_revision: changed ? `preview-after-${item.path}-${state.files.find((f) => f.path === item.path).rev + 1}` : revisionOf(item.path),
-              changed,
-              hunks: [],
+      },
+      "node.detail": (request) => {
+        const params = request.params || {};
+        const item = nodeById(params.id || params.key);
+        if (!item) return rpcError(-32009, `node id not found: ${params.id || params.key}`);
+        const file = fileForPath(item.path);
+        const checklists = [
+          {
+            state: "unchecked",
+            text: "Checklist item",
+            line: item.line + 1,
+            offset: 0,
+            byte_start: 0,
+            byte_end: 10,
+            marker_byte_start: 0,
+            marker_byte_end: 3,
+          },
+        ];
+        return rpcResponse(
+          makeNodeDetail(item, fileRecordFor(item.path), {
+            vault: "BoardVault",
+            body: { text: "Body text", editable: true, reason: null },
+            checklists,
+            workflow: {
+              supported: file ? file.workflow_supported : false,
+              declaration: "#+TODO: OPEN WORK | SHIPPED",
+              active: file && file.workflow_supported ? file.active_states.slice() : [],
+              terminal: file && file.workflow_supported ? file.terminal_states.slice() : [],
             },
-          ],
-        });
-      }
-      case "node.set_workflow_state":
-      case "node.set_rank":
-      case "node.set_parent": {
-        if (!state.editing) return rpcError(-32011, "read-only vault");
-        const invalidEnvelope = validateEnvelope(params);
-        if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);
-        const fingerprint = JSON.stringify({ method: request.method, params });
-        const prior = state.ledger.get(params.retry_key);
-        if (prior) {
-          if (prior.fingerprint !== fingerprint) return rpcError(-32004, "retry key already used for a different request");
-          return rpcResponse(prior.result);
-        }
-        const before = captures();
-        const outcome = mutate(request.method, params, null);
-        if (outcome.error) return rpcError(outcome.error.code, outcome.error.message, outcome.error.data);
-        let result = outcome.result;
-        if (outcome.changed) result = { ...result, undo_token: recordUndo(before) };
-        else result = { ...result, undo_token: null };
-        state.ledger.set(params.retry_key, { fingerprint, result });
-        return rpcResponse(result);
-      }
-      case "batch.apply": {
-        if (!state.editing) return rpcError(-32011, "read-only vault");
-        const invalidEnvelope = validateEnvelope(params);
-        if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);
-        if (!Array.isArray(params.items) || params.items.length === 0 || params.items.length > 64) {
-          return rpcError(-32602, "batch.apply requires 1 to 64 items");
-        }
-        const normalized = JSON.stringify({ method: "batch.apply", params });
-        const prior = state.ledger.get(params.retry_key);
-        if (prior) {
-          if (prior.fingerprint !== normalized) return rpcError(-32004, "retry key already used for a different request");
-          return rpcResponse(prior.result);
-        }
-        const baseRevisions = {};
-        for (const file of state.files) baseRevisions[file.path] = revisionOf(file.path);
-        const before = captures();
-        const results = [];
-        let changed = false;
-        let stopped = false;
-        for (let index = 0; index < params.items.length; index += 1) {
-          const item = params.items[index];
-          if (stopped) {
-            results.push({ index, method: item.method, status: "skipped", reason: "stopped after revision conflict" });
-            continue;
-          }
-          if (!["node.set_workflow_state", "node.set_rank"].includes(item.method)) {
-            results.push({ index, method: item.method, status: "rejected", error: { code: -32602, message: "unregistered command method" } });
-            continue;
-          }
-          const outcome = mutate(item.method, item.params || {}, baseRevisions);
-          if (outcome.error) {
-            results.push({ index, method: item.method, status: "rejected", error: outcome.error });
-            if (outcome.error.code === -32003) stopped = true;
-            continue;
-          }
-          if (outcome.changed) changed = true;
-          results.push({ index, method: item.method, status: "applied", changed: outcome.changed, result: outcome.result });
-        }
-        let undoToken = null;
-        if (changed) undoToken = recordUndo(before);
-        const result = {
-          changed,
-          stopped,
-          results,
-          actor: "shared-rpc-credential",
-          actor_label: params.actor_label || null,
-          undo_token: undoToken,
-        };
-        state.ledger.set(params.retry_key, { fingerprint: normalized, result });
-        return rpcResponse(result);
-      }
-      case "history.undo":
-      case "history.redo": {
-        if (!state.editing) return rpcError(-32011, "read-only vault");
-        const invalidEnvelope = validateEnvelope(params);
-        if (invalidEnvelope) return rpcError(invalidEnvelope.code, invalidEnvelope.message);
-        const undo = request.method === "history.undo";
-        const entry = undo ? state.undo.pop() : state.redo.pop();
-        if (!entry) return rpcError(-32602, undo ? "nothing to undo" : "nothing to redo");
-        const beforeSide = undo ? entry.before : entry.after;
-        const afterSide = undo ? entry.after : entry.before;
-        const current = captures();
-        if (JSON.stringify(current.nodes) !== JSON.stringify(afterSide.nodes)) {
-          if (undo) state.undo.push(entry);
-          else state.redo.push(entry);
-          return rpcError(-32003, "files changed externally: a.org", { paths: ["a.org"] });
-        }
-        const preRevision = new Map(
-          afterSide.files.map((file) => [file.path, revisionOf(file.path)])
+          })
         );
-        restore(beforeSide);
-        if (undo) state.redo.push(entry);
-        else state.undo.push(entry);
-        const files = afterSide.files
-          .map((file) => ({
-            path: file.path,
-            before_revision: preRevision.get(file.path),
-            after_revision: revisionOf(file.path),
-            changed: true,
-          }))
-          .filter((file) => file.before_revision !== file.after_revision);
-        return rpcResponse({
-          changed: true,
-          files,
-          actor: "shared-rpc-credential",
-          actor_label: params.actor_label || null,
-        });
-      }
-      default:
-        return rpcError(-32601, "method not found");
-    }
-  }
-  return { state, handle, revisionOf, bumpRevision };
+      },
+      "command.preview": (request, sharedState) => previewBoardCommand(request, sharedState),
+      "node.set_workflow_state": (request, sharedState) => applyBoardMutation(request, sharedState),
+      "node.set_rank": (request, sharedState) => applyBoardMutation(request, sharedState),
+      "node.set_parent": (request, sharedState) => applyBoardMutation(request, sharedState),
+      "batch.apply": (request, sharedState) => applyBatch(request, sharedState),
+      "history.undo": (request, sharedState) => historyStep(true, request.params || {}, sharedState),
+      "history.redo": (request, sharedState) => historyStep(false, request.params || {}, sharedState),
+      "vault.snapshot": () => rpcError(-32601, "method not found"),
+      "node.edit_title": () => rpcError(-32601, "method not found"),
+    },
+  });
+  Object.assign(server.state, state);
+  state = server.state;
+  Object.assign(server, { revisionOf, bumpRevision });
+  return server;
+}
+
+function setup(server, options = {}) {
+  const doc = createDocument();
+  const clock = createClock();
+  const client = createGatedClient(server, options);
+  let retryCounter = 0;
+  const listeners = new Map();
+  const historyCalls = [];
+  const pathname = options.pathname || "/";
+  const location = {
+    origin: "http://127.0.0.1:4321",
+    pathname,
+    search: "",
+    href: `http://127.0.0.1:4321${pathname}`,
+  };
+  const updateLocation = (url) => {
+    const text = String(url);
+    const index = text.indexOf("?");
+    location.pathname = index < 0 ? text : text.slice(0, index);
+    location.search = index < 0 ? "" : text.slice(index);
+    location.href = `${location.origin}${text}`;
+  };
+  const win = {
+    navigator: {
+      platform: "MacIntel",
+      clipboard: {
+        writes: [],
+        async writeText(value) {
+          win.navigator.clipboard.writes.push(value);
+        },
+      },
+    },
+    crypto: {
+      randomUUID: () => {
+        retryCounter += 1;
+        return `retry-${retryCounter}`;
+      },
+    },
+    location,
+    historyCalls,
+    history: {
+      pushState(state, title, url) {
+        historyCalls.push({ type: "pushState", url });
+        updateLocation(url);
+      },
+      replaceState(state, title, url) {
+        historyCalls.push({ type: "replaceState", url });
+        updateLocation(url);
+      },
+    },
+    addEventListener(type, listener) {
+      const list = listeners.get(type) || [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    emit(type, event) {
+      for (const listener of (listeners.get(type) || []).slice()) listener(event || { type });
+    },
+  };
+  if (typeof options.innerWidth === "number") win.innerWidth = options.innerWidth;
+  if (options.storage) win.localStorage = options.storage;
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: client.fetch,
+    schedule: () => ({ callback: () => {} }),
+    setTimeout: (callback, milliseconds) => clock.setTimeout(callback, milliseconds),
+    clearTimeout: (id) => clock.clearTimeout(id),
+    now: () => new Date(2026, 11, 27, 12, 0, 0),
+  });
+  return { doc, app, client, clock, win };
+}
+
+async function connect(harness) {
+  harness.doc.byId("token").value = "secret-token";
+  await harness.doc.byId("connect").click();
+  await settle();
+}
+
+async function selectBoardTask(harness) {
+  const tab = harness.doc
+    .byId("tabs")
+    .children.find((button) => button.textContent === "Board");
+  assert.ok(tab, "missing Board tab");
+  await tab.click();
+  const card = byClass(harness.doc.byId("view"), "exp-board-card")[0];
+  assert.ok(card, "missing board card");
+  await card.click();
+}
+
+function keydown(doc, target, code, extras = {}) {
+  const event = domEvent(target, code, { repeat: Boolean(extras.repeat), ...extras });
+  doc.emit("keydown", event);
+  return event;
+}
+
+function countSent(client, method) {
+  return client.sent.filter((entry) => entry.method === method).length;
 }
 
 function boardCards(doc) {
@@ -1963,10 +1444,8 @@ test("uncertain pre-write board move reconciles on Reload and explicit retry reu
   assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w2", "w1", "w3", "o1"]);
 
   const lostServer = createBoardServer();
-  const lostHarness = setup(lostServer, {
-    pathname: "/board",
-    failures: [{ method: "node.set_rank", transport: true, message: "lost reply", afterWrite: true }],
-  });
+  const lostGate = createGate("node.set_rank", "lose-after", "lost reply");
+  const lostHarness = setup(lostServer, { pathname: "/board", gates: [lostGate] });
   await openBoard(lostHarness);
   const ldoc = lostHarness.doc;
   await selectBoardCard(lostHarness, "w1");
