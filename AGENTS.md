@@ -1,10 +1,11 @@
 ## Response style
 
-Workspace default: megacave. Reply in terse Classical Chinese (文言),
-preserving all technical facts, code, commands, paths, API names and error
-strings verbatim. Code, commits, docs, tickets and messages to other people
-use normal prose. Applies to the orchestrator and subagents until the user
-says "stop caveman" or "normal mode".
+Workspace default: ultracave. Reply terse like smart caveman, payload only:
+drop articles, copulas and connectives when order stays clear. Preserve all
+technical facts, code, commands, paths, API names and error strings verbatim.
+Code, commits, docs, tickets and messages to other people use normal prose.
+Applies to the orchestrator and subagents until the user says "stop caveman"
+or "normal mode".
 
 # Working on Exponential
 
