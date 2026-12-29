@@ -74,6 +74,12 @@ state. Consider Astra for failure recovery with credible data-loss risks.
 Reserve GPT-6.3 Astra xhigh for exceptional blockers. First isolate the failure
 and explain why a smaller model or narrower task cannot handle it.
 
+Before each factory batch, load the repository skill
+`.opencode/skills/model-allowance/SKILL.md`. Apply its routing rules to
+engineers, reviewers and retries, including work resumed in existing worktrees.
+Use the same rules for later dispatches within a batch. Task requirements set
+the minimum model strength. Available allowance limits subscription routes.
+
 Run at most three OpenAI task agents at a time, each in an isolated worktree.
 At most two may use Terra or Astra, and at most one may use Astra. The remaining
 OpenAI agents use Luna. Commit each verified task with an imperative
