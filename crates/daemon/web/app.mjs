@@ -663,6 +663,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     },
     returnView: null,
     pendingSelectId: null,
+    pendingSearchHitId: null,
     pendingFocus: false,
     filterComposing: false,
     fallbackNotice: "",
@@ -14200,6 +14201,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         state.returnView = {
           url: state.route ? state.route.url : "/search",
           selectedId: state.pendingSelectId || null,
+          searchHitId: hitId,
         };
         return navigate(Modules.workspace.idPath(hitId));
       }],
@@ -18841,6 +18843,16 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       if (source !== state.source || !currentConnection(epoch)) return false;
       if (!response) return false;
       if (!detailStillCurrent()) return false;
+      if (reload) {
+        try {
+          await fetchRevisionProbe();
+        } catch (error) {
+          if (error instanceof ExpiredConnection) return false;
+        }
+        if (source !== state.source || !currentConnection(epoch) || !detailStillCurrent()) {
+          return false;
+        }
+      }
       state.connected = true;
       const model = Modules.workspace.detailToModel(response, localIsoDate());
       state.detail = { model, response, requestedId: target.id || null, requestedKey: target.key || null };
@@ -18881,6 +18893,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         state.pendingFieldRecovery = null;
         openFieldEditor(pending.field, model.node, "detail", { recovered: true });
       }
+      if (!reload) focusDetailHeadingWhenUnfocused(model.node && model.node.id);
       return true;
     } catch (error) {
       if (source !== state.source || !currentConnection(epoch)) return false;
@@ -18957,12 +18970,73 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     }
   }
 
+  function focusDetailHeadingWhenUnfocused(nodeId) {
+    if (!isPaged() || !view) return false;
+    const route = state.route || {};
+    if (route.kind !== "detail" && route.kind !== "key") return false;
+    if (state.peekOpen || modalOwnershipTaken() || titleEditorActive() || composerOpen()) return false;
+    const active = doc.activeElement;
+    if (active && active !== doc.body && active !== doc.documentElement) {
+      if (typeof doc.contains !== "function" || doc.contains(active)) return false;
+    }
+    return restoreLifecycleFocus({ surface: "detail", nodeId: String(nodeId || "") });
+  }
+
+  function restorePendingSearchFocus(epoch) {
+    const hitId = state.pendingSearchHitId;
+    if (!hitId) return false;
+    const attempt = (allowInput) => {
+      if (!currentConnection(epoch) || !state.route || state.route.kind !== "search") return false;
+      const button =
+        view && typeof view.querySelectorAll === "function"
+          ? Array.from(view.querySelectorAll(".exp-search-hit-open")).find(
+              (candidate) => candidate.getAttribute("data-hit-id") === hitId
+            )
+          : null;
+      if (button && focusLiveElement(button)) {
+        state.pendingSearchHitId = null;
+        return true;
+      }
+      if (!allowInput) return false;
+      const input =
+        view && typeof view.querySelector === "function" ? view.querySelector("#search-input") : null;
+      if (input && focusLiveElement(input)) {
+        state.pendingSearchHitId = null;
+        return true;
+      }
+      return false;
+    };
+    if (attempt(false)) return true;
+    const retry = () => {
+      if (attempt(true)) return;
+      if (
+        currentConnection(epoch) &&
+        state.route &&
+        state.route.kind === "search" &&
+        state.pendingSearchHitId === hitId
+      ) {
+        attempt(true);
+      }
+    };
+    if (win && typeof win.requestAnimationFrame === "function") {
+      win.requestAnimationFrame(retry);
+    } else {
+      Promise.resolve()
+        .then(() => Promise.resolve())
+        .then(retry);
+    }
+    return false;
+  }
+
   function goBackFromDetail() {
     if (blockSelectionWhileEditing("Finish or cancel title editing before leaving detail.")) return;
-    const target = state.returnView ? state.returnView.url : isPaged() ? "/tasks" : "/";
-    const selectedId = state.returnView ? state.returnView.selectedId : null;
+    const returnView = state.returnView;
+    const target = returnView ? returnView.url : isPaged() ? "/tasks" : "/";
+    const selectedId = returnView ? returnView.selectedId : null;
+    const searchHitId = returnView && returnView.searchHitId ? String(returnView.searchHitId) : null;
     state.returnView = null;
     if (selectedId) state.pendingSelectId = selectedId;
+    if (searchHitId) state.pendingSearchHitId = searchHitId;
     closePeekForRoute();
     return navigate(target);
   }
@@ -24129,6 +24203,8 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         const input = view && view.querySelector ? view.querySelector("#search-input") : null;
         if (input && typeof input.focus === "function" && !pathChanged) input.focus();
       }
+      if (!currentConnection(id)) return false;
+      restorePendingSearchFocus(id);
     } else if (route.kind === "conflicts") {
       state.workspace = null;
       applyPagedChrome();

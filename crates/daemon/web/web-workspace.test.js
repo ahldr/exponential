@@ -1518,10 +1518,43 @@ test("global search route opens from slash, queries search.query with debounce, 
   assert.equal(callsOf(server, "search.query").at(-1).params.query, "TASK-MAIL");
   const open = byClass(doc.getElementById("view"), "exp-search-hit-open")[0];
   assert.ok(open);
+  assert.equal(open.getAttribute("data-hit-id"), "task-mail");
   await click(open);
   await flush();
   assert.equal(app.state.route.path, "/tasks/task-mail");
   assert.equal(callsOf(server, "node.detail").at(-1).params.id, "task-mail");
+});
+
+test("search detail open focuses heading, Escape restores hit focus, and detail reload refreshes the snapshot revision", async () => {
+  const { doc, app } = await setup({ path: "/search?q=TASK-MAIL" });
+  await flush();
+  const hit = byClass(doc.getElementById("view"), "exp-search-hit-open")[0];
+  assert.ok(hit);
+  assert.equal(hit.getAttribute("data-hit-id"), "task-mail");
+  await click(hit);
+  await flush();
+  assert.equal(app.state.route.kind, "detail");
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-detail-title"));
+  const escape = keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await flush();
+  assert.equal(app.state.route.path, "/search");
+  assert.equal(app.state.route.q, "TASK-MAIL");
+  const restored = byClass(doc.getElementById("view"), "exp-search-hit-open")[0];
+  assert.ok(restored);
+  assert.equal(doc.activeElement, restored);
+  assert.equal(doc.activeElement.getAttribute("data-hit-id"), "task-mail");
+
+  const detail = await setup({ path: "/tasks/task-mail" });
+  await flush();
+  assert.equal(detail.app.state.snapshotRevision, "rev-1");
+  detail.server.state.revision = "rev-2";
+  const reloaded = await detail.app.reloadCurrentRoute();
+  assert.equal(reloaded, true);
+  assert.equal(detail.app.state.snapshotRevision, "rev-2");
+  await detail.app.checkConnection();
+  assert.equal(detail.app.state.stale, false);
+  assert.equal(detail.doc.getElementById("stale").hidden, true);
 });
 
 test("search handles ambiguous hits, empty results, paging, scopes and server errors", async () => {

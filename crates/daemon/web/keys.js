@@ -1768,6 +1768,29 @@ module.exports = (() => {
         return escapeCloseLayer(top, "detail.close");
       }
 
+      if (state.env.surface === "detail") {
+        const command = registry.get("detail.close");
+        if (command) {
+          const target = buildTarget(command, getContext(), 1);
+          const dispatched = dispatchPayload("detail.close", target, {
+            source: "key",
+            args: { layer: "detail" },
+            chord: "Esc",
+          });
+          return {
+            handled: true,
+            prevented: true,
+            dispatched: true,
+            commandId: "detail.close",
+            payload: dispatched.payload,
+            result: dispatched.result,
+            layerClosed: false,
+            restored: null,
+            indicator: indicatorLabel(),
+          };
+        }
+      }
+
       return { handled: false, prevented: false, action: "noop" };
     }
 
