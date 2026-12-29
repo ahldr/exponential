@@ -94,6 +94,17 @@ const INITIAL_HELP = {
 
 const INITIAL_WORKSPACE_VIEW = null;
 
+const INITIAL_SELECTION_TOOLBAR = {
+  visible: false,
+  count: 0,
+  resultCount: 0,
+  loadedCount: 0,
+  actions: [],
+  clearReason: "",
+  pendingLabel: "",
+  reasonLine: "",
+};
+
 const INITIAL_TITLE_PANEL = {
   hidden: true,
   selectionLabel: "",
@@ -124,6 +135,11 @@ export function createUiModel(doc, win) {
   const [detail, setDetailSignal] = createSignal(null);
   const [peek, setPeekSignal] = createSignal(null);
   const [workspaceView, setWorkspaceViewSignal] = createSignal(INITIAL_WORKSPACE_VIEW);
+  const [selectionToolbar, setSelectionToolbarSignal] = createSignal({
+    ...INITIAL_SELECTION_TOOLBAR,
+  });
+  const [contextMenu, setContextMenuSignal] = createSignal(null);
+  const [dialog, setDialogSignal] = createSignal(null);
 
   return {
     document: doc,
@@ -143,6 +159,9 @@ export function createUiModel(doc, win) {
     detail,
     peek,
     workspaceView,
+    selectionToolbar,
+    contextMenu,
+    dialog,
     setShell: (patch) =>
       wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
     setBanners: (patch) =>
@@ -166,5 +185,14 @@ export function createUiModel(doc, win) {
     setPeek: (value) => wrap(() => setPeekSignal(value)),
     setWorkspaceView: (value) =>
       wrap(() => setWorkspaceViewSignal(value === undefined ? INITIAL_WORKSPACE_VIEW : value)),
+    setSelectionToolbar: (value) =>
+      wrap(() =>
+        setSelectionToolbarSignal({
+          ...INITIAL_SELECTION_TOOLBAR,
+          ...(value || {}),
+        })
+      ),
+    setContextMenu: (value) => wrap(() => setContextMenuSignal(value || null)),
+    setDialog: (value) => wrap(() => setDialogSignal(value || null)),
   };
 }

@@ -4,6 +4,7 @@ import { TitleEditPanel } from "./inline-title.jsx";
 import { Help, Palette } from "./overlays.jsx";
 import { KeymapHost } from "./keymap.jsx";
 import { WorkspaceView } from "./workspace.jsx";
+import { DialogHost } from "./dialogs.jsx";
 import { SERVICE_UNAVAILABLE_MESSAGE, UPDATE_MESSAGE } from "../pwa.js";
 
 const NAV_GROUPS = [
@@ -660,6 +661,7 @@ export function UiRoot(props) {
           <Help getHelp={() => ui.help()} actions={props.actions} />
         </div>
         <div id="modal-root" class="exp-modal-root">
+          <DialogHost ui={ui} actions={props.actions} />
           <KeymapHost
             getKeymap={() => ui.keymap()}
             actions={props.actions}
