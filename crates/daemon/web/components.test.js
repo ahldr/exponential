@@ -1069,6 +1069,7 @@ test("design tokens define dark, light and dense values with AA contrast minima"
   assert.match(css, /\.exp-submenu\s*\{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.exp-filter-bar:empty[^}]*display:\s*none/);
   assert.match(css, /\.exp-view-query:empty[^}]*display:\s*none/);
+  assert.match(css, /\.exp-view:has\(\.exp-board\)\s*\{[^}]*padding:\s*0/);
 });
 
 test("boot applies vault-keyed preferences only through the active vault pointer", () => {

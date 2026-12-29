@@ -384,6 +384,7 @@ export function ListView(props) {
   const withDocument = (callback) => withDocumentWindow(doc(), win(), callback);
   let mainScroller = null;
   const [scrollTop, setScrollTop] = createSignal(0);
+  const [viewportVersion, setViewportVersion] = createSignal(0);
   const [forcedIndex, setForcedIndex] = createSignal(null);
   const rowOpens = new Map();
 
@@ -460,8 +461,9 @@ export function ListView(props) {
   }
 
   const windowInfo = createMemo(() => {
+    viewportVersion();
     const total = flat().items.length;
-    const info = computeListWindow({
+    return computeListWindow({
       total,
       scrollTop: scrollTop(),
       viewportHeight: viewportHeight(),
@@ -469,7 +471,6 @@ export function ListView(props) {
       maxItems: MAX_MOUNTED_ROWS,
       pinnedIndices: pinnedIndices(),
     });
-    return info;
   });
 
   const blocks = createMemo(() => {
@@ -530,25 +531,6 @@ export function ListView(props) {
       if (target) return target;
       return null;
     },
-    revealRow(nodeKey) {
-      const entry = flat().items.find(
-        (item) => item.kind === "row" && rowFor(item.identity)?.nodeKey === nodeKey
-      );
-      if (!entry) return false;
-      const index = flat().rowIndex.get(entry.identity);
-      const rowHeight = readRowHeight();
-      const main = mainScroller;
-      if (main && Number.isInteger(index)) {
-        const targetTop = index * rowHeight;
-        const top = Number(main.scrollTop) || 0;
-        const height = viewportHeight();
-        if (targetTop < top || targetTop + rowHeight > top + height) {
-          main.scrollTop = Math.max(0, targetTop - Math.floor(height / 3));
-          withDocument(() => setScrollTop(Number(main.scrollTop) || 0));
-        }
-      }
-      return true;
-    },
   };
 
   if (props.actions.registerWorkspaceView) {
@@ -571,10 +553,38 @@ export function ListView(props) {
       mainScroller.addEventListener("scroll", onScroll, { passive: true });
       onCleanup(() => mainScroller.removeEventListener("scroll", onScroll));
     }
-    const onResize = () => withDocument(() => setScrollTop((value) => value));
+    const refreshViewport = () => {
+      withDocument(() => {
+        setViewportVersion((value) => value + 1);
+        setScrollTop((value) => value);
+      });
+    };
     if (win() && typeof win().addEventListener === "function") {
-      win().addEventListener("resize", onResize);
-      onCleanup(() => win().removeEventListener("resize", onResize));
+      win().addEventListener("resize", refreshViewport);
+      onCleanup(() => win().removeEventListener("resize", refreshViewport));
+    }
+    const MutationObserverCtor =
+      win() && win().MutationObserver
+        ? win().MutationObserver
+        : typeof MutationObserver === "function"
+          ? MutationObserver
+          : null;
+    if (doc() && doc().documentElement && MutationObserverCtor) {
+      const observer = new MutationObserverCtor((records) => {
+        if (
+          records.some(
+            (record) =>
+              record.type === "attributes" && record.attributeName === "data-density"
+          )
+        ) {
+          refreshViewport();
+        }
+      });
+      observer.observe(doc().documentElement, {
+        attributes: true,
+        attributeFilter: ["data-density"],
+      });
+      onCleanup(() => observer.disconnect());
     }
   });
 

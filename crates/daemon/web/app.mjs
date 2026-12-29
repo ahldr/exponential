@@ -6384,6 +6384,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       : Array.isArray(node.inherited_tags)
         ? node.inherited_tags.slice()
         : [];
+    const rawTitle = typeof node.title === "string" ? node.title : "";
     const pendingState = rowPendingState(node);
     const inlineEditor = state.inlineEditor;
     const editing = Boolean(
@@ -6423,8 +6424,8 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       nodeId: String(Modules.workspace.nodeId(node)),
       id: node.id === undefined || node.id === null ? null : String(node.id),
       key: base.key || node.exp_key || "",
-      title: base.title || "",
-      blankTitle: !base.title,
+      title: rawTitle,
+      blankTitle: !rawTitle,
       keyword: node.keyword || base.keyword || "",
       isTerminal: Boolean(node.is_terminal || base.isTerminal),
       priority: node.priority !== undefined ? node.priority : base.priority,
@@ -6435,7 +6436,8 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       scheduled: base.scheduled || "",
       energy: base.energy || "",
       blocked: Boolean(base.blocked),
-      subtaskProgress: base.subtaskProgress || null,
+      subtaskProgress:
+        node.subtaskProgress || node.subtask_progress || base.subtaskProgress || null,
       selected,
       checked,
       active,
@@ -6511,6 +6513,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   }
 
   function publishPagedListView() {
+    if (!solidListViewActive()) return;
     const workspace = state.workspace;
     const route = state.route || {};
     const display = state.display || Modules.workspace.defaultDisplay();
@@ -12386,12 +12389,23 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     );
   }
 
+  function solidListViewActive() {
+    if (!isPaged()) return false;
+    const route = state.route;
+    if (!route) return false;
+    const viewRoute =
+      route.kind === "view" ||
+      route.kind === "query" ||
+      route.kind === "tag" ||
+      (route.kind === "my-work" && route.tab !== "activity") ||
+      (route.kind === "saved-view" &&
+        Boolean(Modules.workspace.routeQuerySpec(route, state.savedViews)));
+    if (!viewRoute) return false;
+    return currentLayout() !== "board";
+  }
+
   function refreshSolidRowDragModel() {
-    if (!isPaged()) return;
-    if (state.route && state.route.kind && ["detail", "key", "search", "conflicts", "settings", "views", "inbox", "placeholder", "not-found", "help"].includes(state.route.kind)) {
-      return;
-    }
-    if (currentLayout() === "board") return;
+    if (!solidListViewActive()) return;
     publishPagedListView();
   }
 

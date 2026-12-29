@@ -313,6 +313,8 @@ test("Solid outline folds persist across refresh and remain independent from man
   await settle();
   const selectedKey = app.state.selectedKey;
   const foldButton = () => rowById(doc, "parent").querySelector(".exp-row-fold");
+  assert.ok(foldButton().parentElement.classList.contains("exp-row-gutter"));
+  assert.ok(foldButton().parentElement.querySelector(".exp-row-checkbox"));
   assert.equal(foldButton().getAttribute("aria-expanded"), "true");
   await click(foldButton());
   await settle();
@@ -513,4 +515,191 @@ test("Solid snapshot outline keeps duplicate-title rows distinct and folds sourc
   await click(rowById(doc, "snap-a").querySelector(".exp-row-fold"));
   await settle();
   assert.ok(rowById(doc, "snap-b"));
+});
+
+test("Solid reconnect cannot replace legacy activity or invalid saved-view routes with loading state", async () => {
+  const activity = await setup({ path: "/my-work?tab=activity" });
+  assert.ok(allText(activity.doc.getElementById("view")).includes("No activity feed in this read-only session"));
+  await activity.app.connectToVault();
+  await settle();
+  assert.ok(allText(activity.doc.getElementById("view")).includes("No activity feed in this read-only session"));
+  assert.equal(allText(activity.doc.getElementById("view")).includes("Loading view…"), false);
+  assert.equal(activity.doc.getElementById("view").querySelector(".exp-list"), null);
+
+  const saved = await setup({ path: "/views/not-real" });
+  assert.ok(allText(saved.doc.getElementById("view")).includes("View not found"));
+  await saved.app.connectToVault();
+  await settle();
+  assert.ok(allText(saved.doc.getElementById("view")).includes("View not found"));
+  assert.equal(allText(saved.doc.getElementById("view")).includes("Loading view…"), false);
+  assert.equal(saved.doc.getElementById("view").querySelector(".exp-list"), null);
+});
+
+test("Solid list rows render blank, priority, tag, blocked, progress, checkbox, peek and overflow primitives", async () => {
+  const storage = memoryStorage();
+  storage.setItem(
+    "exponential.web.display.vault-paged",
+    JSON.stringify({ "view:list": { props: { labels: true } } })
+  );
+  const nodes = [
+    makeNode({
+      id: "blank",
+      exp_key: "BLANK-1",
+      title: "",
+      keyword: "TODO",
+      priority: null,
+      path: "work.org",
+      line: 2,
+      byte_start: 0,
+      byte_end: 10,
+      tags: [],
+    }),
+    makeNode({
+      id: "low",
+      exp_key: "LOW-1",
+      title: "Low task",
+      keyword: "ACTIVE",
+      priority: "C",
+      path: "work.org",
+      line: 4,
+      byte_start: 20,
+      byte_end: 40,
+      tags: ["writing", "docs", "ops"],
+      blocked: true,
+      project: "Launch",
+      deadline: "2026-12-31",
+      scheduled: "2026-12-28",
+      subtaskProgress: { completed: 2, total: 4 },
+    }),
+  ];
+  const handlers = {
+    "view.query": (request) => {
+      const params = request.params || {};
+      if (params.known_revision === "rev-1") {
+        return rpcResponse({ unchanged: true, snapshot_revision: "rev-1", known_revision: "rev-1", today: "2026-12-23" });
+      }
+      return rpcResponse(
+        pageResponse({
+          files: [makeFileRecord("work.org", "rev-1")],
+          total: 2,
+          returned: 2,
+          nodes: clone(nodes),
+        })
+      );
+    },
+  };
+  const { doc, app, client } = await setup({
+    path: "/tasks",
+    storage,
+    handlers,
+    pagedNode: nodes[1],
+  });
+  const blankRow = rowById(doc, "blank");
+  const lowRow = rowById(doc, "low");
+  assert.ok(blankRow && lowRow);
+
+  const blankTitle = blankRow.querySelector(".exp-row-title");
+  assert.equal(blankTitle.textContent, "Untitled task");
+  assert.ok(blankTitle.className.includes("is-blank"));
+  const blankOpen = blankRow.querySelector(".node");
+  assert.match(blankOpen.getAttribute("aria-label"), /^Untitled task/);
+  assert.equal(blankOpen.getAttribute("aria-pressed"), "false");
+  const unset = blankOpen.querySelector(".exp-row-priority");
+  assert.equal(unset.getAttribute("data-level"), "none");
+  assert.equal(unset.getAttribute("data-unset"), "true");
+  assert.equal(unset.getAttribute("aria-hidden"), "true");
+  assert.equal(unset.getAttribute("role"), null);
+  assert.equal(blankOpen.getAttribute("aria-label").includes("priority"), false);
+  const checkbox = blankRow.querySelector(".exp-row-checkbox");
+  assert.equal(checkbox.getAttribute("aria-checked"), "false");
+  await click(checkbox);
+  await settle();
+  assert.deepEqual(app.state.selectedKeys, ["blank"]);
+  assert.equal(checkbox.getAttribute("aria-checked"), "true");
+  assert.equal(checkbox.children.length > 0, true);
+  assert.equal(app.state.route.path, "/tasks");
+  assert.equal(client.sent.filter((entry) => entry.method === "node.detail").length, 0);
+
+  const lowOpen = lowRow.querySelector(".node");
+  const lowPriority = lowOpen.querySelector(".exp-row-priority");
+  assert.equal(lowPriority.getAttribute("data-level"), "low");
+  assert.equal(lowPriority.getAttribute("aria-label"), "Priority: Low");
+  const glyph = lowOpen.querySelector(".exp-status-glyph");
+  assert.equal(glyph.getAttribute("role"), "img");
+  assert.equal(glyph.getAttribute("aria-label"), "State: ACTIVE");
+  assert.equal(glyph.getAttribute("data-kind"), "started");
+  assert.match(lowOpen.getAttribute("aria-label"), /Low task/);
+  assert.match(lowOpen.getAttribute("aria-label"), /Low priority/);
+  assert.match(lowOpen.getAttribute("aria-label"), /Blocked/);
+  assert.match(lowOpen.getAttribute("aria-label"), /Tags writing, docs, ops/);
+  assert.equal(lowRow.querySelectorAll(".exp-label").length, 2);
+  assert.ok(allText(lowRow).includes("+1"));
+  const progress = lowOpen.querySelector(".exp-progress-ring");
+  assert.equal(progress.getAttribute("role"), "progressbar");
+  assert.equal(progress.getAttribute("aria-valuenow"), "2");
+  assert.equal(progress.getAttribute("aria-valuemax"), "4");
+
+  await click(lowRow.querySelector(".exp-row-peek"));
+  await settle();
+  assert.equal(app.state.peekOpen, true);
+  assert.equal(client.sent.filter((entry) => entry.method === "node.detail").at(-1).params.id, "low");
+  keydown(doc, doc.getElementById("peek-region").querySelector(".exp-peek"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(app.state.peekOpen, false);
+
+  await click(rowById(doc, "low").querySelector(".exp-row-overflow"));
+  await settle();
+  const menu = doc.getElementById("context-menu");
+  assert.equal(menu.hidden, false);
+  assert.ok(menu.querySelector('[role="menuitem"][data-command-id="node.delete"]'));
+});
+
+test("Solid list window recomputes on viewport resize and density changes", async () => {
+  const nodes = Array.from({ length: 200 }, (_, index) =>
+    makeNode({
+      id: `task-${index}`,
+      exp_key: `WIN-${index}`,
+      title: `Window ${index}`,
+      path: "work.org",
+      line: index + 2,
+      byte_start: index * 20,
+      byte_end: index * 20 + 10,
+      tags: [],
+    })
+  );
+  const handlers = {
+    "view.query": (request) => {
+      const params = request.params || {};
+      if (params.known_revision === "rev-win-1") {
+        return rpcResponse({ unchanged: true, snapshot_revision: "rev-win-1", known_revision: "rev-win-1", today: "2026-12-23" });
+      }
+      return rpcResponse(
+        pageResponse({
+          files: [makeFileRecord("work.org", "rev-win-1")],
+          known_revision: "rev-win-1",
+          snapshot_revision: "rev-win-1",
+          total: nodes.length,
+          returned: nodes.length,
+          nodes: clone(nodes),
+        })
+      );
+    },
+  };
+  const { doc, win } = await setup({ path: "/tasks", handlers });
+  const main = doc.getElementById("main-content");
+  assert.equal(rows(doc).length, 60);
+  Object.defineProperty(main, "clientHeight", { value: 2000, configurable: true });
+  win.dispatchEvent(new win.Event("resize"));
+  await settle();
+  assert.equal(rows(doc).length, 74);
+
+  const original = win.getComputedStyle.bind(win);
+  win.getComputedStyle = (node) =>
+    node === doc.documentElement
+      ? { getPropertyValue: (name) => (name === "--row-h" ? "32px" : "") }
+      : original(node);
+  doc.documentElement.setAttribute("data-density", "dense");
+  await settle();
+  assert.equal(rows(doc).length, 87);
+  assert.ok(rows(doc).length <= 120);
 });

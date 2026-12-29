@@ -141,7 +141,8 @@ import { renderFixtureList } from "./list-fixture.jsx";
         })
       );
     }
-    view.append(board);
+    const legacyHost = doc.querySelector("[data-legacy-view-host]") || view;
+    legacyHost.append(board);
     view.setAttribute("role", "region");
   }
   function renderFilterBar() {
@@ -739,6 +740,7 @@ import { renderFixtureList } from "./list-fixture.jsx";
   const report = {
     mode,
     errors,
+    boardInLegacyHost: Boolean(q("[data-legacy-view-host] > .exp-board")),
     reading: readingReport,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
     document: {
@@ -773,6 +775,7 @@ import { renderFixtureList } from "./list-fixture.jsx";
       vaultLabel: rect("#vault-label"),
       sidebar: rect("#sidebar"),
       viewHeader: rect("#view-header"),
+      view: rect("#view"),
       filterBar: rect("#filter-bar"),
       main: rect("#main-content"),
       groupHeader: rect(".exp-group-header"),

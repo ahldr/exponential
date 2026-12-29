@@ -542,6 +542,10 @@ test("headless Chrome renders shell, tokens, density, focus and fonts at desktop
 test("headless Chrome verifies board geometry, detail columns and responsive reflow", { skip: skipVisual, timeout: 120000 }, async () => {
   await ready;
   const board = await measure("05-board-dark-1440x900", new URLSearchParams({ mode: "board", theme: "dark" }));
+  assert.equal(board.report.boardInLegacyHost, true, "board renders through the legacy view host");
+  assert.equal(board.report.rects.view.paddingTop, "0px", "board route removes view padding");
+  assert.equal(board.report.rects.view.paddingLeft, "0px", "board route removes view side padding");
+  assert.equal(board.report.rects.view.paddingBottom, "0px", "board route removes view bottom padding");
   assert.equal(board.report.rects.boardColumns.length, 4);
   for (const column of board.report.rects.boardColumns) {
     approx(column.width, 276, 0.5, "board column width");
