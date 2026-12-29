@@ -836,6 +836,61 @@ test("app import/export dialogs validate with preview, apply to session only, sa
   assert.equal(app.keymap.isSingleKeyNavigationEnabled(), true);
 });
 
+test("app import file picker loads JSON and reports unreadable files", async () => {
+  const { doc, app } = await setup();
+  await openKeymapEditor(doc, app);
+  await click(doc.getElementById("keymap-import"));
+  assert.equal(doc.activeElement.id, "keymap-import-text");
+  const input = doc.getElementById("keymap-import-file");
+  const registry = Commands.createRegistry();
+  const base = Keys.createKeymap({ registry, platform: "mac" });
+  const documentValue = base.exportDocument();
+  documentValue.custom = [
+    { commandId: "task.moveGoal", chord: "Mod+Shift+G", scope: "global" },
+  ];
+  const payload = JSON.stringify(documentValue);
+  Object.defineProperty(input, "files", {
+    value: [
+      {
+        name: "shortcuts.json",
+        text: () => Promise.resolve(payload),
+      },
+    ],
+    configurable: true,
+  });
+  fire(input, "change");
+  await flush();
+  await flush();
+  assert.equal(doc.getElementById("keymap-import-text").value, payload);
+  assert.match(doc.getElementById("announcer").textContent, /Loaded shortcuts\.json for validation/);
+  await click(doc.getElementById("keymap-import-preview"));
+  assert.match(allText(doc.getElementById("modal-root")), /Custom bindings: 1/);
+  await click(doc.getElementById("keymap-import-apply"));
+  assert.equal(
+    app.keymap
+      .bindingsForCommand("task.moveGoal")
+      .some((binding) => binding.chord === "Mod+Shift+G"),
+    true
+  );
+
+  await click(doc.getElementById("keymap-import"));
+  const badInput = doc.getElementById("keymap-import-file");
+  Object.defineProperty(badInput, "files", {
+    value: [
+      {
+        name: "bad.json",
+        text: () => Promise.reject(new Error("read failed")),
+      },
+    ],
+    configurable: true,
+  });
+  fire(badInput, "change");
+  await flush();
+  await flush();
+  assert.match(allText(doc.getElementById("modal-root")), /Could not read bad\.json\./);
+  assert.equal(doc.getElementById("keymap-import-file").id, "keymap-import-file");
+});
+
 test("app preferences survive reload in vault-keyed storage and migrate legacy preferences", async () => {
   const storage = memoryStorage();
   const first = await setup({ storage });

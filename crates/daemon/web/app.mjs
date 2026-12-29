@@ -21640,6 +21640,7 @@ function mountApp(options, launch, ui, actions) {
     if (
       target &&
       target.tagName === "INPUT" &&
+      target.type !== "file" &&
       typeof target.setSelectionRange === "function" &&
       previousSelectionStart !== null
     ) {
@@ -21649,7 +21650,11 @@ function mountApp(options, launch, ui, actions) {
         Math.max(start, previousSelectionEnd === null ? start : previousSelectionEnd),
         length
       );
-      target.setSelectionRange(start, end);
+      try {
+        target.setSelectionRange(start, end);
+      } catch (error) {
+        // Some input types reject selection ranges.
+      }
     }
     return entry;
   }
