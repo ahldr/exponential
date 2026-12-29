@@ -276,7 +276,11 @@ share one operation-scoped writer gate in the private coordination directory;
 concurrent cooperating writers serialize or fail on stale revisions, while
 pending move and write journals block both paths with exact bytes preserved.
 Deterministic performance fixtures and the opt-in baseline harness are
-documented in [web performance](docs/web-performance.md).
+documented in [web performance](docs/web-performance.md). Offline, network and
+browser-storage verification against the served release build is documented in
+[web offline](docs/web-offline.md) and reproducible with `just
+web-offline-check` (headless Chrome CDP with an ephemeral profile and
+loopback-only network blocking).
 
 Run `exp diagnose --vault PATH` to report Org diagnostics, malformed saved-view
 definitions and duplicate identities (including saved-view ID collisions),

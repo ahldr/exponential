@@ -85,7 +85,12 @@ model. Example: `rg -n 'function (openPalette|renderPalette)\(' crates/daemon/we
 | Conflicts, export, offline | `renderConflictsRoute`, `publishViewChrome`, `executeExport`, `renderConnectionChrome` | `ui/conflicts.jsx`, `ui/view-chrome.jsx`, `conflicts.js`, `export.js`, `pwa.js`, `sw.js`, `pwa-policy.js` |
 
 `signals.js` is a pure model module and `safe-dom.js` keeps only pure URL/path
-checks; there are no legacy DOM builder modules or hosts.
+checks; there are no legacy DOM builder modules or hosts. `offline_browser.mjs`
+is the repeatable headless Chrome CDP release check (`just web-offline-check`):
+it blocks non-loopback resolution, logs page and service-worker requests, scans
+served assets/CSP/headers, audits localStorage/IndexedDB/Cache Storage/OPFS/SW
+state, and stops the service to verify the cached-shell unavailable state; see
+[`docs/web-offline.md`](../../../docs/web-offline.md).
 Check `app.css` by selector. For shell or bundle changes check
 `../src/web.rs`, `../build.rs`, `index.html`, `sw.js`, `pwa-policy.js`,
 `asset-parity.test.js`, `../tests/web_assets.rs`,

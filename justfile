@@ -44,6 +44,10 @@ web-check:
       node crates/daemon/web/build-web.mjs "$EXP_WEB_BUILD" app client visual; \
       node --test crates/daemon/web/*.test.js crates/daemon/web/*.test.mjs'
 
+# Verify the served release web app offline, storage and network boundaries in headless Chrome.
+web-offline-check *args:
+    nix develop -c sh -eu -c 'cargo build --release --locked -p exponential-daemon --example web && node crates/daemon/web/offline_browser.mjs "$@"' _ {{args}}
+
 # Build the standalone CLI offline with Node removed from PATH.
 cli-standalone-check:
     nix develop -c sh -eu -c '\
