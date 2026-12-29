@@ -15,7 +15,8 @@ superseding decisions before relying on an older document.
 | Timing and fixtures | [Web performance](web-performance.md), [index benchmark](index-benchmark.md) |
 | Platform direction | ADR 0015 for desktop, 0018 for Android. The native desktop and Neovim prototype decisions are historical. |
 
-For one interaction open `web-<topic>.md`: `board`, `bulk`, `capture`,
-`completion`, `conflicts`, `drafts`, `export`, `feedback`, `history`,
-`keymap`, `peek-return`, `reading`, `structure` or `tree`. The files under
-`design/research/` are background, not the starting point for implementation.
+For one interaction open `web-<topic>.md`: `board`, `browser-verification`,
+`bulk`, `capture`, `completion`, `conflicts`, `drafts`, `export`, `feedback`,
+`history`, `keymap`, `peek-return`, `reading`, `structure` or `tree`. The files
+under `design/research/` are background, not the starting point for
+implementation.

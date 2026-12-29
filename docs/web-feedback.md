@@ -377,6 +377,10 @@ vault.
   unsupported by the shared RPC-6 commands and are disabled or rejected with
   explicit reasons.
 - Node DOM tests prove structure, copy, request ordering, IME/dead-key/AltGraph
-  suppression and state transitions with synthetic events. Native browser
-  transport loss, real OS IME composition across locales, screen-reader
-  announcements and cross-browser platform behavior remain manual verification.
+  suppression and state transitions with synthetic events. The served-build
+  Chrome headless run in
+  [web browser verification](web-browser-verification.md) adds browser-level
+  clipboard allow/deny fallback, synthetic composition, multi-tab stale and
+  reserved-shortcut evidence; native browser transport loss, real OS IME
+  composition across locales, VoiceOver announcements and Safari/Gecko behavior
+  remain unverified platform checks.

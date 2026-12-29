@@ -37,7 +37,8 @@ original global descriptors.
 - Real UI in the harness: `web-<feature>.test.js` where feature is `workspace`,
   `list-solid`, `keys`, `tree`, `board`, `structure`, `bulk`, `capture`,
   `complete`, `title-editor`, `fields`, `feedback`, `drafts`, `history`, `shell`,
-  `secondary-solid` or `lifecycle`. `test-fixtures/list-fixture.jsx` renders the
+  `secondary-solid`, `clipboard` or `lifecycle`.
+  `test-fixtures/list-fixture.jsx` renders the
   Solid `ListView` for the visual fixture's list/reading pages;
   `test-fixtures/board-fixture.jsx` renders the Solid `BoardView` for the
   visual fixture's board page; `test-fixtures/task-fixture.jsx` renders the
@@ -53,4 +54,6 @@ original global descriptors.
 - Geometry and CSP: `visual.test.js`, `test-fixtures/visual.mjs` (compiled to
   `$EXP_WEB_BUILD/visual.js`), `CHROME_PATH`. Performance:
   `perf_browser.mjs` and [release harness](../../../../docs/web-performance.md).
+  Served-build browser verification: `browser_verify.mjs` and
+  [web browser verification](../../../../docs/web-browser-verification.md).
   A skipped browser check provides no evidence for native input or VoiceOver.

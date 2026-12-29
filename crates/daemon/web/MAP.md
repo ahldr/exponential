@@ -95,3 +95,9 @@ from the bundled JavaScript.
 
 [UI test selection](test-helpers/MAP.md) · [RPC reads](../src/browser/MAP.md) ·
 [RPC writes](../src/mutation/MAP.md) · [interaction contracts](../../../docs/MAP.md)
+
+`browser_verify.mjs` is the opt-in served-release headless Chrome CDP check for
+the canonical key map, clipboard allow/deny fallback, synthetic composition,
+multi-tab stale propagation, zoom/reflow and reserved shortcuts; run it with
+the built release web example as documented in
+[web browser verification](../../../docs/web-browser-verification.md).

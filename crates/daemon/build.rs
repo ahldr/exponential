@@ -20,6 +20,7 @@ fn notify_web_sources(path: &Path) {
                 Some("js" | "mjs" | "jsx")
             ) && !name.contains(".test.")
                 && !name.starts_with("perf_browser.")
+                && !name.starts_with("browser_verify.")
                 && name != "web_journey_driver.js")
         {
             println!("cargo:rerun-if-changed={}", path.display());
