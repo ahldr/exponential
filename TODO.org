@@ -796,17 +796,24 @@ Depends on: [[id:01a2b7d3-7cb9-7928-9b63-9098714bbb75][WEB-19]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fd93e1401c2][PLAN-2]]
 Split the old calendar/timeline/dependency ticket: this ticket covers S3 month/week/agenda calendar and day panel driven by SCHEDULED, DEADLINE, milestones and repeater occurrences with local wall dates, keyboard navigation, previewed reschedule/complete actions through shared commands, and explicit empty/error/stale states. Roadmap timeline is split to VIEW-16 and dependency graph/cycle diagnostics to VIEW-17; export stays PLAN-11.
-** TODO Verify web board moves update the outline and survive a clean reindex
+** DONE Verify web board moves update the outline and survive a clean reindex
+CLOSED: [2026-12-29 Tue 22:51]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fcaf1a7f34b
 :EXP_KEY: VIEW-7
 :EXP_MODEL: openai/gpt-6-luna#low
 :EXP_REQUIRES: browser
 :END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-29 Tue 22:51]
+:END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fa371363b20][IDX-5]]
 Run browser verification against a temporary vault for both keyboard and pointer board moves: assert the moved card changes only intended Org bytes, updates the outline, survives deleting the index and a fresh scan, preserves IDs, and refuses stale/read-only moves with zero writes. Record supported-browser evidence and list unavailable platform checks as unverified.
+
+Verified 2026-12-29 on integrated master 2b264c91e0c66f28ec5e342da2cc971d61b44da4 (merge of candidate commits 725332b and 09e45b2 from task/view-7 rebased onto 4e750db): added the opt-in headless Chrome CDP verifier `crates/daemon/web/board_browser.mjs` and regression tests `crates/daemon/web/board_browser.test.mjs`, documented in `docs/web-board.md` and `crates/daemon/README.md`. The script writes a temporary vault fixture and private 0700 coordination directories, spawns the served release build with `--lock-dir` for editing runs and without it for the read-only run, parses the printed URL/token without logging it, drives isolated Chrome/159.0.8154.113 (revision `@d5259508ce2741a8a95a777bc5322901f84ffbf2`, Node v24.22.3, macOS 27.3 (26C62) arm64, rustc 1.99.1) through real CDP keyboard/mouse input, and removes the ephemeral profile and temp root on success, failure and SIGINT/SIGTERM; review fixes added startup child termination, post-removal existence checks, truthful profileRemoved/cleaned reporting, a 15 s CDP command timeout and tests for timeout/cleanup failure paths. Recorded run: exit 0, `ok: true`, 15 checks passed, 131 loopback requests, 69 JSON-RPC calls, zero console errors/page exceptions; keyboard Shift+L state+rank, Shift+K/Shift+J rank reorder, Shift+H previous column and state picker produced exact intended keyword/EXP_RANK line changes (`a.org` final 402 bytes SHA-256 `6a7ca75f779d1d24eb9e56db4e0ccfe06817dd5e40e646c5981f67e53e1c1310`, `b.org` final 166 bytes SHA-256 `047d806b5297ec0314b953d25d1be0a024c1a62a4e337060fb4e606ec5889da2`) with only intended lines changed, CRLF/LF preserved, IDs preserved in order, untouched files byte-identical, focus following cards and updated outline rows; pointer 3 px threshold produced no drag/targets/indicator/RPC/write, drag into `WORK` (`data-slot-height="88"`, insertion index 1, announcement) and empty `SHIPPED` (index 0 over `No tasks`) changed only intended bytes, cleared indicators/drop targets with no detail route and focus following cards; undo/redo restored exact bytes; disposable SQLite index delete plus fresh CLI query returned 6 expected tasks and a fresh served process plus rebuilt 2-file/6-node index returned the same order/IDs; external stale edits refused via preview-only keyboard/pointer paths with zero write RPCs and bytes unchanged; read-only server lacked mutation capabilities, refused keyboard/pointer/state picker with zero mutation RPCs and bytes unchanged. Checks: pre-merge `nix develop -c just web-check` 560 passed/0 failed; integrated `nix develop -c just check` passed fmt, build, Clippy `-D warnings`, workspace tests 619 passed/0 failed and web-check 564 passed/0 failed/0 skipped; `nix develop -c node crates/daemon/web/board_browser.mjs` exit 0; `git diff --check` clean. Limits/unverified: Safari/WebKit 27.3, Firefox/Gecko, other Chromium versions and Linux browsers; physical mouse/trackpad/touch/pen hardware, 300 ms touch long-press timing and native pointer capture outside headless Chrome CDP; real IME composition/dead keys/AltGraph; VoiceOver/macOS screen-reader announcements/native accessibility; native mobile/Android device checks.
+
 ** TODO Add web per-view display options with device-local overrides
 :PROPERTIES:
 :ID: 01a2a4f7-18f0-7798-8c11-a14118099e66
