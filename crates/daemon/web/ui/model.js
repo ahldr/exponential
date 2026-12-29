@@ -92,6 +92,8 @@ const INITIAL_HELP = {
   browserFallbacks: [],
 };
 
+const INITIAL_WORKSPACE_VIEW = null;
+
 const INITIAL_TITLE_PANEL = {
   hidden: true,
   selectionLabel: "",
@@ -121,8 +123,11 @@ export function createUiModel(doc, win) {
   const [keymap, setKeymapSignal] = createSignal(null);
   const [detail, setDetailSignal] = createSignal(null);
   const [peek, setPeekSignal] = createSignal(null);
+  const [workspaceView, setWorkspaceViewSignal] = createSignal(INITIAL_WORKSPACE_VIEW);
 
   return {
+    document: doc,
+    window: win,
     shell,
     banners,
     toast,
@@ -137,6 +142,7 @@ export function createUiModel(doc, win) {
     keymap,
     detail,
     peek,
+    workspaceView,
     setShell: (patch) =>
       wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
     setBanners: (patch) =>
@@ -158,5 +164,7 @@ export function createUiModel(doc, win) {
     setKeymap: (value) => wrap(() => setKeymapSignal(value || null)),
     setDetail: (value) => wrap(() => setDetailSignal(value)),
     setPeek: (value) => wrap(() => setPeekSignal(value)),
+    setWorkspaceView: (value) =>
+      wrap(() => setWorkspaceViewSignal(value === undefined ? INITIAL_WORKSPACE_VIEW : value)),
   };
 }

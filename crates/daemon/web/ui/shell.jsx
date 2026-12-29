@@ -3,6 +3,7 @@ import { Icon, Kbd, createInertBinder } from "./primitives.jsx";
 import { TitleEditPanel } from "./inline-title.jsx";
 import { Help, Palette } from "./overlays.jsx";
 import { KeymapHost } from "./keymap.jsx";
+import { WorkspaceView } from "./workspace.jsx";
 import { SERVICE_UNAVAILABLE_MESSAGE, UPDATE_MESSAGE } from "../pwa.js";
 
 const NAV_GROUPS = [
@@ -618,6 +619,15 @@ export function UiRoot(props) {
             >
               <div class="exp-view-shell">
                 <div data-legacy-host="route" class="exp-legacy-host" />
+                <div
+                  id="view"
+                  class="exp-view"
+                  role="region"
+                  aria-live="off"
+                >
+                  <WorkspaceView ui={ui} actions={props.actions} />
+                  <div data-legacy-view-host class="exp-legacy-host" />
+                </div>
                 <TitleEditPanel
                   getModel={() => ui.titlePanel()}
                   getInputModel={() => ui.titleInput()}

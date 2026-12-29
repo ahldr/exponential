@@ -1521,7 +1521,7 @@ svg {
   padding: var(--space-2) var(--list-pad-x) 64px;
 }
 
-.exp-view:has(> .exp-board) {
+.exp-view:has(.exp-board) {
   padding: 0;
 }
 

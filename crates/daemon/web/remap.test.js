@@ -670,7 +670,7 @@ test("app opens shortcut editor from help/palette, traps focus, inerts backgroun
   assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
   assert.notEqual(doc.activeElement, doc.body);
-  assert.notEqual(doc.activeElement, activeNode);
+  assert.equal(doc.activeElement, activeNode, "keyed row DOM and focus are preserved across overlays");
 });
 
 test("app command search opens a binding editor, confirms shadows with a focus-trapped keyboard dialog and resolves conflicts", async () => {

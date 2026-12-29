@@ -265,13 +265,6 @@ module.exports = (() => {
         text: "NORMAL",
       })
     );
-    fragment.append(
-      h(doc, "div", {
-        id: "view",
-        class: "exp-view",
-        "aria-live": "off",
-      })
-    );
     host.append(fragment);
   }
 

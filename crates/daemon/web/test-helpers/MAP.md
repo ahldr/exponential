@@ -4,8 +4,8 @@ Paths are relative to `crates/daemon/web`. Browser UI tests use a fresh jsdom
 instance parsed from the real `index.html` against a loopback URL, with the
 Vite-built CommonJS test client (`client.cjs`) loaded from `EXP_WEB_BUILD`.
 `index.html` now carries only the sprite and `#app-root`; `createApp` mounts the
-Solid shell and legacy mount hosts before the controller queries route/overlay
-elements. Tests never execute shell scripts or fetch resources. Build the
+Solid shell, `#view` workspace host and legacy mount hosts before the controller
+queries route/overlay elements. Tests never execute shell scripts or fetch resources. Build the
 client and run one file from the repository root:
 
 ```sh
@@ -32,9 +32,10 @@ original global descriptors.
   selector parsers; use jsdom and stub only unavailable browser APIs or
   scenario geometry.
 - Real UI in the harness: `web-<feature>.test.js` where feature is `workspace`,
-  `keys`, `tree`, `board`, `structure`, `bulk`, `capture`, `complete`,
-  `title-editor`, `fields`, `feedback`, `drafts`, `history`, `shell` or
-  `lifecycle`.
+  `list-solid`, `keys`, `tree`, `board`, `structure`, `bulk`, `capture`,
+  `complete`, `title-editor`, `fields`, `feedback`, `drafts`, `history`, `shell`
+  or `lifecycle`. `test-fixtures/list-fixture.jsx` renders the Solid `ListView`
+  for the visual fixture's list/reading pages.
   Assert visible state, focus, selected IDs and emitted mutations. Avoid
   call-order assertions; dispose apps before closing windows and keep repeated
   mounts/idempotent disposal covered in `app-lifecycle.test.js`.

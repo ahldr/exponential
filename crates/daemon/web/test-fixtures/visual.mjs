@@ -1,6 +1,7 @@
 import ExpDom from "../dom.js";
 import { createApp } from "../app.mjs";
 import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
+import { renderFixtureList } from "./list-fixture.jsx";
 
 (async function renderVisualFixture() {
   try {
@@ -113,16 +114,12 @@ import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
     }));
   }
   function renderList() {
-    const listWrap = ExpDom.h(doc, "div", { class: "exp-list" });
-    const group = ExpDom.h(doc, "section", { class: "exp-group" });
-    group.append(ExpDom.groupHeader(doc, { label: "ACTIVE", count: 8, status: "ACTIVE" }));
-    const list = ExpDom.h(doc, "div", { class: "nodes exp-group-list", role: "list", "aria-label": "Active tasks" });
-    for (const task of rowsData()) {
-      list.append(ExpDom.taskRow(doc, task, { rowId: `row-${task.id}`, legacyPressed: true }));
-    }
-    group.append(list);
-    listWrap.append(group);
-    view.append(listWrap);
+    view.replaceChildren();
+    renderFixtureList(doc, view, {
+      label: "Active tasks",
+      groups: [{ label: "ACTIVE", count: 8, rows: rowsData() }],
+      actions: false,
+    });
     view.setAttribute("role", "region");
   }
   function renderBoard() {
@@ -144,7 +141,8 @@ import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
         })
       );
     }
-    view.append(board);
+    const legacyHost = doc.querySelector("[data-legacy-view-host]") || view;
+    legacyHost.append(board);
     view.setAttribute("role", "region");
   }
   function renderFilterBar() {
@@ -285,31 +283,16 @@ import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
       );
       return;
     }
-    const container = ExpDom.h(doc, "div", { class: "exp-list" });
-    for (const group of groups) {
-      const section = ExpDom.h(doc, "section", { class: "exp-group" });
-      section.append(ExpDom.groupHeader(doc, { label: group.label, count: group.rows.length }));
-      const list = ExpDom.h(doc, "div", {
-        class: "nodes exp-group-list",
-        role: "list",
-        "aria-label": group.label,
-      });
-      for (const task of group.rows) {
-        const row = ExpDom.taskRow(doc, task, {
-          rowId: `reading-${task.id}`,
-          onOpen: () => {},
-          onToggleSelect: () => {},
-          onPeek: () => {},
-          onOverflow: () => {},
-        });
-        if (task.selected) row.classList.add("is-checked");
-        row.setAttribute("data-selected", String(Boolean(task.selected)));
-        list.append(row);
-      }
-      section.append(list);
-      container.append(section);
-    }
-    view.append(container);
+    view.replaceChildren();
+    renderFixtureList(doc, view, {
+      label: "Backlog",
+      groups: groups.map((group) => ({
+        label: group.label,
+        count: group.rows.length,
+        rows: group.rows,
+      })),
+      actions: true,
+    });
     view.setAttribute("role", "region");
     if (params.get("menu") === "open" || params.get("menu") === "export") {
       const overflow = doc.querySelector("#view-overflow");
@@ -757,6 +740,7 @@ import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
   const report = {
     mode,
     errors,
+    boardInLegacyHost: Boolean(q("[data-legacy-view-host] > .exp-board")),
     reading: readingReport,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
     document: {
@@ -791,6 +775,7 @@ import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
       vaultLabel: rect("#vault-label"),
       sidebar: rect("#sidebar"),
       viewHeader: rect("#view-header"),
+      view: rect("#view"),
       filterBar: rect("#filter-bar"),
       main: rect("#main-content"),
       groupHeader: rect(".exp-group-header"),
