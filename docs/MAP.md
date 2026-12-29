@@ -15,9 +15,11 @@ superseding decisions before relying on an older document.
 | Timing and fixtures | [Web performance](web-performance.md), [index benchmark](index-benchmark.md) |
 | Offline, network and browser storage | [Web offline](web-offline.md), `just web-offline-check`, `crates/daemon/web/offline_browser.mjs` |
 | Platform direction | ADR 0015 for desktop, 0018 for Android. The native desktop and Neovim prototype decisions are historical. |
+| Keyboard acceptance evidence | [Web keyboard verification](web-keyboard-verification.md), [web browser verification](web-browser-verification.md) |
 
 For one interaction open `web-<topic>.md`: `board`, `browser-verification`,
 `bulk`, `capture`, `completion`, `conflicts`, `drafts`, `export`, `feedback`,
-`history`, `keymap`, `peek-return`, `reading`, `structure` or `tree`. The files
+`history`, `keyboard-verification`, `keymap`, `peek-return`, `reading`,
+`structure` or `tree`. The files
 under `design/research/` are background, not the starting point for
 implementation.

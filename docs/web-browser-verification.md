@@ -3,6 +3,11 @@
 **Task:** WEB-4 browser keyboard parity, clipboard, screen-reader smoke and
 browser shortcut-conflict verification on the served build.
 
+The later keyboard-only capture/find/edit/move/complete/reopen/undo acceptance
+run with focus restoration, stale reload/retry and shared-command RPC
+inspection is recorded in
+[web keyboard verification](web-keyboard-verification.md).
+
 ## Reproduce
 
 The opt-in verification script launches the served release build against an
@@ -89,9 +94,10 @@ The script restored the previous system clipboard content without logging it.
   `Browser.setPermission`/`grantPermissions` rather than clicking a native
   browser permission prompt; the real `navigator.clipboard.writeText`
   allow/reject and selection fallback path were exercised.
-- **Observed follow-up (not WEB-4 scope):** mutating from a detail route updates
-  detail content but does not refresh the cached paged snapshot revision;
-  waiting for the 3-second revision probe then marks that detail tab stale even
-  for its own completed write. The verification run checks detail `x` and uses
-  a view-backed Peek completion for undo/redo so this unrelated stale-revision
-  issue stays a recorded follow-up rather than a claimed pass.
+- **Follow-up fixed by VIM-6:** mutating from a detail route previously updated
+  detail content without refreshing the cached paged snapshot revision, so the
+  3-second revision probe marked that detail tab stale even for its own
+  completed write. `loadDetailTarget` now refreshes the snapshot revision after
+  detail reloads; the regression is covered in `web-workspace.test.js` and the
+  real-browser keyboard run in
+  [web keyboard verification](web-keyboard-verification.md).

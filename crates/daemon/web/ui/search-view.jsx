@@ -178,6 +178,7 @@ export function SearchView(props) {
                   <button
                     type="button"
                     class="exp-search-hit-open"
+                    data-hit-id={hit.id}
                     aria-label={`Open ${hit.title}`}
                     onClick={() => props.actions.onSearchOpenHit?.(hit.id)}
                   >

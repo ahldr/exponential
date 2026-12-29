@@ -450,9 +450,15 @@ unavailable-API selection fallback are covered by
 canonical key map, clipboard allow/deny, synthetic composition, multi-tab
 stale, zoom/reflow and reserved-conflict results in
 [`docs/web-browser-verification.md`](../../docs/web-browser-verification.md).
-Real macOS VoiceOver, native OS IME, native browser-menu accelerator
-interception, native permission-prompt UI, native file pickers and
-Safari/Gecko engines remain unverified platform checks.
+`crates/daemon/web/keyboard_browser.mjs` drives the served release build with
+`Input.dispatchKeyEvent` only (no pointer events) through keyboard-only
+capture, find, title edit, same-file move, complete/reopen, undo/redo, detail
+focus restoration, stale conflict reload/retry and shared-command RPC sequence
+checks against a temporary vault and `0700` coordination directory; see
+[`docs/web-keyboard-verification.md`](../../docs/web-keyboard-verification.md).
+Real macOS VoiceOver, native OS IME, physical keyboards, native browser-menu
+accelerator interception, native permission-prompt UI, native file pickers and
+Safari/Gecko/Linux/Windows/mobile engines remain unverified platform checks.
 Shared command feedback checks run with `node --check` on
 `crates/daemon/web/dispatcher.js` and `node --test` on
 `crates/daemon/web/dispatcher.test.js` and `crates/daemon/web/web-feedback.test.js`;

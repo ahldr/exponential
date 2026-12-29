@@ -1841,6 +1841,24 @@ test("Triage, notification Inbox, backlog layouts and board/detail task scopes s
   assert.equal(sent.length, detailSentBefore);
 });
 
+test("Escape on a detail surface without a detail layer dispatches detail.close", () => {
+  const harness = createHarness({
+    view: {
+      viewId: "detail",
+      layout: "detail",
+      surface: "detail",
+      ids: ["a"],
+      activeId: "a",
+      targetKind: null,
+    },
+  });
+  const result = harness.engine.handleKey(keyEvent("Escape"));
+  assert.equal(result.commandId, "detail.close");
+  assert.equal(result.prevented, true);
+  assert.equal(result.dispatched, true);
+  assert.equal(harness.sent.at(-1).commandId, "detail.close");
+});
+
 test("detail and peek layers consume x with enabled or disabled completion and preserve announcements", () => {
   const harness = createHarness();
   const { engine, sent, announcements } = harness;

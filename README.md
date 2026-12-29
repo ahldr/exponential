@@ -133,8 +133,12 @@ a protected-vault warning and documented in
 recorded in [web reading](docs/web-reading.md), and nested Peek return context
 is documented in [web Peek return](docs/web-peek-return.md). The served-build
 browser verification protocol and recorded Chrome/macOS results are in
-[web browser verification](docs/web-browser-verification.md); real macOS
-VoiceOver, native OS IME and non-Chromium browser checks remain unverified. The
+[web browser verification](docs/web-browser-verification.md); the keyboard-only
+capture/find/edit/move/complete/reopen/undo acceptance run, focus and stale
+evidence, and exact-byte RPC sequence are in
+[web keyboard verification](docs/web-keyboard-verification.md). Real macOS
+VoiceOver, native OS IME, physical keyboards and non-Chromium browser checks
+remain unverified. The
 browser preview also serves a read-only conflict centre at `/conflicts` fed by
 `diagnostics.list` for Git
 conflict markers, sync conflict copies, duplicate IDs/keys, schema/malformed
