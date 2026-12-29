@@ -354,7 +354,11 @@ suite there, including the asset-parity test that keeps `web.rs`,
 is covered by Cargo rerun inputs and flake checks).
 `perf_browser.test.mjs` covers the opt-in performance browser probe's startup,
 timeout, signal and cleanup paths; see
-[web performance](../../docs/web-performance.md).
+[web performance](../../docs/web-performance.md). `board_browser.mjs` is the
+opt-in VIEW-7 headless Chrome CDP verification for keyboard/pointer board
+moves, exact bytes, outline refresh, fresh scan, undo/redo and stale/read-only
+refusals against temporary vaults; see
+[web board moves](../../docs/web-board.md#headless-chrome-browser-verification).
 Detail/Peek field tests in `web-fields.test.js` cover preview/apply for every
 field command, inherited-tag origins, pending/duplicate saves, stale and lost
 replies, history labels, focus/scroll refresh, device-local field drafts and
