@@ -1197,6 +1197,91 @@ test("peek x completes and reopens with refreshed peek content and preserved foc
   assert.equal(app.state.history.peekUndo().command, "node.reopen");
 });
 
+test("detail and Peek lifecycle buttons share complete/reopen commands with disabled reasons", async () => {
+  const server = createServer({
+    nodes: [makeNode({ id: "task-1", title: "Button task", keyword: "TODO" })],
+  });
+  const harness = setup(server, { pathname: "/tasks/task-1" });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.getElementById("view");
+  const detailAction = () => byClass(view, "exp-lifecycle-action")[0];
+  assert.ok(detailAction());
+  assert.equal(detailAction().textContent.trim(), "Complete task");
+  assert.equal(detailAction().getAttribute("aria-label"), "Complete task");
+  assert.equal(detailAction().disabled, false);
+  await click(detailAction());
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(client, "command.preview")[0].params.command, "node.complete");
+  assert.equal(sentOf(client, "node.complete").length, 1);
+  assert.equal(server.state.nodes.get("task-1").keyword, "DONE");
+  assert.equal(app.state.detail.model.keyword, "DONE");
+  const detailReopen = detailAction();
+  assert.equal(detailReopen.textContent.trim(), "Reopen task");
+  assert.equal(detailReopen.getAttribute("aria-label"), "Reopen task");
+  await click(detailReopen);
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(client, "node.reopen").length, 1);
+  assert.equal(server.state.nodes.get("task-1").keyword, "TODO");
+  assert.equal(app.state.detail.model.keyword, "TODO");
+  assert.equal(detailAction().textContent.trim(), "Complete task");
+  assert.equal(server.state.writes, 2);
+
+  const peekHarness = setup(
+    createServer({ nodes: [makeNode({ id: "task-1", title: "Peek button", keyword: "TODO" })] }),
+    { pathname: "/tasks" }
+  );
+  await connect(peekHarness);
+  await click(byClass(peekHarness.doc.getElementById("view"), "exp-row-peek")[0]);
+  await settle();
+  await settle();
+  const peek = peekHarness.doc.getElementById("peek-region");
+  const peekAction = () => byClass(peek, "exp-lifecycle-action")[0];
+  assert.ok(peekAction());
+  await click(peekAction());
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(peekHarness.client, "command.preview")[0].params.command, "node.complete");
+  assert.equal(peekHarness.server.state.nodes.get("task-1").keyword, "DONE");
+  assert.equal(peekHarness.app.state.peekOpen, true);
+  assert.equal(peekAction().textContent.trim(), "Reopen task");
+  assert.ok(peek.contains(peekAction()));
+  await click(peekAction());
+  await settle();
+  await settle();
+  await settle();
+  assert.equal(sentOf(peekHarness.client, "node.reopen").length, 1);
+  assert.equal(peekHarness.server.state.nodes.get("task-1").keyword, "TODO");
+  assert.equal(peekAction().textContent.trim(), "Complete task");
+  assert.equal(peekHarness.server.state.writes, 2);
+
+  const readOnly = setup(
+    createServer({
+      nodes: [makeNode({ id: "task-1", title: "Read only", keyword: "TODO" })],
+      editing: false,
+    }),
+    { pathname: "/tasks/task-1" }
+  );
+  await connect(readOnly);
+  const roView = readOnly.doc.getElementById("view");
+  const roAction = byClass(roView, "exp-lifecycle-action")[0];
+  assert.ok(roAction);
+  assert.equal(roAction.disabled, true);
+  assert.match(allText(roView), /Vault is read-only/i);
+  const reasonId = roAction.getAttribute("aria-describedby");
+  assert.ok(reasonId);
+  const reason = allElements(roView, (node) => node.id === reasonId)[0];
+  assert.ok(reason);
+  assert.match(reason.textContent, /Vault is read-only/i);
+  assert.equal(countSent(readOnly.client, "command.preview"), 0);
+  assert.equal(readOnly.server.state.writes, 0);
+});
+
 test("x on list rows and board cards selects the row without completing; completion works from peek", async () => {
   const server = createServer({
     nodes: [makeNode({ id: "task-1", title: "Selectable task", keyword: "TODO" })],

@@ -790,6 +790,31 @@ test("Peek fields commit tags, dates, effort, energy and checklist with shared c
   }
 });
 
+test("detail notes and checklist controls keep labelled states without optimistic writes", async () => {
+  const harness = await setupFields();
+  const { doc, app } = harness;
+  const view = doc.getElementById("view");
+  assert.ok(allText(view).includes("Line one"));
+  assert.ok(allText(view).includes("- [ ] first"));
+  assert.ok(allText(view).includes("- [X] second"));
+  const first = checklistButton(doc, "detail", 120);
+  const second = checklistButton(doc, "detail", 134);
+  assert.ok(first && second);
+  assert.equal(first.getAttribute("role"), "checkbox");
+  assert.equal(first.getAttribute("aria-label"), "Toggle checklist item: - [ ] first");
+  assert.equal(first.getAttribute("aria-checked"), "false");
+  assert.equal(second.getAttribute("aria-label"), "Toggle checklist item: - [X] second");
+  assert.equal(second.getAttribute("aria-checked"), "true");
+  assert.equal(byClass(view, "exp-checklist-item").length, 2);
+  await click(first);
+  await settle();
+  await settle();
+  assert.equal(countSent(harness.client, "node.toggle_checklist"), 1);
+  assert.equal(app.state.history.snapshot().undo[0].label, "Toggle checklist");
+  assert.equal(checklistButton(doc, "detail", 120).getAttribute("aria-checked"), "true");
+  assert.equal(doc.activeElement, checklistButton(doc, "detail", 120));
+});
+
 test("body notes editor commits Mod+Enter, cancels with draft retention, and body unsupported reason disables edit", async () => {
   const harness = await setupFields({}, { storage: memoryStorage() });
   const { doc, app } = harness;
@@ -1318,25 +1343,6 @@ test("read-only Peek and file-level nodes disable fields with reasons and zero R
 
 
 test("Peek renders an empty description section with Edit description and no Show more", async () => {
-  const Surfaces = require("./surfaces.js");
-  const doc = createDocument();
-  const peek = Surfaces.peekPanel(doc, {
-    id: "empty-peek",
-    title: "Empty task",
-    state: "TODO",
-    description: "",
-    properties: [],
-    onEditDescription: () => {},
-    clamped: true,
-    onToggleClamp: () => {},
-  });
-  assert.ok(allText(peek).includes("Description"));
-  assert.ok(allText(peek).includes("No description yet."));
-  const edit = byClass(peek, "exp-field-edit")[0];
-  assert.ok(edit);
-  assert.equal(edit.disabled, false);
-  assert.equal(allText(peek).includes("Show more"), false);
-
   const harness = await setupFields(
     { field: { bodyText: "", bodyEditable: true } },
     { pathname: "/tasks" }
@@ -1345,7 +1351,12 @@ test("Peek renders an empty description section with Edit description and no Sho
   await settle();
   await settle();
   const region = harness.doc.getElementById("peek-region");
-  const editButton = byClass(region, "exp-field-edit")[0];
+  assert.ok(allText(region).includes("Description"));
+  assert.ok(allText(region).includes("No description yet."));
+  assert.equal(allText(region).includes("Show more"), false);
+  const editButtons = byClass(region, "exp-field-edit");
+  assert.equal(editButtons.length, 1);
+  const editButton = editButtons[0];
   assert.ok(editButton);
   assert.equal(editButton.disabled, false);
   await click(editButton);

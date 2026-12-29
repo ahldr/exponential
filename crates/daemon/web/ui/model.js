@@ -119,6 +119,8 @@ export function createUiModel(doc, win) {
   const [palette, setPaletteSignal] = createSignal({ ...INITIAL_PALETTE });
   const [help, setHelpSignal] = createSignal({ ...INITIAL_HELP });
   const [keymap, setKeymapSignal] = createSignal(null);
+  const [detail, setDetailSignal] = createSignal(null);
+  const [peek, setPeekSignal] = createSignal(null);
 
   return {
     shell,
@@ -133,6 +135,8 @@ export function createUiModel(doc, win) {
     palette,
     help,
     keymap,
+    detail,
+    peek,
     setShell: (patch) =>
       wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
     setBanners: (patch) =>
@@ -152,5 +156,7 @@ export function createUiModel(doc, win) {
     setHelp: (value) =>
       wrap(() => setHelpSignal({ ...INITIAL_HELP, ...(value || {}) })),
     setKeymap: (value) => wrap(() => setKeymapSignal(value || null)),
+    setDetail: (value) => wrap(() => setDetailSignal(value)),
+    setPeek: (value) => wrap(() => setPeekSignal(value)),
   };
 }

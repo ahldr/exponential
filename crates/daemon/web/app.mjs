@@ -4,6 +4,7 @@ import LegacyHosts from "./legacy-hosts.js";
 import { createUiModel } from "./ui/model.js";
 import { renderUi } from "./ui/mount.jsx";
 import { createInlineTitleMount } from "./ui/inline-title.jsx";
+import { mountDetailSurface, mountPeekSurface } from "./ui/surface-mount.jsx";
 import Commands from "./commands.js";
 import Keys from "./keys.js";
 import Palette from "./palette.js";
@@ -383,7 +384,7 @@ function mountApp(options, launch, ui, actions) {
       updateComposerUi();
       syncComposerLayer();
     }
-    updateAllFieldFeedbackDom();
+    publishSurfaceModels();
     if (state.inlineEditor) syncInlineTitleEditorDom();
     if (state.bulkDialog) {
       syncBulkModalPending(false);
@@ -466,6 +467,10 @@ function mountApp(options, launch, ui, actions) {
   const viewSearchButton = doc.querySelector("#view-search");
   const peekToggleButton = doc.querySelector("#peek-toggle");
   const peekRegion = doc.querySelector("#peek-region");
+  let detailSurfaceDispose = null;
+  let peekSurfaceDispose = peekRegion
+    ? mountPeekSurface(peekRegion, () => ui.peek())
+    : null;
   let modalRoot = doc.querySelector("#modal-root");
   if (!modalRoot && typeof doc.createElement === "function") {
     modalRoot = doc.createElement("div");
@@ -5434,7 +5439,7 @@ function mountApp(options, launch, ui, actions) {
             engine.updateTopLayerData({ draft: initial, dirty: false });
           }
           state.fieldEditor.shouldFocus = true;
-          updateAllFieldFeedbackDom();
+          publishSurfaceModels();
           syncFieldEditorDom();
         }
       }
@@ -6430,6 +6435,11 @@ function mountApp(options, launch, ui, actions) {
       renderPagedView();
       return;
     }
+    if (state.route && state.route.kind === "detail") {
+      renderDetailView();
+      return;
+    }
+    disposeDetailSurface();
     state.nodeButtons = new Map();
     updateExportControls();
     if (isConflictsRoute()) {
@@ -6437,10 +6447,6 @@ function mountApp(options, launch, ui, actions) {
       viewQuery.textContent =
         "Read-only diagnostics from diagnostics.list. No write commands are available.";
       renderConflictsRoute();
-      return;
-    }
-    if (state.route && state.route.kind === "detail") {
-      renderDetailView();
       return;
     }
     if (state.route && state.route.kind === "search") {
@@ -6855,6 +6861,7 @@ function mountApp(options, launch, ui, actions) {
   function inlineTitleEditorFor(node, surface) {
     if (!state.inlineEditor || !node) return null;
     const editor = state.inlineEditor;
+    if (editor.surface && editor.surface !== surface) return null;
     if (itemId(node) !== editor.nodeId && nodeKey(node) !== editor.nodeKey) return null;
     return buildInlineTitleEditor(node, surface);
   }
@@ -8125,8 +8132,8 @@ function mountApp(options, launch, ui, actions) {
     });
     syncBoardDraggableDom();
     syncInlineTitleEditorDom();
+    publishSurfaceModels();
     syncFieldEditorDom();
-    updateAllFieldFeedbackDom();
     renderSelectionToolbar();
   }
 
@@ -13086,14 +13093,16 @@ function mountApp(options, launch, ui, actions) {
     announceAssertive(text);
   }
 
-  function lifecyclePendingSurface(surface) {
-    if (surface === "detail" && view) {
-      return findByClass(view, "exp-detail") || view || null;
+  function clearLifecyclePendingElements() {
+    const tracked = state.lifecyclePendingElements || [];
+    for (const entry of tracked) {
+      if (entry.root && typeof entry.root.setAttribute === "function") {
+        entry.root.setAttribute("data-pending", "false");
+        entry.root.setAttribute("aria-busy", "false");
+      }
+      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
     }
-    if (surface === "peek" && peekRegion) {
-      return findByClass(peekRegion, "exp-peek") || null;
-    }
-    return null;
+    state.lifecyclePendingElements = [];
   }
 
   function detachDomNode(parent, child) {
@@ -13113,55 +13122,36 @@ function mountApp(options, launch, ui, actions) {
     if (child.parentNode === parent) child.parentNode = null;
   }
 
-  function clearLifecyclePendingDom() {
-    const tracked = state.lifecyclePendingElements || [];
-    for (const entry of tracked) {
-      if (entry.root && typeof entry.root.setAttribute === "function") {
-        entry.root.setAttribute("data-pending", "false");
-        entry.root.setAttribute("aria-busy", "false");
-      }
-      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
-    }
-    state.lifecyclePendingElements = [];
-  }
-
   function syncLifecyclePendingDom() {
-    clearLifecyclePendingDom();
+    clearLifecyclePendingElements();
     const pending = state.lifecyclePending;
-    if (!pending || !isPaged()) return;
-    const target = pending.target || {};
-    let root = null;
-    let labelParent = null;
-    if (target.surface === "detail") {
-      root = lifecyclePendingSurface("detail");
-      labelParent = root;
-    } else if (target.surface === "peek") {
-      root = lifecyclePendingSurface("peek");
-      labelParent = root ? findByClass(root, "exp-peek-body") || root : null;
-    } else {
-      const node = currentNodes().find(
-        (candidate) => candidate && candidate.id && String(candidate.id) === String(target.nodeId || "")
-      );
-      const button = node ? state.nodeButtons.get(nodeKey(node)) : null;
-      root = button && button.parentNode ? button.parentNode : null;
-      labelParent = root;
+    if (!pending || !isPaged()) {
+      publishSurfaceModels();
+      return;
     }
+    const target = pending.target || {};
+    if (target.surface === "detail" || target.surface === "peek") {
+      publishSurfaceModels();
+      return;
+    }
+    const node = currentNodes().find(
+      (candidate) => candidate && candidate.id && String(candidate.id) === String(target.nodeId || "")
+    );
+    const button = node ? state.nodeButtons.get(nodeKey(node)) : null;
+    const root = button && button.parentNode ? button.parentNode : null;
     if (!root) return;
     root.setAttribute("data-pending", "true");
     root.setAttribute("aria-busy", "true");
-    if (!labelParent) return;
     const label = element(
-      target.surface === "detail" || target.surface === "peek" ? "p" : "span",
-      target.surface === "detail" || target.surface === "peek"
-        ? "exp-lifecycle-pending"
-        : "exp-lifecycle-pending exp-node-pending",
+      "span",
+      "exp-lifecycle-pending exp-node-pending",
       pending.saving ? "Saving…" : "Updating status…"
     );
     label.setAttribute("role", "status");
     label.setAttribute("aria-live", "polite");
     label.setAttribute("data-lifecycle-pending-id", String(target.nodeId || ""));
-    labelParent.append(label);
-    state.lifecyclePendingElements.push({ root, parent: labelParent, label });
+    root.append(label);
+    state.lifecyclePendingElements.push({ root, parent: root, label });
   }
 
   function updateLifecyclePendingDom(pending, target) {
@@ -14292,53 +14282,6 @@ function mountApp(options, launch, ui, actions) {
       options,
       returnTarget
     );
-  }
-
-  function buildWorkflowControl(node, surface, model) {
-    const reason = sourceCan("editingAvailable")
-      ? workflowStateUnavailableReason(node)
-      : "Vault is read-only; changing status is disabled.";
-    const labelText = Modules.workspace.stateLabel(node);
-    const label = "State";
-    const id = `${surface}-state-trigger`;
-    const trigger = ExpDom.h(doc, "button", {
-      type: "button",
-      class: "exp-property-trigger exp-workflow-trigger",
-      id,
-      "data-field-trigger": "state",
-      "data-workflow-trigger": "true",
-      "data-field-surface": surface,
-      "aria-label": reason
-        ? `${label}: ${labelText}. ${reason}`
-        : `Change state: ${labelText}`,
-      title: reason || "Change state (s)",
-      disabled: reason ? true : undefined,
-      on: {
-        click: (event) => {
-          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-          if (reason) {
-            announce(reason);
-            return;
-          }
-          dispatchPointerCommand(
-            "node.set_workflow_state",
-            {
-              kind: "nodes",
-              ids: [String(node.id || "")],
-              activeId: String(node.id || ""),
-              nodeKey: nodeKey(node),
-              selectedIds: state.selectedKeys.slice(),
-              count: 1,
-              surface,
-            },
-            {}
-          );
-        },
-      },
-    });
-    trigger.append(ExpDom.statusGlyph(doc, node, { size: 14 }));
-    trigger.append(ExpDom.h(doc, "span", { class: "exp-btn-label", text: labelText }));
-    return trigger;
   }
 
   function relativeCreateTargetNode(target, commandId) {
@@ -17121,6 +17064,11 @@ function mountApp(options, launch, ui, actions) {
   function renderPagedView() {
     if (!view) return;
     captureInlineEditorSelection();
+    if (state.route && state.route.kind === "detail") {
+      renderDetailView();
+      return;
+    }
+    disposeDetailSurface();
     state.nodeButtons = new Map();
     view.replaceChildren();
     if (state.route && state.route.kind === "conflicts") {
@@ -17131,10 +17079,6 @@ function mountApp(options, launch, ui, actions) {
       );
       view.setAttribute("role", "region");
       renderConflictsRoute();
-      return;
-    }
-    if (state.route && state.route.kind === "detail") {
-      renderDetailView();
       return;
     }
     if (state.route && state.route.kind === "search") {
@@ -17582,48 +17526,6 @@ function mountApp(options, launch, ui, actions) {
     applyPreferenceAttributes(merged);
   }
 
-  function renderDetailLoading() {
-    if (view) view.replaceChildren();
-    setViewMeta("Task detail", null, "Loading read-only node detail…");
-    view.setAttribute("role", "region");
-    view.append(ExpDom.loadingState(doc, { variant: "detail", label: "Loading task detail…" }));
-    syncEngineState();
-  }
-
-  function renderDetailErrorPage() {
-    if (view) view.replaceChildren();
-    const error = state.detailError || { title: "Could not load task", reason: "Unknown error" };
-    setViewMeta(error.title || "Task detail", null, error.source || "");
-    view.setAttribute("role", "region");
-    view.append(
-      ExpDom.errorState(doc, {
-        title: error.title || "Could not load task",
-        reason: error.reason || "The node could not be read.",
-        details: error.details || null,
-        onRetry: error.onRetry || (() => reloadCurrentRoute()),
-        retryLabel: error.retryLabel || "Back",
-      })
-    );
-    if (Array.isArray(error.matches) && error.matches.length > 0) {
-      const list = element("div", "exp-diagnostics-list");
-      for (const match of error.matches) {
-        const row = element("div", "exp-diagnostic-row");
-        row.append(element("span", "exp-diagnostic-kind", match.id || match.exp_key || "match"));
-        row.append(element("span", "exp-diagnostic-location", `${match.path || "(unknown)"}:${match.line || 0}`));
-        row.append(element("span", "exp-diagnostic-message", match.title || "(untitled)"));
-        list.append(row);
-      }
-      view.append(list);
-    }
-    if (error.title === "Not found" || error.title === "Ambiguous node") {
-      const searchAction = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Search vault");
-      searchAction.type = "button";
-      searchAction.addEventListener("click", () => navigate("/search"));
-      view.append(searchAction);
-    }
-    syncEngineState();
-  }
-
   function copyText(text, label) {
     const value = String(text || "");
     if (!value) return;
@@ -17788,31 +17690,16 @@ function mountApp(options, launch, ui, actions) {
     }
   }
 
-  function buildInheritedTagList(model, className) {
-    const holder = ExpDom.h(doc, "span", {
-      class: "exp-inherited-tags" + (className ? " " + className : ""),
-    });
+  function inheritedTagEntries(model) {
     const sources = (model && model.inheritedTagSources) || {};
     const inherited = model && Array.isArray(model.inheritedTags) ? model.inheritedTags : [];
-    for (const tag of inherited) {
-      const entry = ExpDom.h(doc, "span", { class: "exp-inherited-tag" });
-      const source = sources[tag] || "inherited";
-      entry.append(
-        ExpDom.tagPill(doc, tag, { inherited: true, source })
-      );
-      entry.append(
-        ExpDom.h(doc, "span", {
-          class: "exp-label-origin",
-          text: `from ${source}`,
-        })
-      );
-      holder.append(entry);
-    }
-    return holder;
+    return inherited.map((tag) => ({
+      tag: String(tag),
+      source: sources[tag] || "inherited",
+    }));
   }
 
-  function buildTagDisplay(node, model) {
-    const holder = ExpDom.h(doc, "span", { class: "exp-field-tags" });
+  function tagDisplayEntries(node, model) {
     const effective =
       model && Array.isArray(model.tags)
         ? model.tags
@@ -17823,122 +17710,313 @@ function mountApp(options, launch, ui, actions) {
       model && Array.isArray(model.inheritedTags) ? model.inheritedTags : []
     );
     const sources = (model && model.inheritedTagSources) || {};
-    if (effective.length === 0) {
-      holder.append(
-        ExpDom.h(doc, "span", { class: "exp-property-value is-empty", text: "Add labels" })
-      );
-      return holder;
+    return effective.map((tag) => ({
+      tag: String(tag),
+      inherited: inherited.has(tag),
+      source: inherited.has(tag) ? sources[tag] || "inherited" : undefined,
+    }));
+  }
+
+  function feedbackViewModel(key) {
+    const feedback = state.fieldFeedback.get(key);
+    const message = feedback && feedback.message ? feedback.message : "";
+    const reloadOffer = Boolean(feedback && feedback.reloadOffer);
+    const copyOffer = Boolean(feedback && feedback.copyOffer);
+    const pending = Boolean(
+      feedback &&
+        (feedback.pending ||
+          feedback.phase === "pending" ||
+          feedback.phase === "saving" ||
+          feedback.phase === "acknowledged")
+    );
+    return {
+      message,
+      phase: feedback ? feedback.phase || "" : "",
+      reloadOffer,
+      copyOffer,
+      pending,
+      locked:
+        pending ||
+        state.stale ||
+        !state.connected ||
+        Boolean(feedback && feedback.reloadOffer && feedback.phase !== "reloaded"),
+      role: reloadOffer ? "alert" : "status",
+      ariaLive: reloadOffer ? "assertive" : "polite",
+    };
+  }
+
+  function fieldEditorHint(field, node, model, editor) {
+    switch (field) {
+      case "priority":
+        return "Clearing priority is unsupported by node.set_priority.";
+      case "energy": {
+        const effective = (model && model.energyEffective) || (node && node.energy) || "";
+        return effective && !editor.draft
+          ? `Inherited value: ${effective}. Removing EXP_ENERGY is unsupported by node.set_energy.`
+          : "Removing EXP_ENERGY to inherit is unsupported by node.set_energy.";
+      }
+      case "tags":
+        return "Edit local tags only; inherited tags stay locked with their origin. Separate tags with commas or spaces.";
+      case "scheduled":
+      case "deadline":
+        return "Enter YYYY-MM-DD, today, tomorrow, +Nd, weekday, or an Org timestamp.";
+      case "effort":
+        return "Use H:MM, such as 0:45.";
+      case "body":
+        return "Mod+Enter or Save applies node.edit_body. Exact CRLF, drawers and unrelated bytes are preserved.";
+      default:
+        return "";
     }
-    for (const tag of effective) {
-      if (inherited.has(tag)) {
-        const entry = ExpDom.h(doc, "span", { class: "exp-inherited-tag" });
-        const source = sources[tag] || "inherited";
-        entry.append(ExpDom.tagPill(doc, tag, { inherited: true, source }));
-        entry.append(
-          ExpDom.h(doc, "span", {
-            class: "exp-label-origin",
-            text: `from ${source}`,
-          })
-        );
-        holder.append(entry);
+  }
+
+  function fieldEditorPlaceholder(field) {
+    return (
+      {
+        tags: "local-tag, another",
+        effort: "H:MM",
+        scheduled: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+        deadline: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
+      }[field] || ""
+    );
+  }
+
+  function handleFieldEditorInput(editor, value, input) {
+    if (!state.fieldEditor || state.fieldEditor !== editor) return false;
+    if (fieldEditorLocked(editor)) {
+      if (input) input.value = editor.draft || "";
+      publishSurfaceModels();
+      return false;
+    }
+    editor.draft = String(value === undefined || value === null ? "" : value);
+    editor.validationError = "";
+    const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    if (top && top.kind === "editor" && top.data) {
+      engine.updateTopLayerData({
+        draft: editor.draft,
+        dirty: editor.draft !== editor.original,
+      });
+    }
+    const currentNode = fieldEditorNode(editor);
+    const currentModel = fieldModelForNode(editor.nodeId);
+    if (currentNode) {
+      const field = editor.field;
+      const mapKey = fieldDraftMapKey(editor.nodeId, field);
+      if (editor.draft !== editor.original) {
+        state.fieldDrafts.set(mapKey, editor.draft);
+        if (!state.fieldBases.has(mapKey)) {
+          const revision = revisionForNode(currentNode, editor.surface);
+          if (revision) state.fieldBases.set(mapKey, { [currentNode.path]: revision });
+        }
+        scheduleFieldDraftSave(currentNode, field, editor.draft, {
+          model: currentModel,
+          surface: editor.surface,
+        });
       } else {
-        holder.append(ExpDom.tagPill(doc, tag, { inherited: false }));
+        state.fieldDrafts.delete(mapKey);
+        state.fieldBases.delete(mapKey);
+        if (state.fieldDraftTimerKey === mapKey) cancelFieldDraftTimer();
+        if (Modules.drafts && storage() && currentDraftStore()) {
+          const store = currentDraftStore();
+          store.remove(fieldDraftId(editor.nodeId, field));
+          state.draftReasserted.delete(fieldDraftId(editor.nodeId, field));
+        }
       }
     }
-    return holder;
+    publishSurfaceModels();
+    return true;
   }
 
-  function fieldTriggerButton(field, node, surface, reason, labelText) {
+  function fieldEditorDescriptor(editor, node, model) {
+    const field = editor.field;
+    const key = editor.key;
     const label = Modules.fields.fieldLabel(field);
-    const trigger = ExpDom.h(doc, "button", {
-      type: "button",
-      class: "exp-property-trigger exp-field-trigger",
-      "data-field-trigger": field,
-      "data-field-surface": surface,
-      "data-field-key": fieldFeedbackKey(itemId(node), field),
-      "aria-label": reason
-        ? `${label}: ${labelText}. ${reason}`
-        : `Edit ${label}: ${labelText}`,
-      title: reason || `Edit ${label}`,
-      disabled: reason ? true : undefined,
-      on: {
-        click: (event) => {
-          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-          if (reason) {
-            announce(reason);
-            return;
-          }
-          openFieldEditor(field, node, surface);
-        },
+    const fieldId = `${editor.surface}-${field}-editor`;
+    const locked = fieldEditorLocked(editor);
+    const pending = fieldSavePending();
+    const feedback = feedbackViewModel(key);
+    const ariaLabel =
+      field === "tags"
+        ? "Edit local tags"
+        : field === "body"
+          ? "Edit description"
+          : `Edit ${label}`;
+    let inputKind = "input";
+    let choices = null;
+    if (field === "priority" || field === "energy") {
+      inputKind = "select";
+      if (field === "priority") {
+        choices = [
+          { value: "", label: "No priority (clearing unsupported)", disabled: true },
+          ...Modules.fields.PRIORITY_CHOICES.map((choice) => ({
+            value: choice.value,
+            label: choice.label,
+          })),
+        ];
+      } else {
+        choices = [
+          { value: "", label: "Inherit (removing EXP_ENERGY unsupported)", disabled: true },
+          ...Modules.fields.ENERGY_CHOICES.map((choice) => ({
+            value: choice.value,
+            label: choice.label,
+          })),
+        ];
+      }
+    } else if (field === "body") {
+      inputKind = "textarea";
+    }
+    return {
+      field,
+      key,
+      label,
+      fieldId,
+      surface: editor.surface,
+      nodeId: editor.nodeId,
+      inputKind,
+      choices,
+      draft: editor.draft,
+      validationError: editor.validationError || "",
+      locked,
+      pending,
+      feedback,
+      hint: fieldEditorHint(field, node, model, editor),
+      placeholder: fieldEditorPlaceholder(field),
+      ariaLabel,
+      inheritedTags: field === "tags" ? inheritedTagEntries(model) : [],
+      onInput: (value, input) => handleFieldEditorInput(editor, value, input),
+      onSelection: () => captureFieldEditorSelection(),
+      registerNodes: (input, wrapper) => {
+        if (state.fieldEditor === editor) editor.nodes = { input, wrapper };
       },
-    });
-    trigger.append(ExpDom.h(doc, "span", { class: "exp-btn-label", text: labelText }));
-    return trigger;
+      clearNodes: (input) => {
+        if (state.fieldEditor === editor && editor.nodes && editor.nodes.input === input) {
+          editor.nodes = null;
+        }
+      },
+      onCommit: () => {
+        if (fieldSavePending()) {
+          announce("Save in progress; wait for the result before saving.");
+          return;
+        }
+        invokeEditorCommand("editor.commit", {});
+      },
+      onCancel: () => invokeEditorCommand("editor.cancel", {}),
+      onReload: () => reloadVault(),
+      onCopy: () => copyText(editor.draft || "", "Draft text"),
+    };
   }
 
-  function updateAllFieldFeedbackDom() {
-    for (const root of [view, peekRegion]) {
-      if (!root) continue;
-      const walk = (node) => {
-        if (!node || typeof node !== "object") return;
-        const attr = (name) =>
-          typeof node.getAttribute === "function" ? node.getAttribute(name) : null;
-        const statusKey = attr("data-field-status");
-        if (statusKey) {
-          const feedback = state.fieldFeedback.get(statusKey);
-          const message = feedback && feedback.message ? feedback.message : "";
-          node.textContent = message;
-          node.hidden = !message;
-          if (!message && typeof node.setAttribute === "function") node.setAttribute("hidden", "");
-          if (message && typeof node.removeAttribute === "function") node.removeAttribute("hidden");
-          if (typeof node.setAttribute === "function") {
-            node.setAttribute("role", feedback && feedback.reloadOffer ? "alert" : "status");
-            node.setAttribute("aria-live", feedback && feedback.reloadOffer ? "assertive" : "polite");
-            node.setAttribute("data-feedback-phase", feedback ? feedback.phase || "" : "");
-          }
-        }
-        const reloadKey = attr("data-field-reload");
-        if (reloadKey) {
-          const feedback = state.fieldFeedback.get(reloadKey);
-          const offer = Boolean(feedback && feedback.reloadOffer);
-          node.hidden = !offer;
-          if (offer && typeof node.removeAttribute === "function") node.removeAttribute("hidden");
-          else if (!offer && typeof node.setAttribute === "function") node.setAttribute("hidden", "");
-        }
-        const copyKey = attr("data-field-copy");
-        if (copyKey) {
-          const feedback = state.fieldFeedback.get(copyKey);
-          const offer = Boolean(feedback && feedback.copyOffer);
-          node.hidden = !offer;
-          if (offer && typeof node.removeAttribute === "function") node.removeAttribute("hidden");
-          else if (!offer && typeof node.setAttribute === "function") node.setAttribute("hidden", "");
-        }
-        const controlKey = attr("data-field-control");
-        if (controlKey) {
-          const feedback = state.fieldFeedback.get(controlKey);
-          const pending = Boolean(
-            feedback &&
-              (feedback.pending ||
-                feedback.phase === "pending" ||
-                feedback.phase === "saving" ||
-                feedback.phase === "acknowledged")
-          );
-          if (typeof node.setAttribute === "function") {
-            node.setAttribute("data-pending", String(pending));
-            node.setAttribute("aria-busy", String(pending));
-            const locked =
-              pending ||
-              state.stale ||
-              !state.connected ||
-              Boolean(feedback && feedback.reloadOffer && feedback.phase !== "reloaded");
-            node.setAttribute("aria-disabled", String(locked));
-          }
-        }
-        for (const child of Array.from(node.children || [])) walk(child);
+  function fieldControlDescriptor(field, node, surface, model) {
+    const label = Modules.fields.fieldLabel(field);
+    const key = fieldFeedbackKey(itemId(node), field);
+    const reason = fieldUnavailableReason(field, node, surface, model);
+    const editorActive = Boolean(
+      state.fieldEditor &&
+        state.fieldEditor.key === key &&
+        state.fieldEditor.surface === surface
+    );
+    const reasonId = `${surface}-${field}-${itemId(node)}-reason`;
+    if (editorActive) {
+      return {
+        kind: "field",
+        field,
+        label,
+        key,
+        surface,
+        disabled: false,
+        reason: "",
+        reasonId,
+        pending: fieldSavePending(),
+        feedback: feedbackViewModel(key),
+        display: { text: "", tags: [] },
+        editor: fieldEditorDescriptor(state.fieldEditor, node, model),
+        onClick: () => {},
+        announceReason: () => {},
       };
-      walk(root);
     }
-    updateFieldEditorDom();
+    const display =
+      field === "tags"
+        ? { text: "Edit labels", tags: tagDisplayEntries(node, model) }
+        : { text: fieldTriggerDisplay(field, node, model), tags: [] };
+    return {
+      kind: "field",
+      field,
+      label,
+      key,
+      surface,
+      disabled: Boolean(reason),
+      reason: reason || "",
+      reasonId,
+      pending: feedbackViewModel(key).pending,
+      feedback: feedbackViewModel(key),
+      display,
+      editor: null,
+      onClick: () => {
+        if (reason) {
+          announce(reason);
+          return;
+        }
+        openFieldEditor(field, node, surface);
+      },
+      announceReason: () => {
+        if (reason) announce(reason);
+      },
+    };
+  }
+
+  function workflowControlDescriptor(node, surface, model) {
+    const reason = sourceCan("editingAvailable")
+      ? workflowStateUnavailableReason(node)
+      : "Vault is read-only; changing status is disabled.";
+    const labelText = Modules.workspace.stateLabel(node);
+    return {
+      kind: "workflow",
+      label: "State",
+      id: `${surface}-state-trigger`,
+      surface,
+      labelText,
+      state: node,
+      disabled: Boolean(reason),
+      reason: reason || "",
+      ariaLabel: reason
+        ? `State: ${labelText}. ${reason}`
+        : `Change state: ${labelText}`,
+      title: reason || "Change state (s)",
+      onClick: () => {
+        if (reason) {
+          announce(reason);
+          return;
+        }
+        dispatchPointerCommand(
+          "node.set_workflow_state",
+          {
+            kind: "nodes",
+            ids: [String(node.id || "")],
+            activeId: String(node.id || ""),
+            nodeKey: nodeKey(node),
+            selectedIds: state.selectedKeys.slice(),
+            count: 1,
+            surface,
+          },
+          {}
+        );
+      },
+    };
+  }
+
+  function publishSurfaceModels() {
+    if (
+      view &&
+      state.route &&
+      (state.route.kind === "detail" || state.route.kind === "key") &&
+      detailSurfaceDispose
+    ) {
+      ui.setDetail(buildDetailSurfaceModel());
+    }
+    if (isPaged() && state.peekOpen && currentPeekFrame()) {
+      ui.setPeek(buildPeekSurfaceModel());
+    } else if (!state.peekOpen) {
+      ui.setPeek(null);
+    }
   }
 
   function fieldEditorLocked(editor) {
@@ -17949,348 +18027,6 @@ function mountApp(options, launch, ui, actions) {
         !state.retryScope ||
         (editor && editor.surface && !fieldSurfaceMatchesRoute(editor.surface))
     );
-  }
-
-  function updateFieldEditorDom() {
-    const editor = state.fieldEditor;
-    if (!editor || !editor.nodes) return;
-    const nodes = editor.nodes;
-    const feedback = state.fieldFeedback.get(editor.key);
-    const pending = fieldSavePending();
-    const locked = fieldEditorLocked(editor);
-    if (nodes.input) {
-      nodes.input.readOnly = locked;
-      if (typeof nodes.input.setAttribute === "function") {
-        if (locked) nodes.input.setAttribute("readonly", "");
-        else nodes.input.removeAttribute("readonly");
-      }
-      if (nodes.input.tagName === "SELECT") {
-        nodes.input.value = editor.draft || "";
-      }
-      if (typeof nodes.input.setAttribute === "function") {
-        nodes.input.setAttribute("aria-disabled", String(locked));
-        nodes.input.setAttribute("data-pending", String(Boolean(pending)));
-        nodes.input.setAttribute("aria-busy", String(Boolean(pending)));
-      }
-    }
-    for (const button of [nodes.saveButton, nodes.cancelButton]) {
-      if (!button || typeof button.setAttribute !== "function") continue;
-      button.setAttribute("aria-disabled", String(Boolean(locked && button === nodes.saveButton)));
-      button.setAttribute("data-pending", String(Boolean(pending)));
-      button.setAttribute("aria-busy", String(Boolean(pending)));
-    }
-    if (nodes.wrapper && typeof nodes.wrapper.setAttribute === "function") {
-      nodes.wrapper.setAttribute("data-pending", String(Boolean(pending)));
-      nodes.wrapper.setAttribute("aria-busy", String(Boolean(pending)));
-      nodes.wrapper.setAttribute("data-feedback-phase", feedback ? feedback.phase || "" : "");
-    }
-    if (nodes.statusNode) {
-      const message = feedback && feedback.message ? feedback.message : "";
-      nodes.statusNode.textContent = message;
-      nodes.statusNode.hidden = !message;
-      if (!message && typeof nodes.statusNode.setAttribute === "function") nodes.statusNode.setAttribute("hidden", "");
-      if (message && typeof nodes.statusNode.removeAttribute === "function") nodes.statusNode.removeAttribute("hidden");
-      if (typeof nodes.statusNode.setAttribute === "function") {
-        nodes.statusNode.setAttribute("role", feedback && feedback.reloadOffer ? "alert" : "status");
-        nodes.statusNode.setAttribute("aria-live", feedback && feedback.reloadOffer ? "assertive" : "polite");
-      }
-    }
-    if (nodes.reloadButton) {
-      const offer = Boolean(feedback && feedback.reloadOffer);
-      nodes.reloadButton.hidden = !offer;
-      if (offer && typeof nodes.reloadButton.removeAttribute === "function") nodes.reloadButton.removeAttribute("hidden");
-      else if (!offer && typeof nodes.reloadButton.setAttribute === "function") nodes.reloadButton.setAttribute("hidden", "");
-    }
-    if (nodes.copyButton) {
-      const offer = Boolean(feedback && feedback.copyOffer);
-      nodes.copyButton.hidden = !offer;
-      if (offer && typeof nodes.copyButton.removeAttribute === "function") nodes.copyButton.removeAttribute("hidden");
-      else if (!offer && typeof nodes.copyButton.setAttribute === "function") nodes.copyButton.setAttribute("hidden", "");
-    }
-    if (nodes.errorNode) {
-      nodes.errorNode.textContent = editor.validationError || "";
-      nodes.errorNode.hidden = !editor.validationError;
-    }
-    if (nodes.input && typeof nodes.input.setAttribute === "function") {
-      nodes.input.setAttribute("aria-invalid", editor.validationError ? "true" : "false");
-    }
-  }
-
-  function buildFieldEditorControl(editor, node, model) {
-    const field = editor.field;
-    const key = editor.key;
-    const label = Modules.fields.fieldLabel(field);
-    const fieldId = `${editor.surface}-${field}-editor`;
-    const wrapper = ExpDom.h(doc, "div", {
-      class: "exp-field-editor",
-      "data-field-editor": field,
-      "data-field-key": key,
-    });
-    let input = null;
-    if (field === "priority" || field === "energy") {
-      input = ExpDom.h(doc, "select", {
-        class: "exp-input exp-field-input",
-        id: fieldId,
-        "data-field-input": field,
-        "aria-label": `Edit ${label}`,
-      });
-      if (field === "priority") {
-        input.append(
-          ExpDom.h(doc, "option", {
-            value: "",
-            disabled: true,
-            text: "No priority (clearing unsupported)",
-          })
-        );
-        for (const choice of Modules.fields.PRIORITY_CHOICES) {
-          input.append(ExpDom.h(doc, "option", { value: choice.value, text: choice.label }));
-        }
-      } else {
-        input.append(
-          ExpDom.h(doc, "option", {
-            value: "",
-            disabled: true,
-            text: "Inherit (removing EXP_ENERGY unsupported)",
-          })
-        );
-        for (const choice of Modules.fields.ENERGY_CHOICES) {
-          input.append(ExpDom.h(doc, "option", { value: choice.value, text: choice.label }));
-        }
-      }
-      input.value = editor.draft || "";
-    } else if (field === "body") {
-      input = ExpDom.h(doc, "textarea", {
-        class: "exp-input exp-field-textarea",
-        id: fieldId,
-        rows: "6",
-        "data-field-input": field,
-        "aria-label": "Edit description",
-      });
-      input.value = editor.draft;
-    } else {
-      const placeholders = {
-        tags: "local-tag, another",
-        effort: "H:MM",
-        scheduled: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
-        deadline: "YYYY-MM-DD or <YYYY-MM-DD Day HH:MM>",
-      };
-      input = ExpDom.h(doc, "input", {
-        type: "text",
-        class: "exp-input exp-field-input" + (field === "effort" ? " exp-mono" : ""),
-        id: fieldId,
-        "data-field-input": field,
-        "aria-label":
-          field === "tags"
-            ? "Edit local tags"
-            : `Edit ${label}`,
-        autocomplete: "off",
-        spellcheck: "false",
-        placeholder: placeholders[field] || "",
-      });
-      input.value = editor.draft;
-    }
-    const hints = {
-      priority: "Clearing priority is unsupported by node.set_priority.",
-      energy: (() => {
-        const effective = (model && model.energyEffective) || (node && node.energy) || "";
-        return effective && !editor.draft
-          ? `Inherited value: ${effective}. Removing EXP_ENERGY is unsupported by node.set_energy.`
-          : "Removing EXP_ENERGY to inherit is unsupported by node.set_energy.";
-      })(),
-      tags:
-        "Edit local tags only; inherited tags stay locked with their origin. Separate tags with commas or spaces.",
-      scheduled: "Enter YYYY-MM-DD, today, tomorrow, +Nd, weekday, or an Org timestamp.",
-      deadline: "Enter YYYY-MM-DD, today, tomorrow, +Nd, weekday, or an Org timestamp.",
-      effort: "Use H:MM, such as 0:45.",
-      body:
-        "Mod+Enter or Save applies node.edit_body. Exact CRLF, drawers and unrelated bytes are preserved.",
-    };
-    wrapper.append(input);
-    if (field === "tags") {
-      const inherited = buildInheritedTagList(model, "exp-field-inherited");
-      if (inherited.children.length > 0) wrapper.append(inherited);
-    }
-    if (hints[field]) {
-      wrapper.append(ExpDom.h(doc, "span", { class: "exp-field-hint", text: hints[field] }));
-    }
-    const errorNode = ExpDom.h(doc, "span", {
-      class: "exp-field-error",
-      id: fieldId + "-error",
-      role: "alert",
-      hidden: !editor.validationError,
-      text: editor.validationError || "",
-    });
-    wrapper.append(errorNode);
-    if (typeof input.setAttribute === "function") {
-      input.setAttribute("aria-describedby", fieldId + "-error");
-    }
-    const actions = ExpDom.h(doc, "div", { class: "exp-field-actions" });
-    const saveButton = ExpDom.h(doc, "button", {
-      type: "button",
-      class: "exp-btn exp-btn-primary exp-btn-sm exp-field-save",
-      text: "Save",
-      on: {
-        click: (event) => {
-          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-          if (fieldSavePending()) {
-            announce("Save in progress; wait for the result before saving.");
-            return;
-          }
-          invokeEditorCommand("editor.commit", {});
-        },
-      },
-    });
-    const cancelButton = ExpDom.h(doc, "button", {
-      type: "button",
-      class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-cancel",
-      text: "Cancel",
-      on: {
-        click: (event) => {
-          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-          invokeEditorCommand("editor.cancel", {});
-        },
-      },
-    });
-    const reloadButton = ExpDom.h(doc, "button", {
-      type: "button",
-      class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-reload",
-      "data-field-reload": key,
-      hidden: true,
-      text: "Reload latest",
-      on: { click: () => reloadVault() },
-    });
-    const copyButton = ExpDom.h(doc, "button", {
-      type: "button",
-      class: "exp-btn exp-btn-ghost exp-btn-sm exp-field-copy",
-      "data-field-copy": key,
-      hidden: true,
-      text: "Copy mine",
-      on: { click: () => copyText(editor.draft || "", "Draft text") },
-    });
-    actions.append(saveButton, cancelButton, reloadButton, copyButton);
-    const statusNode = ExpDom.h(doc, "span", {
-      class: "exp-field-status",
-      "data-field-status": key,
-      role: "status",
-      "aria-live": "polite",
-      hidden: true,
-    });
-    wrapper.append(actions, statusNode);
-    editor.nodes = {
-      input,
-      saveButton,
-      cancelButton,
-      reloadButton,
-      copyButton,
-      statusNode,
-      errorNode,
-      wrapper,
-    };
-    const handleInput = () => {
-      if (!state.fieldEditor || state.fieldEditor !== editor) return;
-      if (fieldEditorLocked(editor)) {
-        input.value = editor.draft || "";
-        updateFieldEditorDom();
-        return;
-      }
-      editor.draft = String(input.value === undefined || input.value === null ? "" : input.value);
-      editor.validationError = "";
-      const top = engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
-      if (top && top.kind === "editor" && top.data) {
-        engine.updateTopLayerData({
-          draft: editor.draft,
-          dirty: editor.draft !== editor.original,
-        });
-      }
-      const currentNode = fieldEditorNode(editor);
-      const currentModel = fieldModelForNode(editor.nodeId);
-      if (currentNode) {
-        const mapKey = fieldDraftMapKey(editor.nodeId, field);
-        if (editor.draft !== editor.original) {
-          state.fieldDrafts.set(mapKey, editor.draft);
-          if (!state.fieldBases.has(mapKey)) {
-            const revision = revisionForNode(currentNode, editor.surface);
-            if (revision) state.fieldBases.set(mapKey, { [currentNode.path]: revision });
-          }
-          scheduleFieldDraftSave(currentNode, field, editor.draft, {
-            model: currentModel,
-            surface: editor.surface,
-          });
-        } else {
-          state.fieldDrafts.delete(mapKey);
-          state.fieldBases.delete(mapKey);
-          if (state.fieldDraftTimerKey === mapKey) cancelFieldDraftTimer();
-          if (Modules.drafts && storage() && currentDraftStore()) {
-            const store = currentDraftStore();
-            store.remove(fieldDraftId(editor.nodeId, field));
-            state.draftReasserted.delete(fieldDraftId(editor.nodeId, field));
-          }
-        }
-      }
-      updateFieldEditorDom();
-    };
-    input.addEventListener("input", handleInput);
-    if (field === "priority" || field === "energy") {
-      input.addEventListener("change", handleInput);
-    }
-    input.addEventListener("keyup", captureFieldEditorSelection);
-    input.addEventListener("select", captureFieldEditorSelection);
-    input.addEventListener("click", captureFieldEditorSelection);
-    if (editor.validationError) {
-      if (typeof input.focus === "function" && !editor.shouldFocus) input.focus();
-    }
-    return wrapper;
-  }
-
-  function buildFieldControl(field, node, surface, model) {
-    const key = fieldFeedbackKey(itemId(node), field);
-    const reason = fieldUnavailableReason(field, node, surface, model);
-    const wrapper = ExpDom.h(doc, "div", {
-      class: "exp-property-value exp-field-control",
-      "data-field-control-row": field,
-      "data-field-key": key,
-    });
-    const editorActive = Boolean(
-      state.fieldEditor &&
-        state.fieldEditor.key === key &&
-        state.fieldEditor.surface === surface
-    );
-    if (editorActive) {
-      wrapper.append(buildFieldEditorControl(state.fieldEditor, node, model));
-      return wrapper;
-    }
-    const label = Modules.fields.fieldLabel(field);
-    if (field === "tags") {
-      wrapper.append(buildTagDisplay(node, model));
-      wrapper.append(fieldTriggerButton(field, node, surface, reason, "Edit labels"));
-    } else {
-      const display = fieldTriggerDisplay(field, node, model);
-      wrapper.append(fieldTriggerButton(field, node, surface, reason, display));
-    }
-    if (reason) {
-      const reasonId = `${surface}-${field}-${itemId(node)}-reason`;
-      wrapper.append(
-        ExpDom.h(doc, "span", {
-          class: "exp-field-reason",
-          id: reasonId,
-          text: reason,
-        })
-      );
-      const trigger = findDescendant(wrapper, (candidate) =>
-        candidate && candidate.getAttribute && candidate.getAttribute("data-field-trigger") === field
-      );
-      if (trigger) trigger.setAttribute("aria-describedby", reasonId);
-    }
-    wrapper.append(
-      ExpDom.h(doc, "span", {
-        class: "exp-field-status",
-        "data-field-status": key,
-        role: "status",
-        "aria-live": "polite",
-        hidden: true,
-      })
-    );
-    return wrapper;
   }
 
   function fieldEditorTarget() {
@@ -18349,7 +18085,7 @@ function mountApp(options, launch, ui, actions) {
         if (state.fieldEditor.nodes && state.fieldEditor.nodes.input) {
           state.fieldEditor.nodes.input.focus();
         }
-        updateFieldEditorDom();
+        publishSurfaceModels();
         return true;
       }
       announce("Finish or cancel the active field edit before editing another field.");
@@ -18465,7 +18201,6 @@ function mountApp(options, launch, ui, actions) {
   function syncFieldEditorDom() {
     const editor = state.fieldEditor;
     if (!editor) return false;
-    updateFieldEditorDom();
     const input = editor.nodes && editor.nodes.input;
     if (!input) return false;
     if (
@@ -18605,7 +18340,7 @@ function mountApp(options, launch, ui, actions) {
           : false;
       if (!restored) focusFieldTrigger(editor.field, surface);
     }
-    updateAllFieldFeedbackDom();
+    publishSurfaceModels();
     return true;
   }
 
@@ -18757,7 +18492,7 @@ function mountApp(options, launch, ui, actions) {
         const existing = state.fieldFeedback.get(key);
         if (existing) {
           state.fieldFeedback.set(key, reconciledFieldFeedback(existing, key));
-          updateAllFieldFeedbackDom();
+          publishSurfaceModels();
           syncEngineState();
         }
         return;
@@ -18776,14 +18511,14 @@ function mountApp(options, launch, ui, actions) {
         entry.message =
           feedback.phase === "saving" && feedback.savingVisible ? "Saving…" : "Pending…";
         state.fieldFeedback.set(key, entry);
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         syncEngineState();
         return;
       }
       if (feedback.phase === "acknowledged") {
         entry.message = "Save accepted; refreshing the current vault…";
         state.fieldFeedback.set(key, entry);
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         syncEngineState();
         return;
       }
@@ -18807,7 +18542,7 @@ function mountApp(options, launch, ui, actions) {
             closeLayer: true,
           });
         } else {
-          updateAllFieldFeedbackDom();
+          publishSurfaceModels();
         }
         state.editNotice = unchanged ? "No change; reloaded current vault." : "Saved.";
         announce(unchanged ? "No change." : "Saved.");
@@ -18830,7 +18565,7 @@ function mountApp(options, launch, ui, actions) {
           reloadOffer: true,
           copyOffer: context.draft !== null && context.draft !== undefined,
         });
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         announceAssertive("This file changed. Your draft is here.");
         syncEngineState();
         return;
@@ -18851,7 +18586,7 @@ function mountApp(options, launch, ui, actions) {
           reloadOffer: true,
           copyOffer: context.draft !== null && context.draft !== undefined,
         });
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         announceAssertive("Save refused by a retry conflict.");
         syncEngineState();
         return;
@@ -18880,7 +18615,7 @@ function mountApp(options, launch, ui, actions) {
           reloadOffer: true,
           copyOffer: context.draft !== null && context.draft !== undefined,
         });
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         announceAssertive(state.editNotice);
         syncEngineState();
         return;
@@ -18916,7 +18651,7 @@ function mountApp(options, launch, ui, actions) {
           reloadOffer: true,
           copyOffer: context.draft !== null && context.draft !== undefined,
         });
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         announceAssertive("Save completed, but reloading the vault failed.");
         syncEngineState();
         return;
@@ -18944,7 +18679,7 @@ function mountApp(options, launch, ui, actions) {
           reloadOffer: false,
           copyOffer: context.draft !== null && context.draft !== undefined,
         });
-        updateAllFieldFeedbackDom();
+        publishSurfaceModels();
         announceAssertive(state.editNotice);
         syncEngineState();
         return;
@@ -18985,7 +18720,7 @@ function mountApp(options, launch, ui, actions) {
         `Save outcome is uncertain. Reload and inspect the vault before retrying; do not resubmit blindly. ${message}`
       );
       announceAssertive(message);
-      updateAllFieldFeedbackDom();
+      publishSurfaceModels();
       syncEngineState();
     } else if (outcome.kind === "suppressed") {
       announce("A save is already in progress.");
@@ -19006,7 +18741,7 @@ function mountApp(options, launch, ui, actions) {
         : "Reload the current vault before saving; this view is stale.";
       state.editNotice = reason;
       announce(reason);
-      updateFieldEditorDom();
+      publishSurfaceModels();
       return { kind: "failed", error: { message: reason } };
     }
     captureFieldEditorSelection();
@@ -19015,7 +18750,7 @@ function mountApp(options, launch, ui, actions) {
     const reason = fieldUnavailableReason(editor.field, node, editor.surface, model);
     if (reason) {
       editor.validationError = reason;
-      updateFieldEditorDom();
+      publishSurfaceModels();
       announceAssertive(reason);
       return { kind: "failed", error: { message: reason } };
     }
@@ -19029,7 +18764,7 @@ function mountApp(options, launch, ui, actions) {
     });
     if (!validation.ok) {
       editor.validationError = validation.error;
-      updateFieldEditorDom();
+      publishSurfaceModels();
       if (editor.nodes && editor.nodes.input && typeof editor.nodes.input.focus === "function") {
         editor.nodes.input.focus();
       }
@@ -19040,7 +18775,7 @@ function mountApp(options, launch, ui, actions) {
     if (!revision) {
       const message = "Cannot find the file revision for this node.";
       editor.validationError = message;
-      updateFieldEditorDom();
+      publishSurfaceModels();
       announceAssertive(message);
       return { kind: "failed", error: { message } };
     }
@@ -19179,12 +18914,20 @@ function mountApp(options, launch, ui, actions) {
     return (Array.isArray(model.checklists) ? model.checklists : []).map((item) => {
       const offset = Number(item.offset !== undefined ? item.offset : item.byte_start) || 0;
       const key = checklistFeedbackKey(nodeId, offset);
+      const feedback = feedbackViewModel(key);
       return {
         ...item,
         offset,
+        state: item.state || (item.checked ? "checked" : "unchecked"),
+        checked: item.state === "checked",
+        label: String(item.text || ""),
         disabled: Boolean(persistentReason),
         disabledReason: reason || "",
+        reason: reason || "",
+        locked: feedback.locked,
+        pending: feedback.pending,
         feedbackKey: key,
+        feedback,
         onToggle: () => toggleChecklistItem(node, item, offset, surface, model),
         onReload: () => reloadVault(),
       };
@@ -19268,17 +19011,20 @@ function mountApp(options, launch, ui, actions) {
     };
     const list = Array.isArray(model.propertiesList) ? model.propertiesList : [];
     return list.map((row) => {
-      const field = fieldsByLabel[row && row.label];
+      if (!row || typeof row !== "object") {
+        return { label: "", value: row === undefined || row === null ? "" : String(row) };
+      }
+      const field = fieldsByLabel[row.label];
       if (!field) return row;
       if (field === "state") {
         return {
           label: row.label,
-          control: buildWorkflowControl(node, surface, model),
+          control: workflowControlDescriptor(node, surface, model),
         };
       }
       return {
         label: row.label,
-        control: buildFieldControl(field, node, surface, model),
+        control: fieldControlDescriptor(field, node, surface, model),
       };
     });
   }
@@ -19291,7 +19037,7 @@ function mountApp(options, launch, ui, actions) {
         state.fieldEditor.surface === surface
     );
     if (!active) return null;
-    return buildFieldEditorControl(state.fieldEditor, node, model);
+    return fieldEditorDescriptor(state.fieldEditor, node, model);
   }
 
   function fieldDescriptionSection(model, node, surface) {
@@ -19339,83 +19085,223 @@ function mountApp(options, launch, ui, actions) {
       }
     }
     if (state.fieldEditor) state.fieldEditor.shouldFocus = true;
-    updateAllFieldFeedbackDom();
+    publishSurfaceModels();
     syncFieldEditorDom();
+  }
+
+  function lifecyclePendingFor(surface, nodeId) {
+    const pending = state.lifecyclePending;
+    if (!pending) return null;
+    const target = pending.target || {};
+    if (target.surface !== surface) return null;
+    if (String(target.nodeId || "") !== String(nodeId || "")) return null;
+    return {
+      id: String(target.nodeId || ""),
+      saving: Boolean(pending.saving),
+      label: pending.saving ? "Saving…" : "Updating status…",
+    };
+  }
+
+  function lifecycleActionDescriptor(model, node, surface) {
+    const nodeId = String((node && node.id) || "");
+    const surfaceState = model.state || {
+      keyword: (model && model.keyword) || (node && node.keyword) || "",
+      isTerminal: Boolean(node && (node.is_terminal !== undefined ? node.is_terminal : node.isTerminal)),
+    };
+    const terminal = Boolean(
+      surfaceState.isTerminal !== undefined ? surfaceState.isTerminal : surfaceState.is_terminal
+    );
+    const intent = terminal ? "reopen" : "complete";
+    const resolution = Modules.workspace.resolveLifecycle(model, intent);
+    const method = resolution.command || (intent === "reopen" ? "node.reopen" : "node.complete");
+    const reason = !resolution.ok
+      ? resolution.reason
+      : lifecycleUnavailableReason(method, nodeId);
+    const label = terminal ? "Reopen task" : "Complete task";
+    return {
+      label,
+      terminal,
+      command: method,
+      disabled: Boolean(reason),
+      reason: reason || "",
+      reasonId: `${surface}-lifecycle-reason`,
+      onClick: (event) => {
+        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
+        if (reason) {
+          announce(reason);
+          return;
+        }
+        if (!nodeId) {
+          announce("This item has no Org ID, so it cannot be completed or reopened.");
+          return;
+        }
+        dispatchPointerCommand(
+          method,
+          {
+            kind: "nodes",
+            ids: [nodeId],
+            activeId: nodeId,
+            nodeKey: nodeKey(node),
+            selectedIds: state.selectedKeys.slice(),
+            count: 1,
+            surface,
+          },
+          {}
+        );
+      },
+    };
+  }
+
+  function peekPropertyDescriptors(model, node) {
+    const peek = Modules.workspace.peekModel(model);
+    const fieldsByLabel = {
+      Priority: "priority",
+      Labels: "tags",
+      Scheduled: "scheduled",
+      Deadline: "deadline",
+      Effort: "effort",
+      Energy: "energy",
+    };
+    const rows = [{ label: "State", control: workflowControlDescriptor(node, "peek", model) }];
+    for (const row of peek.properties || []) {
+      if (!row || !row.label) continue;
+      const field = fieldsByLabel[row.label];
+      if (field) {
+        rows.push({
+          label: row.label,
+          control: fieldControlDescriptor(field, node, "peek", model),
+        });
+      } else {
+        rows.push(row);
+      }
+    }
+    return rows;
+  }
+
+  function buildTaskSurfaceModel(surface, model) {
+    const node = model.node || {};
+    const isPeek = surface === "peek";
+    const descriptionSection = fieldDescriptionSection(model, node, surface);
+    const checklistReason = checklistUnavailableReason(node, surface, model);
+    const properties = isPeek
+      ? peekPropertyDescriptors(model, node)
+      : fieldPropertiesList(model, node, surface);
+    const subtasks = (model.children || []).map((child) => ({
+      title: child.title || "Untitled task",
+      state: {
+        keyword: child.keyword || "",
+        isTerminal: child.isTerminal === null ? undefined : child.isTerminal,
+      },
+    }));
+    return {
+      kind: "ready",
+      surface,
+      title: model.title || "Untitled task",
+      key: model.key || "",
+      state: model.state || {
+        keyword: node.keyword || "",
+        isTerminal: Boolean(node.is_terminal),
+      },
+      archived: Boolean(model.archived || node.archived),
+      truncated: Boolean(model.truncated),
+      titleEditor: inlineTitleEditorFor(node, surface),
+      properties,
+      description: {
+        blocks: descriptionSection.description,
+        editor: descriptionSection.descriptionEditor,
+        onEdit: descriptionSection.onEditDescription,
+        editDisabled: descriptionSection.editDescriptionDisabled,
+        reason: descriptionSection.editDescriptionDisabledReason,
+        reasonId: `${surface}-description-reason`,
+        clamped: isPeek,
+        emptyText: isPeek ? "No description yet." : "Add a description…",
+      },
+      relations: Array.isArray(model.relations) ? model.relations : [],
+      subtasks,
+      activity: Array.isArray(model.activity) ? model.activity : [],
+      checklists: buildChecklistItems(model, node, surface),
+      checklistsDisabledReason: checklistReason || "",
+      diagnostics: Array.isArray(model.diagnostics) ? model.diagnostics : [],
+      lifecycleAction: lifecycleActionDescriptor(model, node, surface),
+      lifecyclePending: lifecyclePendingFor(surface, node.id),
+      ...(isPeek
+        ? {}
+        : {
+            breadcrumb: `Tasks / ${model.key}`,
+            actions: {
+              onBack: () => goBackFromDetail(),
+              onCopyLink: () =>
+                copyText(
+                  `${win && win.location ? win.location.origin : ""}${Modules.workspace.idPath(node.id || model.key)}`,
+                  "Task link"
+                ),
+              onCopyId: () => copyText(String(node.id || model.key), "Task ID"),
+            },
+          }),
+    };
+  }
+
+  function detailErrorModel() {
+    const error = state.detailError || { title: "Could not load task", reason: "Unknown error" };
+    const title = error.title || "Task detail";
+    return {
+      title,
+      reason: error.reason || "The node could not be read.",
+      details: error.details || null,
+      retryLabel: error.retryLabel || "Back",
+      matches: Array.isArray(error.matches) ? error.matches : [],
+      source: error.source || "",
+      onRetry: error.onRetry || (() => reloadCurrentRoute()),
+      showSearch: title === "Not found" || title === "Ambiguous node",
+      onSearch: () => navigate("/search"),
+    };
+  }
+
+  function buildDetailSurfaceModel() {
+    if (state.detailLoading) {
+      return { kind: "loading", label: "Loading task detail…" };
+    }
+    if (state.detailError || !state.detail) {
+      return { kind: "error", error: detailErrorModel() };
+    }
+    return buildTaskSurfaceModel("detail", state.detail.model);
+  }
+
+  function ensureDetailSurface() {
+    if (!view || detailSurfaceDispose) return;
+    view.replaceChildren();
+    detailSurfaceDispose = mountDetailSurface(view, () => ui.detail());
+  }
+
+  function disposeDetailSurface() {
+    if (!detailSurfaceDispose) return;
+    const dispose = detailSurfaceDispose;
+    detailSurfaceDispose = null;
+    ui.setDetail(null);
+    dispose();
   }
 
   function renderDetailView() {
     captureInlineEditorSelection();
     captureFieldEditorSelection();
+    if (!view) return;
     if (state.detailLoading) {
-      renderDetailLoading();
-      return;
+      setViewMeta("Task detail", null, "Loading read-only node detail…");
+    } else if (state.detailError || !state.detail) {
+      const error = detailErrorModel();
+      setViewMeta(error.title || "Task detail", null, error.source || "");
+    } else {
+      const model = state.detail.model;
+      const title = model.title || "Task detail";
+      setViewMeta(
+        title,
+        null,
+        `${vaultEditingAllowed() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
+      );
     }
-    if (state.detailError || !state.detail) {
-      renderDetailErrorPage();
-      return;
-    }
-    const model = state.detail.model;
-    const route = state.route || {};
-    if (view) view.replaceChildren();
-    const title = model.title || "Task detail";
-    setViewMeta(
-      title,
-      null,
-      `${vaultEditingAllowed() ? "Task detail" : "Read-only task detail"} · ${model.key} · ${model.sourceText}${model.truncated ? " · truncated" : ""}`
-    );
     view.setAttribute("role", "region");
-    if (model.archived) {
-      view.append(
-        ExpDom.banner(doc, {
-          kind: "warning",
-          title: "Archived task",
-          body: "This task is archived; it remains readable here and is not shown in ordinary non-archived views.",
-        })
-      );
-    }
-    if (model.truncated) {
-      view.append(
-        ExpDom.banner(doc, {
-          kind: "info",
-          title: "Truncated detail",
-          body: "Some node.detail lists or text fields reached the read API limits.",
-        })
-      );
-    }
-    const descriptionSection = fieldDescriptionSection(model, model.node, "detail");
-    const checklistReason = checklistUnavailableReason(model.node, "detail", model);
-    const detailModel = {
-      key: model.key,
-      title: model.title,
-      titleEditor: inlineTitleEditorFor(model.node, "detail"),
-      state: model.state,
-      priority: Modules.workspace.priorityLabel(model.priority),
-      tags: model.tags,
-      inheritedTags: model.inheritedTags,
-      project: model.node.epic || "No project",
-      deadline: model.node.deadline || "No deadline",
-      scheduled: model.node.scheduled || "Not scheduled",
-      effort: model.effort || "No estimate",
-      energy: model.node.energy || "Inherit",
-      parent: model.node.parent_id ? String(model.node.parent_id) : "No parent",
-      description: descriptionSection.description,
-      descriptionEditor: descriptionSection.descriptionEditor,
-      onEditDescription: descriptionSection.onEditDescription,
-      editDescriptionDisabled: descriptionSection.editDescriptionDisabled,
-      editDescriptionDisabledReason: descriptionSection.editDescriptionDisabledReason,
-      relations: model.relations,
-      activity: model.activity,
-      checklists: buildChecklistItems(model, model.node, "detail"),
-      checklistsDisabledReason: checklistReason || "",
-      diagnostics: model.diagnostics,
-      propertiesList: fieldPropertiesList(model, model.node, "detail"),
-      breadcrumb: `Tasks / ${model.key}`,
-      onBack: () => goBackFromDetail(),
-      onCopyLink: () => copyText(`${win && win.location ? win.location.origin : ""}${Modules.workspace.idPath(model.node.id || model.key)}`, "Task link"),
-      onCopyId: () => copyText(String(model.node.id || model.key), "Task ID"),
-    };
-    view.append(ExpDom.detailPage(doc, detailModel));
-    syncLifecyclePendingDom();
+    ensureDetailSurface();
+    ui.setDetail(buildDetailSurfaceModel());
     syncEngineState();
   }
 
@@ -20074,71 +19960,61 @@ function mountApp(options, launch, ui, actions) {
     return true;
   }
 
-  function createPeekStatusPanel(frame, modal, kind) {
-    const id = peekFrameId(frame) || "peek";
-    const title = (frame && frame.node && frame.node.title) || "Task";
-    const panel = element("section", "exp-peek exp-peek-status");
-    panel.setAttribute("role", modal ? "dialog" : "complementary");
-    panel.setAttribute("aria-modal", modal ? "true" : "false");
-    if (modal) {
-      const titleId = id + "-title";
-      panel.setAttribute("aria-labelledby", titleId);
-      const heading = element("h2", "exp-peek-title exp-visually-hidden", title);
-      heading.id = titleId;
-      panel.append(heading);
-    } else {
-      panel.setAttribute("aria-label", "Peek: " + title);
-    }
-    panel.setAttribute("tabindex", "-1");
-    panel.setAttribute("data-peek-id", id);
-    panel.setAttribute("data-peek-state", kind);
-    const header = element("header", "exp-peek-header");
-    if ((state.peekFrames || []).length > 1) {
-      header.append(
-        ExpDom.iconButton(doc, {
-          label: "Back in peek",
-          icon: "arrow-left",
-          size: 24,
-          className: "exp-peek-back",
-          onClick: () => backPeekFrame(),
-        })
-      );
-    }
-    header.append(element("span", "exp-peek-header-spacer"));
-    header.append(
-      ExpDom.iconButton(doc, {
-        label: "Close peek",
-        icon: "close",
-        size: 24,
-        className: "exp-peek-close",
-        onClick: () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
-      })
-    );
-    panel.append(header);
-    const body = element("div", "exp-peek-body");
-    if (kind === "loading") {
-      body.append(ExpDom.loadingState(doc, { variant: "peek", label: "Loading peek…" }));
-    } else {
-      body.append(element("p", "exp-state-body", frame && frame.error ? frame.error : "Peek is unavailable."));
-    }
-    panel.append(body);
-    return panel;
-  }
-
-  function appendPeekSurface(panel, modal) {
-    if (!peekRegion) return;
-    if (modal) {
-      const layer = element("div", "exp-peek-layer");
-      const scrim = element("div", "exp-scrim");
-      scrim.setAttribute("aria-hidden", "true");
-      scrim.addEventListener("click", () => {
-        dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {});
-      });
-      layer.append(scrim, panel);
-      peekRegion.append(layer);
-    } else {
-      peekRegion.append(panel);
-    }
+  function buildPeekSurfaceModel() {
+    if (!isPaged() || !state.peekOpen) return null;
+    const frame = currentPeekFrame();
+    if (!frame) return null;
+    const narrow = peekIsNarrow();
+    const id =
+      frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek";
+    const stackDepth = Math.max(1, (state.peekFrames || []).length);
+    const statusTitle =
+      (frame.node && frame.node.title) || (frame.model && frame.model.title) || "Task";
+    const base = {
+      surface: "peek",
+      modal: narrow,
+      titleId: id + "-title",
+      id,
+      stackDepth,
+      title: statusTitle,
+      actions: {
+        onBack: () => {
+          backPeekFrame();
+        },
+        onClose: () =>
+          dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
+      },
+    };
+    if (frame.loading) return { ...base, kind: "loading" };
+    if (frame.error) return { ...base, kind: "error", error: String(frame.error) };
+    if (!frame.model) return null;
+    const model = frame.model;
+    const surfaceModel = buildTaskSurfaceModel("peek", model);
+    return {
+      ...base,
+      ...surfaceModel,
+      actions: {
+        ...base.actions,
+        onOpen: () => {
+          if (blockSelectionWhileEditing("Finish or cancel title editing before opening detail.")) {
+            return;
+          }
+          if (model.node && model.node.id) {
+            closePeek({ restoreFocus: false });
+            openDetailForNode({
+              id: model.node.id,
+              path: model.node.path,
+              line: model.node.line,
+              byte_start: model.node.byte_start,
+            });
+          } else {
+            announce("This node has no Org ID for a detail page.");
+          }
+        },
+        onCopyId: () =>
+          copyText(String((model.node && model.node.id) || model.key), "Task ID"),
+      },
+    };
   }
 
   function peekControlByRole(panel, role) {
@@ -20165,113 +20041,42 @@ function mountApp(options, launch, ui, actions) {
     let preserveFocus = null;
     if (previousPanel && active && nodeContains(previousPanel, active)) {
       const activeClass = typeof active.className === "string" ? active.className : "";
+      const tag = String(active.tagName || "").toUpperCase();
       if (/\bexp-peek-back\b/.test(activeClass)) preserveFocus = "back";
       else if (/\bexp-peek-close\b/.test(activeClass)) preserveFocus = "close";
       else if (/\bexp-peek-open\b/.test(activeClass)) preserveFocus = "open";
       else if (/\bexp-peek-resize\b/.test(activeClass)) preserveFocus = "resize";
-      else preserveFocus = "panel";
+      else if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable) {
+        preserveFocus = null;
+      } else preserveFocus = "panel";
     }
-    peekRegion.replaceChildren();
-    if (!isPaged() || !state.peekOpen) {
+    const frame = isPaged() && state.peekOpen ? currentPeekFrame() : null;
+    const model = frame ? buildPeekSurfaceModel() : null;
+    ui.setPeek(model);
+    if (!model) {
       state.peekRenderedFrame = null;
       syncPeekShell();
       syncEngineState();
       return;
     }
-    const frame = currentPeekFrame();
-    if (!frame) {
-      state.peekRenderedFrame = null;
-      syncPeekShell();
-      syncEngineState();
-      return;
-    }
-    const narrow = peekIsNarrow();
-    let panel = null;
-    if (frame.loading) {
-      panel = createPeekStatusPanel(frame, narrow, "loading");
-      appendPeekSurface(panel, narrow);
-    } else if (frame.error) {
-      panel = createPeekStatusPanel(frame, narrow, "error");
-      appendPeekSurface(panel, narrow);
-    } else if (frame.model) {
-      const model = frame.model;
-      const peek = Modules.workspace.peekModel(model);
-      const descriptionSection = fieldDescriptionSection(model, model.node, "peek");
-      const checklistReason = checklistUnavailableReason(model.node, "peek", model);
-      const peekProperties = [
-        { label: "State", control: buildWorkflowControl(model.node, "peek", model) },
-        ...(peek.properties || []).map((row) => {
-        if (!row || !row.label) return row;
-        if (row.label === "Priority") {
-          return { label: row.label, control: buildFieldControl("priority", model.node, "peek", model) };
-        }
-        if (row.label === "Labels") {
-          return { label: row.label, control: buildFieldControl("tags", model.node, "peek", model) };
-        }
-        if (row.label === "Scheduled") {
-          return { label: row.label, control: buildFieldControl("scheduled", model.node, "peek", model) };
-        }
-        if (row.label === "Deadline") {
-          return { label: row.label, control: buildFieldControl("deadline", model.node, "peek", model) };
-        }
-        if (row.label === "Effort") {
-          return { label: row.label, control: buildFieldControl("effort", model.node, "peek", model) };
-        }
-        if (row.label === "Energy") {
-          return { label: row.label, control: buildFieldControl("energy", model.node, "peek", model) };
-        }
-        return row;
-        }),
-      ];
-      panel = ExpDom.peekPanel(doc, {
-        id: frame.identity && frame.identity.id ? frame.identity.id : peekFrameId(frame) || "peek",
-        title: model.title,
-        titleEditor: inlineTitleEditorFor(model.node, "peek"),
-        key: model.key,
-        state: model.state,
-        description: descriptionSection.description,
-        descriptionEditor: descriptionSection.descriptionEditor,
-        onEditDescription: descriptionSection.onEditDescription,
-        editDescriptionDisabled: descriptionSection.editDescriptionDisabled,
-        editDescriptionDisabledReason: descriptionSection.editDescriptionDisabledReason,
-        properties: peekProperties,
-        relations: peek.relations,
-        subtasks: [],
-        checklists: buildChecklistItems(model, model.node, "peek"),
-        checklistsDisabledReason: checklistReason || "",
-        activity: peek.activity,
-        clamped: true,
-        modal: narrow,
-        stackDepth: Math.max(1, (state.peekFrames || []).length),
-        onBack: () => {
-          backPeekFrame();
-        },
-        onOpen: () => {
-          if (blockSelectionWhileEditing("Finish or cancel title editing before opening detail.")) return;
-          if (model.node && model.node.id) {
-            closePeek({ restoreFocus: false });
-            openDetailForNode({ id: model.node.id, path: model.node.path, line: model.node.line, byte_start: model.node.byte_start });
-          } else {
-            announce("This node has no Org ID for a detail page.");
-          }
-        },
-        onCopyId: () => copyText(String((model.node && model.node.id) || model.key), "Task ID"),
-        onClose: () => dispatchPointerCommand("peek.close", { kind: "layer", ids: [], count: 1 }, {}),
-      });
-      appendPeekSurface(panel, narrow);
-    }
+    const panel = findByClass(peekRegion, "exp-peek");
     if (panel) {
       const body = findByClass(panel, "exp-peek-body");
-      if (body && frame.scrollTop) body.scrollTop = Number(frame.scrollTop) || 0;
+      if (body && frame) body.scrollTop = Number(frame.scrollTop) || 0;
       if (preserveFocus) {
         const control = peekControlByRole(panel, preserveFocus);
         if (control) focusLiveElement(control, { preventScroll: true });
       } else if (!previousPanel) {
         focusLiveElement(panel, { preventScroll: true });
+      } else if (
+        active &&
+        active !== doc.activeElement &&
+        !nodeContains(panel, doc.activeElement)
+      ) {
+        focusLiveElement(panel, { preventScroll: true });
       }
     }
     state.peekRenderedFrame = panel ? frame : null;
-    syncLifecyclePendingDom();
     syncPeekShell();
     syncEngineState();
   }
@@ -20564,7 +20369,7 @@ function mountApp(options, launch, ui, actions) {
     state.peekRequestSeq = (state.peekRequestSeq || 0) + 1;
     state.peekPendingReturn = null;
     state.peekRenderedFrame = null;
-    if (peekRegion) peekRegion.replaceChildren();
+    ui.setPeek(null);
     syncPeekCompat();
   }
 
@@ -20691,6 +20496,7 @@ function mountApp(options, launch, ui, actions) {
     const hadSearchFocus = Boolean(doc.activeElement && doc.activeElement.id === "search-input");
     const selectionStart = hadSearchFocus && typeof doc.activeElement.selectionStart === "number" ? doc.activeElement.selectionStart : null;
     const selectionEnd = hadSearchFocus && typeof doc.activeElement.selectionEnd === "number" ? doc.activeElement.selectionEnd : null;
+    disposeDetailSurface();
     if (view) view.replaceChildren();
     setViewMeta(
       "Search",
@@ -25979,6 +25785,7 @@ function mountApp(options, launch, ui, actions) {
     syncPeekShell();
     state.stale = false;
     setStale(null);
+    disposeDetailSurface();
     if (view) view.replaceChildren();
     installDataSource(state.capabilities, { forceSnapshot: true });
     try {
@@ -26586,6 +26393,12 @@ function mountApp(options, launch, ui, actions) {
     for (const remove of listeners) remove();
     listeners.length = 0;
     domAdapter?.detach();
+    disposeDetailSurface();
+    if (peekSurfaceDispose) {
+      peekSurfaceDispose();
+      peekSurfaceDispose = null;
+      ui.setPeek(null);
+    }
     disposeInlineTitleMount();
     teardownDrag(state.drag || state.dragPending);
     draftChannel?.close?.();

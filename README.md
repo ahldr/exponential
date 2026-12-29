@@ -174,7 +174,8 @@ draft without automatic replay or a second vault state. Read-only services
 (`editing: false`), read-only snapshots and unmanaged nodes without an Org ID
 refuse title and field edits without preview/mutation RPCs or writes; other
 paged mutations remain disabled unless their advertised capability is enabled.
-Detail and Peek also expose editable controls for priority, local tags (with
+Detail and Peek are Solid surfaces sharing `ui/task-surface.jsx`; they also
+expose editable controls for priority, local tags (with
 inherited tags locked and their origin shown), scheduled/deadline dates,
 effort, energy, body notes and checklist toggles, each wired to its shared
 RPC-6 command (`node.set_priority`, `node.set_tags`, `node.set_scheduled`,
