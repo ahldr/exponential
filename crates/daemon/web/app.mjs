@@ -347,6 +347,7 @@ function mountApp(options, launch, ui, actions) {
       }
     }
     state.selectionBusy = false;
+    state.selectionResolveSeq = (state.selectionResolveSeq || 0) + 1;
     if (state.selectionDialog) state.selectionDialog.busy = false;
     const composer = state.composer;
     if (composer) {
@@ -578,6 +579,7 @@ function mountApp(options, launch, ui, actions) {
     lifecycleToast: null,
     lifecycleToastTimer: null,
     lifecycleSeq: 0,
+    lifecycleResolveSeq: 0,
     completeConfirm: null,
     deleteConfirm: null,
     treePending: null,
@@ -602,6 +604,7 @@ function mountApp(options, launch, ui, actions) {
     selectionScope: null,
     selectionDialog: null,
     selectionBusy: false,
+    selectionResolveSeq: 0,
     bulkDialog: null,
     bulkPending: null,
     bulkSeq: 0,
@@ -1101,6 +1104,7 @@ function mountApp(options, launch, ui, actions) {
   }
 
   function clearSelectionState() {
+    state.selectionResolveSeq += 1;
     state.selectedKeys = [];
     state.selectionOrder = [];
     state.selectionMeta = new Map();
@@ -1114,6 +1118,7 @@ function mountApp(options, launch, ui, actions) {
       announce("A bulk action is in progress; wait for its receipt before changing the view.");
       return false;
     }
+    state.selectionResolveSeq += 1;
     const hadPreview = Boolean(state.bulkDialog || state.selectionDialog);
     const hadSelection = state.selectedKeys.length > 0;
     if (hadPreview) {
@@ -1651,6 +1656,7 @@ function mountApp(options, launch, ui, actions) {
   }
 
   function openSelectionDialog(dialog) {
+    state.selectionResolveSeq += 1;
     state.selectionDialog = dialog;
     state.modalFocusKey = "selection:cancel";
     ensureSelectionModalLayer();
@@ -1661,6 +1667,7 @@ function mountApp(options, launch, ui, actions) {
 
   function closeSelectionDialog(options) {
     const config = options || {};
+    state.selectionResolveSeq += 1;
     state.selectionDialog = null;
     state.selectionBusy = false;
     state.modalFocusKey = null;
@@ -1824,14 +1831,33 @@ function mountApp(options, launch, ui, actions) {
     const source = state.source;
     const scopeLabel = selectionScopeDescription(workspace);
     if (!workspace) return { kind: "unavailable", reason: "No view is loaded." };
+    const hasInitiatingDialog = Object.prototype.hasOwnProperty.call(config, "dialog");
+    const initiatingDialog = hasInitiatingDialog ? config.dialog : null;
+    const token = Number.isInteger(config.token)
+      ? config.token
+      : ++state.selectionResolveSeq;
     const total = Math.max(Number(workspace.total) || 0, (workspace.nodes || []).length);
     const resolved = await resolveAllSelectionNodes(total);
-    if (
-      !currentConnection(epoch) ||
-      state.source !== source ||
-      state.workspace !== workspace
-    ) {
-      return { kind: "unavailable", reason: "The view or connection changed while resolving all results." };
+    const contextCurrent =
+      currentConnection(epoch) &&
+      state.source === source &&
+      state.workspace === workspace;
+    if (!contextCurrent) {
+      return {
+        kind: "unavailable",
+        reason: "The view or connection changed while resolving all results.",
+      };
+    }
+    const stillOwned =
+      state.selectionResolveSeq === token &&
+      (hasInitiatingDialog
+        ? Boolean(initiatingDialog) && state.selectionDialog === initiatingDialog
+        : !modalOwnershipTaken());
+    if (!stillOwned) {
+      return {
+        kind: "ignored",
+        reason: "Selection resolution was cancelled or superseded.",
+      };
     }
     if (!resolved.ok) {
       const loadedCount = Array.isArray(workspace.nodes) ? workspace.nodes.length : 0;
@@ -1845,27 +1871,18 @@ function mountApp(options, launch, ui, actions) {
         scopeLabel,
         reason: resolved.reason || "All results could not be resolved at one revision.",
       };
-      if (state.selectionDialog && state.selectionDialog.kind === "confirm-scope") {
-        state.selectionDialog = next;
+      if (hasInitiatingDialog) {
+        Object.assign(state.selectionDialog, next, { busy: false });
         state.modalFocusKey = "selection:loaded-cancel";
         renderModal();
-      } else if (!modalOwnershipTaken()) {
-        openSelectionDialog(next);
       } else {
-        announce("Selection confirmation discarded because another dialog opened.");
-        return {
-          kind: "unavailable",
-          reason: resolved.reason || "Another dialog opened while resolving results.",
-          loadedCount,
-          total,
-        };
+        openSelectionDialog(next);
       }
       announce(
         `Could not resolve all ${total} results. ${resolved.reason || "Only the loaded subset is available."}`
       );
       return { kind: "unavailable", reason: resolved.reason, loadedCount, total };
     }
-    if (config.closeDialog) closeSelectionDialog({ restoreFocus: false });
     const scope = {
       kind: "query",
       query: workspace.query,
@@ -1958,24 +1975,42 @@ function mountApp(options, launch, ui, actions) {
     const dialog = state.selectionDialog;
     if (!dialog) return;
     if (!confirmed) {
+      state.selectionResolveSeq += 1;
       closeSelectionDialog({ restoreFocus: true });
       announce("Select all cancelled.");
       return;
     }
     if (state.selectionBusy) return;
-    state.selectionBusy = true;
     if (dialog.kind === "confirm-scope") {
+      const token = ++state.selectionResolveSeq;
+      state.selectionBusy = true;
       dialog.busy = true;
       state.modalFocusKey = "selection:cancel";
       renderModal();
-      const outcome = await performSelectAllResolved({ closeDialog: true });
+      const outcome = await performSelectAllResolved({
+        closeDialog: true,
+        dialog,
+        token,
+      });
+      if (
+        token !== state.selectionResolveSeq ||
+        state.selectionDialog !== dialog
+      ) {
+        return outcome;
+      }
       state.selectionBusy = false;
       if (outcome.kind === "selected") {
-        if (state.selectionDialog) closeSelectionDialog({ restoreFocus: false });
+        if (state.selectionDialog === dialog) {
+          closeSelectionDialog({ restoreFocus: false });
+        }
         focusActiveOrView();
+      } else if (outcome.kind === "ignored") {
+        dialog.busy = false;
+        renderModal();
       }
-      return;
+      return outcome;
     }
+    state.selectionBusy = true;
     if (dialog.kind === "loaded-subset") {
       const workspace = state.workspace;
       const nodes = workspace && Array.isArray(workspace.nodes) ? workspace.nodes.slice() : [];
@@ -13481,6 +13516,7 @@ function mountApp(options, launch, ui, actions) {
 
   async function executeLifecycleCommand(commandId, intent, config) {
     const epoch = connection;
+    const resolveToken = ++state.lifecycleResolveSeq;
     const method = commandId === "node.reopen" ? "node.reopen" : "node.complete";
     const gatingTargetId = (() => {
       if (
@@ -13505,7 +13541,12 @@ function mountApp(options, launch, ui, actions) {
     let target;
     try {
       target = await resolveLifecycleTarget();
-      if (!currentConnection(epoch)) return { kind: "expired" };
+      if (
+        !currentConnection(epoch) ||
+        resolveToken !== state.lifecycleResolveSeq
+      ) {
+        return { kind: "ignored", reason: "Lifecycle target resolution was superseded." };
+      }
     } catch (error) {
       if (error instanceof ExpiredConnection || !currentConnection(epoch)) {
         return { kind: "expired" };
@@ -20904,6 +20945,7 @@ function mountApp(options, launch, ui, actions) {
     state.displayModal = null;
     state.saveViewModal = null;
     state.structurePicker = null;
+    if (state.selectionDialog) state.selectionResolveSeq += 1;
     state.selectionDialog = null;
     state.selectionBusy = false;
     state.bulkDialog = null;

@@ -2884,3 +2884,137 @@ test("disposing the app removes the Solid context menu host and owned overlays",
   assert.equal(doc.getElementById("selection-toolbar"), null);
   assert.equal(doc.getElementById("app-shell"), null);
 });
+
+test("late Select All resolution is ignored after cancel and never reopens subset on revision mismatch", async () => {
+  const gates = [];
+  const successRun = await setup({ server: { count: 201, pageSize: 50 }, gates });
+  await selectRow(successRun.doc, "task-001");
+  successRun.doc.getElementById("view").focus();
+  keydown(successRun.doc, successRun.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
+  await settle();
+  const successGate = createGate("view.query", "before");
+  gates.push(successGate);
+  const confirm = modalButton(successRun.doc, "selection-scope-confirm");
+  const pendingClick = click(confirm);
+  await successGate.entered;
+  assert.equal(successRun.app.state.selectionDialog.busy, true);
+  await click(modalButton(successRun.doc, "selection-scope-cancel"));
+  await settle();
+  const focusAfterCancel = successRun.doc.activeElement;
+  assert.equal(successRun.app.state.selectionDialog, null);
+  assert.equal(successRun.app.state.selectionBusy, false);
+  successGate.release();
+  await pendingClick;
+  await settle();
+  await settle();
+  assert.deepEqual(successRun.app.state.selectedKeys, ["task-001"]);
+  assert.equal(successRun.app.state.selectionDialog, null);
+  assert.equal(successRun.doc.activeElement, focusAfterCancel);
+  assert.equal(modal(successRun.doc).children.length, 0);
+  assert.match(allText(successRun.doc.getElementById("announcer")), /Select all cancelled/);
+  assert.equal(allText(successRun.doc.getElementById("announcer")).includes("Selected all"), false);
+
+  const mismatchGates = [];
+  const mismatch = await setup({
+    server: { count: 201, pageSize: 50, pageRevisionMismatch: true },
+    gates: mismatchGates,
+  });
+  await selectRow(mismatch.doc, "task-001");
+  mismatch.doc.getElementById("view").focus();
+  keydown(mismatch.doc, mismatch.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
+  await settle();
+  const mismatchGate = createGate("view.query", "before");
+  mismatchGates.push(mismatchGate);
+  const mismatchClick = click(modalButton(mismatch.doc, "selection-scope-confirm"));
+  await mismatchGate.entered;
+  await click(modalButton(mismatch.doc, "selection-scope-cancel"));
+  await settle();
+  const mismatchFocus = mismatch.doc.activeElement;
+  mismatchGate.release();
+  await mismatchClick;
+  await settle();
+  await settle();
+  assert.equal(mismatch.app.state.selectionDialog, null);
+  assert.equal(mismatch.app.state.selectionBusy, false);
+  assert.deepEqual(mismatch.app.state.selectedKeys, ["task-001"]);
+  assert.equal(mismatch.doc.activeElement, mismatchFocus);
+  assert.equal(modal(mismatch.doc).children.length, 0);
+  assert.equal(allText(mismatch.doc.getElementById("announcer")).includes("Could not resolve all"), false);
+});
+
+test("late Select All resolution ignores 30-result success when Display opens during the read", async () => {
+  const gates = [];
+  const { doc, app, server } = await setup({
+    server: { count: 30, pageSize: 25 },
+    gates,
+  });
+  const view = doc.getElementById("view");
+  view.focus();
+  const gate = createGate("view.query", "before");
+  gates.push(gate);
+  keydown(doc, view, "KeyA", { key: "a", metaKey: true });
+  await gate.entered;
+  assert.equal(app.state.selectionDialog, null);
+  await click(doc.getElementById("display-toggle"));
+  await settle();
+  assert.ok(app.state.displayModal);
+  const displayClose = doc.activeElement;
+  assert.ok(displayClose && displayClose.classList.contains("exp-modal-close"));
+  gate.release();
+  await settle();
+  await settle();
+  assert.deepEqual(app.state.selectedKeys, []);
+  assert.equal(app.state.selectionDialog, null);
+  assert.equal(app.state.displayModal !== null, true);
+  assert.equal(doc.activeElement, displayClose);
+  assert.equal(byClass(modal(doc), "exp-display-dialog").length, 1);
+  assert.equal(byClass(modal(doc), "exp-selection-dialog").length, 0);
+  assert.equal(byClass(modal(doc), "exp-delete-confirm").length, 0);
+  assert.equal(allText(doc.getElementById("announcer")).includes("Selected all"), false);
+  assert.equal(server.state.batches.length, 0);
+  const escape = keydown(doc, displayClose, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await settle();
+  assert.equal(app.state.displayModal, null);
+  assert.equal(doc.activeElement, doc.getElementById("display-toggle"));
+});
+
+test("cancelled Select All resolution does not clear a newer confirmation busy state", async () => {
+  const gates = [];
+  const run = await setup({ server: { count: 201, pageSize: 50 }, gates });
+  run.doc.getElementById("view").focus();
+  keydown(run.doc, run.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
+  await settle();
+  const firstGate = createGate("view.query", "before");
+  gates.push(firstGate);
+  const firstClick = click(modalButton(run.doc, "selection-scope-confirm"));
+  await firstGate.entered;
+  await click(modalButton(run.doc, "selection-scope-cancel"));
+  await settle();
+  assert.equal(run.app.state.selectionDialog, null);
+  // Start a fresh request while the old cancelled request is still held.
+  run.doc.getElementById("view").focus();
+  keydown(run.doc, run.doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
+  await settle();
+  assert.equal(run.app.state.selectionDialog.kind, "confirm-scope");
+  const secondGate = createGate("view.query", "before");
+  gates.push(secondGate);
+  const secondClick = click(modalButton(run.doc, "selection-scope-confirm"));
+  await secondGate.entered;
+  assert.equal(run.app.state.selectionDialog.busy, true);
+  firstGate.release();
+  await firstClick;
+  await settle();
+  await settle();
+  assert.equal(run.app.state.selectionDialog.kind, "confirm-scope");
+  assert.equal(run.app.state.selectionDialog.busy, true);
+  assert.equal(run.app.state.selectionBusy, true);
+  assert.deepEqual(run.app.state.selectedKeys, []);
+  secondGate.release();
+  await secondClick;
+  await settle();
+  await settle();
+  assert.equal(run.app.state.selectionDialog, null);
+  assert.equal(run.app.state.selectionBusy, false);
+  assert.equal(run.app.state.selectedKeys.length, 201);
+});
