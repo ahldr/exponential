@@ -2796,3 +2796,68 @@ test("structure picker stale refusal keeps focus on detail heading and Peek titl
     }
   }
 });
+
+test("superseded lifecycle read error does not overwrite a newer confirmation announcement", async () => {
+  const gate = createGate("node.detail", "before");
+  const server = createServer({
+    nodes: [
+      makeNode({ id: "superseded", title: "Superseded task", keyword: "TODO" }),
+      makeNode({
+        id: "parent",
+        title: "Parent task",
+        exp_key: "T-parent",
+        line: 5,
+        byte_start: 80,
+        byte_end: 120,
+        keyword: "TODO",
+        children: [{ id: "child-open", title: "Open child", keyword: "TODO", is_terminal: false }],
+        open_subtasks: 1,
+      }),
+    ],
+  });
+  const harness = setup(server, { pathname: "/tasks", gates: [gate] });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.getElementById("view");
+  const rowByTitle = (title) =>
+    byClass(view, "node").find((node) => allText(node).includes(title));
+  await click(rowByTitle("Superseded task"));
+  await settle();
+  const firstPromise = app.executeCommand(
+    "node.complete",
+    app.engine.targetFor("node.complete", 1),
+    { source: "palette" }
+  );
+  await gate.entered;
+  server.state.nodes.delete("superseded");
+  await click(rowByTitle("Parent task"));
+  await settle();
+  const secondPromise = app.executeCommand(
+    "node.complete",
+    app.engine.targetFor("node.complete", 1),
+    { source: "palette" }
+  );
+  await settle();
+  await settle();
+  assert.ok(app.state.completeConfirm);
+  assert.match(allText(doc.getElementById("modal-root")), /Complete parent task\?/);
+  const confirmationAnnouncement = doc.getElementById("announcer").textContent;
+  assert.match(confirmationAnnouncement, /“Parent task” has 1 open sub-task/);
+  gate.release();
+  const firstOutcome = await firstPromise;
+  await settle();
+  await settle();
+  assert.equal(firstOutcome.kind, "ignored");
+  assert.ok(app.state.completeConfirm);
+  assert.equal(doc.getElementById("announcer").textContent, confirmationAnnouncement);
+  assert.equal(allText(lifecycleFeedback(doc)), "");
+  assert.equal(doc.getElementById("live-assertive").textContent, "");
+  assert.equal(sentOf(client, "command.preview").length, 0);
+  assert.equal(sentOf(client, "node.complete").length, 0);
+  assert.equal(server.state.writes, 0);
+  const secondOutcome = await secondPromise;
+  assert.equal(secondOutcome.kind, "confirm-required");
+  await click(findById(doc.getElementById("modal-root"), "complete-parent-cancel"));
+  await settle();
+  assert.equal(app.state.completeConfirm, null);
+});

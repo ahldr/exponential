@@ -3018,3 +3018,56 @@ test("cancelled Select All resolution does not clear a newer confirmation busy s
   assert.equal(run.app.state.selectionBusy, false);
   assert.equal(run.app.state.selectedKeys.length, 201);
 });
+
+test("pending Reload supersedes a busy Select All confirmation and closes the obsolete dialog", async () => {
+  const gates = [];
+  const run = await setup({ server: { count: 201, pageSize: 50 }, gates });
+  const { doc, app } = run;
+  doc.getElementById("view").focus();
+  const reloadGate = createGate("system.ping", "before");
+  gates.push(reloadGate);
+  const reloading = app.reloadVault();
+  await reloadGate.entered;
+  keydown(doc, doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
+  await settle();
+  assert.equal(app.state.selectionDialog.kind, "confirm-scope");
+  const queryGate = createGate("view.query", "before");
+  gates.push(queryGate);
+  const confirming = click(modalButton(doc, "selection-scope-confirm"));
+  await queryGate.entered;
+  assert.equal(app.state.selectionDialog.busy, true);
+  reloadGate.release();
+  await reloading;
+  await settle();
+  queryGate.release();
+  await confirming;
+  await settle();
+  await settle();
+  assert.equal(app.state.selectionDialog, null);
+  assert.equal(app.state.selectionBusy, false);
+  assert.equal(modal(doc).children.length, 0);
+  assert.equal(app.engine.topLayer(), null);
+  assert.equal(app.state.backgroundInert, false);
+  assert.deepEqual(app.state.selectedKeys, []);
+  assert.equal(allText(doc.getElementById("announcer")).includes("Could not resolve all"), false);
+});
+
+test("background Select All revision mismatch opens the subset dialog with loaded-cancel focus", async () => {
+  const run = await setup({
+    server: { count: 30, pageSize: 25, pageRevisionMismatch: true },
+  });
+  const { doc, app } = run;
+  doc.getElementById("view").focus();
+  keydown(doc, doc.getElementById("view"), "KeyA", { key: "a", metaKey: true });
+  await settle();
+  await settle();
+  assert.ok(app.state.selectionDialog);
+  assert.equal(app.state.selectionDialog.kind, "loaded-subset");
+  assert.equal(doc.activeElement && doc.activeElement.id, "selection-loaded-cancel");
+  assert.match(allText(modal(doc)), /Select only the 25 loaded results\?/);
+  await click(doc.getElementById("selection-loaded-cancel"));
+  await settle();
+  assert.equal(app.state.selectionDialog, null);
+  assert.deepEqual(app.state.selectedKeys, []);
+  assert.equal(modal(doc).children.length, 0);
+});

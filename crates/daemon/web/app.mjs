@@ -1658,7 +1658,10 @@ function mountApp(options, launch, ui, actions) {
   function openSelectionDialog(dialog) {
     state.selectionResolveSeq += 1;
     state.selectionDialog = dialog;
-    state.modalFocusKey = "selection:cancel";
+    state.modalFocusKey =
+      dialog && dialog.kind === "loaded-subset"
+        ? "selection:loaded-cancel"
+        : "selection:cancel";
     ensureSelectionModalLayer();
     renderModal();
     syncBackgroundInert();
@@ -2004,6 +2007,12 @@ function mountApp(options, launch, ui, actions) {
           closeSelectionDialog({ restoreFocus: false });
         }
         focusActiveOrView();
+      } else if (
+        outcome.kind === "unavailable" &&
+        dialog.kind === "confirm-scope" &&
+        state.selectionDialog === dialog
+      ) {
+        closeSelectionDialog({ restoreFocus: false });
       } else if (outcome.kind === "ignored") {
         dialog.busy = false;
         renderModal();
@@ -2654,6 +2663,7 @@ function mountApp(options, launch, ui, actions) {
       return { kind: "blocked" };
     }
     const saved = { actionId: dialog.actionId, value: dialog.value };
+    const bulkSequence = state.bulkSeq;
     state.bulkDialog = null;
     state.modalFocusKey = null;
     publishActiveDialog();
@@ -2669,8 +2679,10 @@ function mountApp(options, launch, ui, actions) {
       announce("Reload failed; selection was kept and no bytes were written.");
       return { kind: "reload-failed" };
     }
+    if (state.bulkSeq !== bulkSequence) {
+      return { kind: "cancelled", reason: "superseded" };
+    }
     if (modalOwnershipTaken()) {
-      announce("Bulk preview discarded because another dialog opened.");
       return { kind: "cancelled", reason: "another-dialog" };
     }
     const outcome = startBulkDialogFromSaved(saved);
@@ -2684,6 +2696,7 @@ function mountApp(options, launch, ui, actions) {
       announce("A bulk action is in progress; wait for the receipt.");
       return { kind: "blocked" };
     }
+    const bulkSequence = state.bulkSeq;
     state.bulkDialog = null;
     state.modalFocusKey = null;
     publishActiveDialog();
@@ -2696,8 +2709,10 @@ function mountApp(options, launch, ui, actions) {
     }
     const ok = await reloadCurrentRoute();
     if (ok) {
-      announce("Reloaded current vault. Review selection before starting a new preview.");
-      if (!modalOwnershipTaken()) restoreBulkFocus(null);
+      if (!modalOwnershipTaken() && state.bulkSeq === bulkSequence) {
+        announce("Reloaded current vault. Review selection before starting a new preview.");
+        restoreBulkFocus(null);
+      }
     }
     return { kind: ok ? "reloaded" : "reload-failed" };
   }
@@ -9941,9 +9956,12 @@ function mountApp(options, launch, ui, actions) {
       preview = await rpc("command.preview", { command: method, params });
     } catch (error) {
       if (error instanceof ExpiredConnection) return { kind: "ignored" };
+      if (!currentConnection(epoch)) return { kind: "ignored" };
+      if (state.treePending !== previewPending) return { kind: "ignored" };
       state.treePending = null;
       updatePagedControls();
       syncEngineState();
+      if (modalOwnershipTaken()) return { kind: "ignored", reason: "another-dialog" };
       if (error instanceof RpcFailure) {
         if (error.code === -32003) {
           const message =
@@ -10240,7 +10258,7 @@ function mountApp(options, launch, ui, actions) {
         state.selectedKey = entry.key;
         if (editTitle && !titleEditorActive()) editTitle.value = entry.node.title || "";
         refreshSelectionSurface();
-        focusNodeByKey(entry.key);
+        if (!modalOwnershipTaken()) focusNodeByKey(entry.key);
       }
       syncEngineState();
       return state.workspace || true;
@@ -10474,7 +10492,7 @@ function mountApp(options, launch, ui, actions) {
       state.connected = true;
       setStatus("Connected");
       if (!state.stale) setStale(null);
-      if (createdId) {
+      if (createdId && !modalOwnershipTaken()) {
         const selected = restoreSelectionToNodeId(createdId);
         if (!selected) {
           announce("The created copy is outside the current view.");
@@ -10496,7 +10514,9 @@ function mountApp(options, launch, ui, actions) {
       if (createdId) {
         await navigate(Modules.workspace.idPath(createdId), { replace: true });
         if (!currentConnection(epoch)) throw new ExpiredConnection();
-        restoreLifecycleFocus({ surface: "detail", nodeId: String(createdId) });
+        if (!modalOwnershipTaken()) {
+          restoreLifecycleFocus({ surface: "detail", nodeId: String(createdId) });
+        }
         return state.detail || state.workspace || true;
       }
       const ok = await reloadCurrentRoute();
@@ -13127,7 +13147,7 @@ function mountApp(options, launch, ui, actions) {
   }
 
   function restoreLifecycleFocus(target) {
-    if (!isPaged() || !target) return;
+    if (!isPaged() || !target || modalOwnershipTaken()) return;
     if (target.surface === "peek") {
       if (!state.peekOpen || !peekRegion) return;
       const panel = findByClass(peekRegion, "exp-peek");
@@ -13551,6 +13571,9 @@ function mountApp(options, launch, ui, actions) {
       if (error instanceof ExpiredConnection || !currentConnection(epoch)) {
         return { kind: "expired" };
       }
+      if (resolveToken !== state.lifecycleResolveSeq) {
+        return { kind: "ignored", reason: "Lifecycle target resolution was superseded." };
+      }
       reportLifecycleError(error && error.message ? error.message : "Could not resolve the task.");
       return { kind: "failed", reason: error && error.message };
     }
@@ -13851,6 +13874,7 @@ function mountApp(options, launch, ui, actions) {
   }
 
   function restoreWorkflowSurfaceFocus(surface, nodeId) {
+    if (modalOwnershipTaken()) return false;
     if (surface === "detail") {
       if (focusWorkflowTrigger("detail")) return;
       if (!view) return;
