@@ -70,7 +70,7 @@ SHA-256 before and after the run (and after the offline shell load):
 - `work.org`: `16e0474b2314d3120b2c9ad4916e818002e3d6430ec231ef229f4d09866bc4c7`
 
 The release run executed via `nix develop -c just web-offline-check` completed
-in 1,823 ms with cleanup `temp_profile_removed: true`. It launched through the one-shot root URL `/?token=[redacted]`; the
+in 1,953 ms with cleanup `temp_profile_removed: true`. It launched through the one-shot root URL `/?token=[redacted]`; the
 shell replaced history to `/my-work` and later `/search?q=findme` with no
 token remaining in the URL, `history.state`, DOM attributes/outer HTML, browser
 cookies or storage. Only that single initial navigation request carried the
@@ -135,11 +135,14 @@ auto-attached with `waitingForDebugger: true`, and its 22 install requests
 covered all 21 `STATIC_ASSETS` entries (plus the duplicated `/pwa-policy.js`
 import/cache request).
 
-- **65 total requests** across targets `page` and `service_worker`:
-  51 before stopping the service and 14 after stopping it.
+- **64 total requests** across targets `page` and `service_worker`:
+  50 before stopping the service and 14 after stopping it. The online count
+  varies by one between runs (an earlier recorded run observed 65 total / 51
+  online / 14 offline) because one duplicate shell/favicon request varies with
+  service-worker timing; the offline count and loopback-only result do not.
 - **0 non-loopback requests**, **0 WebSocket requests**, **0 online network
   failures**. Every request URL was on the exact loopback origin
-  `http://127.0.0.1:<ephemeral>` (25 unique request paths, all local shell,
+  `http://127.0.0.1:<ephemeral>` (25 unique request paths in both runs, all local shell,
   font, icon, `/api`, `/asset-version.json`, `/?token=[redacted]`, or
   `/tasks/web5-offline-task`).
 - After stopping the release service (port confirmed closed), navigating to
@@ -214,9 +217,10 @@ served the shell for `/tasks/web5-offline-task`. After boot the UI showed:
   sync tags, plus Cache Storage entry URLs/methods/status/sizes/SHA-256
   contents) was compared before and after the offline navigation. It was
   identical: 21 cache entries before and after with identical cache snapshot
-  SHA-256 `0622c75d7d8c2a0ad2dfe67bf348bf07f0113d90e7115ccaaeabb61aaa943c33`
+  SHA-256 `cb452f3d9902198f44fe5d3f49f335037d3a2023d3ef96449be8eb8fffe5675b`
   and storage snapshot SHA-256
-  `04a56fd615cf833c4c975e535cfa783c422eb7269d605855b0a397b467ab0fac`;
+  `d625e34108b3b81313a7107e5448031991aa555d8d3bdf7cdaa78c422b106fd0`
+  in this recorded run (hashes include the ephemeral loopback port);
   OPFS entries `0`, sync tags `[]`; service worker still controlled the page;
   no pending mutation/composer state existed.
 - Vault file SHA-256 values were unchanged after the offline shell load.

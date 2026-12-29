@@ -2027,7 +2027,8 @@ async function main() {
     }
     if (!options.keepTemp && tempRoot) await removeDirectory(tempRoot);
   }
-  if (!options.keepTemp && tempRoot && fs.existsSync(tempRoot)) {
+  const removed = !tempRoot || !fs.existsSync(tempRoot);
+  if (!options.keepTemp && tempRoot && !removed) {
     const cleanupMessage = `temporary profile/vault directory was not removed after cleanup: ${tempRoot}`;
     if (primaryError) {
       throw new Error(sanitizeOutput(`${primaryError.message || primaryError}; ${cleanupMessage}`, secretToken));
@@ -2040,10 +2041,6 @@ async function main() {
     );
   }
   if (result) {
-    const removed = !tempRoot || !fs.existsSync(tempRoot);
-    if (!options.keepTemp && !removed) {
-      throw new Error(`temporary profile/vault directory was not removed after cleanup: ${tempRoot}`);
-    }
     result.cleanup = {
       keep_temp: options.keepTemp,
       temp_root: options.keepTemp ? tempRoot : null,
