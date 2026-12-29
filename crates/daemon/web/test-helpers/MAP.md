@@ -4,11 +4,11 @@ Paths are relative to `crates/daemon/web`. Browser UI tests use a fresh jsdom
 instance parsed from the real `index.html` against a loopback URL, with the
 Vite-built CommonJS test client (`client.cjs`) loaded from `EXP_WEB_BUILD`.
 `index.html` now carries only the sprite and `#app-root`; `createApp` mounts the
-Solid shell, route chrome (including the selection-toolbar host), drafts
-sidebar, `#view` workspace/secondary surfaces and Solid modal hosts before the
-controller binds focus and menu DOM nodes. `[data-legacy-view-host]` remains
-only for unmigrated placeholder/legacy routes and detail. Tests never execute
-shell scripts or fetch resources. Build the client and run one file from the
+single Solid shell, route chrome (including the Solid selection toolbar),
+drafts sidebar, `#view` workspace/secondary/detail/state surfaces, `#peek-region`
+with the Solid Peek surface, the `#context-menu` root and Solid modal hosts
+before the controller binds focus and menu DOM nodes. Tests never execute shell
+scripts or fetch resources. Build the client and run one file from the
 repository root:
 
 ```sh
@@ -40,7 +40,8 @@ original global descriptors.
   `secondary-solid` or `lifecycle`. `test-fixtures/list-fixture.jsx` renders the
   Solid `ListView` for the visual fixture's list/reading pages;
   `test-fixtures/board-fixture.jsx` renders the Solid `BoardView` for the
-  visual fixture's board page.
+  visual fixture's board page; `test-fixtures/task-fixture.jsx` renders the
+  Solid detail/Peek surfaces for the visual fixture's detail and Peek pages.
   Assert visible state, focus, selected IDs and emitted mutations. Avoid
   call-order assertions; dispose apps before closing windows and keep repeated
   mounts/idempotent disposal covered in `app-lifecycle.test.js`.

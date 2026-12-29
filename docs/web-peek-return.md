@@ -2,8 +2,9 @@
 
 **Task:** VIEW-11 applied the §2.9 Return contract from
 [the frontend design guide](frontend-design.md#return) to the paged web Peek
-sheet in `crates/daemon/web/app.js`, `app.css`, `views.js`, `commands.js` and
-`workspace.js`.
+sheet in `crates/daemon/web/app.mjs`, `app.css`, `commands.js`,
+`workspace.js` and the Solid `ui/task-surface.jsx` / `ui/board-view.jsx`
+components.
 
 ## Context and nested frames
 

@@ -726,7 +726,10 @@ test("list and board rows are native focusable buttons with wired selection stat
 
   await selectView(harness.doc, "Board");
   view = harness.doc.getElementById("view");
-  assert.equal(harness.doc.querySelector("[data-legacy-view-host]").children.length, 0);
+  assert.equal(
+    harness.doc.querySelector("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]"),
+    null
+  );
   assert.equal(view.querySelector(".exp-board").parentNode, view);
   const wrappers = byClass(view, "exp-card-wrap");
   assert.equal(wrappers[0].getAttribute("role"), "listitem");

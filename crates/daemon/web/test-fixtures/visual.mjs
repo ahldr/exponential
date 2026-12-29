@@ -1,8 +1,207 @@
-import ExpDom from "../dom.js";
 import { createApp } from "../app.mjs";
-import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
+import { renderFixtureDetail, renderFixturePeek } from "./task-fixture.jsx";
 import { renderFixtureList } from "./list-fixture.jsx";
 import { renderFixtureBoard } from "./board-fixture.jsx";
+
+const SVG_NAMESPACE = ["http:", "", "www.w3.org", "2000", "svg"].join("/");
+
+function h(doc, tag, options = {}) {
+  const node = doc.createElement(tag);
+  for (const [name, value] of Object.entries(options)) {
+    if (value === null || value === undefined || value === false) continue;
+    if (name === "text") node.textContent = String(value);
+    else if (name === "className") node.className = String(value);
+    else if (name === "class") node.className = String(value);
+    else node.setAttribute(name, value === true ? "" : String(value));
+  }
+  return node;
+}
+
+function icon(doc, name, size = 16, className = "") {
+  const svg = doc.createElementNS(SVG_NAMESPACE, "svg");
+  svg.setAttribute("class", "exp-icon" + (className ? " " + className : ""));
+  svg.setAttribute("viewBox", name === "mark" ? "0 0 24 24" : "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const use = doc.createElementNS(SVG_NAMESPACE, "use");
+  use.setAttribute("href", name.startsWith("glyph-") ? "#" + name : "#i-" + name);
+  svg.append(use);
+  return svg;
+}
+
+function button(doc, { label, size = "md", variant = "ghost" } = {}) {
+  const node = h(doc, "button", {
+    type: "button",
+    class: "exp-btn exp-btn-" + variant + (size === "sm" ? " exp-btn-sm" : ""),
+  });
+  if (label) {
+    const span = h(doc, "span", { class: "exp-btn-label", text: label });
+    node.append(span);
+  }
+  return node;
+}
+
+function emptyState(doc, options = {}) {
+  const filtered = options.kind === "filtered";
+  const root = h(doc, "div", { class: "exp-state exp-empty-state", role: "status" });
+  const tile = h(doc, "span", {
+    class: "exp-state-tile",
+    "data-tone": filtered ? "warning" : "accent",
+    "aria-hidden": "true",
+  });
+  tile.append(icon(doc, filtered ? "filter" : "plus", 20));
+  root.append(tile);
+  root.append(h(doc, "h2", { class: "exp-state-title", text: options.title || (filtered ? "No tasks match these filters" : "No tasks yet") }));
+  root.append(h(doc, "p", { class: "exp-state-body", text: options.body || "" }));
+  const actions = h(doc, "div", { class: "exp-state-actions" });
+  if (options.actionLabel) {
+    actions.append(button(doc, { label: options.actionLabel, variant: options.actionVariant || "primary" }));
+  }
+  if (options.secondaryLabel) {
+    actions.append(button(doc, { label: options.secondaryLabel, variant: "secondary" }));
+  }
+  if (actions.children.length > 0) root.append(actions);
+  return root;
+}
+
+function banner(doc, options = {}) {
+  const kind = options.kind || "info";
+  const root = h(doc, "div", {
+    class: "exp-banner exp-banner-" + kind,
+    "data-kind": kind,
+    role: kind === "stale" || kind === "danger" ? "alert" : "status",
+    tabindex: kind === "stale" || kind === "danger" ? "-1" : undefined,
+  });
+  root.append(icon(doc, kind === "stale" || kind === "warning" ? "stale" : "info", 16, "exp-banner-icon"));
+  const content = h(doc, "div", { class: "exp-banner-content" });
+  if (options.title) content.append(h(doc, "span", { class: "exp-banner-title", text: options.title }));
+  if (options.body) {
+    content.append(
+      h(doc, "span", {
+        class: options.title ? "exp-banner-emphasis" : undefined,
+        text: options.body,
+      })
+    );
+  }
+  root.append(content);
+  if (options.actionLabel) {
+    const actions = h(doc, "div", { class: "exp-banner-actions" });
+    actions.append(button(doc, { label: options.actionLabel, size: "sm", variant: "secondary" }));
+    root.append(actions);
+  }
+  return root;
+}
+
+function toast(doc, options = {}) {
+  const kind = options.kind || "info";
+  const root = h(doc, "div", {
+    class: "exp-toast exp-toast-" + kind,
+    "data-kind": kind,
+    "data-toast-id": options.id,
+    role: kind === "danger" ? "alert" : "status",
+    "aria-live": kind === "danger" ? "assertive" : "polite",
+    "aria-atomic": "true",
+  });
+  const iconWrapper = h(doc, "span", { class: "exp-toast-icon", "aria-hidden": "true" });
+  iconWrapper.append(
+    icon(doc, kind === "success" ? "check" : kind === "danger" ? "alert-circle" : "info", 16)
+  );
+  root.append(iconWrapper);
+  const content = h(doc, "div", { class: "exp-toast-content" });
+  content.append(h(doc, "div", { class: "exp-toast-title", text: options.title || "" }));
+  if (options.body) content.append(h(doc, "div", { class: "exp-toast-body", text: options.body }));
+  root.append(content);
+  if (options.actionLabel) {
+    root.append(h(doc, "button", { type: "button", class: "exp-toast-action", text: options.actionLabel }));
+  } else {
+    root.append(h(doc, "span", { "aria-hidden": "true" }));
+  }
+  const close = h(doc, "button", {
+    type: "button",
+    class: "exp-icon-btn exp-icon-btn-24 exp-toast-close",
+    "aria-label": "Dismiss notification",
+  });
+  close.append(icon(doc, "close", 16));
+  root.append(close);
+  return root;
+}
+
+function commandPalette(doc, options = {}) {
+  const layer = h(doc, "div", { class: "exp-palette-layer" });
+  layer.append(h(doc, "div", { class: "exp-scrim", "aria-hidden": "true" }));
+  const palette = h(doc, "div", {
+    class: "exp-palette",
+    role: "dialog",
+    "aria-modal": "true",
+    "aria-label": "Command palette",
+  });
+  const inputRow = h(doc, "div", { class: "exp-palette-input-row" });
+  inputRow.append(icon(doc, options.prefix === ":" ? "command" : "search", 16));
+  if (options.prefix) {
+    inputRow.append(h(doc, "span", { class: "exp-palette-prefix exp-mono", text: options.prefix }));
+  }
+  const input = h(doc, "input", {
+    type: "text",
+    class: "exp-palette-input",
+    id: (options.id || "palette") + "-input",
+    role: "combobox",
+    "aria-expanded": "true",
+    "aria-controls": (options.id || "palette") + "-list",
+    "aria-autocomplete": "list",
+    "aria-label": "Command palette query",
+    placeholder: options.placeholder || "Type a command or search…",
+  });
+  input.value = String(options.query || "");
+  inputRow.append(input);
+  inputRow.append(h(doc, "kbd", { class: "exp-kbd", "aria-hidden": "true", text: "Esc" }));
+  palette.append(inputRow);
+  const results = h(doc, "div", {
+    id: (options.id || "palette") + "-list",
+    class: "exp-palette-results",
+    role: "listbox",
+    "aria-label": "Commands",
+  });
+  for (const section of options.sections || []) {
+    const items = Array.isArray(section.items) ? section.items : [];
+    if (items.length === 0) continue;
+    results.append(h(doc, "div", { class: "exp-overline exp-palette-section-label", text: section.label || "" }));
+    for (const item of items) {
+      const active = item.id === options.activeId;
+      const row = h(doc, "div", {
+        id: item.id,
+        class: "exp-palette-item" + (active ? " is-active" : ""),
+        role: "option",
+        "aria-selected": String(active),
+        "data-active": active ? "true" : undefined,
+        "aria-disabled": item.disabled ? "true" : undefined,
+      });
+      row.append(icon(doc, item.icon || "command", 16));
+      row.append(h(doc, "span", { class: "exp-palette-item-title", text: item.title || "" }));
+      if (item.disabled && item.reason) {
+        row.append(h(doc, "span", { class: "exp-palette-item-reason", text: item.reason }));
+      }
+      if (Array.isArray(item.keys) && item.keys.length > 0) {
+        const keys = h(doc, "span", { class: "exp-palette-item-keys" });
+        for (const key of item.keys) keys.append(h(doc, "kbd", { class: "exp-kbd", "aria-hidden": "true", text: key }));
+        row.append(keys);
+      }
+      results.append(row);
+    }
+  }
+  palette.append(results);
+  const footer = h(doc, "footer", { class: "exp-palette-footer" });
+  for (const [keyLabel, text] of [["↑↓", "Navigate"], ["↵", "Run"], ["Tab", "Complete"], ["Esc", "Close"]]) {
+    const hint = h(doc, "span", { class: "exp-palette-footer-hint" });
+    hint.append(h(doc, "kbd", { class: "exp-kbd", "aria-hidden": "true", text: keyLabel }));
+    hint.append(h(doc, "span", { text }));
+    footer.append(hint);
+  }
+  palette.append(footer);
+  layer.append(palette);
+  return layer;
+}
 
 (async function renderVisualFixture() {
   try {
@@ -76,7 +275,7 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
   const tabs = doc.querySelector("#tabs");
   if (tabs) {
     for (const [index, label] of ["All tasks", "My work", "Board"].entries()) {
-      const tab = ExpDom.h(doc, "button", {
+      const tab = h(doc, "button", {
         type: "button",
         class: "tab exp-tab",
         role: "tab",
@@ -145,12 +344,12 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
     const bar = doc.querySelector("#filter-bar");
     if (!bar) return;
     bar.hidden = false;
-    const chip = ExpDom.h(doc, "div", { class: "exp-filter-chip" });
-    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Status" }));
-    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment", text: "is any of" }));
-    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "ACTIVE" }));
+    const chip = h(doc, "div", { class: "exp-filter-chip" });
+    chip.append(h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Status" }));
+    chip.append(h(doc, "span", { class: "exp-filter-chip-segment", text: "is any of" }));
+    chip.append(h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "ACTIVE" }));
     chip.append(
-      ExpDom.h(doc, "button", {
+      h(doc, "button", {
         type: "button",
         class: "exp-filter-chip-remove",
         "aria-label": "Remove Status filter",
@@ -158,9 +357,9 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       })
     );
     bar.append(chip);
-    bar.append(ExpDom.button(doc, { label: "+ Filter", size: "sm", variant: "ghost" }));
-    bar.append(ExpDom.h(doc, "span", { class: "exp-peek-header-spacer" }));
-    bar.append(ExpDom.button(doc, { label: "Clear", size: "sm", variant: "ghost" }));
+    bar.append(button(doc, { label: "+ Filter", size: "sm", variant: "ghost" }));
+    bar.append(h(doc, "span", { class: "exp-peek-header-spacer" }));
+    bar.append(button(doc, { label: "Clear", size: "sm", variant: "ghost" }));
   }
   function renderReading() {
     const filteredEmpty = params.get("filter") === "empty";
@@ -264,18 +463,18 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       if (bar) {
         bar.hidden = false;
         bar.replaceChildren();
-        const queryLabel = ExpDom.h(doc, "span", {
+        const queryLabel = h(doc, "span", {
           class: "exp-filter-query",
           text: "View query: kind:task archived:false",
         });
-        const chip = ExpDom.h(doc, "div", { class: "exp-filter-chip" });
-        chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Temporary filter" }));
-        chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "status:REVIEW" }));
+        const chip = h(doc, "div", { class: "exp-filter-chip" });
+        chip.append(h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Temporary filter" }));
+        chip.append(h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "status:REVIEW" }));
         bar.append(queryLabel, chip);
       }
       view.setAttribute("role", "region");
       view.append(
-        ExpDom.emptyState(doc, {
+        emptyState(doc, {
           kind: "filtered",
           title: "No tasks match “status:REVIEW” in Backlog",
           body: "The temporary filter returned no matches. Clear it to restore this view.",
@@ -436,7 +635,7 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       breadcrumb: "Tasks / CORE-12",
       actions: { onBack() {}, onCopyLink() {}, onCopyId() {} },
     };
-    mountTaskSurfaceFixture(view, "detail", model);
+    renderFixtureDetail(view, model);
   }
   function renderPeek() {
     renderList();
@@ -497,14 +696,14 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       lifecyclePending: null,
       actions: { onBack() {}, onOpen() {}, onCopyId() {}, onClose() {} },
     };
-    mountTaskSurfaceFixture(region, "peek", model);
+    renderFixturePeek(region, model);
   }
   function renderPalette() {
     renderList();
     const root = doc.querySelector("#palette-root");
     if (!root) return;
     root.append(
-      ExpDom.commandPalette(doc, {
+      commandPalette(doc, {
         id: "fixture-palette",
         query: "bo",
         activeId: "palette-board",
@@ -526,15 +725,15 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
     );
   }
   function renderSurfaces() {
-    const banner = ExpDom.banner(doc, {
+    const bannerNode = banner(doc, {
       kind: "stale",
       title: "Vault changed on disk.",
       body: "Reload before editing.",
       actionLabel: "Reload",
     });
     const region = doc.querySelector("#banner-region");
-    if (region) region.append(banner);
-    const toast = ExpDom.toast(doc, {
+    if (region) region.append(bannerNode);
+    const toastNode = toast(doc, {
       id: "fixture-toast",
       kind: "success",
       title: "Saved",
@@ -542,9 +741,9 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       actionLabel: "Undo",
     });
     const toastViewport = doc.querySelector("#toast-viewport");
-    if (toastViewport) toastViewport.append(toast);
+    if (toastViewport) toastViewport.append(toastNode);
     view.append(
-      ExpDom.emptyState(doc, {
+      emptyState(doc, {
         title: "No tasks match these filters",
         body: "Remove a filter or clear the search to see more work.",
         actionLabel: "Clear filters",
@@ -741,8 +940,8 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
   const report = {
     mode,
     errors,
-    boardInLegacyHost: Boolean(q("[data-legacy-view-host] > .exp-board")),
-    boardInView: Boolean(q("#view > .exp-board")),
+    legacyHosts: doc.querySelectorAll("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]").length,
+    boardInView: Boolean(q("#view .exp-board")),
     reading: readingReport,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
     document: {

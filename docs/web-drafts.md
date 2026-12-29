@@ -7,7 +7,7 @@ renders the sidebar drafts list, status and comparison region from the
 `ui/model.js` drafts signal; `app.mjs` publishes descriptors and routes button
 actions back through the existing draft helpers. Both the paged workspace (list
 rows, board cards, peek and detail when title editing is enabled) and the
-legacy snapshot fallback wire it to the inline DOM title editor; the same store
+legacy snapshot fallback wire it to the inline Solid title editor; the same store
 also persists field drafts for priority, labels, dates, effort, energy and body
 editors on paged detail and Peek (`field` is the field name). The shared command
 dispatcher stays the only path that submits a write. A read-only paged service

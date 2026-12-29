@@ -13,6 +13,7 @@ const {
   configureWindow,
   createDocument,
   memoryStorage,
+  press,
   settle,
 } = require("./test-helpers/dom.js");
 const { createApp } = require("./test-helpers/client.js");
@@ -26,7 +27,30 @@ const {
   rpcResponse,
 } = require("./test-helpers/rpc.js");
 
-const dom = require("./dom.js");
+const Signals = require("./signals.js");
+const SafeDom = require("./safe-dom.js");
+const Dates = require("./dates.js");
+
+const DETAIL_PROPERTY_ORDER = [
+  "State",
+  "Priority",
+  "Project",
+  "Milestone",
+  "Cycle",
+  "Labels",
+  "Scheduled",
+  "Deadline",
+  "Effort",
+  "Energy",
+  "Parent",
+  "Blocked by",
+  "Blocking",
+  "Duplicate of",
+  "Duplicated by",
+  "Related to",
+  "Links & attachments",
+  "Source & timestamps",
+];
 
 function renderedShell() {
   const document = createDocument();
@@ -103,6 +127,7 @@ async function renderedPagedSurface(options = {}) {
     {
       paged: true,
       pagedNode: node,
+      ...(options.server || {}),
       handlers: {
         "node.detail": () => rpcResponse(detail),
         ...(options.handlers || {}),
@@ -227,7 +252,7 @@ test("static shell exposes landmarks, regions, local assets and no inline script
   assert.ok((allText(doc.body).match(/Exports leave the protected vault/g) || []).length >= 2);
 });
 
-test("DOM helpers render vault text as text and reject unsafe markup, links and inline styles", async () => {
+test("served surfaces render vault text as inert text and pure URL safety helpers reject unsafe links", async () => {
   const doc = createDocument();
   const hostile = `<img src=x onerror="boom()"><script>alert(1)</script>`;
   const hostileBoard = await renderedPagedSurface({
@@ -296,60 +321,43 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   assert.ok(allText(peek).includes(hostile));
   peekRun.app.dispose();
 
-  assert.equal(dom.safeHref("javascript:alert(1)"), null);
-  assert.equal(dom.safeHref("JaVaScRiPt:alert(1)"), null);
-  assert.equal(dom.safeHref(" javascript:alert(1)"), null);
-  assert.equal(dom.safeHref("java\nscript:alert(1)"), null);
-  assert.equal(dom.safeHref("data:text/html,boom"), null);
-  assert.equal(dom.safeHref("blob:https://example.invalid/x"), null);
-  assert.equal(dom.safeHref("filesystem:https://example.invalid/x"), null);
-  assert.equal(dom.safeHref("file:///etc/passwd"), null);
-  assert.equal(dom.safeHref("vbscript:msgbox(1)"), null);
-  assert.equal(dom.safeHref("//evil.example/x"), null);
-  assert.equal(dom.safeHref("\\\\evil.example/x"), null);
-  assert.equal(dom.safeHref("/\\evil.example/x"), null);
-  assert.equal(dom.safeHref("\\/evil.example/x"), null);
-  assert.equal(dom.safeHref("/%5cevil.example/x"), null);
-  assert.equal(dom.safeHref("/tasks/../secret"), null);
-  assert.equal(dom.safeHref("http:evil.example"), null);
-  assert.equal(dom.safeHref("/tasks/123"), "/tasks/123");
-  assert.equal(dom.safeHref("notes/guide.org"), "notes/guide.org");
-  assert.equal(dom.safeHref("https://example.invalid/x"), "https://example.invalid/x");
-  assert.equal(dom.safeHref("mailto:user@example.invalid"), "mailto:user@example.invalid");
-  const blocked = dom.link(doc, { href: "javascript:alert(1)", text: "unsafe" });
-  assert.equal(blocked.tagName, "SPAN");
-  assert.equal(attr(blocked, "href"), null);
-  for (const unsafe of ["\\\\evil.example/x", "/\\evil.example/x", "\\/evil.example/x"]) {
-    const blockedExternal = dom.link(doc, { href: unsafe, text: "unsafe" });
-    assert.equal(blockedExternal.tagName, "SPAN");
-    assert.equal(attr(blockedExternal, "href"), null);
+  assert.equal(SafeDom.safeHref("javascript:alert(1)"), null);
+  assert.equal(SafeDom.safeHref("JaVaScRiPt:alert(1)"), null);
+  assert.equal(SafeDom.safeHref(" javascript:alert(1)"), null);
+  assert.equal(SafeDom.safeHref("java\nscript:alert(1)"), null);
+  assert.equal(SafeDom.safeHref("data:text/html,boom"), null);
+  assert.equal(SafeDom.safeHref("blob:https://example.invalid/x"), null);
+  assert.equal(SafeDom.safeHref("filesystem:https://example.invalid/x"), null);
+  assert.equal(SafeDom.safeHref("file:///etc/passwd"), null);
+  assert.equal(SafeDom.safeHref("vbscript:msgbox(1)"), null);
+  assert.equal(SafeDom.safeHref("//evil.example/x"), null);
+  assert.equal(SafeDom.safeHref("\\\\evil.example/x"), null);
+  assert.equal(SafeDom.safeHref("/\\evil.example/x"), null);
+  assert.equal(SafeDom.safeHref("\\/evil.example/x"), null);
+  assert.equal(SafeDom.safeHref("/%5cevil.example/x"), null);
+  assert.equal(SafeDom.safeHref("/tasks/../secret"), null);
+  assert.equal(SafeDom.safeHref("http:evil.example"), null);
+  assert.equal(SafeDom.safeHref("/tasks/123"), "/tasks/123");
+  assert.equal(SafeDom.safeHref("notes/guide.org"), "notes/guide.org");
+  assert.equal(SafeDom.safeHref("https://example.invalid/x"), "https://example.invalid/x");
+  assert.equal(SafeDom.safeHref("mailto:user@example.invalid"), "mailto:user@example.invalid");
+  assert.equal(SafeDom.safeLocalPath("/images/logo.png"), "/images/logo.png");
+  assert.equal(SafeDom.safeLocalPath("https://example.invalid/x.png"), null);
+  assert.equal(SafeDom.safeLocalPath("../secret"), null);
+  assert.equal(SafeDom.safeLocalPath("javascript:alert(1)"), null);
+  assert.equal(SafeDom.isExternalHref("https://example.invalid/x"), true);
+  assert.equal(SafeDom.isExternalHref("mailto:user@example.invalid"), true);
+  assert.equal(SafeDom.isExternalHref("/my-work"), false);
+  assert.equal(detailRun.doc.querySelector("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]"), null);
+  assert.equal(peekRun.doc.querySelector("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]"), null);
+  for (const root of [detail, peek]) {
+    for (const element of allElements(root, () => true)) {
+      for (const name of element.getAttributeNames()) {
+        assert.equal(/^on/i.test(name), false, `event attribute leaked: ${name}`);
+        assert.notEqual(name, "style");
+      }
+    }
   }
-  const external = dom.link(doc, { href: "https://example.invalid/x", text: "docs" });
-  assert.equal(external.tagName, "A");
-  assert.equal(attr(external, "rel"), "noopener noreferrer");
-  assert.equal(attr(external, "target"), "_blank");
-  const mail = dom.link(doc, { href: "mailto:user@example.invalid", text: "mail" });
-  assert.equal(attr(mail, "rel"), "noopener noreferrer");
-  assert.equal(attr(mail, "target"), "_blank");
-  const internal = dom.link(doc, { href: "/my-work", text: "mine" });
-  assert.equal(attr(internal, "rel"), null);
-  assert.equal(attr(internal, "target"), null);
-
-  assert.throws(() => dom.h(doc, "div", { style: "color:red" }), /inline styles/);
-  assert.throws(() => dom.h(doc, "div", { onclick: "alert(1)" }), /event handler/);
-  assert.throws(() => dom.h(doc, "div", { onmouseover: () => {} }), /event handler/);
-  assert.throws(() => dom.h(doc, "img", { src: "https://example.invalid/x.png" }), /resource URL/);
-  assert.throws(() => dom.h(doc, "img", { src: "javascript:alert(1)" }), /resource URL/);
-  assert.throws(() => dom.h(doc, "button", { formaction: "https://example.invalid/post" }), /resource URL/);
-  assert.throws(() => dom.h(doc, "iframe", { srcdoc: "<p>x</p>" }), /forbidden URL-bearing/);
-  assert.throws(() => dom.h(doc, "img", { srcset: "/a.png 1x" }), /forbidden URL-bearing/);
-  assert.throws(() => dom.h(doc, "div", { on: { click: "alert(1)" } }), /must be a function/);
-  const localImage = dom.h(doc, "img", { src: "/images/logo.png", alt: "logo" });
-  assert.equal(attr(localImage, "src"), "/images/logo.png");
-  let clicked = 0;
-  const mapped = dom.h(doc, "button", { type: "button", on: { click: () => (clicked += 1) } });
-  await click(mapped);
-  assert.equal(clicked, 1);
 });
 
 test("all bundled scripts and styles avoid forbidden DOM sinks and remote references", () => {
@@ -361,11 +369,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "fields.js",
     "bulk.js",
     "signals.js",
-    "controls.js",
-    "views.js",
-    "surfaces.js",
     "conflicts.js",
-    "dom.js",
     "export.js",
     "workspace.js",
     "dispatcher.js",
@@ -397,6 +401,7 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "ui/conflicts.jsx",
     "ui/view-chrome.jsx",
     "ui/view-dialogs.jsx",
+    "ui/task-surface.jsx",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");
@@ -565,7 +570,7 @@ test("peek and detail expose modal semantics, clamp controls, links and fixed pr
   });
   const detail = detailRun.doc.getElementById("view");
   const labels = byClass(detail, "exp-property-label").map((element) => element.textContent);
-  assert.deepEqual(labels, dom.DETAIL_PROPERTY_ORDER);
+  assert.deepEqual(labels, DETAIL_PROPERTY_ORDER);
   assert.equal(labels[0], "State");
   assert.equal(labels.at(-1), "Source & timestamps");
   assert.ok(allText(detail).includes("Cycle not configured"));
@@ -645,214 +650,153 @@ test("peek and detail expose modal semantics, clamp controls, links and fixed pr
   compactRun.app.dispose();
 });
 
-test("pickers, date picker and command palette provide combobox/listbox semantics", () => {
-  const doc = createDocument();
-  const picker = dom.picker(doc, {
-    id: "status-picker",
-    label: "Status",
-    searchable: true,
-    activeId: "ACTIVE",
-    width: 280,
-    options: [
-      { id: "INBOX", label: "INBOX", glyph: "INBOX" },
-      { id: "ACTIVE", label: "ACTIVE", selected: true, glyph: "ACTIVE" },
-      { id: "WAITING", label: "WAITING", description: "Waiting", glyph: "WAITING", disabled: true, reason: "Unsupported workflow" },
-      { id: "CYCLE", label: "Cycle", disabled: true, reason: "Cycle not configured" },
-    ],
-    footerHint: "↑↓ move · ↵ select · Esc close",
-  });
-  assert.ok(byClass(picker, "exp-scrim").length === 1);
-  const listbox = byClass(picker, "exp-picker-list")[0];
-  assert.equal(attr(listbox, "role"), "listbox");
-  const input = byClass(picker, "exp-picker-search")[0];
-  assert.equal(attr(input, "role"), "combobox");
-  assert.equal(attr(input, "aria-expanded"), "true");
-  assert.equal(attr(input, "aria-controls"), listbox.id);
-  const options = byClass(picker, "exp-picker-option");
-  assert.equal(options.length, 4);
-  assert.equal(attr(options[1], "aria-selected"), "true");
-  assert.equal(attr(options[1], "data-active"), "true");
-  assert.equal(attr(options[2], "aria-disabled"), "true");
-  assert.ok(allText(options[2]).includes("Unsupported workflow"));
-  assert.ok(allText(options[3]).includes("Cycle not configured"));
-  assert.equal(byClass(picker, "exp-picker-option-check").length, 1);
-  assert.ok(allText(picker).includes("↑↓ move · ↵ select · Esc close"));
-
-  assert.deepEqual(dom.parseDateQuickValue("today", "2026-12-23"), { ok: true, value: "2026-12-23" });
-  assert.deepEqual(dom.parseDateQuickValue("tomorrow", "2026-12-23"), { ok: true, value: "2026-12-24" });
-  assert.deepEqual(dom.parseDateQuickValue("+3d", "2026-12-23"), { ok: true, value: "2026-12-26" });
-  assert.deepEqual(dom.parseDateQuickValue("fri", "2026-12-23"), { ok: true, value: "2026-12-25" });
-  assert.deepEqual(dom.parseDateQuickValue("2026-02-28", "2026-12-23"), { ok: true, value: "2026-02-28" });
-  assert.equal(dom.parseDateQuickValue("2026-02-30", "2026-12-23").ok, false);
-  assert.equal(dom.parseDateQuickValue("someday", "2026-12-23").ok, false);
-
-  const date = dom.datePicker(doc, {
-    id: "deadline-picker",
-    label: "Deadline",
-    value: "2026-12-24",
-    today: "2026-12-23",
-    error: "Enter YYYY-MM-DD, today, tomorrow, +Nd or a weekday.",
-  });
-  const error = byClass(date, "exp-field-error")[0];
-  assert.equal(attr(error, "role"), "alert");
-  assert.equal(attr(byClass(date, "exp-input")[0], "aria-invalid"), "true");
-  assert.ok(byClass(date, "exp-calendar-day").some((cell) => attr(cell, "data-today") === "true"));
-  assert.ok(byClass(date, "exp-calendar-day").some((cell) => attr(cell, "aria-selected") === "true"));
-  assert.ok(allText(date).includes("Today") && allText(date).includes("Tomorrow") && allText(date).includes("Clear"));
-
-  const palette = dom.commandPalette(doc, {
-    id: "palette",
-    query: "bo",
-    prefix: ">",
-    activeId: "cmd-board",
-    sections: [
-      {
-        label: "Actions",
-        items: [
-          { id: "cmd-board", title: "Switch to board layout", icon: "board", keys: ["⌘", "B"] },
-          { id: "cmd-save", title: "Save view", disabled: true, reason: "Vault is read-only", keys: ["⌥", "V"] },
-        ],
-      },
-    ],
-  });
-  const dialog = byClass(palette, "exp-palette")[0];
-  assert.equal(attr(dialog, "role"), "dialog");
-  assert.equal(attr(dialog, "aria-modal"), "true");
-  const combobox = byClass(palette, "exp-palette-input")[0];
-  assert.equal(attr(combobox, "role"), "combobox");
-  assert.equal(attr(combobox, "aria-expanded"), "true");
-  assert.equal(attr(combobox, "aria-controls"), "palette-list");
-  assert.equal(attr(combobox, "aria-activedescendant"), "cmd-board");
-  assert.equal(combobox.value, "bo");
-  const rows = byClass(palette, "exp-palette-item");
-  assert.equal(rows.length, 2);
-  assert.equal(attr(rows[0], "data-active"), "true");
-  assert.equal(attr(rows[1], "aria-disabled"), "true");
-  assert.ok(allText(rows[1]).includes("Vault is read-only"));
-  assert.ok(byClass(palette, "exp-kbd").length >= 6);
-  assert.ok(allText(palette).includes("Navigate") && allText(palette).includes("Close") && allText(palette).includes("Tab"));
-
-  const emptyPalette = dom.commandPalette(doc, {
-    id: "empty-palette",
-    query: "zzz",
-    sections: [{ label: "Actions", items: [] }],
-  });
-  assert.ok(allText(emptyPalette).includes("No commands match “zzz”"));
-  const longQuery = dom.commandPalette(doc, {
-    id: "long-palette",
-    query: "x".repeat(200),
-    sections: [],
-  });
-  assert.equal(byClass(longQuery, "exp-palette-input")[0].value.length, 120);
+test("pure state, priority, tag color and date models feed the Solid glyphs and date input", () => {
+  assert.equal(Signals.normalizeState({ keyword: "CUSTOM", isTerminal: true }).kind, "canceled");
+  assert.equal(Signals.normalizeState({ keyword: "CUSTOM", isTerminal: false }).kind, "unstarted");
+  assert.equal(Signals.normalizeState({ keyword: "ACTIVE", isTerminal: false }).kind, "started");
+  assert.equal(Signals.normalizeState({ keyword: "DONE", isTerminal: true }).visible, "DONE");
+  assert.equal(Signals.normalizeState("").label, "Unstarted");
+  assert.equal(Signals.normalizePriority("B").label, "Medium");
+  assert.equal(Signals.normalizePriority("A").level, "high");
+  assert.equal(Signals.normalizePriority("Urgent").label, "No priority");
+  assert.equal(Signals.normalizePriority(null).level, "none");
+  assert.equal(Signals.tagColor("ops"), Signals.tagColor("ops"));
+  for (const tag of ["ops", "docs", "bug", "writing", "home", "health", "rose", "violet"]) {
+    assert.ok(Signals.LABEL_COLORS.includes(Signals.tagColor(tag)));
+  }
+  assert.deepEqual(Dates.parseDateQuickValue("today", "2026-12-23"), { ok: true, value: "2026-12-23" });
+  assert.deepEqual(Dates.parseDateQuickValue("tomorrow", "2026-12-23"), { ok: true, value: "2026-12-24" });
+  assert.deepEqual(Dates.parseDateQuickValue("+3d", "2026-12-23"), { ok: true, value: "2026-12-26" });
+  assert.deepEqual(Dates.parseDateQuickValue("fri", "2026-12-23"), { ok: true, value: "2026-12-25" });
+  assert.deepEqual(Dates.parseDateQuickValue("2026-02-28", "2026-12-23"), { ok: true, value: "2026-02-28" });
+  assert.equal(Dates.parseDateQuickValue("2026-02-30", "2026-12-23").ok, false);
+  assert.equal(Dates.parseDateQuickValue("someday", "2026-12-23").ok, false);
 });
 
-test("toasts, banners, states, progress and live regions keep documented semantics", () => {
-  const doc = createDocument();
-  const success = dom.toast(doc, { id: "t1", kind: "success", title: "Saved", body: "Title updated", actionLabel: "Undo" });
-  assert.equal(attr(success, "role"), "status");
-  assert.equal(attr(success, "aria-live"), "polite");
-  assert.equal(byClass(success, "exp-toast-action").length, 1);
-  assert.equal(attr(byClass(success, "exp-toast-close")[0], "aria-label"), "Dismiss notification");
-  const danger = dom.toast(doc, { id: "t2", kind: "danger", title: "Save refused" });
-  assert.equal(attr(danger, "role"), "alert");
-  assert.equal(attr(danger, "aria-live"), "assertive");
+test("Solid workspace renders placeholder, inbox, activity and connect-error states without legacy hosts", async () => {
+  const legacySelector =
+    "[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]";
+  const inbox = await renderedPagedSurface({ pathname: "/inbox" });
+  const inboxView = inbox.doc.getElementById("view");
+  assert.equal(byClass(inboxView, "exp-empty-state").length, 1);
+  assert.ok(allText(inboxView).includes("Inbox is empty"));
+  const inboxActions = byClass(inboxView, "exp-state-actions")[0];
+  assert.ok(allText(inboxActions).includes("Open Triage"));
+  assert.ok(allText(inboxActions).includes("Open Search"));
+  assert.equal(inbox.doc.querySelector(legacySelector), null);
+  await click(byClass(inboxActions, "exp-btn")[0]);
+  await settle();
+  assert.equal(inbox.doc.defaultView.location.pathname, "/triage");
+  inbox.app.dispose();
 
-  const stale = dom.banner(doc, { kind: "stale", title: "Vault changed on disk.", body: "Reload before editing.", actionLabel: "Reload" });
-  assert.equal(attr(stale, "role"), "alert");
-  assert.equal(attr(stale, "tabindex"), "-1");
-  assert.equal(attr(stale, "data-kind"), "stale");
-  assert.ok(allText(stale).includes("Reload before editing."));
-  const info = dom.banner(doc, { kind: "info", body: "Vault is read-only. Browsing and search work; edits are disabled." });
-  assert.equal(attr(info, "role"), "status");
+  const activity = await renderedPagedSurface({ pathname: "/my-work?tab=activity" });
+  const activityView = activity.doc.getElementById("view");
+  assert.equal(byClass(activityView, "exp-empty-state").length, 1);
+  assert.ok(allText(activityView).includes("No activity feed in this read-only session"));
+  assert.ok(allText(activityView).includes("Open List"));
+  assert.equal(activity.doc.querySelector(legacySelector), null);
+  activity.app.dispose();
 
-  const empty = dom.emptyState(doc, { onAction: () => {} });
-  assert.equal(attr(empty, "role"), "status");
-  assert.ok(allText(empty).includes("No tasks yet"));
-  assert.ok(allText(empty).includes("Capture a task with c or create one here."));
-  assert.ok(allText(empty).includes("New task"));
-  const filtered = dom.emptyState(doc, { kind: "filtered" });
-  assert.ok(allText(filtered).includes("No tasks match these filters"));
-  assert.ok(allText(filtered).includes("Remove a filter or clear the search to see more work."));
-  assert.ok(allText(filtered).includes("Clear filters"));
+  const placeholder = await renderedPagedSurface({ pathname: "/projects" });
+  const placeholderView = placeholder.doc.getElementById("view");
+  assert.equal(byClass(placeholderView, "exp-error-state").length, 1);
+  assert.ok(allText(placeholderView).includes("Projects is not available in the S1 read-only workspace"));
+  assert.ok(allText(placeholderView).includes("Open List"));
+  assert.equal(placeholder.doc.querySelector(legacySelector), null);
+  placeholder.app.dispose();
 
-  const loading = dom.loadingState(doc, { rows: 3 });
-  assert.equal(attr(loading, "role"), "status");
-  assert.equal(attr(loading, "aria-live"), "polite");
-  assert.equal(byClass(loading, "exp-skeleton-row").length, 3);
-  assert.ok(allText(loading).includes("Loading vault…"));
-  assert.equal(byClass(loading, "exp-skeleton-list")[0].getAttribute("aria-hidden"), "true");
+  const notFound = await renderedPagedSurface({ pathname: "/missing-page" });
+  assert.ok(allText(notFound.doc.getElementById("view")).includes("Page not found"));
+  assert.equal(byClass(notFound.doc.getElementById("view"), "exp-error-state").length, 1);
+  notFound.app.dispose();
 
-  const error = dom.errorState(doc, {
-    reason: "The index is stale",
-    details: "index-error: rebuild required",
-    onRetry: () => {},
+  const offline = await renderedPagedSurface({ pathname: "/search" });
+  offline.client.failures.push({
+    method: "system.ping",
+    transport: true,
+    message: "service offline",
   });
-  assert.equal(attr(error, "role"), "alert");
-  assert.ok(allText(error).includes("Could not load this view"));
-  assert.ok(allText(error).includes("The index is stale. The vault files were not changed."));
-  assert.ok(allText(error).includes("Retry"));
-  assert.ok(allText(error).includes("Details"));
-  assert.ok(allText(error).includes("index-error: rebuild required"));
+  await offline.app.connectToVault();
+  await settle();
+  const offlineView = offline.doc.getElementById("view");
+  assert.equal(byClass(offlineView, "exp-error-state").length, 1);
+  assert.ok(allText(offlineView).includes("Local service unavailable"));
+  assert.ok(allText(offlineView).includes("service offline"));
+  assert.ok(allText(offlineView).includes("Retry"));
+  assert.equal(offline.doc.defaultView.location.pathname, "/search");
+  assert.equal(offline.doc.querySelector(legacySelector), null);
+  offline.app.dispose();
+});
 
-  const bar = dom.progressBar(doc, { completed: 2, total: 4, label: "Sub-tasks" });
-  assert.equal(attr(bar, "role"), "progressbar");
-  assert.equal(attr(bar, "aria-valuemin"), "0");
-  assert.equal(attr(bar, "aria-valuemax"), "4");
-  assert.equal(attr(bar, "aria-valuenow"), "2");
-  assert.equal(attr(bar, "aria-label"), "Sub-tasks");
-  assert.ok(allText(bar).includes("2/4"));
-  const ring = dom.progressRing(doc, { completed: 4, total: 4 });
-  assert.equal(attr(ring, "role"), "progressbar");
-  assert.equal(attr(ring, "data-complete"), "true");
-  assert.ok(allText(ring).includes("4/4"));
-
-  assert.equal(dom.countBadge(doc, 1200).textContent, "999+");
-  assert.ok(allText(dom.urgencyBadge(doc, "overdue")).includes("Overdue"));
-  assert.ok(allText(dom.urgencyBadge(doc, "due-today")).includes("Due today"));
-  assert.ok(allText(dom.urgencyBadge(doc, "blocked")).includes("Blocked"));
-  assert.ok(allText(dom.urgencyBadge(doc, "waiting")).includes("Waiting"));
-  assert.ok(allText(dom.urgencyBadge(doc, "due-soon")).includes("Due soon"));
-  assert.equal(dom.tagColor("ops"), dom.tagColor("ops"));
-  for (const tag of ["ops", "docs", "bug", "writing", "home", "health", "rose", "violet"]) {
-    assert.ok(dom.LABEL_COLORS.includes(dom.tagColor(tag)));
-  }
-  const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-  const symbolIds = new Set(
-    Array.from(html.matchAll(/<symbol id="([^"]+)"/g), (match) => match[1])
-  );
-  const assertIconUseResolves = (wrapper, label) => {
-    const use = byTag(wrapper, "use")[0];
-    assert.ok(use, `${label} renders a use element`);
-    const href = attr(use, "href");
-    assert.ok(href && href.startsWith("#"), `${label} href is local: ${href}`);
-    assert.ok(symbolIds.has(href.slice(1)), `${label} references existing symbol ${href}`);
-  };
-  for (const keyword of ["INBOX", "TODO", "NEXT", "ACTIVE", "WAITING", "SOMEDAY", "DONE", "CANCELLED"]) {
-    const glyph = dom.statusGlyph(doc, keyword);
-    assert.equal(attr(glyph, "role"), "img");
-    assert.match(attr(glyph, "aria-label"), new RegExp("^State: " + keyword + "$"));
-    assertIconUseResolves(glyph, `state ${keyword}`);
-  }
-  for (const priority of ["A", "B", "C", "NONE"]) {
-    assertIconUseResolves(dom.priorityGlyph(doc, priority), `priority ${priority}`);
-  }
-  const checkIcon = dom.icon(doc, "check");
-  assert.equal(attr(byTag(checkIcon, "use")[0], "href"), "#i-check");
-  assert.equal(dom.normalizeState({ keyword: "CUSTOM", isTerminal: true }).kind, "canceled");
-  assert.equal(dom.normalizeState({ keyword: "CUSTOM", isTerminal: false }).kind, "unstarted");
-  assert.equal(dom.normalizePriority("B").label, "Medium");
-  assert.equal(dom.normalizePriority("Urgent").label, "No priority");
-
-  const { document: shellDoc } = renderedShell();
-  assert.equal(dom.announce(shellDoc, "Selection cleared.", { assertive: false }).textContent, "Selection cleared.");
-  assert.equal(shellDoc.querySelector("#live-assertive").textContent, "");
-  assert.equal(dom.announce(shellDoc, "Vault changed on disk.", { assertive: true }).textContent, "Vault changed on disk.");
-  assert.equal(shellDoc.querySelector("#live-assertive").textContent, "Vault changed on disk.");
-
-  const group = dom.groupHeader(doc, { label: "ACTIVE", count: 8, status: "ACTIVE", collapsed: false });
-  assert.equal(attr(byClass(group, "exp-group-header-title")[0], "aria-expanded"), "true");
-  const collapsed = dom.groupHeader(doc, { label: "DONE", count: 2, collapsed: true });
-  assert.equal(attr(byClass(collapsed, "exp-group-header-title")[0], "aria-expanded"), "false");
+test("complete parent confirmation is a Solid alertdialog with modal focus ownership", async () => {
+  const parent = componentsNode({
+    id: "parent-1",
+    title: "Parent task",
+    keyword: "TODO",
+  });
+  const detail = componentsDetail(parent, {
+    children: [
+      {
+        id: "child-open",
+        key: "CORE-13",
+        title: "Open child",
+        keyword: "TODO",
+        is_terminal: false,
+      },
+    ],
+    open_subtasks: 1,
+  });
+  const run = await renderedPagedSurface({
+    pathname: "/tasks/parent-1",
+    node: parent,
+    detail,
+    server: {
+      commands: ["node.edit_title", "node.complete", "node.reopen"],
+      capabilities: {
+        methods: [
+          "system.capabilities",
+          "view.query",
+          "node.detail",
+          "search.query",
+          "diagnostics.list",
+          "mutations.retry_scope",
+          "node.edit_title",
+          "command.preview",
+          "node.complete",
+          "node.reopen",
+        ],
+      },
+    },
+  });
+  const view = run.doc.getElementById("view");
+  view.focus();
+  press(view, "KeyX", { key: "x" });
+  await settle();
+  const modal = run.doc.getElementById("modal-root");
+  const dialog = byClass(modal, "exp-complete-confirm")[0];
+  assert.ok(dialog);
+  assert.equal(dialog.getAttribute("role"), "alertdialog");
+  assert.equal(dialog.getAttribute("aria-modal"), "true");
+  assert.equal(dialog.getAttribute("aria-labelledby"), "complete-confirm-title");
+  assert.equal(dialog.getAttribute("aria-describedby"), "complete-confirm-message");
+  assert.equal(run.doc.querySelector("[data-legacy-modal]"), null);
+  assert.match(allText(dialog), /Complete parent task\?/);
+  assert.match(allText(dialog), /“Parent task” has 1 open sub-task/);
+  assert.match(allText(dialog), /Open child/);
+  const cancel = run.doc.getElementById("complete-parent-cancel");
+  const confirm = run.doc.getElementById("complete-parent-confirm");
+  assert.ok(cancel && confirm);
+  assert.equal(cancel.getAttribute("data-focus-key"), "complete:cancel");
+  assert.equal(confirm.getAttribute("data-focus-key"), "complete:confirm");
+  assert.equal(run.doc.activeElement, cancel);
+  await click(cancel);
+  await settle();
+  assert.equal(allText(modal), "");
+  assert.match(run.doc.getElementById("announcer").textContent, /Completion cancelled/);
+  assert.ok(run.doc.activeElement.classList.contains("exp-detail-title"));
+  assert.equal(run.client.sent.some((entry) => entry.method === "command.preview"), false);
+  assert.equal(run.client.sent.some((entry) => entry.method === "node.complete"), false);
+  run.app.dispose();
 });
 
 /* Tokens, contrast, geometry and design tokens */
@@ -1088,7 +1032,7 @@ test("design tokens define dark, light and dense values with AA contrast minima"
     ".exp-detail-grid",
     ".exp-picker",
     ".exp-palette",
-    ".exp-modal",
+    ".exp-modal-root",
     ".exp-toast",
     ".exp-banner",
     ".exp-empty-state",

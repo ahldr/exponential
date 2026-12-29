@@ -2,7 +2,9 @@
 
 **Task:** WEB-15 applied the §2.9 Reading contract from
 [the frontend design guide](frontend-design.md#29-daily-use-and-visual-direction)
-to `crates/daemon/web/index.html`, `app.css`, `app.js` and `views.js`.
+to `crates/daemon/web/index.html`, `app.css`, `app.mjs` and the Solid
+`crates/daemon/web/ui/` components (`ui/list-view.jsx`, `ui/board-view.jsx`,
+`ui/view-chrome.jsx`).
 
 The nested Peek return contract is documented separately in
 [web Peek return](web-peek-return.md).

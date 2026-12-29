@@ -96,7 +96,9 @@ function noForbiddenElements(root) {
 
 test("Solid route chrome, drafts, secondary routes and view dialogs own their shell boundaries", async () => {
   const { doc, app } = await setupPaged();
-  assert.equal(doc.querySelector("[data-legacy-host]"), null);
+  const legacySelector =
+    "[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]";
+  assert.equal(doc.querySelector(legacySelector), null);
   for (const id of [
     "view-header",
     "filter-bar",
@@ -112,34 +114,28 @@ test("Solid route chrome, drafts, secondary routes and view dialogs own their sh
     assert.equal(host, null, `#${id} must not render in the legacy view host`);
   }
   assert.ok(doc.getElementById("drafts-section").closest("#sidebar"));
-  assert.equal(doc.querySelector('[data-legacy-view-host]').children.length, 0);
+  assert.equal(doc.querySelector(legacySelector), null);
 
   await app.navigate("/settings");
   await flush();
-  assert.ok(byClass(doc.getElementById("view"), "exp-settings").length === 1);
-  assert.equal(
-    byClass(doc.getElementById("view"), "exp-settings")[0].closest("[data-legacy-view-host]"),
-    null
-  );
-  assert.equal(doc.querySelector('[data-legacy-view-host]').children.length, 0);
+  const settings = byClass(doc.getElementById("view"), "exp-settings");
+  assert.equal(settings.length, 1);
+  assert.equal(settings[0].parentNode, doc.getElementById("view"));
+  assert.equal(doc.querySelector(legacySelector), null);
 
   await app.navigate("/views");
   await flush();
-  assert.ok(byClass(doc.getElementById("view"), "exp-views-list").length === 1);
-  assert.equal(
-    byClass(doc.getElementById("view"), "exp-views-list")[0].closest("[data-legacy-view-host]"),
-    null
-  );
-  assert.equal(doc.querySelector('[data-legacy-view-host]').children.length, 0);
+  const views = byClass(doc.getElementById("view"), "exp-views-list");
+  assert.equal(views.length, 1);
+  assert.equal(views[0].parentNode, doc.getElementById("view"));
+  assert.equal(doc.querySelector(legacySelector), null);
 
   await app.navigate("/conflicts");
   await flush();
-  assert.ok(byClass(doc.getElementById("view"), "exp-conflicts").length === 1);
-  assert.equal(
-    byClass(doc.getElementById("view"), "exp-conflicts")[0].closest("[data-legacy-view-host]"),
-    null
-  );
-  assert.equal(doc.querySelector('[data-legacy-view-host]').children.length, 0);
+  const conflicts = byClass(doc.getElementById("view"), "exp-conflicts");
+  assert.equal(conflicts.length, 1);
+  assert.equal(conflicts[0].parentNode, doc.getElementById("view"));
+  assert.equal(doc.querySelector(legacySelector), null);
 
   await app.navigate("/tasks");
   await flush();
@@ -147,8 +143,8 @@ test("Solid route chrome, drafts, secondary routes and view dialogs own their sh
   await flush();
   const displayDialog = doc.querySelector("#modal-root .exp-display-dialog");
   assert.ok(displayDialog);
-  assert.equal(displayDialog.hasAttribute("data-legacy-modal"), false);
-  assert.equal(displayDialog.closest("[data-legacy-modal]"), null);
+  assert.equal(displayDialog.closest("#modal-root"), doc.getElementById("modal-root"));
+  assert.equal(doc.querySelector("[data-legacy-modal]"), null);
   fire(displayDialog, "keydown", { key: "Escape" });
   await flush();
   assert.equal(doc.querySelector("#modal-root .exp-display-dialog"), null);
@@ -157,7 +153,8 @@ test("Solid route chrome, drafts, secondary routes and view dialogs own their sh
   await flush();
   const saveDialog = doc.querySelector("#modal-root .exp-display-dialog");
   assert.ok(saveDialog);
-  assert.equal(saveDialog.hasAttribute("data-legacy-modal"), false);
+  assert.equal(saveDialog.closest("#modal-root"), doc.getElementById("modal-root"));
+  assert.equal(doc.querySelector("[data-legacy-modal]"), null);
   assert.ok(doc.getElementById("save-view-label"));
   fire(doc.getElementById("save-view-label"), "keydown", { key: "Escape" });
   await flush();
@@ -394,10 +391,14 @@ test("Solid settings, views and drafts render hostile text as inert text and per
   const missing = byClass(doc.getElementById("view"), "exp-error-state")[0];
   assert.ok(missing);
   assert.ok(allText(missing).includes("View not found"));
-  assert.equal(missing.closest("[data-legacy-view-host]"), null);
+  assert.equal(missing.parentNode, doc.getElementById("view"));
+  assert.equal(
+    doc.querySelector("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]"),
+    null
+  );
 });
 
-test("Solid save view validation keeps focus and input without legacy modal layers", async () => {
+test("Solid save view validation keeps focus and input with no legacy markers", async () => {
   const storage = memoryStorage();
   const { doc, app } = await setupPaged({ storage });
   doc.getElementById("view").focus();
@@ -418,9 +419,9 @@ test("Solid save view validation keeps focus and input without legacy modal laye
   assert.equal(input.value, "Triage");
   assert.equal(storage.getItem("exponential.web.views.vault-paged"), null);
   assert.equal(
-    doc.querySelector("#modal-root [data-legacy-modal]"),
+    doc.querySelector("[data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]"),
     null,
-    "Solid view dialogs never use legacy modal layers"
+    "Solid dialogs never use legacy modal layers or hosts"
   );
 });
 

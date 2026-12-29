@@ -1,10 +1,6 @@
 import { createRoot, onCleanup } from "solid-js";
-import ExpDom from "./dom.js";
 import { createUiModel } from "./ui/model.js";
 import { renderUi } from "./ui/mount.jsx";
-import { createInlineTitleMount } from "./ui/inline-title.jsx";
-import { mountDetailSurface, mountPeekSurface } from "./ui/surface-mount.jsx";
-import { mountSelectionToolbar, mountContextMenu } from "./ui/selection.jsx";
 import Commands from "./commands.js";
 import Keys from "./keys.js";
 import Palette from "./palette.js";
@@ -430,11 +426,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
           Modules.exportModule.downloadTextFile(payload, { window: win, document: doc })
       ));
 
-  const selectionToolbarHost = doc.querySelector("[data-selection-toolbar-host]");
-  const disposeSelectionToolbar = selectionToolbarHost
-    ? mountSelectionToolbar({ ui, actions, host: selectionToolbarHost })
-    : () => {};
-  let disposeContextMenuRoot = () => {};
   const tokenInput = doc.querySelector("#token");
   const launchToken = launch.stripped ? launch.token : "";
   if (tokenInput && launchToken) tokenInput.value = launchToken;
@@ -443,7 +434,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   const viewTitle = doc.querySelector("#view-title");
   const viewQuery = doc.querySelector("#view-query");
   const view = doc.querySelector("#view");
-  const legacyView = doc.querySelector("[data-legacy-view-host]") || view;
   const mainContent = doc.querySelector("#main-content");
   let contextMenuHost = null;
   let contextMenuAnchor = null;
@@ -465,36 +455,12 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   const displayToggle = doc.querySelector("#display-toggle");
   const peekToggleButton = doc.querySelector("#peek-toggle");
   const peekRegion = doc.querySelector("#peek-region");
-  let detailSurfaceDispose = null;
-  let peekSurfaceDispose = peekRegion
-    ? mountPeekSurface(peekRegion, () => ui.peek())
-    : null;
   let modalRoot = doc.querySelector("#modal-root");
   if (!modalRoot && typeof doc.createElement === "function") {
     modalRoot = doc.createElement("div");
     modalRoot.setAttribute("id", "modal-root");
     modalRoot.className = "exp-modal-root";
     if (doc.body && typeof doc.body.append === "function") doc.body.append(modalRoot);
-  }
-
-  function clearLegacyModalDom() {
-    if (!modalRoot) return;
-    for (const child of Array.from(modalRoot.children || [])) {
-      if (
-        child &&
-        typeof child.getAttribute === "function" &&
-        child.getAttribute("data-legacy-modal") === "true"
-      ) {
-        if (typeof child.remove === "function") child.remove();
-        else if (modalRoot.removeChild) modalRoot.removeChild(child);
-      }
-    }
-  }
-
-  function appendLegacyModalLayer(layer) {
-    if (!layer || !modalRoot) return;
-    layer.setAttribute("data-legacy-modal", "true");
-    modalRoot.append(layer);
   }
 
   const route = detectRoute(win);
@@ -839,7 +805,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   }
 
   let engine = null;
-  let inlineTitleMount = null;
   let editTitleHome = doc.querySelector("#edit-panel [data-title-input-slot]");
   let pwaUnsubscribe = null;
   let tokenComposing = false;
@@ -897,23 +862,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         snapshot: () => ({ undo: [], redo: [], bytes: 0 }),
       };
   state.history = historyStore;
-
-  function element(tag, className, text) {
-    const node = doc.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-
-  function clearLegacyView() {
-    if (!legacyView) return;
-    if (typeof legacyView.replaceChildren === "function") legacyView.replaceChildren();
-    else legacyView.textContent = "";
-  }
-
-  function clearSolidWorkspace() {
-    ui.setWorkspaceView(null);
-  }
 
   const TITLE_TRIM_PATTERN =
     /^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g;
@@ -1295,18 +1243,8 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
 
   function ensureContextMenuHost() {
     if (contextMenuHost) return contextMenuHost;
-    if (typeof doc.createElement !== "function") return null;
-    const host = doc.createElement("div");
-    host.setAttribute("id", "context-menu");
-    host.setAttribute("class", "exp-context-menu");
-    host.setAttribute("role", "menu");
-    host.setAttribute("tabindex", "-1");
-    host.setAttribute("hidden", "");
-    const container = doc.body || doc.documentElement;
-    if (container && typeof container.append === "function") container.append(host);
-    contextMenuHost = host;
-    disposeContextMenuRoot = mountContextMenu({ ui, actions, host });
-    return host;
+    contextMenuHost = doc.getElementById("context-menu");
+    return contextMenuHost;
   }
 
   function publishContextMenuModel() {
@@ -3883,11 +3821,13 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
 
   function renderConflictsRoute() {
     if (!Modules.conflicts) {
-      clearSolidWorkspace();
-      clearLegacyView();
-      legacyView.replaceChildren(
-        element("p", "exp-conflicts-readonly", "Diagnostics module is not available.")
-      );
+      ui.setWorkspaceView({
+        surface: "error",
+        title: "Diagnostics unavailable",
+        reason: "Diagnostics module is not available.",
+        retryLabel: "Open List",
+        onRetry: () => navigate("/tasks"),
+      });
       return;
     }
     const focusedKey = focusedConflictKey();
@@ -3897,7 +3837,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       state.diagnostics.report ? String(state.diagnostics.report.count) : null,
       "Read-only diagnostics from diagnostics.list. No write commands are available."
     );
-    clearLegacyView();
     if (view) {
       view.setAttribute("role", "region");
       view.setAttribute("aria-label", "Conflict centre diagnostics");
@@ -4120,7 +4059,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     }
     if (editTitle) editTitle.value = "";
     publishTitleModels();
-    disposeInlineTitleMount();
     state.editNotice = "";
   }
 
@@ -6767,7 +6705,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       return;
     }
     if (state.route && state.route.kind === "detail") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
       renderDetailView();
       return;
@@ -6775,17 +6712,14 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     disposeDetailSurface();
     updateExportControls();
     if (isConflictsRoute()) {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
       renderConflictsRoute();
       return;
     }
     if (state.route && state.route.kind === "search") {
-      clearLegacyView();
       renderSearchView();
       return;
     }
-    clearLegacyView();
     view.setAttribute("role", "region");
     updateExportControls();
     publishSnapshotListView();
@@ -6961,13 +6895,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     };
   }
 
-  function disposeInlineTitleMount() {
-    if (inlineTitleMount) {
-      inlineTitleMount.dispose();
-      inlineTitleMount = null;
-    }
-  }
-
   function registerTitleInputHome(node) {
     editTitleHome = node;
   }
@@ -7070,45 +6997,11 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     ui.setInlineTitle(inline);
   }
 
-  function buildInlineTitleEditor(node, surface) {
+  function inlineTitleEditing(node, surface) {
+    if (!state.inlineEditor || !node) return false;
     const editor = state.inlineEditor;
-    if (!editor) return null;
-    editor.surface = surface;
-    const mountMatches =
-      inlineTitleMount &&
-      inlineTitleMount.nodeId === itemId(node) &&
-      inlineTitleMount.surface === surface;
-    if (!mountMatches) {
-      disposeInlineTitleMount();
-      publishTitleModels();
-      inlineTitleMount = createInlineTitleMount({
-        document: doc,
-        getModel: () => ui.inlineTitle(),
-        getInert: () => Boolean(ui.shell().inert),
-        onReload: () => reloadVault(),
-        onCopyMine: () =>
-          copyText(
-            (editTitle && editTitle.value) || editor.draft || "",
-            "Draft text"
-          ),
-      });
-      inlineTitleMount.nodeId = itemId(node);
-      inlineTitleMount.surface = surface;
-      if (!editTitle) editTitle = doc.getElementById("edit-title");
-      const slot = inlineTitleMount.root.querySelector("[data-title-input-slot]");
-      if (slot && editTitle) slot.append(editTitle);
-    } else {
-      publishTitleModels();
-    }
-    return inlineTitleMount.root;
-  }
-
-  function inlineTitleEditorFor(node, surface) {
-    if (!state.inlineEditor || !node) return null;
-    const editor = state.inlineEditor;
-    if (editor.surface && editor.surface !== surface) return null;
-    if (itemId(node) !== editor.nodeId && nodeKey(node) !== editor.nodeKey) return null;
-    return buildInlineTitleEditor(node, surface);
+    if (editor.surface && editor.surface !== surface) return false;
+    return itemId(node) === editor.nodeId || nodeKey(node) === editor.nodeKey;
   }
 
   function captureInlineEditorSelection(target) {
@@ -7186,26 +7079,23 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     publishTitleModels();
   }
 
+  function inlineTitleSlot(surface) {
+    const root = surface === "peek" ? peekRegion : view;
+    if (!root || typeof root.querySelector !== "function") return null;
+    return root.querySelector(
+      `.exp-inline-title-editor[data-surface="${surface}"] [data-title-input-slot]`
+    );
+  }
+
   function syncInlineTitleEditorDom() {
     if (!state.inlineEditor) return false;
     const editor = state.inlineEditor;
-    const inlineSurface = editor.surface;
-    const solidEditor =
-      inlineSurface === "row" || inlineSurface === "board-card";
-    if (!inlineTitleMount && !solidEditor) return false;
     const node = inlineEditorNode();
     publishTitleModels();
     const input = editTitle || doc.getElementById("edit-title");
-    if (solidEditor) {
-      const slot =
-        view && typeof view.querySelector === "function"
-          ? view.querySelector(
-              `.exp-inline-title-editor[data-surface="${inlineSurface}"] [data-title-input-slot]`
-            )
-          : null;
-      if (!slot) return false;
-      if (input && input.parentNode !== slot) slot.append(input);
-    }
+    const slot = inlineTitleSlot(editor.surface);
+    if (!slot) return false;
+    if (input && input.parentNode !== slot) slot.append(input);
     if (
       input &&
       typeof input.setSelectionRange === "function" &&
@@ -7272,7 +7162,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     state.inlineEditor = null;
     restoreEditTitleHome();
     publishTitleModels();
-    disposeInlineTitleMount();
     let closed = null;
     if (top && top.kind === "editor") closed = engine.closeLayer({ restoreFocus: false });
     else removeEditorLayers();
@@ -7320,7 +7209,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     state.inlineEditor = null;
     restoreEditTitleHome();
     publishTitleModels();
-    disposeInlineTitleMount();
     if (editTitle) {
       editTitle.value = node && typeof node.title === "string" ? node.title : "";
     }
@@ -7640,17 +7528,13 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       if (state.snapshot || state.workspace || state.detail) {
         setStale("Showing the last loaded vault data; it may be stale. Use Reload to retry.");
       } else if (isPaged()) {
-        if (view) {
-          legacyView.replaceChildren();
-          legacyView.append(
-            ExpDom.errorState(doc, {
-              title: "Local service unavailable",
-              reason: error.message,
-              onRetry: () => connectToVault(),
-              retryLabel: "Retry",
-            })
-          );
-        }
+        ui.setWorkspaceView({
+          surface: "error",
+          title: "Local service unavailable",
+          reason: error.message,
+          retryLabel: "Retry",
+          onRetry: () => connectToVault(),
+        });
       }
       updateEditPanel();
     } finally {
@@ -9506,10 +9390,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         selectionEnd: String(initialDraft || "").length,
         selectionDirection: "none",
         shouldFocus: true,
-        wrapper: null,
-        statusNode: null,
-        reloadButton: null,
-        copyButton: null,
       };
       publishTitleModels();
       renderTitleEditorSurfaceForOpen(surface);
@@ -13295,7 +13175,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!pending) return;
     state.completeConfirm = null;
     state.modalFocusKey = null;
-    clearLegacyModalDom();
+    publishActiveDialog();
     if (
       engine &&
       engine.topLayer() &&
@@ -16756,16 +16636,13 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     captureInlineEditorSelection();
     const route = state.route || {};
     if (route.kind === "detail") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
       renderDetailView();
       return;
     }
     disposeDetailSurface();
     if (route.kind === "conflicts") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       setViewMeta(
         "Conflicts",
         state.diagnostics.report ? String(state.diagnostics.report.count) : null,
@@ -16776,53 +16653,39 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       return;
     }
     if (route.kind === "search") {
-      clearLegacyView();
       renderSearchView();
       return;
     }
     if (route.kind === "settings") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       renderSettingsView();
       return;
     }
     if (route.kind === "views") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       renderViewsView();
       return;
     }
     if (route.kind === "saved-view" && !Modules.workspace.routeQuerySpec(route, state.savedViews)) {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       renderSavedViewNotFound(route.viewId);
       return;
     }
     if (route.kind === "inbox") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       renderInboxView();
       return;
     }
     if (route.kind === "placeholder" || route.kind === "not-found" || route.kind === "help") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       renderPlaceholderView();
       return;
     }
     if (route.kind === "my-work" && route.tab === "activity") {
-      clearSolidWorkspace();
       state.nodeButtons = new Map();
-      legacyView.replaceChildren();
       renderActivityView();
       return;
     }
-    clearLegacyView();
     view.setAttribute("role", "region");
     publishPagedListView();
     syncLifecyclePendingState();
@@ -16830,24 +16693,19 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   }
 
   function renderActivityView() {
-    clearSolidWorkspace();
-    if (legacyView) legacyView.replaceChildren();
     setViewMeta("My Work — Activity", null, "Derived activity evidence is available per task; no vault write journal is recorded in this read-only session.");
     view.setAttribute("role", "region");
-    legacyView.append(
-      ExpDom.emptyState(doc, {
-        title: "No activity feed in this read-only session",
-        body: "Open a task detail page to read recorded LOGBOOK, CLOSED and CLOCK evidence. The S1 workspace records no writes, so there is no write activity to list.",
-        actionLabel: "Open List",
-        onAction: () => navigate("/tasks"),
-      })
-    );
+    ui.setWorkspaceView({
+      surface: "empty",
+      title: "No activity feed in this read-only session",
+      body: "Open a task detail page to read recorded LOGBOOK, CLOSED and CLOCK evidence. The S1 workspace records no writes, so there is no write activity to list.",
+      actionLabel: "Open List",
+      onAction: () => navigate("/tasks"),
+    });
     syncEngineState();
   }
 
   function renderPlaceholderView() {
-    clearSolidWorkspace();
-    if (legacyView) legacyView.replaceChildren();
     const route = state.route || {};
     const label = route.label || (route.kind === "help" ? "Keyboard help" : route.kind === "not-found" ? "Not found" : "View");
     setViewMeta(label, null, "Read-only S1 workspace route.");
@@ -16864,32 +16722,28 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         : route.kind === "not-found"
           ? "The route is unknown. The vault files were not changed."
           : "This route is reserved for later slices. The shell keeps navigation on loopback and never fabricates vault content or writes files.";
-    legacyView.append(
-      ExpDom.errorState(doc, {
-        title,
-        reason: body,
-        onRetry: () => navigate("/tasks"),
-        retryLabel: "Open List",
-      })
-    );
+    ui.setWorkspaceView({
+      surface: "error",
+      title,
+      reason: body,
+      retryLabel: "Open List",
+      onRetry: () => navigate("/tasks"),
+    });
     syncEngineState();
   }
 
   function renderInboxView() {
-    clearSolidWorkspace();
-    if (legacyView) legacyView.replaceChildren();
     setViewMeta("Inbox", "0", "Notifications are device-local; none are stored for this vault on this device.");
     view.setAttribute("role", "region");
-    legacyView.append(
-      ExpDom.emptyState(doc, {
-        title: "Inbox is empty",
-        body: "Inbox is the notifications centre, not the Triage task queue. Notification records are device-local and this read-only workspace stores none.",
-        actionLabel: "Open Triage",
-        onAction: () => navigate("/triage"),
-        secondaryLabel: "Open Search",
-        onSecondary: () => navigate("/search"),
-      })
-    );
+    ui.setWorkspaceView({
+      surface: "empty",
+      title: "Inbox is empty",
+      body: "Inbox is the notifications centre, not the Triage task queue. Notification records are device-local and this read-only workspace stores none.",
+      actionLabel: "Open Triage",
+      onAction: () => navigate("/triage"),
+      secondaryLabel: "Open Search",
+      onSecondary: () => navigate("/search"),
+    });
     syncEngineState();
   }
 
@@ -17592,8 +17446,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (
       view &&
       state.route &&
-      (state.route.kind === "detail" || state.route.kind === "key") &&
-      detailSurfaceDispose
+      (state.route.kind === "detail" || state.route.kind === "key")
     ) {
       ui.setDetail(buildDetailSurfaceModel());
     }
@@ -18789,7 +18642,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       },
       archived: Boolean(model.archived || node.archived),
       truncated: Boolean(model.truncated),
-      titleEditor: inlineTitleEditorFor(node, surface),
+      titleEditor: inlineTitleEditing(node, surface),
       properties,
       description: {
         blocks: descriptionSection.description,
@@ -18852,24 +18705,11 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     return buildTaskSurfaceModel("detail", state.detail.model);
   }
 
-  function ensureDetailSurface() {
-    if (!legacyView || detailSurfaceDispose) return;
-    clearSolidWorkspace();
-    clearLegacyView();
-    detailSurfaceDispose = mountDetailSurface(legacyView, () => ui.detail());
-  }
-
   function disposeDetailSurface() {
-    if (!detailSurfaceDispose) return;
-    const dispose = detailSurfaceDispose;
-    detailSurfaceDispose = null;
     ui.setDetail(null);
-    dispose();
-    clearLegacyView();
   }
 
   function renderDetailView() {
-    clearSolidWorkspace();
     captureInlineEditorSelection();
     captureFieldEditorSelection();
     if (!view) return;
@@ -18888,7 +18728,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       );
     }
     view.setAttribute("role", "region");
-    ensureDetailSurface();
     ui.setDetail(buildDetailSurfaceModel());
     syncEngineState();
   }
@@ -20110,7 +19949,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
 
   function renderSearchView() {
     disposeDetailSurface();
-    clearLegacyView();
     view.setAttribute("role", "region");
     publishSearchViewModel();
     syncEngineState();
@@ -20457,7 +20295,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     state.deleteConfirm = null;
     if (hadConfirm) announce("Completion cancelled.");
     if (hadDeleteConfirm) announce("Delete cancelled.");
-    clearLegacyModalDom();
     publishActiveDialog();
     publishViewModals();
     syncBackgroundInert();
@@ -20949,7 +20786,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!modalRoot || !Modules.remap) return null;
     const entry = activeKeymapDialog();
     if (!entry) {
-      clearLegacyModalDom();
       ui.setKeymap(null);
       syncBackgroundInert();
       return null;
@@ -20966,7 +20802,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       previous && typeof previous.selectionStart === "number" ? previous.selectionStart : null;
     const previousSelectionEnd =
       previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
-    clearLegacyModalDom();
     ui.setKeymap(keymapLayerModel());
     syncBackgroundInert();
     const target =
@@ -23867,6 +23702,21 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     };
   }
 
+  function completeConfirmViewModel() {
+    const pending = state.completeConfirm;
+    if (!pending) return null;
+    const count = Number(pending.count) || 0;
+    const titles = Array.isArray(pending.titles)
+      ? pending.titles.map((title) => String(title))
+      : [];
+    return {
+      kind: "complete-parent",
+      title: pending.title || "",
+      count,
+      titles,
+    };
+  }
+
   function publishActiveDialog() {
     if (composerOpen()) {
       ui.setDialog(composerViewModel());
@@ -23874,6 +23724,8 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       ui.setDialog(structurePickerViewModel());
     } else if (state.deleteConfirm) {
       ui.setDialog(deleteConfirmViewModel());
+    } else if (state.completeConfirm) {
+      ui.setDialog(completeConfirmViewModel());
     } else if (state.bulkDialog) {
       ui.setDialog(bulkDialogViewModel());
     } else if (state.selectionDialog) {
@@ -23947,7 +23799,12 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       publishActiveDialog();
       return;
     }
-    if (state.deleteConfirm || state.bulkDialog || state.selectionDialog) {
+    if (
+      state.deleteConfirm ||
+      state.bulkDialog ||
+      state.selectionDialog ||
+      state.completeConfirm
+    ) {
       renderMigratedDialog();
       return;
     }
@@ -23955,120 +23812,10 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (
       state.keymapDialogs.length > 0 &&
       !state.displayModal &&
-      !state.saveViewModal &&
-      !state.completeConfirm
+      !state.saveViewModal
     ) {
       renderKeymapModal();
       return;
-    }
-    const previous = doc.activeElement;
-    let focusKey = state.modalFocusKey || null;
-    state.modalFocusKey = null;
-    const previousSelectionStart =
-      previous && typeof previous.selectionStart === "number" ? previous.selectionStart : null;
-    const previousSelectionEnd =
-      previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
-    if (!focusKey && previous && typeof modalRoot.contains === "function" && modalRoot.contains(previous)) {
-      focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
-    }
-    clearLegacyModalDom();
-    if (
-      !state.completeConfirm
-    ) {
-      return;
-    }
-    const focusTargets = [];
-    const registerFocus = (node, key) => {
-      node.setAttribute("data-focus-key", key);
-      focusTargets.push(node);
-      return node;
-    };
-    const layer = element("div", "exp-picker-layer");
-    const scrim = element("div", "exp-scrim");
-    scrim.setAttribute("aria-hidden", "true");
-    scrim.addEventListener("click", () => {
-      if (!engine) return;
-      engine.invoke("modal.cancel", {
-        source: "pointer",
-        target: engine.targetFor("modal.cancel", 1),
-        args: {},
-      });
-    });
-    layer.append(scrim);
-    if (state.completeConfirm) {
-      const pending = state.completeConfirm;
-      const dialog = element("div", "exp-picker exp-confirm-dialog exp-complete-confirm");
-      dialog.setAttribute("role", "alertdialog");
-      dialog.setAttribute("aria-modal", "true");
-      dialog.setAttribute("aria-labelledby", "complete-confirm-title");
-      dialog.setAttribute("aria-describedby", "complete-confirm-message");
-      dialog.setAttribute("data-width", "400");
-      const heading = element("h2", "exp-detail-heading", "Complete parent task?");
-      heading.id = "complete-confirm-title";
-      dialog.append(heading);
-      const count = Number(pending.count) || 0;
-      const message = element(
-        "p",
-        "exp-field-hint",
-        `“${pending.title}” has ${count} open sub-${count === 1 ? "task" : "tasks"}. Completing this task changes only the parent; its sub-tasks stay open.`
-      );
-      message.id = "complete-confirm-message";
-      dialog.append(message);
-      if (Array.isArray(pending.titles) && pending.titles.length > 0) {
-        const list = element("ul", "exp-subtask-list exp-complete-confirm-subtasks");
-        for (const title of pending.titles) list.append(element("li", "", String(title)));
-        if (count > pending.titles.length) {
-          list.append(element("li", "exp-more-label", `+${count - pending.titles.length} more`));
-        }
-        dialog.append(list);
-      }
-      const actions = element("div", "exp-form-actions exp-modal-actions");
-      const cancel = registerFocus(
-        element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel"),
-        "complete:cancel"
-      );
-      cancel.type = "button";
-      cancel.id = "complete-parent-cancel";
-      cancel.addEventListener("click", () => resolveCompleteConfirm(false));
-      const accept = registerFocus(
-        element("button", "exp-btn exp-btn-primary exp-btn-sm", "Complete parent"),
-        "complete:confirm"
-      );
-      accept.type = "button";
-      accept.id = "complete-parent-confirm";
-      accept.addEventListener("click", () => {
-        resolveCompleteConfirm(true);
-      });
-      actions.append(cancel, accept);
-      dialog.append(actions);
-      layer.append(dialog);
-    }
-    appendLegacyModalLayer(layer);
-    if (focusKey) {
-      let target = focusTargets.find(
-        (node) => typeof node.getAttribute === "function" && node.getAttribute("data-focus-key") === focusKey
-      );
-      if (target && target.disabled) {
-        target =
-          focusTargets.find((node) => node && !node.disabled && node.getAttribute) ||
-          null;
-      }
-      if (target && typeof target.focus === "function") {
-        target.focus();
-        if (
-          previousSelectionStart !== null &&
-          target.tagName === "INPUT" &&
-          typeof target.setSelectionRange === "function"
-        ) {
-          const length = String(target.value || "").length;
-          const start = Math.min(Math.max(0, previousSelectionStart), length);
-          const end = Math.min(
-            Math.max(start, previousSelectionEnd === null ? start : previousSelectionEnd),
-            length
-          );
-          target.setSelectionRange(start, end);
-        }
-      }
     }
   }
 
@@ -24478,7 +24225,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       state.inlineEditor = null;
       restoreEditTitleHome();
       publishTitleModels();
-      disposeInlineTitleMount();
     }
     state.fieldEditor = null;
     removeEditorLayers();
@@ -24489,14 +24235,17 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     state.detailError = null;
     state.viewError = null;
     state.search = { ...state.search, hits: [], total: 0, loading: false, error: null, timer: null };
-    clearLegacyModalDom();
+    if (state.completeConfirm) {
+      state.completeConfirm = null;
+      state.modalFocusKey = null;
+      publishActiveDialog();
+    }
     clearPeekState();
     syncPeekShell();
     state.stale = false;
     setStale(null);
     disposeDetailSurface();
-    clearSolidWorkspace();
-    clearLegacyView();
+    ui.setWorkspaceView(null);
     installDataSource(state.capabilities, { forceSnapshot: true });
     try {
       await rpc("system.ping");
@@ -25337,6 +25086,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     actions.onSelectionConfirm = (confirmed) => confirmSelectionDialog(confirmed);
     actions.onStructureChoose = (index) => chooseStructureOption(index);
     actions.onDeleteConfirm = (confirmed) => resolveDeleteConfirm(confirmed);
+    actions.onCompleteConfirm = (confirmed) => resolveCompleteConfirm(confirmed);
     actions.onDraftAction = handleDraftSidebarAction;
     actions.onFilterInput = handleFilterInput;
     actions.onFilterKeyDown = handleFilterKeyDown;
@@ -25603,13 +25353,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     for (const remove of listeners) remove();
     listeners.length = 0;
     domAdapter?.detach();
-    disposeDetailSurface();
-    if (peekSurfaceDispose) {
-      peekSurfaceDispose();
-      peekSurfaceDispose = null;
-      ui.setPeek(null);
-    }
-    disposeInlineTitleMount();
     teardownDrag(state.drag || state.dragPending);
     draftChannel?.close?.();
     draftChannel = null;
@@ -25617,13 +25360,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     state.source = null;
     options.pwa?.stop();
     if (tokenInput) tokenInput.value = "";
-    disposeSelectionToolbar();
-    if (contextMenuHost) {
-      disposeContextMenuRoot();
-      if (typeof contextMenuHost.remove === "function") contextMenuHost.remove();
-      else contextMenuHost.parentNode?.removeChild?.(contextMenuHost);
-      contextMenuHost = null;
-    }
+    contextMenuHost = null;
     if (rootElement) {
       for (const [name, value] of rootAttributes) {
         if (value === null) rootElement.removeAttribute?.(name);

@@ -1,5 +1,6 @@
 import { For, Show, createEffect, onCleanup, onMount } from "solid-js";
 import { Icon } from "./primitives.jsx";
+import { SelectionToolbar } from "./selection.jsx";
 
 const EXPORT_WARNING =
   "Exports leave the protected vault. Downloaded files are no longer protected by the vault, and exporting does not change vault files.";
@@ -382,7 +383,7 @@ export function RouteChrome(props) {
         </Show>
       </div>
 
-      <div data-selection-toolbar-host class="exp-legacy-host" />
+      <SelectionToolbar ui={props.ui} actions={props.actions} />
 
       <p id="view-query" class="exp-view-query">
         {view().query || ""}
