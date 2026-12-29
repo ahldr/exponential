@@ -44,5 +44,35 @@ web-check:
       node crates/daemon/web/build-web.mjs "$EXP_WEB_BUILD" app client visual; \
       node --test crates/daemon/web/*.test.js crates/daemon/web/*.test.mjs'
 
+# Build the standalone CLI offline with Node removed from PATH.
+cli-standalone-check:
+    nix develop -c sh -eu -c '\
+      target=$(mktemp -d "${TMPDIR:-/tmp}/exp-cli-standalone.XXXXXX"); \
+      trap "rm -rf \"$target\"" EXIT HUP INT TERM; \
+      clean_path=; \
+      old_ifs=$IFS; \
+      IFS=:; \
+      for dir in $PATH; do \
+        if [ -x "$dir/node" ] || [ -x "$dir/npm" ] || [ -x "$dir/npx" ]; then continue; fi; \
+        clean_path=${clean_path:+$clean_path:}$dir; \
+      done; \
+      IFS=$old_ifs; \
+      PATH=$clean_path; \
+      export PATH; \
+      for tool in node npm npx; do \
+        if command -v "$tool" >/dev/null 2>&1; then \
+          echo "refusing to build standalone CLI with $tool on PATH" >&2; \
+          exit 1; \
+        fi; \
+      done; \
+      CARGO_TARGET_DIR="$target" cargo build --offline --locked -p exponential-cli --bin exp'
+
+# Build the local web service example with the embedded web bundle.
+service-check:
+    nix develop -c cargo build --locked -p exponential-daemon --example web
+
+# Build and test the CLI, local service and bundled web assets.
+targets-check: cli-standalone-check service-check web-check
+
 # Run the workspace checks without modifying source files.
 check: fmt-check build lint test web-check

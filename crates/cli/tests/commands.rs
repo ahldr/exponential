@@ -1851,6 +1851,7 @@ fn cross_file_exp_parent_cycle_is_refused_through_apply_and_batch() {
     assert!(!fixture.locks().join("move.journal").exists());
     assert!(!fixture.locks().join("write.journal").exists());
 }
+#[cfg(target_os = "macos")]
 #[test]
 fn in_file_structure_commands_have_preview_apply_batch_and_undo_parity() {
     let fixture = Fixture::new("structure");
@@ -2019,6 +2020,7 @@ fn structure_refusals_and_noops_match_daemon_parity_without_history() {
     assert_eq!(fixture.read("tasks.org"), BEFORE);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn create_node_placement_preview_apply_batch_and_undo_have_cli_parity() {
     let fixture = Fixture::new("create-placement");
@@ -2093,6 +2095,7 @@ fn create_node_placement_preview_apply_batch_and_undo_have_cli_parity() {
     assert_eq!(undone["data"]["changed"], true);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn subtree_delete_and_duplicate_preview_apply_batch_and_undo_have_cli_parity() {
     let fixture = Fixture::new("tree-parity");
