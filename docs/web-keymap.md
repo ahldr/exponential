@@ -227,6 +227,12 @@ session-versus-saved semantics, import/export preview and IME/text-input
 suppression. Rust `web_assets`/`web` tests cover serving `/remap.js` under the
 strict CSP and the shell script tag with no inline execution; Node
 `pwa.test.js` covers the PWA allowlist and `STATIC_ASSETS` assertions.
-Real-browser IME locale checks, screen-reader dialog announcements, native
-file-picker behavior and browser-specific shortcut conflicts remain platform
-verification in `VIM-6`/`WEB-4` rather than claimed by the DOM harness.
+The served-build headless Chrome run in
+[web browser verification](web-browser-verification.md) verifies the canonical
+key map on Chrome 159.0.8154.113, including Mod-K/Mod-B/Mod-F, Mod-Z/redo,
+Ctrl-R and Mod-R non-interception, row `x` selection vs detail completion,
+Space Peek, synthetic IME composition suppression, reserved-conflict listing
+and browser-reserved chords left unprevented. Real OS IME locales, native
+VoiceOver announcements, native file-picker behavior, native browser-menu
+accelerator interception and Safari/Gecko engines remain unverified platform
+checks rather than claimed by the DOM harness.

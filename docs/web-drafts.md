@@ -139,8 +139,11 @@ verification hint, or `Based on an older revision`.
 - **Compare** shows a read-only panel with the draft text, the current title
   from the loaded snapshot when available, the draft/current revision per
   affected path and a reminder that the draft is not applied automatically.
-  It sends no RPC. **Copy text** uses the existing clipboard helper on explicit
-  click. **Discard** removes only the local draft; it resets an open editor
+  It sends no RPC. **Copy text** uses the shared clipboard helper on explicit
+  click; denial or an unavailable clipboard API uses the announced
+  selection-based textarea fallback described in [web tree](web-tree.md) and
+  [web browser verification](web-browser-verification.md). **Discard** removes
+  only the local draft; it resets an open editor
   and session draft only when that editor/session draft content equals the
   discarded draft, restoring the title from the last loaded snapshot (the
   stale snapshot title when the view has not been reloaded). A newer or
@@ -198,7 +201,9 @@ paged detail/Peek; field drafts are wired for priority, labels, dates, effort,
 energy and body on paged detail and Peek (checklist toggles are immediate and
 keep no draft). Modal conflict dialogs and other mutations remain later
 tickets; session undo/redo history is implemented in `history.js` and
-documented in [web session undo and redo](web-history.md). Real-browser clipboard permission
-fallback, native screen-reader announcements and cross-browser
-storage/BroadcastChannel behavior remain platform verification rather than
-claimed by the Node DOM harness.
+documented in [web session undo and redo](web-history.md). Clipboard allow/deny
+with the announced selection fallback is covered by DOM tests and the headless
+Chrome served-build run in
+[web browser verification](web-browser-verification.md); native screen-reader
+announcements and cross-browser storage/BroadcastChannel behavior remain
+unverified platform checks rather than claimed by the Node DOM harness.

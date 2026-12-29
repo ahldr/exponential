@@ -71,9 +71,14 @@ when revisions match.
   when the entry was actually recorded.
 - `clipboard.copyText` is **Copy task text**, bound to `y` on views and task
   surfaces (detail/Peek). It writes plain task text (title, key/state/ID,
-  location and vault link) through the clipboard helper only; it never sends
-  preview/mutation RPCs, never writes vault bytes and never acts as structural
-  duplicate. Copy ID/link controls remain separate.
+  location and vault link) through the shared clipboard helper only; it never
+  sends preview/mutation RPCs, never writes vault bytes and never acts as
+  structural duplicate. When `navigator.clipboard.writeText` is denied or
+  unavailable, the helper selects a temporary off-screen textarea, runs the
+  selection copy fallback, announces that selection fallback was used, restores
+  focus and removes the temporary field; if both paths fail it announces that
+  the copy failed. Copy ID/link, draft/capture copy controls share the same
+  helper; copy ID/link buttons remain separate from `y`.
 - The VIEW-4 shared context menu carries the active task's Duplicate, Copy
   task text and Delete items alongside bulk selection actions. Row overflow
   **Actions**, right-click on list rows/cards (`contextmenu`), `Shift+F10` and

@@ -438,9 +438,16 @@ harness. The shortcut editor adds device-local vault-keyed remap persistence
 and legacy migrations, per-context conflict diagnostics and resolution, command
 search over generated help, validated JSON import/export with a preview dialog
 and focus-trapped keyboard confirmation/picker dialogs; see
-[`docs/web-keymap.md`](../../docs/web-keymap.md). Real browser shortcut
-conflicts, native screen-reader behavior, native file pickers and live
-IME/clipboard input remain platform verification items.
+[`docs/web-keymap.md`](../../docs/web-keymap.md). Clipboard denial and
+unavailable-API selection fallback are covered by
+`crates/daemon/web/web-clipboard.test.js`; the opt-in served-build
+`crates/daemon/web/browser_verify.mjs` run on headless Chrome records the
+canonical key map, clipboard allow/deny, synthetic composition, multi-tab
+stale, zoom/reflow and reserved-conflict results in
+[`docs/web-browser-verification.md`](../../docs/web-browser-verification.md).
+Real macOS VoiceOver, native OS IME, native browser-menu accelerator
+interception, native permission-prompt UI, native file pickers and
+Safari/Gecko engines remain unverified platform checks.
 Shared command feedback checks run with `node --check` on
 `crates/daemon/web/dispatcher.js` and `node --test` on
 `crates/daemon/web/dispatcher.test.js` and `crates/daemon/web/web-feedback.test.js`;
