@@ -16965,16 +16965,81 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     applyPreferenceAttributes(merged);
   }
 
+  function copyTextThroughSelection(value) {
+    if (!doc || !doc.body || typeof doc.execCommand !== "function") return false;
+    const previous = doc.activeElement;
+    const selectionStart =
+      previous && typeof previous.selectionStart === "number" ? previous.selectionStart : null;
+    const selectionEnd =
+      previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
+    const area = doc.createElement("textarea");
+    area.value = value;
+    area.readOnly = true;
+    area.tabIndex = -1;
+    area.setAttribute("aria-hidden", "true");
+    area.style.position = "fixed";
+    area.style.top = "0";
+    area.style.left = "-9999px";
+    area.style.opacity = "0";
+    let copied = false;
+    try {
+      doc.body.appendChild(area);
+      area.focus();
+      area.select();
+      if (typeof area.setSelectionRange === "function") {
+        area.setSelectionRange(0, area.value.length);
+      }
+      copied = doc.execCommand("copy") === true;
+    } catch (error) {
+      copied = false;
+    } finally {
+      if (area.parentNode) area.parentNode.removeChild(area);
+      if (previous && typeof previous.focus === "function" && previous !== doc.body) {
+        try {
+          previous.focus();
+          if (
+            selectionStart !== null &&
+            selectionEnd !== null &&
+            typeof previous.setSelectionRange === "function"
+          ) {
+            previous.setSelectionRange(selectionStart, selectionEnd);
+          }
+        } catch (error) {
+          // Focus restoration is best effort after selection copy cleanup.
+        }
+      }
+    }
+    return copied;
+  }
+
   function copyText(text, label) {
     const value = String(text || "");
     if (!value) return;
     const clipboard = win && win.navigator && win.navigator.clipboard;
+    const fallback = () => {
+      const name = label.toLowerCase();
+      if (copyTextThroughSelection(value)) {
+        announce(
+          `Clipboard access was denied or unavailable; ${name} copied using selection fallback.`
+        );
+      } else {
+        announce(`Could not copy ${name}.`);
+      }
+    };
     if (clipboard && typeof clipboard.writeText === "function") {
-      Promise.resolve(clipboard.writeText(value))
-        .then(() => announce(`${label} copied.`))
-        .catch(() => announce(`Could not copy ${label.toLowerCase()}.`));
+      let write;
+      try {
+        write = clipboard.writeText(value);
+      } catch (error) {
+        fallback();
+        return;
+      }
+      Promise.resolve(write).then(
+        () => announce(`${label} copied.`),
+        () => fallback()
+      );
     } else {
-      announce(`Clipboard access is unavailable; ${label.toLowerCase()} was not copied.`);
+      fallback();
     }
   }
 
