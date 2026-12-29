@@ -590,6 +590,68 @@ function StructurePicker(props) {
   );
 }
 
+function CompleteParentConfirm(props) {
+  const m = () => props.model() || {};
+  const actions = props.actions || {};
+  const count = () => Number(m().count) || 0;
+  const titles = () => Array.isArray(m().titles) ? m().titles : [];
+  const moreCount = () => Math.max(0, count() - titles().length);
+  return (
+    <div class="exp-picker-layer">
+      <div
+        class="exp-scrim"
+        aria-hidden="true"
+        onClick={() => actions.onDialogScrim?.()}
+      />
+      <div
+        class="exp-picker exp-confirm-dialog exp-complete-confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="complete-confirm-title"
+        aria-describedby="complete-confirm-message"
+        data-width="400"
+      >
+        <h2 id="complete-confirm-title" class="exp-detail-heading">
+          Complete parent task?
+        </h2>
+        <p id="complete-confirm-message" class="exp-field-hint">
+          {`“${m().title || ""}” has ${count()} open sub-${count() === 1 ? "task" : "tasks"}. Completing this task changes only the parent; its sub-tasks stay open.`}
+        </p>
+        <Show when={titles().length > 0}>
+          <ul class="exp-subtask-list exp-complete-confirm-subtasks">
+            <For each={titles()}>
+              {(title) => <li>{String(title)}</li>}
+            </For>
+            <Show when={moreCount() > 0}>
+              <li class="exp-more-label">{`+${moreCount()} more`}</li>
+            </Show>
+          </ul>
+        </Show>
+        <div class="exp-form-actions exp-modal-actions">
+          <button
+            type="button"
+            id="complete-parent-cancel"
+            class="exp-btn exp-btn-secondary exp-btn-sm"
+            data-focus-key="complete:cancel"
+            onClick={() => actions.onCompleteConfirm?.(false)}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            id="complete-parent-confirm"
+            class="exp-btn exp-btn-primary exp-btn-sm"
+            data-focus-key="complete:confirm"
+            onClick={() => actions.onCompleteConfirm?.(true)}
+          >
+            Complete parent
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function DeleteConfirm(props) {
   const m = () => props.model() || {};
   const actions = props.actions || {};
@@ -708,6 +770,9 @@ export function DialogHost(props) {
           </Match>
           <Match when={current().kind === "delete"}>
             <DeleteConfirm model={current} actions={actions} />
+          </Match>
+          <Match when={current().kind === "complete-parent"}>
+            <CompleteParentConfirm model={current} actions={actions} />
           </Match>
         </Switch>
       )}

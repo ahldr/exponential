@@ -2,7 +2,9 @@
 
 **Task:** WEB-15 applied the §2.9 Reading contract from
 [the frontend design guide](frontend-design.md#29-daily-use-and-visual-direction)
-to `crates/daemon/web/index.html`, `app.css`, `app.js` and `views.js`.
+to `crates/daemon/web/index.html`, `app.css`, `app.mjs` and the Solid
+`crates/daemon/web/ui/` components (`ui/list-view.jsx`, `ui/board-view.jsx`,
+`ui/view-chrome.jsx`).
 
 The nested Peek return contract is documented separately in
 [web Peek return](web-peek-return.md).
@@ -49,8 +51,9 @@ The nested Peek return contract is documented separately in
 
 ## Fixture evidence per §2.9
 
-`crates/daemon/web/test-fixtures/visual.js` provides a synthetic `reading`
-fixture with a fixed `today` label of 2026-12-23 and three groups:
+`crates/daemon/web/test-fixtures/visual.mjs` (compiled to
+`$EXP_WEB_BUILD/visual.js`) provides a synthetic `reading` fixture with a fixed
+`today` label of 2026-12-23 and three groups:
 
 - **Field notes** (5): Check tide tables for Saturday (`fn-32`, checked +
   Peek), Print the estuary map with the new hide and footpath marked

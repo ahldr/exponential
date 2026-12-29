@@ -65,13 +65,14 @@ loads local `Exponential Sans`/`Exponential Mono` WOFF2 subsets (renamed
 weights 400/500/600 derived from IBM Plex in the `@ibm/plex` 6.4.1 package,
 under the bundled SIL Open Font License and notice in
 `/fonts/`), applies dark/light and comfortable/dense preference tokens before
-first paint from device-local preferences, and exposes reusable CSP-safe DOM
-primitives split by responsibility (`safe-dom`, `dates`, `signals`, `controls`,
-`views`, `surfaces`, with `dom.js` as the combined facade) for task rows, board
-columns, detail/peek, pickers, command palette, toasts, banners and state
-surfaces. These modules and the SolidJS runtime are compiled into the single
-embedded `/app.js` bundle by Vite and `vite-plugin-solid`; `browser.mjs`
-auto-starts the injectable `app.mjs::createApp` with idempotent disposal.
+first paint from device-local preferences, and renders task rows, board
+columns, detail/peek, pickers, command palette, dialogs, toasts, banners and
+state surfaces through Solid components under `crates/daemon/web/ui/`. Pure
+models and safety helpers live in `workspace.js`, `dates.js`, `fields.js`,
+`signals.js` and `safe-dom.js`. These modules and the SolidJS runtime are
+compiled into the single embedded `/app.js` bundle by Vite and
+`vite-plugin-solid`; `browser.mjs` auto-starts the injectable
+`app.mjs::createApp` with idempotent disposal.
 `workspace.js` holds the pure route, query-parameter, filter, display,
 focus-grouping, detail/peek, snippet-range and saved-view helpers.
 `dispatcher.js` is the shared revision-checked command dispatcher: it previews
@@ -224,7 +225,7 @@ pickers or mutations are not implemented yet remain visible with an explicit
 disabled reason rather than writing to the vault. The key-engine API validates
 JSON keymap export/import with file/context errors. Remaps are device-local and
 never written to Org. Native input, IME composition, dead keys, AltGraph and
-browser-reserved chords are never intercepted as shortcuts. The inline DOM title editor on list
+browser-reserved chords are never intercepted as shortcuts. The inline Solid title editor on list
 rows, board cards, peek and detail is IME-safe: composition, dead keys,
 AltGraph and text editing keys never trigger commands or commit early; Enter
 or Mod-Enter commits through `node.edit_title` with the captured view/detail

@@ -8,6 +8,8 @@ import { DialogHost } from "./dialogs.jsx";
 import { RouteChrome } from "./view-chrome.jsx";
 import { DraftsSidebar } from "./drafts.jsx";
 import { ViewDialogs } from "./view-dialogs.jsx";
+import { PeekSurface } from "./task-surface.jsx";
+import { ContextMenu } from "./selection.jsx";
 import { SERVICE_UNAVAILABLE_MESSAGE, UPDATE_MESSAGE } from "../pwa.js";
 
 const NAV_GROUPS = [
@@ -630,7 +632,6 @@ export function UiRoot(props) {
                   aria-live="off"
                 >
                   <WorkspaceView ui={ui} actions={props.actions} />
-                  <div data-legacy-view-host class="exp-legacy-host" />
                 </div>
                 <TitleEditPanel
                   getModel={() => ui.titlePanel()}
@@ -655,7 +656,17 @@ export function UiRoot(props) {
           class="exp-peek-region"
           aria-live="off"
           ref={(node) => bindPeekInert(node)}
-        />
+        >
+          <PeekSurface
+            getModel={() => ui.peek()}
+            titleEditor={{
+              getModel: () => ui.inlineTitle(),
+              getInert: () => Boolean(ui.shell().inert),
+              onReload: () => props.actions.onTitleReload?.(),
+              onCopyMine: () => props.actions.onTitleCopyMine?.(),
+            }}
+          />
+        </div>
         <div id="palette-root" class="exp-palette-root">
           <Palette
             getPalette={() => ui.palette()}
@@ -694,6 +705,7 @@ export function UiRoot(props) {
       <p id="announcer" role="status" aria-live="polite">
         {ui.announcement()}
       </p>
+      <ContextMenu ui={ui} actions={props.actions} />
     </>
   );
 }

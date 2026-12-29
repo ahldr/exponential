@@ -1909,9 +1909,11 @@ test("Solid board owns the view host, keys same-title cards by ID and reuses car
   await openBoard(harness);
   const doc = harness.doc;
   const view = doc.getElementById("view");
-  const legacyHost = doc.querySelector("[data-legacy-view-host]");
-  assert.ok(legacyHost);
-  assert.equal(legacyHost.children.length, 0, "board does not mount into the legacy view host");
+  assert.equal(
+    doc.querySelector("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]"),
+    null,
+    "board renders without legacy hosts or modal markers"
+  );
   const board = view.querySelector(".exp-board");
   assert.ok(board);
   assert.equal(board.parentNode, view, "board is owned by the Solid workspace view");

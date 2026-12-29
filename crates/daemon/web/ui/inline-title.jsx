@@ -1,7 +1,5 @@
 import { Show, createEffect } from "solid-js";
-import { render } from "solid-js/web";
 import { createInertBinder } from "./primitives.jsx";
-import { withDocumentWindow } from "./globals.js";
 
 export function TitleInput(props) {
   const model = () => props.getModel() || {};
@@ -187,37 +185,4 @@ export function TitleEditPanel(props) {
       </div>
     </section>
   );
-}
-
-export function createInlineTitleMount(options) {
-  const config = options || {};
-  const host = config.document.createElement("div");
-  host.className = "exp-inline-title-host";
-  const disposeRoot = withDocumentWindow(
-    config.document,
-    config.document.defaultView || null,
-    () =>
-      render(
-        () => (
-          <InlineTitleEditor
-            getModel={config.getModel}
-            getInert={config.getInert}
-            onReload={config.onReload}
-            onCopyMine={config.onCopyMine}
-          />
-        ),
-        host
-      )
-  );
-  const root = host.firstElementChild;
-  let disposed = false;
-  return {
-    root,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      disposeRoot();
-      if (root && root.parentNode) root.parentNode.removeChild(root);
-    },
-  };
 }

@@ -2492,7 +2492,7 @@ test("pointer context menu anchors to the invoked row and flips/clamps at viewpo
   await settle();
   const host = doc.body.querySelector("#context-menu");
   assert.ok(host);
-  assert.equal(host.parentNode, doc.body);
+  assert.equal(host.closest("#app-root"), doc.getElementById("app-root"));
   assert.equal(row.getAttribute("data-context-anchor"), "true");
   host.getBoundingClientRect = () => ({ left: 0, right: 240, top: 0, bottom: 300, width: 240, height: 300 });
   // Re-open after installing host geometry.

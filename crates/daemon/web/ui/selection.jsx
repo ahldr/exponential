@@ -1,8 +1,6 @@
-import { For, Show, createEffect } from "solid-js";
-import { render } from "solid-js/web";
-import { withDocumentWindow } from "./globals.js";
+import { For, Show } from "solid-js";
 
-function SelectionToolbar(props) {
+export function SelectionToolbar(props) {
   const m = () => props.ui.selectionToolbar() || {};
   const actions = props.actions || {};
   return (
@@ -107,76 +105,53 @@ function SelectionToolbar(props) {
   );
 }
 
-function ContextMenu(props) {
+export function ContextMenu(props) {
   const m = () => props.ui.contextMenu() || null;
   const actions = props.actions || {};
-  createEffect(() => {
-    const host = props.host;
-    if (!host) return;
-    const menu = m();
-    if (menu && menu.open) {
-      host.hidden = false;
-      host.removeAttribute?.("hidden");
-      host.setAttribute("aria-label", menu.ariaLabel || "");
-      host.setAttribute("data-placement", menu.placement || "below");
-      host.setAttribute("data-align", menu.align || "start");
-    } else {
-      host.hidden = true;
-      host.setAttribute?.("hidden", "");
-      host.removeAttribute?.("data-placement");
-      host.removeAttribute?.("data-align");
-    }
-  });
+  const open = () => Boolean(m() && m().open);
   return (
-    <Show when={m() && m().open}>
-      <div class="exp-context-menu-heading" role="presentation">
-        {m().heading || ""}
-      </div>
-      <For each={m().items || []}>
-        {(item, index) =>
-          item.kind === "separator" ? (
-            <div class="exp-context-menu-separator" role="separator" />
-          ) : (
-            <button
-              type="button"
-              role="menuitem"
-              class={
-                "exp-context-menu-item" +
-                (item.destructive ? " exp-context-menu-destructive" : "") +
-                (item.reason ? " is-disabled" : "")
-              }
-              data-focus-key={`context:item-${index()}`}
-              data-command-id={item.commandId || ""}
-              aria-disabled={item.reason ? "true" : "false"}
-              title={item.reason || undefined}
-              aria-label={
-                item.reason ? `${item.label} (${item.reason})` : undefined
-              }
-              onClick={() => actions.onContextMenuItem?.(item)}
-            >
-              {item.label}
-            </button>
-          )
-        }
-      </For>
-    </Show>
-  );
-}
-
-export function mountSelectionToolbar(options) {
-  const { ui, actions, host } = options;
-  const doc = host.ownerDocument;
-  const win = doc.defaultView || null;
-  return withDocumentWindow(doc, win, () =>
-    render(() => <SelectionToolbar ui={ui} actions={actions} />, host)
-  );
-}
-
-export function mountContextMenu(options) {
-  const { ui, actions, host } = options;
-  const doc = host.ownerDocument;
-  const win = doc.defaultView || null;
-  return withDocumentWindow(doc, win, () =>
-    render(() => <ContextMenu ui={ui} actions={actions} host={host} />, host)
+    <div
+      id="context-menu"
+      class="exp-context-menu"
+      role="menu"
+      tabindex="-1"
+      hidden={!open()}
+      aria-label={open() ? m().ariaLabel || "" : undefined}
+      data-placement={open() ? m().placement || "below" : undefined}
+      data-align={open() ? m().align || "start" : undefined}
+    >
+      <Show when={open()}>
+        <div class="exp-context-menu-heading" role="presentation">
+          {m().heading || ""}
+        </div>
+        <For each={m().items || []}>
+          {(item, index) =>
+            item.kind === "separator" ? (
+              <div class="exp-context-menu-separator" role="separator" />
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                class={
+                  "exp-context-menu-item" +
+                  (item.destructive ? " exp-context-menu-destructive" : "") +
+                  (item.reason ? " is-disabled" : "")
+                }
+                data-focus-key={`context:item-${index()}`}
+                data-command-id={item.commandId || ""}
+                aria-disabled={item.reason ? "true" : "false"}
+                title={item.reason || undefined}
+                aria-label={
+                  item.reason ? `${item.label} (${item.reason})` : undefined
+                }
+                onClick={() => actions.onContextMenuItem?.(item)}
+              >
+                {item.label}
+              </button>
+            )
+          }
+        </For>
+      </Show>
+    </div>
   );
 }

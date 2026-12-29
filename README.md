@@ -154,7 +154,7 @@ enabled only when the service advertises editing and the corresponding methods
 (plus lifecycle methods for complete/reopen, preview/batch methods for bulk
 and history for undo/redo).
 The paged workspace and legacy snapshot fallback
-provide the IME-safe inline DOM title editor on list rows, board cards, peek
+provide the IME-safe inline Solid title editor on list rows, board cards, peek
 and detail when the service advertises title-editing capability
 (`editing: true` with `node.edit_title` and `mutations.retry_scope`): `e` opens
 the editor, Enter or Mod-Enter submits through the shared command dispatcher

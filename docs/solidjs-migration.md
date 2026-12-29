@@ -83,9 +83,10 @@ behavior; use the [web map](../crates/daemon/web/MAP.md) to locate current code.
   existing allowlisted links and export protections.
 - Give each screen one DOM owner. At a slice boundary, mount Solid in its
   own host and remove the replaced markup, listeners and DOM updates in the
-  same change. A temporary legacy host may own an unmigrated route or overlay
-  only; dispose its predecessor before reusing a host. Never let legacy code
-  patch Solid's descendants or mount two implementations of one surface.
+  same change. During migration a temporary legacy host could own an unmigrated
+  route or overlay only; dispose its predecessor before reusing a host. Never
+  let legacy code patch Solid's descendants or mount two implementations of one
+  surface.
   Keep route, overlay and feature wiring separate so the board, detail/Peek
   and command dialogs can land independently after the shell/workspace.
   End with no legacy DOM builders, renderer switches or temporary bridges.

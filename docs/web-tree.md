@@ -1,6 +1,6 @@
 # Web subtree delete, structural duplicate and text copy
 
-`crates/daemon/web/app.js` exposes web delete and duplicate/paste commands
+`crates/daemon/web/app.mjs` exposes web delete and duplicate/paste commands
 analogous to the old `dd`/`p` workflow through shared validated commands,
 exact previews, confirmation for destructive edits, fresh UUIDv7 IDs and the
 existing session undo/redo history.

@@ -1,5 +1,6 @@
-import { For, Index, Show, Switch, Match, createRenderEffect, createSignal, onCleanup } from "solid-js";
+import { For, Index, Show, Switch, Match, createRenderEffect, onCleanup } from "solid-js";
 import { Icon, Kbd } from "./primitives.jsx";
+import { InlineTitleEditor } from "./inline-title.jsx";
 import Signals from "../signals.js";
 
 function StatusGlyph(props) {
@@ -196,18 +197,9 @@ function DetailStatus(props) {
   );
 }
 
-function TitleSlot(props) {
-  const [host, setHost] = createSignal(null);
-  createRenderEffect(() => {
-    const node = host();
-    const root = props.root;
-    if (node && root && root.parentNode !== node) node.appendChild(root);
-  });
-  return <span class="exp-title-editor-host" ref={setHost} />;
-}
-
 function TaskTitle(props) {
   const model = () => props.model();
+  const titleEditor = () => props.titleEditor || null;
   const peek = model().surface === "peek";
   const fallback = peek ? (
     <h2 class="exp-peek-title" id={model().modal ? model().titleId : undefined}>
@@ -218,19 +210,24 @@ function TaskTitle(props) {
   );
   return (
     <Show when={model().titleEditor} fallback={fallback}>
-      {(editor) => (
-        <div
-          class={(peek ? "exp-peek-title" : "exp-detail-title") + " exp-inline-title-heading"}
-          id={peek && model().modal ? model().titleId : undefined}
+      <div
+        class={(peek ? "exp-peek-title" : "exp-detail-title") + " exp-inline-title-heading"}
+        id={peek && model().modal ? model().titleId : undefined}
+      >
+        <span
+          class={(peek ? "exp-peek-title-text" : "exp-detail-title-text") + " exp-visually-hidden"}
         >
-          <span
-            class={(peek ? "exp-peek-title-text" : "exp-detail-title-text") + " exp-visually-hidden"}
-          >
-            {model().title}
-          </span>
-          <TitleSlot root={editor()} />
-        </div>
-      )}
+          {model().title}
+        </span>
+        <Show when={titleEditor()}>
+          <InlineTitleEditor
+            getModel={() => titleEditor()?.getModel?.() || {}}
+            getInert={titleEditor()?.getInert}
+            onReload={() => titleEditor()?.onReload?.()}
+            onCopyMine={() => titleEditor()?.onCopyMine?.()}
+          />
+        </Show>
+      </div>
     </Show>
   );
 }
@@ -1090,7 +1087,7 @@ function TaskContentSections(props) {
       when={model().surface === "detail"}
       fallback={
         <>
-          <TaskTitle model={model} />
+          <TaskTitle model={model} titleEditor={props.titleEditor} />
           <TaskActionBar model={model} />
           <Show when={(model().properties || []).length > 0}>
             <TaskPropertyList
@@ -1106,7 +1103,7 @@ function TaskContentSections(props) {
         </>
       }
     >
-      <TaskTitle model={model} />
+      <TaskTitle model={model} titleEditor={props.titleEditor} />
       <TaskActionBar model={model} />
       <DescriptionSection model={model} />
       <ChecklistSection model={model} />
@@ -1186,7 +1183,7 @@ function DetailReady(props) {
         </header>
         <div class="exp-detail-grid">
           <div class="exp-detail-left">
-            <TaskContentSections model={model} />
+            <TaskContentSections model={model} titleEditor={props.titleEditor} />
           </div>
           <aside class="exp-detail-rail" aria-label="Task properties">
             <TaskPropertyList getProperties={() => model().properties || []} />
@@ -1206,7 +1203,7 @@ export function DetailSurface(props) {
           when={current().kind === "ready"}
           fallback={<DetailStatus model={current} />}
         >
-          <DetailReady model={current} />
+          <DetailReady model={current} titleEditor={props.titleEditor} />
         </Show>
       )}
     </Show>
@@ -1330,7 +1327,7 @@ function PeekPanel(props) {
             </Show>
           }
         >
-          <TaskContentSections model={model} />
+          <TaskContentSections model={model} titleEditor={props.titleEditor} />
         </Show>
       </div>
       <Show when={!model().modal}>
@@ -1353,7 +1350,7 @@ export function PeekSurface(props) {
       {(current) => (
         <Show
           when={current().modal}
-          fallback={<PeekPanel model={current} />}
+          fallback={<PeekPanel model={current} titleEditor={props.titleEditor} />}
         >
           <div class="exp-peek-layer">
             <div
@@ -1361,7 +1358,7 @@ export function PeekSurface(props) {
               aria-hidden="true"
               onClick={() => current().actions?.onClose?.()}
             />
-            <PeekPanel model={current} />
+            <PeekPanel model={current} titleEditor={props.titleEditor} />
           </div>
         </Show>
       )}

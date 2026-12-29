@@ -114,7 +114,7 @@ rules cover row state-picker changes through `node.set_workflow_state`.
 ## Verification
 
 ```sh
-node --check crates/daemon/web/app.js
+node --check crates/daemon/web/app.mjs
 node --test crates/daemon/web/web-board.test.js
 node --test crates/daemon/web/workspace.test.js
 nix develop -c cargo test -p exponential-daemon --test commands --locked board_moves_preserve_exact_bytes_ranks_empty_columns_fresh_order_and_undo

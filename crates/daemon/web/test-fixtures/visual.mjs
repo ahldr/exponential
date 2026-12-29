@@ -1,8 +1,15 @@
-import ExpDom from "../dom.js";
 import { createApp } from "../app.mjs";
-import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
+import { renderFixtureDetail, renderFixturePeek } from "./task-fixture.jsx";
 import { renderFixtureList } from "./list-fixture.jsx";
 import { renderFixtureBoard } from "./board-fixture.jsx";
+import {
+  renderFixtureBanner,
+  renderFixtureEmptyState,
+  renderFixtureFilterBar,
+  renderFixturePalette,
+  renderFixtureTabs,
+  renderFixtureToast,
+} from "./visual-chrome-fixture.jsx";
 
 (async function renderVisualFixture() {
   try {
@@ -74,19 +81,7 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
   const query = doc.querySelector("#view-query");
   if (query) query.textContent = "Query: kind:task archived:false";
   const tabs = doc.querySelector("#tabs");
-  if (tabs) {
-    for (const [index, label] of ["All tasks", "My work", "Board"].entries()) {
-      const tab = ExpDom.h(doc, "button", {
-        type: "button",
-        class: "tab exp-tab",
-        role: "tab",
-        "aria-selected": index === 0 ? "true" : "false",
-        tabindex: index === 0 ? "0" : "-1",
-        text: label,
-      });
-      tabs.append(tab);
-    }
-  }
+  if (tabs) renderFixtureTabs(tabs);
   const nav = doc.querySelector("#sidebar");
   if (nav) {
     const first = nav.querySelector(".exp-nav-item");
@@ -145,22 +140,7 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
     const bar = doc.querySelector("#filter-bar");
     if (!bar) return;
     bar.hidden = false;
-    const chip = ExpDom.h(doc, "div", { class: "exp-filter-chip" });
-    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Status" }));
-    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment", text: "is any of" }));
-    chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "ACTIVE" }));
-    chip.append(
-      ExpDom.h(doc, "button", {
-        type: "button",
-        class: "exp-filter-chip-remove",
-        "aria-label": "Remove Status filter",
-        text: "×",
-      })
-    );
-    bar.append(chip);
-    bar.append(ExpDom.button(doc, { label: "+ Filter", size: "sm", variant: "ghost" }));
-    bar.append(ExpDom.h(doc, "span", { class: "exp-peek-header-spacer" }));
-    bar.append(ExpDom.button(doc, { label: "Clear", size: "sm", variant: "ghost" }));
+    renderFixtureFilterBar(bar);
   }
   function renderReading() {
     const filteredEmpty = params.get("filter") === "empty";
@@ -264,24 +244,15 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       if (bar) {
         bar.hidden = false;
         bar.replaceChildren();
-        const queryLabel = ExpDom.h(doc, "span", {
-          class: "exp-filter-query",
-          text: "View query: kind:task archived:false",
-        });
-        const chip = ExpDom.h(doc, "div", { class: "exp-filter-chip" });
-        chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-property", text: "Temporary filter" }));
-        chip.append(ExpDom.h(doc, "span", { class: "exp-filter-chip-segment exp-filter-chip-value", text: "status:REVIEW" }));
-        bar.append(queryLabel, chip);
+        renderFixtureFilterBar(bar, { query: true });
       }
       view.setAttribute("role", "region");
-      view.append(
-        ExpDom.emptyState(doc, {
-          kind: "filtered",
-          title: "No tasks match “status:REVIEW” in Backlog",
-          body: "The temporary filter returned no matches. Clear it to restore this view.",
-          actionLabel: "Clear filters",
-        })
-      );
+      renderFixtureEmptyState(view, {
+        kind: "filtered",
+        title: "No tasks match “status:REVIEW” in Backlog",
+        body: "The temporary filter returned no matches. Clear it to restore this view.",
+        actionLabel: "Clear filters",
+      });
       return;
     }
     view.replaceChildren();
@@ -436,7 +407,7 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       breadcrumb: "Tasks / CORE-12",
       actions: { onBack() {}, onCopyLink() {}, onCopyId() {} },
     };
-    mountTaskSurfaceFixture(view, "detail", model);
+    renderFixtureDetail(view, model);
   }
   function renderPeek() {
     renderList();
@@ -497,59 +468,57 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
       lifecyclePending: null,
       actions: { onBack() {}, onOpen() {}, onCopyId() {}, onClose() {} },
     };
-    mountTaskSurfaceFixture(region, "peek", model);
+    renderFixturePeek(region, model);
   }
   function renderPalette() {
     renderList();
     const root = doc.querySelector("#palette-root");
     if (!root) return;
-    root.append(
-      ExpDom.commandPalette(doc, {
-        id: "fixture-palette",
-        query: "bo",
-        activeId: "palette-board",
-        sections: [
-          {
-            label: "Actions",
-            items: [
-              { id: "palette-board", title: "Switch to board layout", icon: "board", keys: ["⌘", "B"] },
-              { id: "palette-filter", title: "Open filter builder", icon: "filter", keys: ["F"] },
-              { id: "palette-save", title: "Save current view", icon: "save-view", disabled: true, reason: "Vault is read-only", keys: ["⌥", "V"] },
-            ],
-          },
-          {
-            label: "Create",
-            items: [{ id: "palette-new", title: "New task", icon: "plus", keys: ["C"] }],
-          },
-        ],
-      })
-    );
+    renderFixturePalette(root, {
+      id: "fixture-palette",
+      query: "bo",
+      activeId: "palette-board",
+      sections: [
+        {
+          label: "Actions",
+          items: [
+            { id: "palette-board", title: "Switch to board layout", icon: "board", keys: ["⌘", "B"] },
+            { id: "palette-filter", title: "Open filter builder", icon: "filter", keys: ["F"] },
+            { id: "palette-save", title: "Save current view", icon: "save-view", disabled: true, reason: "Vault is read-only", keys: ["⌥", "V"] },
+          ],
+        },
+        {
+          label: "Create",
+          items: [{ id: "palette-new", title: "New task", icon: "plus", keys: ["C"] }],
+        },
+      ],
+    });
   }
   function renderSurfaces() {
-    const banner = ExpDom.banner(doc, {
-      kind: "stale",
-      title: "Vault changed on disk.",
-      body: "Reload before editing.",
-      actionLabel: "Reload",
-    });
     const region = doc.querySelector("#banner-region");
-    if (region) region.append(banner);
-    const toast = ExpDom.toast(doc, {
-      id: "fixture-toast",
-      kind: "success",
-      title: "Saved",
-      body: "Title updated",
-      actionLabel: "Undo",
-    });
+    if (region) {
+      renderFixtureBanner(region, {
+        kind: "stale",
+        title: "Vault changed on disk.",
+        body: "Reload before editing.",
+        actionLabel: "Reload",
+      });
+    }
     const toastViewport = doc.querySelector("#toast-viewport");
-    if (toastViewport) toastViewport.append(toast);
-    view.append(
-      ExpDom.emptyState(doc, {
-        title: "No tasks match these filters",
-        body: "Remove a filter or clear the search to see more work.",
-        actionLabel: "Clear filters",
-      })
-    );
+    if (toastViewport) {
+      renderFixtureToast(toastViewport, {
+        id: "fixture-toast",
+        kind: "success",
+        title: "Saved",
+        body: "Title updated",
+        actionLabel: "Undo",
+      });
+    }
+    renderFixtureEmptyState(view, {
+      title: "No tasks match these filters",
+      body: "Remove a filter or clear the search to see more work.",
+      actionLabel: "Clear filters",
+    });
   }
 
   try {
@@ -741,8 +710,8 @@ import { renderFixtureBoard } from "./board-fixture.jsx";
   const report = {
     mode,
     errors,
-    boardInLegacyHost: Boolean(q("[data-legacy-view-host] > .exp-board")),
-    boardInView: Boolean(q("#view > .exp-board")),
+    legacyHosts: doc.querySelectorAll("[data-legacy-view-host], [data-legacy-modal], .exp-legacy-host, [data-selection-toolbar-host]").length,
+    boardInView: Boolean(q("#view .exp-board")),
     reading: readingReport,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
     document: {
