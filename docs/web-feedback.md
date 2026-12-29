@@ -33,8 +33,9 @@ preview/mutation RPCs from rows, board cards, peek or detail.
 `fields.js` owns the shared field validation and display helpers, and
 `app.mjs` builds the field descriptors that `ui/task-surface.jsx` renders as the
 fixed detail property order and Peek property grid through shared detail/Peek
-components; legacy rows and cards remain `views.js`, while `surfaces.js`
-retains only shared toast/banner/state/announce helpers. Peek always renders its
+components; list rows and board cards render in `ui/list-view.jsx` and
+`ui/board-view.jsx`, while `views.js` keeps legacy group/property helpers and
+`surfaces.js` retains only shared toast/banner/state/announce helpers. Peek always renders its
 Description section when editing is available, including empty bodies with
 `Edit description` and `No description yet.` (no `Show more`); disabled
 body/checklist controls link their visible reason through
@@ -104,8 +105,9 @@ toggles show the reload action and are never replayed automatically.
 The IME-safe inline title editor is shared across list rows, board cards, Peek
 and detail surfaces through the single-input control in `ui/inline-title.jsx`
 (`createInlineTitleMount`): detail/Peek surfaces host it through `TitleSlot` in
-`ui/task-surface.jsx`, while legacy list/board rows receive the same control
-from `views.js`. In both editable paged targets and the editable snapshot
+`ui/task-surface.jsx`, while list rows and board cards host the shared
+`InlineTitleEditor` slot in `ui/list-view.jsx` and `ui/board-view.jsx`. In both
+editable paged targets and the editable snapshot
 fallback, `e`/`node.edit_title` opens the editor on the active row, board card,
 peek title or detail title; `Enter`
 or `Mod+Enter` commits and `Esc` restores the authoritative title while

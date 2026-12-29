@@ -4,8 +4,8 @@ module.exports = (() => {
   const safe = require("./safe-dom.js");
   const signals = require("./signals.js");
   const controls = require("./controls.js");
-  const { h, icon, stopEvent } = safe;
-  const { normalizeState, statusGlyph, normalizePriority, priorityGlyph, tagPill, progressRing } = signals;
+  const { h, icon } = safe;
+  const { statusGlyph, priorityGlyph, progressRing, tagPill } = signals;
   const { button, iconButton } = controls;
 
   function groupHeader(doc, props) {
@@ -32,173 +32,6 @@ module.exports = (() => {
     if (options.onOverflow) actions.append(iconButton(doc, { label: "Group actions for " + (options.label || "group"), icon: "more-horizontal", size: 24, onClick: options.onOverflow }));
     if (actions.children.length > 0) header.append(actions);
     return header;
-  }
-
-  function buildTaskRowLabel(item, title, state, priority) {
-    const parts = [title, item.key || item.exp_key || "", state.keyword || state.label];
-    if (priority.level !== "none") parts.push(priority.label + " priority");
-    if (item.blocked) parts.push("Blocked");
-    if (item.tags && item.tags.length > 0) parts.push("Tags " + item.tags.join(", "));
-    return parts.filter(Boolean).join(", ");
-  }
-
-  function boardCard(doc, task, options) {
-    const item = task || {};
-    const opts = options || {};
-    const state = normalizeState(item.state || { keyword: item.keyword, isTerminal: item.isTerminal || item.is_terminal });
-    const priority = normalizePriority(item.priority);
-    const title = typeof item.title === "string" && item.title.length > 0 ? item.title : "Untitled task";
-    const selected = Boolean(item.selected);
-    const wrapper = h(doc, "div", {
-      class: "exp-card-wrap",
-      role: "listitem",
-      "data-id": item.id !== undefined && item.id !== null ? String(item.id) : undefined,
-    });
-    const checkbox = h(doc, "button", {
-      type: "button",
-      class: "exp-card-checkbox",
-      "aria-label": "Select " + title,
-      role: "checkbox",
-      "aria-checked": String(selected),
-      on: {
-        click: (event) => {
-          stopEvent(event);
-          if (opts.onToggleSelect) opts.onToggleSelect(item, event);
-        },
-      },
-    });
-    checkbox.append(
-      h(
-        doc,
-        "span",
-        {
-          class: "exp-row-checkbox",
-          "aria-checked": String(selected),
-          "aria-pressed": String(selected),
-        },
-        selected ? icon(doc, "check", { size: 12 }) : null
-      )
-    );
-    wrapper.append(checkbox);
-    const editing = Boolean(opts.titleEditor);
-    const card = editing
-      ? h(doc, "div", {
-          class: "exp-card exp-board-card exp-board-card-inline-editor",
-          "data-state": item.rowState || "rest",
-          "aria-label": "Editing title: " + title,
-          "aria-busy": "false",
-        })
-      : h(doc, "button", {
-          type: "button",
-          class: "exp-card exp-board-card",
-          "data-state": item.rowState || "rest",
-          "data-dragging": item.dragging ? "true" : undefined,
-          "aria-label": buildTaskRowLabel(item, title, state, priority),
-          on: opts.onOpen ? { click: (event) => opts.onOpen(item, event) } : undefined,
-        });
-    if (item.dragging) card.setAttribute("data-slot-height", String(item.slotHeight || ""));
-    const meta = h(doc, "span", { class: "exp-card-meta" });
-    if (priority.level !== "none") meta.append(priorityGlyph(doc, priority.level, { size: 14 }));
-    const keyLabel = item.key || item.exp_key || (item.id ? String(item.id).slice(0, 8) : "");
-    if (keyLabel) meta.append(h(doc, "span", { class: "exp-card-key", text: keyLabel }));
-    if (item.blocked) {
-      const blocked = h(doc, "span", { class: "exp-row-blocked" });
-      blocked.append(icon(doc, "flag", { size: 12 }));
-      blocked.append(h(doc, "span", { text: "Blocked" }));
-      meta.append(blocked);
-    }
-    if (item.subtaskProgress && Number(item.subtaskProgress.total) > 0) {
-      meta.append(
-        h(doc, "span", {
-          class: "exp-card-progress exp-tabular",
-          text: item.subtaskProgress.completed + "/" + item.subtaskProgress.total,
-        })
-      );
-    }
-    card.append(meta);
-    const titleNode = h(doc, "span", {
-      class: "exp-card-title",
-      text: title,
-      title,
-      hidden: editing,
-    });
-    card.append(titleNode);
-    if (editing) card.append(opts.titleEditor);
-    if (Array.isArray(item.tags) && item.tags.length > 0) {
-      const labels = h(doc, "span", { class: "exp-card-labels" });
-      for (const tag of item.tags.slice(0, 2)) {
-        labels.append(tagPill(doc, tag, { inherited: Boolean(item.inheritedTags && item.inheritedTags.includes(tag)) }));
-      }
-      if (item.tags.length > 2) labels.append(h(doc, "span", { class: "exp-label-more", text: "+" + (item.tags.length - 2) }));
-      card.append(labels);
-    }
-    const footer = h(doc, "span", { class: "exp-card-footer" });
-    if (item.showState) {
-      const stateChip = h(doc, "span", { class: "exp-card-state" });
-      stateChip.append(statusGlyph(doc, state, { size: 14 }));
-      stateChip.append(h(doc, "span", { text: state.visible }));
-      footer.append(stateChip);
-    }
-    if (item.deadline) {
-      const date = h(doc, "span", { class: "exp-card-date" });
-      date.append(icon(doc, "calendar", { size: 12 }));
-      date.append(h(doc, "span", { text: item.deadline }));
-      footer.append(date);
-    }
-    if (item.effort) footer.append(h(doc, "span", { class: "exp-card-effort", text: item.effort }));
-    if (item.energy) footer.append(h(doc, "span", { class: "exp-card-energy", text: item.energy }));
-    card.append(footer);
-    wrapper.append(card);
-    if (opts.onPeek) {
-      wrapper.append(
-        iconButton(doc, {
-          label: "Peek " + title,
-          icon: "panel-right",
-          size: 24,
-          className: "exp-card-peek",
-          onClick: (event) => {
-            stopEvent(event);
-            opts.onPeek(item, event);
-          },
-        })
-      );
-    }
-    return wrapper;
-  }
-
-  function boardColumn(doc, props) {
-    const options = props || {};
-    const items = Array.isArray(options.items) ? options.items : [];
-    const count = options.count !== undefined ? options.count : items.length;
-    const label = options.label || "Untitled";
-    const section = h(doc, "section", {
-      class: "column exp-board-column",
-      role: "region",
-      "aria-label": label + " · " + count + (count === 1 ? " task" : " tasks"),
-      "data-drop-target": options.dropTarget ? "true" : undefined,
-    });
-    const header = h(doc, "header", { class: "exp-board-column-header" });
-    if (options.state) header.append(statusGlyph(doc, options.state, { size: 14 }));
-    header.append(h(doc, "h3", { class: "exp-board-column-title", text: label }));
-    header.append(h(doc, "span", { class: "exp-board-column-count", text: String(count) }));
-    const actions = h(doc, "div", { class: "exp-board-column-actions" });
-    if (options.onAdd) actions.append(iconButton(doc, { label: "Add task to " + label, icon: "plus", size: 24, onClick: options.onAdd }));
-    if (options.onOverflow) actions.append(iconButton(doc, { label: "Column actions for " + label, icon: "more-horizontal", size: 24, onClick: options.onOverflow }));
-    if (actions.children.length > 0) header.append(actions);
-    section.append(header);
-    const list = h(doc, "div", { class: "exp-board-cards", role: "list" });
-    if (items.length === 0) {
-      list.append(h(doc, "div", { class: "exp-board-empty", text: options.emptyText || "No tasks" }));
-    } else {
-      for (let index = 0; index < items.length; index += 1) {
-        const item = items[index];
-        const card = options.renderItem ? options.renderItem(item, index) : boardCard(doc, item, options);
-        list.append(card);
-      }
-    }
-    list.append(h(doc, "div", { class: "exp-drop-indicator", "aria-hidden": "true", hidden: true }));
-    section.append(list);
-    return section;
   }
 
   function propertyValue(doc, prop) {
@@ -265,8 +98,6 @@ module.exports = (() => {
 
   const api = {
     groupHeader,
-    boardCard,
-    boardColumn,
     propertyRow,
     propertyList,
   };

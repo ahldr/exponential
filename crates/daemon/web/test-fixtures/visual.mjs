@@ -2,6 +2,7 @@ import ExpDom from "../dom.js";
 import { createApp } from "../app.mjs";
 import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
 import { renderFixtureList } from "./list-fixture.jsx";
+import { renderFixtureBoard } from "./board-fixture.jsx";
 
 (async function renderVisualFixture() {
   try {
@@ -128,26 +129,16 @@ import { renderFixtureList } from "./list-fixture.jsx";
     view.setAttribute("role", "region");
   }
   function renderBoard() {
-    const board = ExpDom.h(doc, "div", { class: "board exp-board", "aria-label": "Status board" });
-    const columns = [
-      { label: "TODO", state: "TODO", count: 2, items: rowsData().slice(2, 4) },
-      { label: "ACTIVE", state: "ACTIVE", count: 2, items: rowsData().slice(4, 6) },
-      { label: "WAITING", state: "WAITING", count: 1, items: rowsData().slice(5, 6) },
-      { label: "DONE", state: "DONE", count: 0, items: [] },
-    ];
-    for (const column of columns) {
-      board.append(
-        ExpDom.boardColumn(doc, {
-          label: column.label,
-          state: column.state,
-          count: column.count,
-          items: column.items,
-          emptyText: "No tasks",
-        })
-      );
-    }
-    const legacyHost = doc.querySelector("[data-legacy-view-host]") || view;
-    legacyHost.append(board);
+    const rows = rowsData();
+    renderFixtureBoard(doc, view, {
+      label: "Status board",
+      groups: [
+        { label: "TODO", state: "TODO", count: 2, rows: rows.slice(2, 4) },
+        { label: "ACTIVE", state: "ACTIVE", count: 2, rows: rows.slice(4, 6) },
+        { label: "WAITING", state: "WAITING", count: 1, rows: rows.slice(5, 6) },
+        { label: "DONE", state: "DONE", count: 0, rows: [] },
+      ],
+    });
     view.setAttribute("role", "region");
   }
   function renderFilterBar() {
@@ -751,6 +742,7 @@ import { renderFixtureList } from "./list-fixture.jsx";
     mode,
     errors,
     boardInLegacyHost: Boolean(q("[data-legacy-view-host] > .exp-board")),
+    boardInView: Boolean(q("#view > .exp-board")),
     reading: readingReport,
     viewport: { width: window.innerWidth, height: window.innerHeight, dpr: window.devicePixelRatio },
     document: {

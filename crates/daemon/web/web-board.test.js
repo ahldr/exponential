@@ -1900,3 +1900,249 @@ test("disposing during an active drag or pending touch long-press cancels timers
   assert.equal(touchHarness.client.sent.length, touchSent);
   assert.equal(touchHarness.app.state.drag, null);
 });
+
+test("Solid board owns the view host, keys same-title cards by ID and reuses card DOM on refresh", async () => {
+  const server = createBoardServer();
+  server.state.nodes.find((item) => item.id === "w1").title = "Same title";
+  server.state.nodes.find((item) => item.id === "w2").title = "Same title";
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const view = doc.getElementById("view");
+  const legacyHost = doc.querySelector("[data-legacy-view-host]");
+  assert.ok(legacyHost);
+  assert.equal(legacyHost.children.length, 0, "board does not mount into the legacy view host");
+  const board = view.querySelector(".exp-board");
+  assert.ok(board);
+  assert.equal(board.parentNode, view, "board is owned by the Solid workspace view");
+
+  const wrapperA = boardCardFor(doc, "w1");
+  const wrapperB = boardCardFor(doc, "w2");
+  assert.ok(wrapperA && wrapperB && wrapperA !== wrapperB);
+  const buttonA = boardCardButton(doc, "w1");
+  const buttonB = boardCardButton(doc, "w2");
+  assert.equal(buttonA.getAttribute("aria-label").startsWith("Same title"), true);
+  assert.equal(buttonB.getAttribute("aria-label").startsWith("Same title"), true);
+
+  await click(buttonA);
+  await settle();
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  assert.equal(buttonA.getAttribute("data-state"), "peek-current");
+
+  const reloaded = await harness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(reloaded, true);
+  assert.equal(boardCardFor(doc, "w1"), wrapperA, "selected card wrapper keeps its DOM node");
+  assert.equal(boardCardButton(doc, "w1"), buttonA, "selected card button keeps its DOM node");
+  assert.equal(boardCardFor(doc, "w2"), wrapperB, "same-title sibling keeps its distinct DOM node");
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  assert.equal(boardCardButton(doc, "w1").getAttribute("data-state"), "peek-current");
+});
+
+test("snapshot board drag updates and cancels through the fallback model, and drop shows snapshot pending until refresh", async () => {
+  const node = (overrides) =>
+    makeNode({
+      path: "a.org",
+      line: 2,
+      byte_start: 0,
+      byte_end: 10,
+      level: 1,
+      id: "w1",
+      title: "Alpha",
+      kind: "task",
+      keyword: "OPEN",
+      is_terminal: false,
+      priority: null,
+      exp_key: "W-1",
+      rank: "A",
+      energy: null,
+      scheduled: null,
+      deadline: null,
+      closed: null,
+      tags: [],
+      archived: false,
+      epic: "",
+      ...overrides,
+    });
+  const snapshot = makeSnapshot({
+    vault: "BoardVault",
+    snapshotRevision: "snap-1",
+    today: "2026-12-27",
+    editing: true,
+    path: "a.org",
+    files: [
+      {
+        path: "a.org",
+        revision: "file-rev-1",
+        active_states: ["OPEN", "WORK"],
+        terminal_states: ["SHIPPED"],
+        workflow_supported: true,
+      },
+    ],
+    nodes: [
+      node({ id: "w1", exp_key: "W-1", title: "Alpha", rank: "A", line: 2, byte_start: 0 }),
+      node({ id: "w2", exp_key: "W-2", title: "Beta", rank: "C", line: 6, byte_start: 100 }),
+      node({ id: "w3", exp_key: "W-3", title: "Gamma", keyword: "WORK", rank: "M", line: 10, byte_start: 200 }),
+    ],
+    views: [
+      {
+        id: "board",
+        label: "Board",
+        query: "kind:task archived:false",
+        layout: "board",
+        sections: [
+          { label: "OPEN", items: [0, 1] },
+          { label: "WORK", items: [2] },
+          { label: "SHIPPED", items: [] },
+        ],
+      },
+    ],
+  });
+  const gate = createGate("node.set_rank", "before");
+  const server = createMockServer(snapshot, {
+    capabilities: {
+      vault: "BoardVault",
+      vault_id: "vault-board",
+      editing: true,
+      methods: [
+        "system.capabilities",
+        "vault.snapshot",
+        "diagnostics.list",
+        "mutations.retry_scope",
+        "node.edit_title",
+        "command.preview",
+        "node.set_rank",
+        "node.set_workflow_state",
+      ],
+    },
+    commands: ["node.edit_title", "node.set_rank", "node.set_workflow_state"],
+    retryScope: "scope-board",
+    handlers: {
+      "command.preview": (request, sharedState) => {
+        const params = request.params || {};
+        if (params.command !== "node.set_rank") {
+          return rpcError(-32602, "unexpected preview command");
+        }
+        const body = params.params || {};
+        if (body.expected_revisions?.["a.org"] !== "file-rev-1") {
+          return rpcError(-32003, "files changed externally: a.org");
+        }
+        return rpcResponse(
+          makeCommandPreview(
+            "node.set_rank",
+            [
+              {
+                path: "a.org",
+                revision: "file-rev-1",
+                after_revision: "file-rev-2",
+                changed: true,
+                hunks: [],
+              },
+            ],
+            { id: body.id }
+          )
+        );
+      },
+      "node.set_rank": (request, sharedState) => {
+        const params = request.params || {};
+        if (params.retry_scope !== "scope-board" || !params.retry_key) {
+          return rpcError(-32604, "retry envelope missing");
+        }
+        if (params.expected_revisions?.["a.org"] !== "file-rev-1") {
+          return rpcError(-32003, "files changed externally: a.org");
+        }
+        const target = sharedState.snapshot.nodes.find((entry) => entry.id === params.id);
+        if (!target) return rpcError(-32602, "unknown node");
+        target.rank = params.rank;
+        const openSection = sharedState.snapshot.views[0].sections[0];
+        openSection.items = openSection.items.slice().sort((left, right) => {
+          const leftRank = String(sharedState.snapshot.nodes[left].rank || "");
+          const rightRank = String(sharedState.snapshot.nodes[right].rank || "");
+          return leftRank < rightRank ? -1 : leftRank > rightRank ? 1 : left - right;
+        });
+        sharedState.snapshot.snapshot_revision = "snap-2";
+        sharedState.snapshot.files[0].revision = "file-rev-2";
+        sharedState.writes += 1;
+        return rpcResponse({
+          changed: true,
+          id: target.id,
+          path: target.path,
+          rank: params.rank,
+          revision: "file-rev-2",
+          files: [
+            {
+              path: "a.org",
+              before_revision: "file-rev-1",
+              after_revision: "file-rev-2",
+              changed: true,
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: null,
+        });
+      },
+    },
+  });
+  const harness = setup(server, { pathname: "/board", gates: [gate] });
+  await openBoard(harness);
+  const doc = harness.doc;
+  assert.equal(harness.app.state.mode, "fallback");
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w1", "w2"]);
+  assert.deepEqual(boardColumnIds(doc, "WORK"), ["w3"]);
+  assert.equal(boardCardButton(doc, "w1").getAttribute("data-draggable"), "true");
+
+  const source = boardCardFor(doc, "w1");
+  const card = boardCardButton(doc, "w1");
+  source.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  card.getBoundingClientRect = () => ({ top: 0, left: 0, width: 240, height: 80 });
+  const work = boardColumn(doc, "WORK");
+  const callsBeforeCancel = server.state.calls.length;
+  doc.elementFromPoint = () => work;
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 81 });
+  fire(work, "pointermove", { clientX: 20, clientY: 120 });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  assert.equal(work.getAttribute("data-drop-target"), "true");
+  const indicator = byClass(work, "exp-drop-indicator")[0];
+  assert.equal(indicator.hidden, false);
+  keydown(doc, doc.getElementById("view"), "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), null);
+  assert.equal(work.getAttribute("data-drop-target"), null);
+  assert.equal(indicator.hidden, true);
+  assert.equal(doc.activeElement, card);
+  assert.equal(
+    server.state.calls
+      .slice(callsBeforeCancel)
+      .filter((call) => call.method === "command.preview" || call.method === "node.set_rank").length,
+    0
+  );
+
+  const wrapper2 = boardCardFor(doc, "w2");
+  wrapper2.getBoundingClientRect = () => ({ top: 100, left: 0, width: 240, height: 80 });
+  doc.elementFromPoint = () => wrapper2;
+  fire(card, "pointerdown", { button: 0, clientX: 0, clientY: 0, pointerId: 82 });
+  fire(wrapper2, "pointermove", { clientX: 20, clientY: 190 });
+  await settle();
+  assert.equal(source.getAttribute("data-dragging"), "true");
+  assert.equal(boardColumn(doc, "OPEN").getAttribute("data-drop-target"), "true");
+  fire(wrapper2, "pointerup", { clientX: 20, clientY: 190 });
+  await gate.entered;
+  await settle();
+  const pendingWrapper = boardCardFor(doc, "w1");
+  assert.equal(pendingWrapper.getAttribute("data-pending"), "true");
+  assert.equal(pendingWrapper.getAttribute("aria-busy"), "true");
+  const pendingLabel = byClass(pendingWrapper, "exp-board-move-pending")[0];
+  assert.ok(pendingLabel);
+  assert.match(allText(pendingLabel), /Moving…/);
+  assert.equal(server.state.calls.filter((call) => call.method === "node.set_rank").length, 0);
+  gate.release();
+  await settle();
+  await settle();
+  await settle();
+  assert.deepEqual(boardColumnIds(doc, "OPEN"), ["w2", "w1"]);
+  assert.equal(byClass(doc.getElementById("view"), "exp-board-move-pending").length, 0);
+  assert.equal(boardCardFor(doc, "w1").getAttribute("data-pending"), "false");
+  assert.equal(server.state.snapshot.nodes.find((entry) => entry.id === "w1").rank !== "A", true);
+});
