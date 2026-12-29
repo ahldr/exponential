@@ -149,6 +149,116 @@ and a stale second tab with exact bytes. Non-board state changes share the
 same validated workflow command and capability gating as board state moves;
 cross-file moves still remain VIM-13.
 
+### Headless Chrome browser verification
+
+`crates/daemon/web/board_browser.mjs` is the repeatable opt-in browser check for
+VIEW-7. It writes a temporary vault copy, creates private `0700` coordination
+directories outside it, spawns the served release build with
+`cargo run --release --locked -p exponential-daemon --example web -- --vault TMP --lock-dir COORD`
+(or read-only without `--lock-dir`), parses the printed URL and token, and
+drives an isolated headless Chrome through CDP with real
+`Input.dispatchKeyEvent` and `Input.dispatchMouseEvent` input and an ephemeral
+temporary profile. It never opens a host browser profile or reads a personal
+vault, and removes the temporary root and browser profile on exit. Run it from
+the repository root:
+
+```sh
+nix develop -c node crates/daemon/web/board_browser.mjs
+```
+
+Optional flags are `--chrome PATH` (or `CHROME_PATH`), `--web-bin PATH`,
+`--exp-bin PATH`, `--keep` and `--verbose`; the script prints a JSON report and
+exits non-zero on any failed assertion or unconfirmed cleanup. It resolves
+`target/release/exp` when built, otherwise falls back to
+`cargo run --release --locked --bin exp --`. `--keep` retains the temporary
+vault root and `--verbose` logs its path; the ephemeral Chrome profile is
+always removed. The script checks post-cleanup existence instead of assuming
+removal, and `board_browser.test.mjs` covers CDP command timeouts and
+cleanup/failure reporting.
+
+Recorded run, 2026-12-29, macOS 27.3 (26C62) arm64, rustc 1.99.1, Node
+v24.22.3, isolated headless Chrome
+`/Applications/Google Chrome.app/Contents/MacOS/Google Chrome`
+(`Chrome/159.0.8154.113`, revision `@d5259508ce2741a8a95a777bc5322901f84ffbf2`,
+`HeadlessChrome/159.0.0.0` UA), ephemeral temp profile removed. The served
+release command printed `Editing: revision-checked title edits enabled` for the
+editing runs and `Editing: read-only (pass --lock-dir PATH to enable title
+edits)` for the read-only run; all coordination directories were `0700`. The
+browser made 131 requests, all loopback, with zero console errors or page
+exceptions and 69 JSON-RPC calls.
+
+The fixture used two temporary Org files with `#+TODO: OPEN WORK | SHIPPED`:
+`a.org` (CRLF, Unicode `café ☕`, comment, `:OWNER:` property and IDs `alpha`,
+`beta`, `gamma`, `delta`) and `b.org` (LF, IDs `echo`, `foxtrot`). A disposable
+SQLite index built with `exp index rebuild` reported 2 files and 6 nodes before
+the moves. Every move asserted exact after bytes, byte-minimal changed lines
+(only the headline keyword and/or `:EXP_RANK:` lines), preserved IDs and line
+endings, the byte-identical untouched file, focus following the card, and the
+resulting board columns:
+
+| Check | Input and RPCs | Exact intended byte change | Board result |
+| --- | --- | --- | --- |
+| `keyboard_shift_l_state_and_rank` | Select `Alpha`, `Shift+L`; `command.preview` ×2 then `batch.apply` | `a.org`: `* OPEN Alpha` → `* WORK Alpha`; `:EXP_RANK: A` → `O` | `Alpha` appended to `WORK`; focus follows it there; `b.org` unchanged |
+| `keyboard_shift_k_reorder_up` | `Shift+K`; `command.preview` then `node.set_rank` | `a.org`: `:EXP_RANK: O` → `MV` | `WORK`: `Delta`, `Alpha`, `Foxtrot` |
+| `keyboard_shift_j_reorder_down` | `Shift+J`; `command.preview` then `node.set_rank` | `a.org`: `:EXP_RANK: MV` → `O` | `WORK`: `Delta`, `Foxtrot`, `Alpha` |
+| `keyboard_shift_h_previous_column` | Select `Foxtrot`, `Shift+H`; `command.preview` ×2 then `batch.apply` | `b.org`: `* WORK Foxtrot` → `* OPEN Foxtrot`; `:EXP_RANK: N` → `F` | `Foxtrot` appended to `OPEN`; focus follows it there; `a.org` unchanged |
+| `keyboard_state_picker_work` | Select `Beta`, `s`; picker options `OPEN (current)`, `WORK`, `SHIPPED`, `ArrowDown`, `Enter`; `command.preview` ×2 then `batch.apply` | `a.org`: `* OPEN Beta` → `* WORK Beta`; `:EXP_RANK: B` → `P` | `Beta` appended to `WORK`; focus follows it there |
+| `pointer_drag_threshold` | CDP mouse press + 3 px move on `Gamma`, release | None | Zero `data-dragging`, drop targets or visible indicators, zero mutation RPCs, bytes unchanged |
+| `pointer_drag_slot_between_neighbors` | CDP mouse drag `Gamma` over lower half of `Delta` in `WORK`; `command.preview` ×2 then `batch.apply` on release | `a.org`: `* OPEN Gamma` → `* WORK Gamma`; `:EXP_RANK: C` → `N` | During drag `data-dragging="true"`, `data-slot-height="88"`, `WORK` `data-drop-target="true"`, insertion index 1, visible indicator `WORK`/1 and announcement `Drop to move “Gamma” to WORK, between “Delta” and “Alpha”. Updates state and rank.`; bytes stayed unchanged until drop; after drop no drag indicators remain, route stays `/board` with no detail page, focus follows `Gamma` into `WORK` |
+| `pointer_drag_empty_column` | CDP mouse drag `Echo` to empty `SHIPPED` column; `command.preview` ×2 then `batch.apply` on release | `b.org`: `* OPEN Echo` → `* SHIPPED Echo`; `:EXP_RANK: E` → `V` | During drag source dragging/slot height 88, `SHIPPED` drop target/insertion index 0, visible indicator `SHIPPED`/0 over the `No tasks` placeholder; release appends `Echo` to `SHIPPED`, focus follows it there |
+
+Final board after the moves was `OPEN`: `Foxtrot`; `WORK`: `Delta`, `Gamma`,
+`Alpha`, `Beta`; `SHIPPED`: `Echo`. All six IDs remained present in original
+order and both files preserved their line-ending style. Final bytes were
+`a.org` 402 bytes (SHA-256
+`6a7ca75f779d1d24eb9e56db4e0ccfe06817dd5e40e646c5981f67e53e1c1310`) and
+`b.org` 166 bytes (SHA-256
+`047d806b5297ec0314b953d25d1be0a024c1a62a4e337060fb4e606ec5889da2`).
+
+- **Outline:** clicking the Outline tab rendered all six `.exp-task-row`
+  rows by ID with updated state metadata (`alpha · WORK · a.org:4`, `beta ·
+  WORK · a.org:11`, `gamma · WORK · a.org:17`, `delta · WORK · a.org:22`,
+  `echo · SHIPPED · b.org:3`, `foxtrot · OPEN · b.org:8`), with only a
+  read-only `view.query` RPC and unchanged bytes; returning to Board restored
+  the same final order.
+- **Undo/redo:** `Mod+Z` sent `history.undo`, restored the exact pre-`Echo`
+  `b.org` bytes and board (`SHIPPED` empty, `OPEN` holding `Echo` and
+  `Foxtrot`) with banner `Undid Move task.`; `Mod+Shift+Z` sent
+  `history.redo`, restored the exact final bytes/board with banner
+  `Redid Move task.`
+- **Delete index and fresh scan:** after the moves the disposable SQLite index
+  and sidecars were deleted; `exp query 'kind:task archived:false' --vault TMP --json`
+  (fresh in-memory scan) returned all 6 tasks with the expected titles, states,
+  ranks and IDs; `exp index rebuild` recreated a 2-file/6-node index without
+  changing vault bytes. A fresh served release process with a new `0700`
+  coordination directory plus a fresh browser connect and direct `view.query`
+  returned the identical `OPEN`/`WORK`/`SHIPPED` order and IDs with bytes
+  unchanged.
+- **Stale refusal:** after a board load and an external append to the temp
+  vault (timed immediately after a status poll), keyboard `Shift+L` sent only
+  `command.preview` (server revision-conflict path), showed `Move refused; this
+  file changed. Reload before editing. Nothing was changed.` in the stale and
+  lifecycle banners with status `Connected — stale board move`, sent zero write
+  RPCs and left the external bytes intact. After Reload latest and a second
+  external edit, CDP pointer drag showed `dragging: 1`, `dropTargets: 1` while
+  active, then the same preview-only stale refusal on release with zero writes
+  and external bytes intact.
+- **Read-only refusal:** served without `--lock-dir` (`editing: false`,
+  capabilities without `node.set_workflow_state`, `node.set_rank` or
+  `batch.apply`), cards exposed `data-draggable="false"`. Keyboard `Shift+L`
+  announced `Vault is read-only.`, pointer drag started no drag/targets or
+  indicators, and `s` opened no picker; all sent zero mutation RPCs and left
+  both files byte-identical.
+
+**Unverified platform checks:** Safari/WebKit 27.3 is installed on this host
+but was not automated because this verification was constrained to isolated
+headless Chromium CDP; Firefox/Gecko, other Chromium versions and Linux
+browsers were not tested. Physical mouse/trackpad, touch/pen pointer hardware,
+300 ms touch long-press behavior, native pointer capture outside headless
+Chrome, real IME composition/dead keys/AltGraph, VoiceOver or other macOS
+screen-reader announcements, and mobile/Android device browsers remain
+unverified.
+
 ## Limitations
 
 VIEW-2 owns configurable advanced column behaviour: hidden/collapsed default
@@ -159,6 +269,8 @@ columns. Terminal drops use `node.set_workflow_state` (and rank) through the
 state/rank command contract, not repeat-aware `node.complete`, so repeater
 advancement/logging on terminal drops and cross-column non-state grouping moves
 remain follow-up work. Touch long-press drag is implemented for
-`pointerType: "touch"` with a 300 ms timer, but real-device touch, real-browser
-pointer capture, screen-reader announcements and IME locales remain platform
-verification.
+`pointerType: "touch"` with a 300 ms timer and covered by deterministic DOM
+tests; VIEW-7 verifies keyboard and mouse pointer moves in isolated headless
+Chrome 159 CDP, while real-device touch/pen, physical display-rate pointer
+capture, Safari/WebKit, Gecko, screen-reader announcements and IME locales
+remain platform verification.
