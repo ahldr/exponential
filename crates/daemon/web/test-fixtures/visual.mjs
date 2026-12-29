@@ -1,5 +1,6 @@
 import ExpDom from "../dom.js";
 import { createApp } from "../app.mjs";
+import { mountTaskSurfaceFixture } from "../ui/surface-mount.jsx";
 
 (async function renderVisualFixture() {
   try {
@@ -329,61 +330,190 @@ import { createApp } from "../app.mjs";
       }
     }
   }
+  function fixtureFeedback() {
+    return {
+      message: "",
+      phase: "",
+      reloadOffer: false,
+      copyOffer: false,
+      pending: false,
+      locked: false,
+      role: "status",
+      ariaLive: "polite",
+    };
+  }
+  function fixtureWorkflow(surface, keyword) {
+    return {
+      label: "State",
+      control: {
+        kind: "workflow",
+        id: `${surface}-state-trigger`,
+        surface,
+        labelText: keyword,
+        state: { keyword, isTerminal: false },
+        disabled: false,
+        reason: "",
+        ariaLabel: `Change state: ${keyword}`,
+        title: "Change state (s)",
+        onClick() {},
+      },
+    };
+  }
+  function fixtureField(surface, field, label, text, tags) {
+    return {
+      label,
+      control: {
+        kind: "field",
+        field,
+        label,
+        key: `fixture:${field}`,
+        surface,
+        disabled: false,
+        reason: "",
+        reasonId: `${surface}-${field}-reason`,
+        pending: false,
+        feedback: fixtureFeedback(),
+        display: { text, tags: tags || [] },
+        editor: null,
+        onClick() {},
+        announceReason() {},
+      },
+    };
+  }
   function renderDetail() {
-    const detail = ExpDom.detailPage(doc, {
-      key: "CORE-12",
+    const model = {
+      kind: "ready",
+      surface: "detail",
       title: "Draft launch note",
-      state: "ACTIVE",
-      priority: "High",
-      tags: ["ops", "docs"],
-      project: "Launch",
-      deadline: "2026-12-31",
-      scheduled: "2026-12-28",
-      effort: "0:45",
-      energy: "High",
-      parent: "Run launch",
-      description: [
-        "First paragraph describing the launch plan with enough words to wrap across a comfortable measure in the detail panel.",
-        { unsupported: true, text: "* Raw :unsupported: block kept as inert source" },
-        { checklist: [{ text: "Draft copy", checked: true }, { text: "Review", checked: false }] },
+      key: "CORE-12",
+      state: { keyword: "ACTIVE", isTerminal: false },
+      archived: false,
+      truncated: false,
+      titleEditor: null,
+      properties: [
+        fixtureWorkflow("detail", "ACTIVE"),
+        fixtureField("detail", "priority", "Priority", "High"),
+        { label: "Project", value: "Launch" },
+        { label: "Milestone", value: "No milestone" },
+        { label: "Cycle", disabledReason: "Cycle not configured", emptyText: "Cycle not configured" },
+        fixtureField("detail", "tags", "Labels", "Edit labels", [
+          { tag: "ops", inherited: false },
+          { tag: "docs", inherited: false },
+        ]),
+        fixtureField("detail", "scheduled", "Scheduled", "2026-12-28"),
+        fixtureField("detail", "deadline", "Deadline", "2026-12-31"),
+        fixtureField("detail", "effort", "Effort", "0:45"),
+        fixtureField("detail", "energy", "Energy", "High"),
+        { label: "Parent", value: "Run launch" },
+        { label: "Blocked by", value: "Prerequisite task" },
+        { label: "Blocking", value: "None" },
+        { label: "Duplicate of", value: "None" },
+        { label: "Duplicated by", value: "None" },
+        { label: "Related to", value: "None" },
+        { label: "Links & attachments", value: "Not returned by the read API" },
+        { label: "Source & timestamps", value: "fixture.org:1 · file rev fixture" },
       ],
-      subtasks: [
-        { title: "Subtask one", keyword: "DONE" },
-        { title: "Subtask two", keyword: "TODO" },
-      ],
+      description: {
+        blocks: [
+          "First paragraph describing the launch plan with enough words to wrap across a comfortable measure in the detail panel.",
+          { unsupported: true, text: "* Raw :unsupported: block kept as inert source" },
+          { checklist: [{ text: "Draft copy", checked: true }, { text: "Review", checked: false }] },
+        ],
+        editor: null,
+        onEdit() {},
+        editDisabled: false,
+        reason: "",
+        reasonId: "detail-description-reason",
+        clamped: false,
+        emptyText: "Add a description…",
+      },
       relations: [{ label: "Blocked by", items: [{ title: "Prerequisite task" }] }],
+      subtasks: [
+        { title: "Subtask one", state: { keyword: "DONE", isTerminal: true } },
+        { title: "Subtask two", state: { keyword: "TODO", isTerminal: false } },
+      ],
       activity: [
         { when: "2026-12-20 09:00", text: "Created from capture" },
         { when: "2026-12-21 14:30", text: "State changed to ACTIVE" },
       ],
-    });
-    view.append(detail);
+      checklists: [],
+      checklistsDisabledReason: "",
+      diagnostics: [],
+      lifecycleAction: {
+        label: "Complete task",
+        terminal: false,
+        command: "node.complete",
+        disabled: false,
+        reason: "",
+        reasonId: "detail-lifecycle-reason",
+        onClick() {},
+      },
+      lifecyclePending: null,
+      breadcrumb: "Tasks / CORE-12",
+      actions: { onBack() {}, onCopyLink() {}, onCopyId() {} },
+    };
+    mountTaskSurfaceFixture(view, "detail", model);
   }
   function renderPeek() {
     renderList();
     const region = doc.querySelector("#peek-region");
     if (!region) return;
-    const peek = ExpDom.peekPanel(doc, {
+    const model = {
+      kind: "ready",
+      surface: "peek",
+      modal: false,
       id: "fixture-peek",
+      titleId: "fixture-peek-title",
+      stackDepth: 2,
       title: "Draft launch note",
       key: "CORE-12",
-      state: "ACTIVE",
-      description: "A long description for the peek sheet that should clamp after sixteen lines. ".repeat(20),
+      state: { keyword: "ACTIVE", isTerminal: false },
+      archived: false,
+      truncated: false,
+      titleEditor: null,
       properties: [
-        { label: "Priority", value: "High" },
-        { label: "Deadline", value: "2026-12-31" },
+        fixtureWorkflow("peek", "ACTIVE"),
+        fixtureField("peek", "priority", "Priority", "High"),
+        fixtureField("peek", "deadline", "Deadline", "2026-12-31"),
         { label: "Project", value: "Launch" },
-        { label: "Effort", value: "0:45" },
+        fixtureField("peek", "effort", "Effort", "0:45"),
       ],
-      relations: [{ label: "Blocked by", value: "Prerequisite task" }],
-      subtasks: [1, 2, 3, 4, 5, 6, 7].map((index) => ({ title: `Subtask ${index}`, keyword: "TODO" })),
-      activity: [1, 2, 3].map((index) => ({ when: `2026-12-2${index} 10:00`, text: `Activity ${index}` })),
-      clamped: true,
-      onToggleClamp: () => {},
-      onClose: () => {},
-      stackDepth: 2,
-    });
-    region.append(peek);
+      description: {
+        blocks:
+          "A long description for the peek sheet that should clamp after sixteen lines. ".repeat(20),
+        editor: null,
+        onEdit() {},
+        editDisabled: false,
+        reason: "",
+        reasonId: "peek-description-reason",
+        clamped: true,
+        emptyText: "No description yet.",
+      },
+      relations: [{ label: "Blocked by", items: [{ title: "Prerequisite task" }] }],
+      subtasks: [1, 2, 3, 4, 5, 6, 7].map((index) => ({
+        title: `Subtask ${index}`,
+        state: { keyword: "TODO", isTerminal: false },
+      })),
+      activity: [1, 2, 3].map((index) => ({
+        when: `2026-12-2${index} 10:00`,
+        text: `Activity ${index}`,
+      })),
+      checklists: [],
+      checklistsDisabledReason: "",
+      diagnostics: [],
+      lifecycleAction: {
+        label: "Complete task",
+        terminal: false,
+        command: "node.complete",
+        disabled: false,
+        reason: "",
+        reasonId: "peek-lifecycle-reason",
+        onClick() {},
+      },
+      lifecyclePending: null,
+      actions: { onBack() {}, onOpen() {}, onCopyId() {}, onClose() {} },
+    };
+    mountTaskSurfaceFixture(region, "peek", model);
   }
   function renderPalette() {
     renderList();

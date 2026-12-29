@@ -12,8 +12,19 @@ const {
   click,
   configureWindow,
   createDocument,
+  memoryStorage,
+  settle,
 } = require("./test-helpers/dom.js");
 const { createApp } = require("./test-helpers/client.js");
+const {
+  createGatedClient,
+  createMockServer,
+  makeFileRecord,
+  makeNode,
+  makeNodeDetail,
+  makeSnapshot,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
 const dom = require("./dom.js");
 
@@ -40,6 +51,78 @@ function attr(node, name) {
 
 function attrNames(node) {
   return allElements(node, () => true).flatMap((element) => element.getAttributeNames());
+}
+
+function componentsNode(overrides = {}) {
+  return makeNode({
+    id: "task-1",
+    path: "paged.org",
+    line: 1,
+    byte_start: 0,
+    byte_end: 20,
+    exp_key: "CORE-12",
+    title: "Draft launch note",
+    keyword: "ACTIVE",
+    is_terminal: false,
+    priority: "A",
+    tags: ["ops", "docs"],
+    epic: "Launch",
+    ...overrides,
+  });
+}
+
+function componentsDetail(node, overrides = {}) {
+  return makeNodeDetail(node, makeFileRecord("paged.org", "file-rev-paged-1"), {
+    workflow: {
+      supported: true,
+      declaration: "#+TODO: TODO ACTIVE | DONE",
+      active: ["TODO", "ACTIVE"],
+      terminal: ["DONE"],
+    },
+    tags: node.tags,
+    local_tags: node.tags,
+    ...overrides,
+  });
+}
+
+async function renderedPagedSurface(options = {}) {
+  const doc = createDocument(options.pathname || "/tasks");
+  configureWindow(doc, {
+    storage: memoryStorage(),
+    retryPrefix: "retry",
+    innerWidth: options.innerWidth,
+  });
+  const node = options.node || componentsNode();
+  const detail = options.detail || componentsDetail(node);
+  const server = createMockServer(
+    makeSnapshot({
+      path: node.path,
+      nodes: [node],
+      files: [{ path: node.path, revision: "file-rev-paged-1" }],
+    }),
+    {
+      paged: true,
+      pagedNode: node,
+      handlers: {
+        "node.detail": () => rpcResponse(detail),
+      },
+    }
+  );
+  const client = createGatedClient(server);
+  const app = createApp({
+    document: doc,
+    window: doc.defaultView,
+    fetch: client.fetch,
+    schedule: () => ({}),
+    cancelSchedule: () => {},
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    now: () => new Date(2026, 11, 27, 12, 0, 0),
+  });
+  doc.getElementById("token").value = "secret-token";
+  await click(doc.getElementById("connect"));
+  await settle();
+  return { doc, app, client, server, node };
 }
 
 /* Static shell, DOM safety and asset boundary */
@@ -170,30 +253,49 @@ test("DOM helpers render vault text as text and reject unsafe markup, links and 
   assert.equal(byTag(card, "script").length, 0);
   assert.ok(allText(card).includes(hostile));
 
-  const peek = dom.peekPanel(doc, {
-    id: "peek-1",
-    title: hostile,
-    key: "CORE-1",
-    state: { keyword: "ACTIVE" },
-    description: [{ text: hostile }, { unsupported: true, text: "<b>raw block</b>" }],
-    properties: [{ label: "Priority", value: "High" }],
-    relations: [{ label: "Blocked by", value: hostile }],
-    activity: [{ when: "2026-12-23 12:00", text: hostile }],
+  const hostileNode = componentsNode({ id: "task-hostile", title: hostile });
+  const hostileDetail = componentsDetail(hostileNode, {
+    body: { text: hostile, editable: false, reason: "read-only fixture" },
+    tags: [hostile],
+    local_tags: [hostile],
+    checklists: [{ state: "checked", text: hostile, offset: 120 }],
+    relations: {
+      outgoing: [
+        {
+          relationship: "depends_on",
+          target_id: "task-dep",
+          resolution: "resolved",
+          targets: [{ id: "task-dep", exp_key: "DEP-1", title: hostile }],
+        },
+      ],
+      incoming: [],
+    },
+    activity: [{ timestamp: "2026-12-23 12:00", text: hostile }],
   });
-  assert.equal(byTag(peek, "img").length, 0);
-  assert.equal(byTag(peek, "script").length, 0);
-  assert.ok(allText(peek).includes(hostile));
-
-  const detail = dom.detailPage(doc, {
-    title: hostile,
-    state: "ACTIVE",
-    description: [{ unsupported: true, text: hostile }],
-    activity: [{ when: "not recorded", text: hostile }],
+  const detailRun = await renderedPagedSurface({
+    pathname: "/tasks/task-hostile",
+    node: hostileNode,
+    detail: hostileDetail,
   });
+  const detail = detailRun.doc.getElementById("view");
   assert.equal(byTag(detail, "img").length, 0);
   assert.equal(byTag(detail, "script").length, 0);
   assert.ok(allText(detail).includes(hostile));
-  assert.ok(allText(detail).includes("Unsupported Org block shown as source"));
+  detailRun.app.dispose();
+
+  const peekRun = await renderedPagedSurface({
+    pathname: "/tasks",
+    node: hostileNode,
+    detail: hostileDetail,
+  });
+  await click(byClass(peekRun.doc.getElementById("view"), "exp-row-peek")[0]);
+  await settle();
+  await settle();
+  const peek = peekRun.doc.getElementById("peek-region");
+  assert.equal(byTag(peek, "img").length, 0);
+  assert.equal(byTag(peek, "script").length, 0);
+  assert.ok(allText(peek).includes(hostile));
+  peekRun.app.dispose();
 
   assert.equal(dom.safeHref("javascript:alert(1)"), null);
   assert.equal(dom.safeHref("JaVaScRiPt:alert(1)"), null);
@@ -519,23 +621,62 @@ test("board column and card primitives expose labels, drop states and empty plac
   assert.equal(attr(empty, "aria-label"), "DONE · 0 tasks");
 });
 
-test("peek and detail expose modal semantics, clamp controls, links and fixed property order", () => {
-  const doc = createDocument();
-  const props = [{ label: "Priority", value: "High", trigger: dom.button(doc, { label: "High" }) }];
-  const peek = dom.peekPanel(doc, {
-    id: "peek-a",
-    title: "Draft launch note",
-    key: "CORE-12",
-    state: { keyword: "ACTIVE" },
-    description: "Long description",
-    properties: props,
-    clamped: true,
-    onToggleClamp: () => {},
-    onClose: () => {},
-    stackDepth: 2,
-    subtasks: [1, 2, 3, 4, 5, 6, 7].map((index) => ({ id: `s-${index}`, title: `Subtask ${index}`, keyword: "TODO" })),
-    activity: [1, 2, 3, 4].map((index) => ({ when: `2026-12-2${index}`, text: `Event ${index}` })),
+test("peek and detail expose modal semantics, clamp controls, links and fixed property order", async () => {
+  const detailNode = componentsNode({
+    deadline: null,
+    scheduled: null,
+    tags: ["ops", "docs"],
   });
+  const detailRun = await renderedPagedSurface({
+    pathname: "/tasks/task-1",
+    node: detailNode,
+    detail: componentsDetail(detailNode, { body: { text: "", editable: true } }),
+  });
+  const detail = detailRun.doc.getElementById("view");
+  const labels = byClass(detail, "exp-property-label").map((element) => element.textContent);
+  assert.deepEqual(labels, dom.DETAIL_PROPERTY_ORDER);
+  assert.equal(labels[0], "State");
+  assert.equal(labels.at(-1), "Source & timestamps");
+  assert.ok(allText(detail).includes("Cycle not configured"));
+  assert.ok(allText(detail).includes("No deadline"));
+  assert.ok(allText(detail).includes("paged.org:1"));
+  assert.ok(allText(detail).includes("Add a description…"));
+  assert.ok(byClass(detail, "exp-property-trigger").some((element) => element.disabled));
+  assert.equal(allText(detail).toLowerCase().includes("assignee"), false);
+  assert.equal(allText(detail).toLowerCase().includes("reaction"), false);
+  assert.equal(allText(detail).toLowerCase().includes("comment"), false);
+  detailRun.app.dispose();
+
+  const peekNode = componentsNode({
+    title: "Draft launch note",
+    tags: ["ops", "docs"],
+    deadline: "<2026-12-31 Thu>",
+    scheduled: "<2026-12-28 Mon>",
+  });
+  const peekDetail = componentsDetail(peekNode, {
+    body: { text: "Long description", editable: true },
+    children: [1, 2, 3, 4, 5, 6, 7].map((index) => ({
+      id: `s-${index}`,
+      key: `S-${index}`,
+      title: `Subtask ${index}`,
+      keyword: "TODO",
+      is_terminal: false,
+    })),
+    activity: [1, 2, 3, 4].map((index) => ({
+      timestamp: `2026-12-2${index} 12:00`,
+      text: `Event ${index}`,
+    })),
+  });
+  const peekRun = await renderedPagedSurface({
+    pathname: "/tasks",
+    node: peekNode,
+    detail: peekDetail,
+  });
+  await click(byClass(peekRun.doc.getElementById("view"), "exp-row-peek")[0]);
+  await settle();
+  await settle();
+  const peek = byClass(peekRun.doc.getElementById("peek-region"), "exp-peek")[0];
+  assert.ok(peek);
   assert.equal(peek.tagName, "SECTION");
   assert.equal(attr(peek, "role"), "complementary");
   assert.equal(attr(peek, "aria-modal"), "false");
@@ -545,51 +686,32 @@ test("peek and detail expose modal semantics, clamp controls, links and fixed pr
   assert.equal(byClass(peek, "exp-peek-close")[0].tagName, "BUTTON");
   assert.equal(attr(byClass(peek, "exp-peek-close")[0], "aria-label"), "Close peek");
   assert.ok(byClass(peek, "exp-peek-open").length === 1);
-  assert.ok(byClass(peek, "exp-peek-description").length === 1);
+  assert.ok(byClass(peek, "exp-peek-description")[0].classList.contains("is-clamped"));
   assert.ok(allText(peek).includes("2 more"));
   assert.ok(allText(peek).includes("Event 3"));
-  assert.equal(allText(peek).includes("Event 1"), false);
+  assert.equal(allText(peek).includes("Event 4"), false);
+  assert.equal(allText(peek).includes("Show more"), false);
+  peekRun.app.dispose();
 
-  const modal = dom.peekPanel(doc, {
-    id: "peek-b",
-    title: "Draft launch note",
-    state: "ACTIVE",
-    modal: true,
+  const compactRun = await renderedPagedSurface({
+    pathname: "/tasks",
+    node: peekNode,
+    detail: peekDetail,
+    innerWidth: 900,
   });
+  await click(byClass(compactRun.doc.getElementById("view"), "exp-row-peek")[0]);
+  await settle();
+  await settle();
+  const modal = byClass(compactRun.doc.getElementById("peek-region"), "exp-peek")[0];
   assert.equal(attr(modal, "role"), "dialog");
   assert.equal(attr(modal, "aria-modal"), "true");
-  assert.equal(attr(modal, "aria-labelledby"), "peek-b-title");
-  assert.equal(byTag(modal, "h2")[0].id, "peek-b-title");
-
-  const detail = dom.detailPage(doc, {
-    key: "CORE-12",
-    title: "Draft launch note",
-    state: "ACTIVE",
-    priority: "High",
-    tags: ["ops", "docs"],
-    description: [
-      "First paragraph",
-      { unsupported: true, text: "* raw :block:" },
-      { checklist: [{ text: "Ship", checked: true }, { text: "Write", checked: false }] },
-    ],
-    subtasks: [{ title: "Subtask", keyword: "TODO" }],
-    relations: [{ label: "Blocked by", items: [{ title: "Prerequisite" }] }],
-    activity: [{ when: "2026-12-23 12:00", text: "Created" }],
-  });
-  const labels = byClass(detail, "exp-property-label").map((element) => element.textContent);
-  assert.deepEqual(labels, dom.DETAIL_PROPERTY_ORDER);
-  assert.equal(labels[0], "State");
-  assert.equal(labels.at(-1), "Source & timestamps");
-  assert.ok(allText(detail).includes("Unsupported Org block shown as source"));
-  assert.ok(allText(detail).includes("Cycle not configured"));
-  assert.ok(allText(detail).includes("No deadline"));
-  assert.ok(allText(detail).includes("not recorded"));
-  assert.ok(byClass(detail, "exp-property-trigger").some((element) => element.disabled));
-  assert.equal(allText(detail).toLowerCase().includes("assignee"), false);
-  assert.equal(allText(detail).toLowerCase().includes("reaction"), false);
-  assert.equal(allText(detail).toLowerCase().includes("comment"), false);
-  const emptyDescription = dom.detailPage(doc, { title: "Empty" });
-  assert.ok(allText(emptyDescription).includes("Add a description…"));
+  const labelledBy = attr(modal, "aria-labelledby");
+  assert.ok(labelledBy);
+  const title = compactRun.doc.getElementById(labelledBy);
+  assert.ok(title);
+  assert.equal(title.tagName, "H2");
+  assert.equal(title.textContent, "Draft launch note");
+  compactRun.app.dispose();
 });
 
 test("pickers, date picker and command palette provide combobox/listbox semantics", () => {

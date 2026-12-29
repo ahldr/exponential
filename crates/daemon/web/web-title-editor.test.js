@@ -17,7 +17,6 @@ const {
 } = require("./test-helpers/dom.js");
 
 const { createApp } = require("./test-helpers/client.js");
-const Surfaces = require("./surfaces.js");
 
 const {
   clone,
@@ -538,30 +537,42 @@ test("paged read-only rows, cards, peek and detail refuse title edits with zero 
   assert.equal(server.state.calls.filter((call) => call.method === "node.edit_title").length, 0);
 });
 
-test("peek and detail surface primitives host the provided inline title editor", () => {
-  for (const render of [
-    (doc, editor) =>
-      Surfaces.peekPanel(doc, {
-        id: "task-peek",
-        title: "Peek title",
-        key: "P-1",
-        state: { keyword: "TODO" },
-        titleEditor: editor,
-      }),
-    (doc, editor) => Surfaces.detailPage(doc, { title: "Detail title", titleEditor: editor }),
-  ]) {
-    const doc = createDocument();
-    const editor = doc.createElement("div");
-    editor.className = "exp-inline-title-editor";
-    editor.setAttribute("data-inline-title-editor", "true");
-    const root = render(doc, editor);
-    assert.ok(byClass(root, "exp-inline-title-heading").length === 1);
-    assert.ok(
-      allElements(root, (element) => element === editor).length === 1,
-      "surface must host the title editor"
-    );
-    assert.ok(allText(root).includes("title"));
-  }
+test("peek and detail title headings host the shared inline editor control", async () => {
+  const harness = await setupPagedEditing();
+  const { doc, app } = harness;
+  await app.navigate("/tasks/task-paged");
+  await settle();
+  await settle();
+  const detailView = doc.getElementById("view");
+  keydown(doc, detailView, "KeyE", { key: "e" });
+  await settle();
+  const detailHeading = byClass(detailView, "exp-inline-title-heading")[0];
+  assert.ok(detailHeading);
+  assert.ok(detailHeading.classList.contains("exp-detail-title"));
+  assert.equal(byClass(detailView, "exp-detail-title").length, 1);
+  const detailInput = doc.getElementById("edit-title");
+  assert.ok(detailHeading.contains(detailInput));
+  assert.equal(allElements(detailView, (element) => element === detailInput).length, 1);
+  press(detailInput, "Escape", { key: "Escape" });
+  await settle();
+  assert.equal(inlineEditorFor(doc, "detail"), null);
+
+  await app.navigate("/tasks");
+  await settle();
+  await click(byClass(rowForPaged(doc), "exp-row-peek")[0]);
+  await settle();
+  await settle();
+  const peekRegion = doc.getElementById("peek-region");
+  const peek = byClass(peekRegion, "exp-peek")[0];
+  keydown(doc, peek, "KeyE", { key: "e" });
+  await settle();
+  const peekHeading = byClass(peekRegion, "exp-inline-title-heading")[0];
+  assert.ok(peekHeading);
+  assert.ok(peekHeading.classList.contains("exp-peek-title"));
+  const peekInput = doc.getElementById("edit-title");
+  assert.equal(peekInput, detailInput, "shared title control stays one node");
+  assert.ok(peekHeading.contains(peekInput));
+  assert.equal(allElements(peekRegion, (element) => element === peekInput).length, 1);
 });
 
 function pagedTaskNode(overrides = {}) {

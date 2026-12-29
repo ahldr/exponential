@@ -2604,6 +2604,53 @@ svg {
   overflow-wrap: anywhere;
 }
 
+.exp-detail-breadcrumb {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-secondary);
+}
+
+.exp-detail-key {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  font-weight: var(--fw-medium);
+  letter-spacing: 0.02em;
+  color: var(--text-tertiary);
+}
+
+.exp-detail-actions,
+.exp-peek-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  min-height: var(--control-sm);
+}
+
+.exp-detail-actions .exp-state-label,
+.exp-peek-actions .exp-state-label,
+.exp-peek-state-label {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-secondary);
+}
+
+.exp-peek-actions {
+  margin-top: calc(-1 * var(--space-2));
+  margin-bottom: var(--space-4);
+}
+
+.exp-lifecycle-action {
+  white-space: nowrap;
+}
+
 .exp-detail-section {
   margin-top: var(--space-7);
 }
@@ -2757,6 +2804,62 @@ svg {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.exp-rel-group + .exp-rel-group {
+  margin-top: var(--space-2);
+}
+
+.exp-rel-row {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: baseline;
+  padding: 2px 0;
+}
+
+.exp-rel-label {
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  font-weight: var(--fw-regular);
+  color: var(--text-tertiary);
+}
+
+.exp-rel-value,
+.exp-subtask-title,
+.exp-activity-text {
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: var(--lh-sm);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.exp-subtask-row,
+.exp-activity-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+
+.exp-activity-row {
+  align-items: baseline;
+}
+
+.exp-activity-time {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  line-height: var(--lh-xs);
+  color: var(--text-tertiary);
+}
+
+.exp-prose > .exp-code-block,
+.exp-prose > .exp-unsupported-block,
+.exp-prose > .exp-checklist {
+  margin-top: var(--space-3);
 }
 
 .exp-more-button {
@@ -4968,6 +5071,11 @@ svg {
 
 .exp-inline-title-heading {
   display: block;
+}
+
+.exp-title-editor-host {
+  display: block;
+  min-width: 0;
 }
 
 .exp-peek-title.exp-inline-title-heading,
