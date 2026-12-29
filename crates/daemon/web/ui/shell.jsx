@@ -5,6 +5,9 @@ import { Help, Palette } from "./overlays.jsx";
 import { KeymapHost } from "./keymap.jsx";
 import { WorkspaceView } from "./workspace.jsx";
 import { DialogHost } from "./dialogs.jsx";
+import { RouteChrome } from "./view-chrome.jsx";
+import { DraftsSidebar } from "./drafts.jsx";
+import { ViewDialogs } from "./view-dialogs.jsx";
 import { SERVICE_UNAVAILABLE_MESSAGE, UPDATE_MESSAGE } from "../pwa.js";
 
 const NAV_GROUPS = [
@@ -356,7 +359,7 @@ function Sidebar(props) {
           </ul>
         </section>
 
-        <div data-legacy-host="drafts" class="exp-legacy-host" />
+        <DraftsSidebar ui={props.ui} actions={props.actions} />
       </div>
       <div class="exp-sidebar-footer">
         <a
@@ -619,7 +622,7 @@ export function UiRoot(props) {
               ref={(node) => bindInert(node)}
             >
               <div class="exp-view-shell">
-                <div data-legacy-host="route" class="exp-legacy-host" />
+                <RouteChrome ui={ui} actions={props.actions} />
                 <div
                   id="view"
                   class="exp-view"
@@ -662,6 +665,7 @@ export function UiRoot(props) {
         </div>
         <div id="modal-root" class="exp-modal-root">
           <DialogHost ui={ui} actions={props.actions} />
+          <ViewDialogs ui={ui} actions={props.actions} />
           <KeymapHost
             getKeymap={() => ui.keymap()}
             actions={props.actions}

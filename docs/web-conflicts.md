@@ -12,9 +12,11 @@ moves vault or coordination files.
 - The sidebar **Conflicts** link shows one deduped attention count badge when
   the latest report has findings. The badge is hidden for zero findings and is
   not repeated per category or per location.
-- `crates/daemon/web/conflicts.js` is bundled as `/conflicts.js` (and included
-  in the PWA static asset allowlist). It normalizes `diagnostics.list` output
-  and renders the route through the existing CSP-safe DOM primitives.
+- `crates/daemon/web/conflicts.js` is packed into the single `/app.js` bundle
+  and owns pure normalization, status, summary and error-copy models.
+  `crates/daemon/web/ui/conflicts.jsx` renders the route as Solid text-only
+  markup from the `workspaceView` conflicts model; diagnostics are never
+  written or resolved by the component.
 - The route is loaded without a daemon-side page render; after connecting, the
   shell calls `diagnostics.list` once and refreshes it on explicit Refresh,
   Reload, or the existing background connection poll while the route is open

@@ -10,8 +10,20 @@ const {
   byClass,
   byTag,
   click,
+  configureWindow,
   createDocument,
+  memoryStorage,
+  settle,
 } = require("./test-helpers/dom.js");
+const { createApp } = require("./test-helpers/client.js");
+const {
+  createMockServer,
+  makeCapabilities,
+  makeNode,
+  makeSnapshot,
+  rpcError,
+  rpcResponse,
+} = require("./test-helpers/rpc.js");
 
 const conflicts = require("./conflicts.js");
 
@@ -234,22 +246,93 @@ test("normalization accepts empty, missing and malformed reports without throwin
   assert.equal(unknown.malformedCount, 0);
 });
 
-test("rendering shows read-only guidance, locations, byte ranges and live status for every category", () => {
-  const doc = createDocument();
-  let selected = null;
-  let refreshes = 0;
-  const report = conflicts.normalizeReport(fixture());
-  const root = conflicts.render(doc, {
-    report,
-    selectedKey: report.items[2].key,
-    connected: true,
-    vaultStale: false,
-    onSelect: (key) => (selected = key),
-    onRefresh: () => (refreshes += 1),
+
+function conflictHarness(options = {}) {
+  const doc = createDocument("/conflicts");
+  const win = configureWindow(doc, { storage: memoryStorage(), retryPrefix: "retry" });
+  const control = {
+    report: options.report || null,
+    error: options.error || null,
+    throwNext: false,
+    calls: 0,
+    gate: null,
+    gateStarted: false,
+    snapshot: makeSnapshot({
+      path: "TODO.org",
+      nodes: [makeNode({ id: "task-1", path: "TODO.org" })],
+      files: [{ path: "TODO.org", revision: "file-rev-1" }],
+    }),
+  };
+  const capabilities = makeCapabilities({
+    vault: "TestVault",
+    vault_id: "vault-1",
+    methods: ["system.capabilities", "vault.snapshot", "mutations.retry_scope", "diagnostics.list"],
   });
-  assert.equal(attr(root, "data-state"), "ready");
-  assert.equal(attr(root, "aria-busy"), "false");
-  assert.equal(attr(root, "id"), "conflict-centre");
+  const server = createMockServer(control.snapshot, {
+    capabilities,
+    handlers: {
+      "diagnostics.list": async () => {
+        control.calls += 1;
+        if (control.gate) {
+          control.gateStarted = true;
+          await control.gate;
+        }
+        if (control.throwNext) {
+          control.throwNext = false;
+          throw new TypeError("connection reset");
+        }
+        if (control.error) {
+          return rpcError(control.error.code, control.error.message);
+        }
+        return rpcResponse(
+          control.report || {
+            vault: "TestVault",
+            coordination_checked: true,
+            count: 0,
+            diagnostics: [],
+          }
+        );
+      },
+    },
+  });
+  const app = createApp({
+    document: doc,
+    window: win,
+    fetch: async (url, init) => {
+      const request = JSON.parse(init.body);
+      if (request.method === "vault.snapshot") {
+        server.state.snapshot = control.snapshot;
+      }
+      return server.fetch(url, init);
+    },
+    schedule: () => ({ callback() {} }),
+    cancelSchedule: () => {},
+    now: () => new Date(2026, 11, 23, 12, 0, 0),
+  });
+  return { doc, win, app, control, server };
+}
+
+async function connectConflictHarness(harness) {
+  harness.doc.getElementById("token").value = "secret-token";
+  await click(harness.doc.getElementById("connect"));
+  await settle();
+  await settle();
+}
+
+function conflictRoot(doc) {
+  return byClass(doc.getElementById("view"), "exp-conflicts")[0] || null;
+}
+
+test("Solid conflicts route renders read-only guidance, categories, locations and focusable rows", async () => {
+  const report = conflicts.normalizeReport(fixture());
+  const harness = conflictHarness({ report: fixture() });
+  await connectConflictHarness(harness);
+  const { doc } = harness;
+  const root = conflictRoot(doc);
+  assert.ok(root);
+  assert.equal(root.getAttribute("data-state"), "ready");
+  assert.equal(root.getAttribute("aria-busy"), "false");
+  assert.equal(root.getAttribute("id"), "conflict-centre");
   assert.equal(byTag(root, "h1")[0].id, "conflict-centre-title");
   assert.ok(allText(root).includes("Conflicts & diagnostics"));
   assert.ok(allText(root).includes(conflicts.READ_ONLY_NOTE));
@@ -257,9 +340,12 @@ test("rendering shows read-only guidance, locations, byte ranges and live status
   assert.ok(allText(root).includes("13 reported before deduplication"));
   assert.ok(allText(root).includes("1 malformed record(s) ignored"));
   assert.ok(allText(root).includes("Coordination directory checked."));
-  assert.equal(byClass(root, "exp-conflicts-state")[0].getAttribute("data-state"), "ready");
-  assert.equal(byClass(root, "exp-conflicts-summary")[0].getAttribute("role"), "status");
-  assert.equal(byClass(root, "exp-conflicts-summary")[0].getAttribute("aria-live"), "polite");
+  const stateChip = byClass(root, "exp-conflicts-state")[0];
+  assert.equal(stateChip.getAttribute("data-state"), "ready");
+  assert.equal(stateChip.textContent, "Ready");
+  const summary = byClass(root, "exp-conflicts-summary")[0];
+  assert.equal(summary.getAttribute("role"), "status");
+  assert.equal(summary.getAttribute("aria-live"), "polite");
 
   for (const label of [
     "Git conflict markers",
@@ -278,15 +364,16 @@ test("rendering shows read-only guidance, locations, byte ranges and live status
   assert.ok(allText(root).includes("move.journal"));
   assert.ok(allText(root).includes("move-inspect"));
   assert.equal(byClass(root, "exp-conflicts-row-guidance")[0].getAttribute("aria-label"), "Read-only guidance");
-  assert.ok(allText(root).includes("Unhandled") === false);
+  assert.equal(allText(root).includes("Unhandled"), false);
 
   const rows = byClass(root, "exp-conflicts-row");
   assert.equal(rows.length, 11);
-  const active = rows.find((row) => attr(row, "data-active") === "true");
-  assert.equal(attr(active, "tabindex"), "0");
-  assert.equal(attr(active, "aria-current"), "true");
-  assert.equal(attr(active, "role"), "listitem");
-  assert.equal(rows.filter((row) => attr(row, "tabindex") === "0").length, 1);
+  const active = rows.find((row) => row.getAttribute("data-active") === "true");
+  assert.ok(active);
+  assert.equal(active.getAttribute("tabindex"), "0");
+  assert.equal(active.getAttribute("aria-current"), "true");
+  assert.equal(active.getAttribute("role"), "listitem");
+  assert.equal(rows.filter((row) => row.getAttribute("tabindex") === "0").length, 1);
   assert.equal(byClass(root, "exp-conflicts-group").length, 7);
   assert.equal(byTag(root, "a").length, 0);
   for (const row of rows) {
@@ -296,192 +383,211 @@ test("rendering shows read-only guidance, locations, byte ranges and live status
   }
   assert.equal(byTag(root, "button").length, 1, "only the read-only refresh button is present");
 
-  const focusRow = rows[4];
-  doc.body.append(root);
-  focusRow.focus();
-  assert.equal(selected, attr(focusRow, "data-conflict-key"));
-  byClass(root, "exp-conflicts-refresh")[0].click();
-  assert.equal(refreshes, 1);
+  const target = rows[4];
+  target.focus();
+  await settle();
+  const key = report.items[4].key;
+  assert.equal(harness.app.state.diagnostics.selectedKey, key);
+  const refreshedRows = byClass(conflictRoot(doc), "exp-conflicts-row");
+  assert.equal(refreshedRows[4].getAttribute("aria-current"), "true");
+  assert.equal(refreshedRows[4].getAttribute("tabindex"), "0");
+  assert.equal(refreshedRows[4], target, "selection updates keep row nodes");
+  assert.equal(byTag(conflictRoot(doc), "a").length, 0);
+
+  // Refresh failure keeps the same report rows and marks the view stale.
+  const beforeRefresh = byClass(conflictRoot(doc), "exp-conflicts-row");
+  harness.control.error = { kind: "rpc", code: -32006, message: "vault changed after scan" };
+  await click(byClass(conflictRoot(doc), "exp-conflicts-refresh")[0]);
+  await settle();
+  const staleRoot = conflictRoot(doc);
+  assert.equal(staleRoot.getAttribute("data-state"), "stale");
+  assert.ok(allText(staleRoot).includes("Diagnostics may be stale."));
+  assert.ok(allText(staleRoot).includes("Showing last loaded findings"));
+  assert.equal(harmlessRowIdentity(beforeRefresh, byClass(staleRoot, "exp-conflicts-row")), true);
+  assert.equal(byTag(staleRoot, "a").length, 0);
+  assert.equal(documentActiveRowIs(harness, key), true);
+
+  // Retry recovers the report and keeps the focused row.
+  harness.control.error = null;
+  const retry = byClass(staleRoot, "exp-banner-actions")[0].querySelector("button");
+  assert.ok(retry);
+  await click(retry);
+  await settle();
+  assert.equal(conflictRoot(doc).getAttribute("data-state"), "ready");
+  assert.equal(allText(conflictRoot(doc)).includes("Diagnostics may be stale."), false);
+  assert.equal(harness.control.calls >= 3, true);
 });
 
-test("rendering covers idle, loading, empty, error, stale and disconnected states", () => {
-  const doc = createDocument();
-  let retries = 0;
-  const options = { onRefresh: () => (retries += 1), connected: true };
+function harmlessRowIdentity(left, right) {
+  if (left.length !== right.length) return false;
+  return left.every((row, index) => row === right[index]);
+}
 
-  assert.equal(conflicts.resolveStatus({ report: null, loading: false, connected: true }).state, "idle");
-  assert.equal(
-    conflicts.resolveStatus({ report: null, loading: false, connected: false }).state,
-    "idle"
+function documentActiveRowIs(harness, key) {
+  if (harness.app.state.diagnostics.selectedKey !== key) return false;
+  return byClass(conflictRoot(harness.doc), "exp-conflicts-row").some(
+    (row) => row.getAttribute("data-conflict-key") === key && row.getAttribute("aria-current") === "true"
   );
-  assert.equal(
-    conflicts.resolveStatus({ report: null, loading: false, connected: false, requested: true }).state,
-    "disconnected"
-  );
-  assert.equal(
-    conflicts.resolveStatus({ report: null, loading: false, connected: true, requested: true }).state,
-    "error"
-  );
-  const idle = conflicts.render(doc, { ...options, report: null, loading: false, requested: false });
-  assert.equal(attr(idle, "data-state"), "idle");
-  assert.equal(byClass(idle, "exp-conflicts-state")[0].textContent, "Not loaded");
-  assert.ok(allText(idle).includes("Diagnostics not loaded yet"));
-  assert.ok(allText(idle).includes("no files were changed"));
-  assert.equal(allText(idle).includes("Could not load diagnostics"), false);
-  assert.equal(allText(idle).includes("Disconnected"), false);
-  assert.equal(allText(idle).includes("No conflicts or diagnostics found"), false);
-  byClass(idle, "exp-btn-secondary")[0].click();
-  assert.equal(retries, 1);
+}
 
-  const idleOffline = conflicts.render(doc, { ...options, report: null, connected: false });
-  assert.equal(attr(idleOffline, "data-state"), "idle");
-  assert.equal(byTag(idleOffline, "button").length, 1, "only the disabled header refresh is present");
-  assert.equal(byClass(idleOffline, "exp-conflicts-refresh")[0].disabled, true);
+test("Solid conflicts route covers idle, loading, empty, error, stale and disconnected states", async () => {
+  // Idle before connecting: no request has run and refresh is disabled.
+  const idleHarness = conflictHarness();
+  const idleRoot = conflictRoot(idleHarness.doc);
+  assert.equal(idleRoot.getAttribute("data-state"), "idle");
+  assert.equal(byClass(idleRoot, "exp-conflicts-state")[0].textContent, "Not loaded");
+  assert.ok(allText(idleRoot).includes("Diagnostics not loaded yet"));
+  assert.ok(allText(idleRoot).includes("no files were changed"));
+  assert.equal(allText(idleRoot).includes("Could not load diagnostics"), false);
+  assert.equal(allText(idleRoot).includes("Disconnected"), false);
+  assert.equal(allText(idleRoot).includes("No conflicts or diagnostics found"), false);
+  assert.equal(byClass(idleRoot, "exp-conflicts-refresh")[0].disabled, true);
 
-  const loading = conflicts.render(doc, { ...options, loading: true, requested: true, report: null });
-  assert.equal(attr(loading, "data-state"), "loading");
-  assert.equal(attr(loading, "aria-busy"), "true");
-  assert.ok(allText(loading).includes("Loading diagnostics"));
-  assert.ok(allText(loading).includes(conflicts.READ_ONLY_NOTE));
-
-  const emptyChecked = conflicts.normalizeReport({
-    vault: "V",
-    coordination_checked: true,
-    count: 0,
-    diagnostics: [],
+  // Loading state while diagnostics.list is pending.
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
   });
-  const empty = conflicts.render(doc, { ...options, report: emptyChecked });
-  assert.equal(attr(empty, "data-state"), "ready");
-  assert.ok(allText(empty).includes("No conflicts or diagnostics found"));
-  assert.ok(allText(empty).includes("Coordination directory checked."));
-  assert.equal(byTag(empty, "button").length, 2, "refresh header and empty state refresh");
-  byTag(empty, "button")[1].click();
-  assert.equal(retries, 2);
+  const loadingHarness = conflictHarness({ report: fixture() });
+  loadingHarness.control.gate = gate;
+  loadingHarness.doc.getElementById("token").value = "secret-token";
+  const connecting = loadingHarness.app.connectToVault();
+  for (let attempt = 0; attempt < 40 && !loadingHarness.control.gateStarted; attempt += 1) {
+    await Promise.resolve();
+  }
+  assert.equal(loadingHarness.control.gateStarted, true);
+  const loadingRoot = conflictRoot(loadingHarness.doc);
+  assert.equal(loadingRoot.getAttribute("data-state"), "loading");
+  assert.equal(loadingRoot.getAttribute("aria-busy"), "true");
+  assert.ok(allText(loadingRoot).includes("Loading diagnostics"));
+  assert.ok(allText(loadingRoot).includes(conflicts.READ_ONLY_NOTE));
+  release();
+  await connecting;
+  await settle();
+  await settle();
+  assert.equal(conflictRoot(loadingHarness.doc).getAttribute("data-state"), "ready");
+  assert.equal(conflictRoot(loadingHarness.doc).getAttribute("aria-busy"), "false");
 
-  const emptyUnchecked = conflicts.normalizeReport({
-    vault: "V",
-    coordination_checked: false,
-    count: 0,
-    diagnostics: [],
+  // Empty reports distinguish checked vs unchecked coordination directories.
+  const emptyCheckedHarness = conflictHarness({
+    report: { vault: "V", coordination_checked: true, count: 0, diagnostics: [] },
   });
-  const uncheckedEmpty = conflicts.render(doc, { ...options, report: emptyUnchecked });
-  assert.ok(allText(uncheckedEmpty).includes("Coordination directory was not checked"));
-  assert.ok(allText(uncheckedEmpty).includes("pending move journals were not checked"));
+  await connectConflictHarness(emptyCheckedHarness);
+  const emptyCheckedRoot = conflictRoot(emptyCheckedHarness.doc);
+  assert.equal(emptyCheckedRoot.getAttribute("data-state"), "ready");
+  assert.ok(allText(emptyCheckedRoot).includes("No conflicts or diagnostics found"));
+  assert.ok(allText(emptyCheckedRoot).includes("Coordination directory checked."));
+  assert.equal(byTag(emptyCheckedRoot, "button").length, 2, "refresh header and empty state refresh");
+  const emptyCalls = emptyCheckedHarness.control.calls;
+  await click(byTag(emptyCheckedRoot, "button")[1]);
+  await settle();
+  assert.equal(emptyCheckedHarness.control.calls > emptyCalls, true);
+
+  const emptyUncheckedHarness = conflictHarness({
+    report: { vault: "V", coordination_checked: false, count: 0, diagnostics: [] },
+  });
+  await connectConflictHarness(emptyUncheckedHarness);
+  const emptyUncheckedRoot = conflictRoot(emptyUncheckedHarness.doc);
+  assert.ok(allText(emptyUncheckedRoot).includes("Coordination directory was not checked"));
+  assert.ok(allText(emptyUncheckedRoot).includes("pending move journals were not checked"));
 
   for (const [error, expected] of [
-    [{ kind: "rpc", code: -32601, message: "method not found" }, "Diagnostics are not available from this service"],
-    [{ kind: "rpc", code: -32008, message: "too large" }, "Diagnostics response is too large"],
-    [{ kind: "rpc", code: -32006, message: "vault unreadable" }, "vault unreadable"],
-    [{ kind: "network", code: null, message: "connection reset" }, "Could not reach the local service"],
-    [{ kind: "rpc", code: -32602, message: "bad params" }, "bad params"],
+    [{ code: -32601, message: "method not found" }, "Diagnostics are not available from this service"],
+    [{ code: -32008, message: "too large" }, "Diagnostics response is too large"],
+    [{ code: -32006, message: "vault unreadable" }, "vault unreadable"],
+    [{ code: -32602, message: "bad params" }, "bad params"],
   ]) {
-    const rendered = conflicts.render(doc, { ...options, report: null, error, requested: true });
-    assert.equal(attr(rendered, "data-state"), "error", JSON.stringify(error));
+    const errorHarness = conflictHarness({ error });
+    await connectConflictHarness(errorHarness);
+    const rendered = conflictRoot(errorHarness.doc);
+    assert.equal(rendered.getAttribute("data-state"), "error", JSON.stringify(error));
     assert.ok(allText(rendered).includes(expected), expected);
     assert.ok(allText(rendered).includes("The vault files were not changed."));
     assert.ok(allText(rendered).includes(conflicts.READ_ONLY_NOTE));
+    const callsBeforeRetry = errorHarness.control.calls;
     const retryButton = byClass(rendered, "exp-btn-primary")[0];
-    retryButton.click();
+    assert.ok(retryButton);
+    await click(retryButton);
+    await settle();
+    assert.equal(errorHarness.control.calls > callsBeforeRetry, true);
   }
-  assert.equal(retries, 7);
 
-  const report = conflicts.normalizeReport(fixture());
-  const unavailable = conflicts.render(doc, {
-    ...options,
-    report,
-    error: { kind: "rpc", code: -32601, message: "method not found" },
-    fetchStale: true,
+  // Network errors are thrown by fetch, not returned as RPC failures.
+  const networkErrorHarness2 = conflictHarness();
+  networkErrorHarness2.control.throwNext = true;
+  await connectConflictHarness(networkErrorHarness2);
+  const networkRoot = conflictRoot(networkErrorHarness2.doc);
+  assert.equal(networkRoot.getAttribute("data-state"), "disconnected");
+  assert.ok(allText(networkRoot).includes("Diagnostics unavailable while disconnected"));
+  assert.ok(allText(networkRoot).includes("The vault files were not changed."));
+
+  // Stale report after fetch failure and disconnected report after network loss.
+  const staleReportHarness = conflictHarness({ report: fixture() });
+  await connectConflictHarness(staleReportHarness);
+  staleReportHarness.control.error = { code: -32006, message: "refresh failed" };
+  await click(byClass(conflictRoot(staleReportHarness.doc), "exp-conflicts-refresh")[0]);
+  await settle();
+  let staleRoot = conflictRoot(staleReportHarness.doc);
+  assert.equal(staleRoot.getAttribute("data-state"), "stale");
+  assert.equal(byClass(staleRoot, "exp-banner").length, 1);
+  assert.equal(byClass(staleRoot, "exp-banner")[0].getAttribute("role"), "alert");
+  assert.ok(allText(staleRoot).includes("Diagnostics may be stale."));
+  assert.equal(byClass(staleRoot, "exp-conflicts-row").length, 11);
+
+  // External vault revision marks the diagnostics stale without duplicating the shell banner.
+  staleReportHarness.control.error = null;
+  staleReportHarness.control.snapshot = makeSnapshot({
+    path: "TODO.org",
+    nodes: [makeNode({ id: "task-1", path: "TODO.org" })],
+    files: [{ path: "TODO.org", revision: "file-rev-2" }],
+    snapshotRevision: "snap-2",
   });
-  assert.equal(attr(unavailable, "data-state"), "stale");
-  assert.ok(allText(unavailable).includes("Diagnostics may be stale."));
-  assert.ok(allText(unavailable).includes("Showing last loaded findings"));
-  assert.equal(byClass(unavailable, "exp-conflicts-row").length, 11);
-  assert.equal(byTag(unavailable, "a").length, 0);
+  await staleReportHarness.app.checkConnection();
+  await settle();
+  staleRoot = conflictRoot(staleReportHarness.doc);
+  assert.equal(staleRoot.getAttribute("data-state"), "stale");
+  assert.ok(allText(staleRoot).includes("Findings are stale; reload to refresh."));
+  assert.equal(byClass(staleRoot, "exp-banner").length, 0, "vault stale uses the shared shell banner once");
+  assert.equal(byClass(staleRoot, "exp-conflicts-row").length, 11);
+  await click(staleReportHarness.doc.getElementById("reload"));
+  await settle();
+  await settle();
+  assert.equal(conflictRoot(staleReportHarness.doc).getAttribute("data-state"), "ready");
 
-  const vaultStale = conflicts.render(doc, { ...options, report, vaultStale: true });
-  assert.equal(attr(vaultStale, "data-state"), "stale");
-  assert.ok(allText(vaultStale).includes("Findings are stale; reload to refresh."));
-  assert.equal(byClass(vaultStale, "exp-banner").length, 0, "vault stale uses the shared shell banner once");
-
-  const disconnectedWithReport = conflicts.render(doc, {
-    ...options,
-    report,
-    connected: false,
-  });
-  assert.equal(attr(disconnectedWithReport, "data-state"), "disconnected");
-  assert.ok(allText(disconnectedWithReport).includes("Disconnected; showing last loaded findings"));
-  assert.equal(byClass(disconnectedWithReport, "exp-conflicts-row").length, 11);
-  assert.equal(byClass(disconnectedWithReport, "exp-conflicts-refresh")[0].disabled, true);
-  assert.match(attr(byClass(disconnectedWithReport, "exp-conflicts-refresh")[0], "title"), /Reconnect/);
-
-  const disconnectedEmpty = conflicts.render(doc, {
-    ...options,
-    report: null,
-    connected: false,
-    requested: true,
-  });
-  assert.equal(attr(disconnectedEmpty, "data-state"), "disconnected");
-  assert.ok(allText(disconnectedEmpty).includes("Diagnostics unavailable while disconnected"));
+  staleReportHarness.control.throwNext = true;
+  await click(byClass(conflictRoot(staleReportHarness.doc), "exp-conflicts-refresh")[0]);
+  await settle();
+  const disconnectedRoot = conflictRoot(staleReportHarness.doc);
+  assert.equal(disconnectedRoot.getAttribute("data-state"), "disconnected");
+  assert.ok(allText(disconnectedRoot).includes("Disconnected; showing last loaded findings"));
+  assert.equal(byClass(disconnectedRoot, "exp-conflicts-row").length, 11);
+  assert.equal(byClass(disconnectedRoot, "exp-conflicts-refresh")[0].disabled, true);
+  assert.match(byClass(disconnectedRoot, "exp-conflicts-refresh")[0].getAttribute("title"), /Reconnect/);
 });
 
-test("updateStatus and syncSelection update state and roving focus without rebuilding rows", () => {
-  const doc = createDocument();
-  const report = conflicts.normalizeReport(fixture());
-  const root = conflicts.render(doc, { report, connected: true, selectedKey: report.items[0].key });
-  const rowsBefore = byClass(root, "exp-conflicts-row");
-  conflicts.updateStatus(doc, root, {
-    report,
-    connected: true,
-    vaultStale: true,
-    selectedKey: report.items[0].key,
-  });
-  assert.equal(attr(root, "data-state"), "stale");
-  assert.equal(byClass(root, "exp-conflicts-state")[0].textContent, "Stale");
-  assert.ok(byClass(root, "exp-conflicts-summary")[0].textContent.includes("Findings are stale"));
-  assert.equal(byClass(root, "exp-conflicts-row")[0], rowsBefore[0], "status updates keep row nodes");
-
-  conflicts.updateStatus(doc, root, {
-    report,
-    connected: true,
-    fetchStale: true,
-    error: { kind: "rpc", code: -32006, message: "unavailable" },
-  });
-  assert.equal(byClass(root, "exp-conflicts-notices")[0].children.length, 1);
-  assert.equal(byClass(root, "exp-conflicts-notices")[0].hidden, false);
-  assert.ok(allText(root).includes("Diagnostics may be stale."));
-  assert.equal(byClass(root, "exp-conflicts-refresh")[0].disabled, false);
-
-  const target = report.items[5].key;
-  const active = conflicts.syncSelection(doc, root, target);
-  assert.ok(active);
-  assert.equal(attr(active, "data-conflict-key"), target);
-  assert.equal(attr(active, "tabindex"), "0");
-  assert.equal(attr(active, "aria-current"), "true");
-  assert.equal(byClass(root, "exp-conflicts-row").filter((row) => attr(row, "tabindex") === "0").length, 1);
-  assert.equal(conflicts.syncSelection(doc, root, "missing-key"), null);
-});
-
-test("conflicts module renders text only and contains no RPC, storage or write behavior", () => {
-  const doc = createDocument();
+test("Solid conflicts route renders hostile diagnostic text as inert text only", async () => {
   const hostile = '<img src=x onerror="boom()"><script>alert(1)</script>';
-  const report = conflicts.normalizeReport({
-    vault: hostile,
-    coordination_checked: true,
-    count: 1,
-    diagnostics: [
-      {
-        kind: "unknown_kind",
-        scope: "vault",
-        path: hostile + ".org",
-        line: 2,
-        byte_start: 1,
-        byte_end: 4,
-        message: hostile,
-        guidance: hostile,
-      },
-    ],
+  const harness = conflictHarness({
+    report: {
+      vault: hostile,
+      coordination_checked: true,
+      count: 1,
+      diagnostics: [
+        {
+          kind: "unknown_kind",
+          scope: "vault",
+          path: hostile + ".org",
+          line: 2,
+          byte_start: 1,
+          byte_end: 4,
+          message: hostile,
+          guidance: hostile,
+        },
+      ],
+    },
   });
-  const root = conflicts.render(doc, { report, connected: true });
+  await connectConflictHarness(harness);
+  const root = conflictRoot(harness.doc);
   for (const tag of ["img", "script", "iframe", "a", "input", "form"]) {
     assert.equal(byTag(root, tag).length, 0, `unexpected ${tag}`);
   }
@@ -492,7 +598,11 @@ test("conflicts module renders text only and contains no RPC, storage or write b
       assert.equal(/^on/i.test(name), false, `event attribute leaked: ${name}`);
       assert.notEqual(name, "style");
       if (name === "href") {
-        assert.equal(String(element.getAttribute(name)).startsWith("#i-"), true, "only internal icon references are allowed");
+        assert.equal(
+          String(element.getAttribute(name)).startsWith("#i-"),
+          true,
+          "only internal icon references are allowed"
+        );
       }
     }
   }
@@ -521,4 +631,5 @@ test("conflicts module renders text only and contains no RPC, storage or write b
   ]) {
     assert.equal(source.includes(forbidden), false, `conflicts.js contains ${forbidden}`);
   }
+  assert.equal(harness.server.state.writes, 0);
 });

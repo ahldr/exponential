@@ -64,7 +64,12 @@ import { renderFixtureList } from "./list-fixture.jsx";
             : "All tasks";
   }
   const viewCount = doc.querySelector("#view-count");
-  if (viewCount) viewCount.textContent = mode === "reading" ? "105" : "48";
+  if (viewCount) {
+    viewCount.hidden = false;
+    viewCount.removeAttribute("hidden");
+    viewCount.removeAttribute("aria-hidden");
+    viewCount.textContent = mode === "reading" ? "105" : "48";
+  }
   const query = doc.querySelector("#view-query");
   if (query) query.textContent = "Query: kind:task archived:false";
   const tabs = doc.querySelector("#tabs");
@@ -258,7 +263,12 @@ import { renderFixtureList } from "./list-fixture.jsx";
       },
     ];
     if (filteredEmpty) {
-      if (viewCount) viewCount.textContent = "0";
+      if (viewCount) {
+        viewCount.hidden = false;
+        viewCount.removeAttribute("hidden");
+        viewCount.removeAttribute("aria-hidden");
+        viewCount.textContent = "0";
+      }
       const bar = doc.querySelector("#filter-bar");
       if (bar) {
         bar.hidden = false;

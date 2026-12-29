@@ -2,7 +2,10 @@
 
 `crates/daemon/web/drafts.js` owns the browser draft store for capture and edit
 drafts, keyed per vault on the device. Drafts never enter Org files or sync,
-and saving a draft sends no JSON-RPC write. Both the paged workspace (list
+and saving a draft sends no JSON-RPC write. `crates/daemon/web/ui/drafts.jsx`
+renders the sidebar drafts list, status and comparison region from the
+`ui/model.js` drafts signal; `app.mjs` publishes descriptors and routes button
+actions back through the existing draft helpers. Both the paged workspace (list
 rows, board cards, peek and detail when title editing is enabled) and the
 legacy snapshot fallback wire it to the inline DOM title editor; the same store
 also persists field drafts for priority, labels, dates, effort, energy and body

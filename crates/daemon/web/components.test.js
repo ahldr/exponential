@@ -359,7 +359,6 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "history.js",
     "composer.js",
     "remap.js",
-    "legacy-hosts.js",
     "ui/globals.js",
     "ui/model.js",
     "ui/mount.jsx",
@@ -376,6 +375,12 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "ui/selection.jsx",
     "ui/composer.jsx",
     "ui/dialogs.jsx",
+    "ui/drafts.jsx",
+    "ui/settings.jsx",
+    "ui/views.jsx",
+    "ui/conflicts.jsx",
+    "ui/view-chrome.jsx",
+    "ui/view-dialogs.jsx",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");

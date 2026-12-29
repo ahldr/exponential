@@ -4,9 +4,12 @@ Paths are relative to `crates/daemon/web`. Browser UI tests use a fresh jsdom
 instance parsed from the real `index.html` against a loopback URL, with the
 Vite-built CommonJS test client (`client.cjs`) loaded from `EXP_WEB_BUILD`.
 `index.html` now carries only the sprite and `#app-root`; `createApp` mounts the
-Solid shell, `#view` workspace host and legacy mount hosts before the controller
-queries route/overlay elements. Tests never execute shell scripts or fetch resources. Build the
-client and run one file from the repository root:
+Solid shell, route chrome (including the selection-toolbar host), drafts
+sidebar, `#view` workspace/secondary surfaces and Solid modal hosts before the
+controller binds focus and menu DOM nodes. `[data-legacy-view-host]` remains
+only for unmigrated board/placeholder routes and detail. Tests never execute
+shell scripts or fetch resources. Build the client and run one file from the
+repository root:
 
 ```sh
 nix develop -c sh -c 'export EXP_WEB_BUILD="$PWD/target/web-check"; node crates/daemon/web/build-web.mjs "$EXP_WEB_BUILD" app client visual; node --test crates/daemon/web/web-keys.test.js'
@@ -33,9 +36,9 @@ original global descriptors.
   scenario geometry.
 - Real UI in the harness: `web-<feature>.test.js` where feature is `workspace`,
   `list-solid`, `keys`, `tree`, `board`, `structure`, `bulk`, `capture`,
-  `complete`, `title-editor`, `fields`, `feedback`, `drafts`, `history`, `shell`
-  or `lifecycle`. `test-fixtures/list-fixture.jsx` renders the Solid `ListView`
-  for the visual fixture's list/reading pages.
+  `complete`, `title-editor`, `fields`, `feedback`, `drafts`, `history`, `shell`,
+  `secondary-solid` or `lifecycle`. `test-fixtures/list-fixture.jsx` renders the
+  Solid `ListView` for the visual fixture's list/reading pages.
   Assert visible state, focus, selected IDs and emitted mutations. Avoid
   call-order assertions; dispose apps before closing windows and keep repeated
   mounts/idempotent disposal covered in `app-lifecycle.test.js`.
