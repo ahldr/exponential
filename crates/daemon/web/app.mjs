@@ -6800,11 +6800,11 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     }
     if (state.route && state.route.kind === "detail") {
       clearSolidWorkspace();
+      state.nodeButtons = new Map();
       renderDetailView();
       return;
     }
     disposeDetailSurface();
-    state.nodeButtons = new Map();
     updateExportControls();
     if (isConflictsRoute()) {
       clearSolidWorkspace();
@@ -13560,6 +13560,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       publishSurfaceModels();
       return;
     }
+    if (isPaged() && currentLayout() !== "board") return;
     const node = currentNodes().find(
       (candidate) => candidate && candidate.id && String(candidate.id) === String(target.nodeId || "")
     );
@@ -17404,13 +17405,14 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     const route = state.route || {};
     if (route.kind === "detail") {
       clearSolidWorkspace();
+      state.nodeButtons = new Map();
       renderDetailView();
       return;
     }
     disposeDetailSurface();
-    state.nodeButtons = new Map();
     if (route.kind === "conflicts") {
       clearSolidWorkspace();
+      state.nodeButtons = new Map();
       legacyView.replaceChildren();
       setViewMeta(
         "Conflicts",
