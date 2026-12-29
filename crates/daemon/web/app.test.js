@@ -726,6 +726,8 @@ test("list and board rows are native focusable buttons with wired selection stat
 
   await selectView(harness.doc, "Board");
   view = harness.doc.getElementById("view");
+  assert.equal(harness.doc.querySelector("[data-legacy-view-host]").children.length, 0);
+  assert.equal(view.querySelector(".exp-board").parentNode, view);
   const wrappers = byClass(view, "exp-card-wrap");
   assert.equal(wrappers[0].getAttribute("role"), "listitem");
   const cards = byClass(view, "exp-board-card");
@@ -733,6 +735,14 @@ test("list and board rows are native focusable buttons with wired selection stat
   assert.equal(cards[0].getAttribute("type"), "button");
   assert.equal(cards[0].getAttribute("data-state"), "peek-current");
   assert.equal(byClass(wrappers[0], "exp-card-checkbox")[0].getAttribute("aria-checked"), "true");
+
+  const firstWrapper = wrappers[0];
+  const firstCard = cards[0];
+  await click(firstCard);
+  view = harness.doc.getElementById("view");
+  assert.equal(byClass(view, "exp-card-wrap")[0], firstWrapper, "snapshot board keeps keyed card DOM");
+  assert.equal(byClass(view, "exp-board-card")[0], firstCard);
+  assert.equal(firstCard.getAttribute("data-state"), "peek-current");
 });
 
 test("compact drawer uses state-driven aria-expanded, scrim, focus trap and Escape restore", async () => {

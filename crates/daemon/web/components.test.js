@@ -88,7 +88,7 @@ function componentsDetail(node, overrides = {}) {
 async function renderedPagedSurface(options = {}) {
   const doc = createDocument(options.pathname || "/tasks");
   configureWindow(doc, {
-    storage: memoryStorage(),
+    storage: options.storage || memoryStorage(),
     retryPrefix: "retry",
     innerWidth: options.innerWidth,
   });
@@ -105,6 +105,7 @@ async function renderedPagedSurface(options = {}) {
       pagedNode: node,
       handlers: {
         "node.detail": () => rpcResponse(detail),
+        ...(options.handlers || {}),
       },
     }
   );
@@ -229,14 +230,27 @@ test("static shell exposes landmarks, regions, local assets and no inline script
 test("DOM helpers render vault text as text and reject unsafe markup, links and inline styles", async () => {
   const doc = createDocument();
   const hostile = `<img src=x onerror="boom()"><script>alert(1)</script>`;
-  const card = dom.boardCard(doc, { id: "task-2", title: hostile, keyword: "TODO", priority: "B", tags: ["a", "b", "c"] });
-  assert.equal(byTag(card, "img").length, 0);
-  assert.equal(byTag(card, "script").length, 0);
-  assert.ok(allText(card).includes(hostile));
-  for (const name of attrNames(card)) {
+  const hostileBoard = await renderedPagedSurface({
+    pathname: "/board",
+    node: componentsNode({
+      id: "task-hostile-card",
+      title: hostile,
+      keyword: "TODO",
+      priority: "B",
+      tags: ["a", "b", "c"],
+    }),
+  });
+  const hostileView = hostileBoard.doc.getElementById("view");
+  const hostileCard = byClass(hostileView, "exp-card-wrap")[0];
+  assert.ok(hostileCard);
+  assert.equal(byTag(hostileView, "img").length, 0);
+  assert.equal(byTag(hostileView, "script").length, 0);
+  assert.ok(allText(hostileView).includes(hostile));
+  for (const name of attrNames(hostileCard)) {
     assert.equal(/^on/i.test(name), false, `event handler attribute leaked: ${name}`);
     assert.notEqual(name, "style");
   }
+  hostileBoard.app.dispose();
 
   const hostileNode = componentsNode({ id: "task-hostile", title: hostile });
   const hostileDetail = componentsDetail(hostileNode, {
@@ -369,6 +383,8 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "ui/search-view.jsx",
     "ui/states.jsx",
     "ui/workspace.jsx",
+    "ui/board-view.jsx",
+    "ui/row-label.js",
     "ui/shell.jsx",
     "ui/overlays.jsx",
     "ui/keymap.jsx",
@@ -436,62 +452,104 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
 
 /* Component primitives */
 
-test("board column and card primitives expose labels, drop states and empty placeholders", async () => {
-  const doc = createDocument();
-  let opened = null;
-  const card = dom.boardCard(
-    doc,
-    {
-      id: "card-1",
-      key: "CORE-12",
-      title: "Draft launch note",
-      keyword: "ACTIVE",
-      priority: "A",
-      tags: ["writing", "ops", "extra"],
-      deadline: "2026-12-31",
-      effort: "0:45",
-      energy: "High",
-      blocked: true,
-      subtaskProgress: { completed: 1, total: 3 },
-      selected: true,
-      dragging: true,
-      slotHeight: "88",
-    },
-    { onOpen: (item) => (opened = item) }
+test("Solid board columns and cards expose labels, drop states and empty placeholders", async () => {
+  const node = componentsNode({
+    id: "card-1",
+    exp_key: "CORE-12",
+    title: "Draft launch note",
+    keyword: "ACTIVE",
+    priority: "A",
+    tags: ["writing", "ops", "extra"],
+    deadline: "2026-12-31",
+    effort: "0:45",
+    energy: "High",
+    blocked: true,
+    subtaskProgress: { completed: 1, total: 3 },
+  });
+  const storage = memoryStorage();
+  storage.setItem(
+    "exponential.web.display.vault-paged",
+    JSON.stringify({ "view:board": { props: { labels: true, energy: true } } })
   );
+  const boardRun = await renderedPagedSurface({
+    pathname: "/board",
+    node,
+    storage,
+    handlers: {
+      "view.query": (request) => {
+        const params = request.params || {};
+        if (params.known_revision === "rev-paged-1") {
+          return rpcResponse({
+            unchanged: true,
+            snapshot_revision: "rev-paged-1",
+            known_revision: "rev-paged-1",
+            today: "2026-12-27",
+          });
+        }
+        return rpcResponse({
+          view: "board",
+          label: "Board",
+          layout: "board",
+          query: "kind:task archived:false",
+          today: "2026-12-27",
+          known_revision: "rev-paged-1",
+          snapshot_revision: "rev-paged-1",
+          files: [makeFileRecord("paged.org", "file-rev-paged-1")],
+          total: 1,
+          offset: 0,
+          limit: 50,
+          returned: 1,
+          has_more: false,
+          next_cursor: null,
+          grouped: true,
+          groups: [
+            { label: "ACTIVE", total: 1, nodes: [node] },
+            { label: "DONE", total: 0, nodes: [] },
+          ],
+        });
+      },
+    },
+  });
+  const doc = boardRun.doc;
+  const view = doc.getElementById("view");
+  const activeColumn = Array.from(view.querySelectorAll(".exp-board-column")).find(
+    (element) => attr(element, "data-board-column") === "ACTIVE"
+  );
+  assert.ok(activeColumn);
+  assert.equal(attr(activeColumn, "role"), "region");
+  assert.equal(attr(activeColumn, "aria-label"), "ACTIVE · 1 task");
+  assert.equal(attr(activeColumn, "data-drop-target"), null);
+  assert.ok(allText(activeColumn).includes("ACTIVE"));
+  assert.ok(byClass(activeColumn, "exp-drop-indicator")[0].hidden);
+
+  const card = byClass(activeColumn, "exp-card-wrap")[0];
   assert.equal(attr(card, "role"), "listitem");
+  assert.equal(attr(card, "data-id"), "card-1");
   assert.equal(byClass(card, "exp-card").length, 1);
   const button = byClass(card, "exp-board-card")[0];
   assert.equal(button.tagName, "BUTTON");
   assert.equal(attr(button, "type"), "button");
-  assert.equal(attr(button, "data-dragging"), "true");
+  assert.equal(attr(button, "data-state"), "rest");
   assert.match(attr(button, "aria-label"), /High priority/);
   assert.ok(allText(card).includes("Blocked"));
   assert.ok(allText(card).includes("1/3"));
   assert.ok(allText(card).includes("+1"));
+  assert.ok(allText(card).includes("0:45"));
+  assert.ok(allText(card).includes("High"));
   assert.equal(byTag(card, "img").length, 0);
   await click(button);
-  assert.equal(opened.id, "card-1");
+  await settle();
+  assert.equal(attr(byClass(activeColumn, "exp-board-card")[0], "data-state"), "peek-current");
+  assert.equal(boardRun.app.state.selectedKey, "paged.org\u00000");
 
-  const column = dom.boardColumn(doc, {
-    label: "ACTIVE",
-    count: 1,
-    items: [{ id: "card-1", title: "Draft launch note", keyword: "ACTIVE", priority: "A" }],
-    onAdd: () => {},
-    onOverflow: () => {},
-    dropTarget: true,
-  });
-  assert.equal(column.tagName, "SECTION");
-  assert.equal(attr(column, "role"), "region");
-  assert.equal(attr(column, "aria-label"), "ACTIVE · 1 task");
-  assert.equal(attr(column, "data-drop-target"), "true");
-  assert.ok(allText(column).includes("ACTIVE"));
-  assert.ok(byClass(column, "exp-drop-indicator")[0].hidden);
-
-  const empty = dom.boardColumn(doc, { label: "DONE", count: 0, items: [] });
+  const empty = Array.from(view.querySelectorAll(".exp-board-column")).find(
+    (element) => attr(element, "data-board-column") === "DONE"
+  );
+  assert.ok(empty);
   assert.ok(allText(empty).includes("No tasks"));
   assert.equal(byClass(empty, "exp-board-empty").length, 1);
   assert.equal(attr(empty, "aria-label"), "DONE · 0 tasks");
+  boardRun.app.dispose();
 });
 
 test("peek and detail expose modal semantics, clamp controls, links and fixed property order", async () => {

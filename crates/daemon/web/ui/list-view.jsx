@@ -4,6 +4,7 @@ import { Icon, PriorityGlyph, ProgressRing, StatusGlyph, TagPill } from "./primi
 import { InlineTitleEditor } from "./inline-title.jsx";
 import { EmptyState, ErrorState, LoadingState } from "./states.jsx";
 import { withDocumentWindow } from "./globals.js";
+import { rowTitle, taskLabel } from "./row-label.js";
 import {
   DEFAULT_ROW_HEIGHT,
   DEFAULT_VIEWPORT_HEIGHT,
@@ -12,20 +13,6 @@ import {
 } from "./list-window.js";
 
 const { normalizeState, normalizePriority } = Signals;
-
-function taskLabel(row) {
-  const state = normalizeState({ keyword: row.keyword, is_terminal: row.isTerminal });
-  const priority = normalizePriority(row.priority);
-  const parts = [row.title || "Untitled task", row.key || "", state.keyword || state.label];
-  if (priority.level !== "none") parts.push(priority.label + " priority");
-  if (row.blocked) parts.push("Blocked");
-  if (Array.isArray(row.tags) && row.tags.length > 0) parts.push("Tags " + row.tags.join(", "));
-  return parts.filter(Boolean).join(", ");
-}
-
-function rowTitle(row) {
-  return typeof row.title === "string" && row.title.length > 0 ? row.title : "Untitled task";
-}
 
 function RowTrailing(props) {
   const row = () => props.row;

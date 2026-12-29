@@ -386,9 +386,9 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   }
 
   function syncConnectionCommandUi() {
-    syncLifecyclePendingDom();
+    syncLifecyclePendingState();
     if (state.detail) state.detail.pending = false;
-    syncBoardPendingDom();
+    refreshBoardPendingView();
     if (state.composer) {
       updateComposerUi();
       syncComposerLayer();
@@ -565,7 +565,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     historyNoticeKind: "success",
     historyEvictionWarning: "",
     lifecyclePending: null,
-    lifecyclePendingElements: [],
     lifecycleNotice: "",
     lifecycleNoticeKind: "info",
     lifecycleToast: null,
@@ -676,7 +675,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     structurePending: false,
     structureFeedback: null,
     boardPending: null,
-    boardPendingElements: [],
     boardWorkflowFiles: [],
     boardWorkflowVault: null,
     drag: null,
@@ -6293,6 +6291,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     const key = nodeKey(node);
     const files = Array.isArray(config.files) ? config.files : [];
     const paged = config.mode === "paged";
+    const board = config.layout === "board";
     const displayProps = config.displayProps || Modules.workspace.defaultDisplay().props;
     const checkedId = Modules.workspace.nodeId(node);
     const checked = state.selectedKeys.includes(checkedId);
@@ -6311,23 +6310,44 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         : [];
     const rawTitle = typeof node.title === "string" ? node.title : "";
     const pendingState = rowPendingState(node);
+    const nodeId = String(Modules.workspace.nodeId(node));
+    const boardPending =
+      board &&
+      state.boardPending &&
+      String(state.boardPending.nodeId || "") === nodeId
+        ? state.boardPending
+        : null;
+    const pending = Boolean(boardPending || pendingState.pending);
+    const pendingLabel = boardPending
+      ? boardPending.saving
+        ? "Saving…"
+        : "Moving…"
+      : pendingState.pendingLabel;
+    const pendingKind = boardPending
+      ? "board-move"
+      : pendingState.pendingLabel
+        ? "lifecycle"
+        : pending
+          ? "bulk"
+          : "";
     const inlineEditor = state.inlineEditor;
+    const inlineSurface = board ? "board-card" : "row";
     const editing = Boolean(
       inlineEditor &&
-        inlineEditor.surface === "row" &&
-        (String(inlineEditor.nodeId || "") === String(Modules.workspace.nodeId(node)) ||
+        inlineEditor.surface === inlineSurface &&
+        (String(inlineEditor.nodeId || "") === nodeId ||
           inlineEditor.nodeKey === key)
     );
     const drag = state.drag;
     const dragging = Boolean(
       drag &&
         drag.active &&
-        drag.kind !== "board" &&
+        (board ? drag.kind === "board" : drag.kind !== "board") &&
         drag.node &&
         nodeKey(drag.node) === key
     );
     const dropTarget =
-      drag && drag.kind !== "board" && drag.targetKey === key && drag.plan
+      !board && drag && drag.kind !== "board" && drag.targetKey === key && drag.plan
         ? drag.plan.placement
         : "";
     const selected = paged ? checked : Boolean(active || checked);
@@ -6346,7 +6366,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     return {
       identity: rowIdentityForNode(node, files),
       nodeKey: key,
-      nodeId: String(Modules.workspace.nodeId(node)),
+      nodeId,
       id: node.id === undefined || node.id === null ? null : String(node.id),
       key: base.key || node.exp_key || "",
       title: rawTitle,
@@ -6360,6 +6380,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       deadline: base.deadline || "",
       scheduled: base.scheduled || "",
       energy: base.energy || "",
+      effort: node.effort || base.effort || "",
       blocked: Boolean(base.blocked),
       subtaskProgress:
         node.subtaskProgress || node.subtask_progress || base.subtaskProgress || null,
@@ -6375,74 +6396,75 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         config.foldInfo && config.foldInfo.hasChildren
           ? { collapsed: Boolean(config.foldInfo.collapsed) }
           : null,
-      pending: pendingState.pending,
-      pendingLabel: pendingState.pendingLabel,
+      pending,
+      pendingLabel,
+      pendingKind,
       editing,
       dragging,
-      slotHeight: drag && drag.slotHeight ? drag.slotHeight : 0,
+      slotHeight: dragging && drag && drag.slotHeight ? drag.slotHeight : 0,
       dropTarget,
+      draggable: board ? boardDragReady(node) : false,
       hasPeek: Boolean(config.showActions),
       hasOverflow: Boolean(config.showActions),
     };
   }
 
-  function renderSection(section, layout, activeLabel) {
-    const nodes = Array.isArray(section.nodes)
-      ? section.nodes.slice()
-      : (Array.isArray(section.items) ? section.items : [])
-          .map((index) => (state.snapshot && Array.isArray(state.snapshot.nodes) ? state.snapshot.nodes[index] : null))
-          .filter(Boolean);
-    if (layout !== "board") return null;
-    const columnLabel =
-      section.label === null || section.label === undefined
-        ? activeLabel || "Tasks"
-        : String(section.label);
-    const column = ExpDom.boardColumn(
-      doc,
-      {
-        label: columnLabel,
-        count: nodes.length,
-        emptyText: "No tasks",
-        renderItem: (model, itemIndex) => {
-          const node = nodes[itemIndex] || nodes[0];
-          const titleEditor = node ? inlineTitleEditorFor(node, "board-card") : null;
-          const card = ExpDom.boardCard(doc, model, {
-            titleEditor,
-            onOpen: node ? () => selectNode(node) : undefined,
-            onToggleSelect: node ? () => selectNode(node) : undefined,
-          });
-          if (node) {
-            const cardButton = findByClass(card, "exp-board-card");
-            if (cardButton) {
-              state.nodeButtons.set(nodeKey(node), cardButton);
-              attachBoardDrag(card, node, {
-                handle: cardButton,
-                visual: card,
-                columnLabel,
-              });
-              cardButton.setAttribute("data-draggable", String(boardDragReady(node)));
-            }
-          }
-          return card;
-        },
-        items: nodes.map((node) =>
-          taskModel(
-            node,
-            nodeKey(node) === state.selectedKey || state.selectedKeys.includes(itemId(node))
-          )
-        ),
-      }
+  function viewSurfaceForLayout(layout) {
+    if (layout === "board") return "board";
+    if (layout === "outline") return "outline";
+    return "list";
+  }
+
+  function boardColumnDragState(columnLabel, nodes) {
+    const drag = state.drag;
+    if (
+      !drag ||
+      drag.kind !== "board" ||
+      !drag.active ||
+      !drag.boardTarget ||
+      drag.boardTarget.columnLabel !== columnLabel
+    ) {
+      return {
+        dropTarget: false,
+        dropInsertionIndex: null,
+        indicator: { visible: false },
+      };
+    }
+    const sourceKey = drag.node ? nodeKey(drag.node) : null;
+    const remaining = nodes.filter(
+      (node) => !sourceKey || nodeKey(node) !== sourceKey
     );
-    column.setAttribute("data-board-column", columnLabel);
-    return column;
+    const insertionIndex = Math.max(
+      0,
+      Math.min(remaining.length, Number(drag.boardTarget.insertionIndex) || 0)
+    );
+    const before = insertionIndex < remaining.length ? remaining[insertionIndex] : null;
+    const after = insertionIndex > 0 ? remaining[insertionIndex - 1] : null;
+    const attrKey = (node) => (node.id ? String(node.id) : nodeKey(node));
+    return {
+      dropTarget: true,
+      dropInsertionIndex: insertionIndex,
+      indicator: {
+        visible: true,
+        dropColumn: columnLabel,
+        insertionIndex,
+        beforeNodeKey: before ? nodeKey(before) : null,
+        afterNodeKey: after ? nodeKey(after) : null,
+        beforeKey: before ? attrKey(before) : null,
+        afterKey: after ? attrKey(after) : null,
+      },
+    };
   }
 
   function publishPagedListView() {
-    if (!solidListViewActive()) return;
+    if (!solidWorkspaceViewActive()) return;
     const workspace = state.workspace;
     const route = state.route || {};
     const display = state.display || Modules.workspace.defaultDisplay();
     const files = workspace && Array.isArray(workspace.files) ? workspace.files : [];
+    const routeLayout =
+      (workspace && (workspace.layout || "list")) || route.layout || "list";
+    const routeSurface = viewSurfaceForLayout(routeLayout);
     if (state.viewError) {
       const error = state.viewError;
       setViewMeta(
@@ -6451,7 +6473,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         error.raw ? `Query: ${error.raw}` : ""
       );
       ui.setWorkspaceView({
-        surface: "list",
+        surface: routeSurface,
         label: (workspace && workspace.label) || route.label || "View",
         rows: [],
         sections: [],
@@ -6473,19 +6495,20 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!workspace) {
       setViewMeta(route.label || route.name || "View", null, "");
       ui.setWorkspaceView({
-        surface: "list",
+        surface: routeSurface,
         label: route.label || "View",
         rows: [],
         sections: [],
         error: null,
         loadingState: true,
-        loadingVariant: "list",
+        loadingVariant: routeSurface === "board" ? "board" : "list",
         loadingLabel: "Loading view…",
         emptyState: null,
       });
       return;
     }
     const layout = workspace.layout || "list";
+    const surface = viewSurfaceForLayout(layout);
     const sections = workspace.sections || [];
     const total = workspace.total;
     const returned =
@@ -6503,13 +6526,17 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     for (let index = 0; index < sections.length; index += 1) {
       const section = sections[index];
       const nodes = Array.isArray(section.nodes) ? section.nodes : [];
+      const board = layout === "board";
       const label =
         section.label === null || section.label === undefined ? null : String(section.label);
+      const columnLabel = board ? boardColumnLabelFor(section) : label;
       const groupCollapsed =
+        !board &&
         label !== null &&
         Modules.workspace.isCollapsed(display, Modules.workspace.groupCollapseKey(label));
-      const visible =
-        label !== null && groupCollapsed
+      const visible = board
+        ? nodes.filter(Boolean).map((node) => ({ node, key: nodeKey(node) }))
+        : label !== null && groupCollapsed
           ? []
           : Modules.workspace.visibleSectionNodes(nodes, display);
       const rowIdentities = [];
@@ -6526,11 +6553,14 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         rowIdentities.push(row.identity);
       }
       sectionModels.push({
-        key: `section:${index}:${label === null ? "" : label}`,
-        label,
+        key: `section:${index}:${board ? columnLabel : label === null ? "" : label}`,
+        label: board ? columnLabel : label,
         count: section.total !== undefined ? section.total : nodes.length,
-        collapsed: Boolean(groupCollapsed),
+        collapsed: board ? false : Boolean(groupCollapsed),
         rowIdentities,
+        ...(board
+          ? boardColumnDragState(columnLabel, nodes.filter(Boolean))
+          : {}),
       });
     }
     const hasRows = sections.some(
@@ -6564,7 +6594,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       }
     }
     ui.setWorkspaceView({
-      surface: layout === "outline" ? "outline" : "list",
+      surface,
       label: workspace.label,
       rows,
       sections: sectionModels,
@@ -6582,11 +6612,14 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   function publishSnapshotListView() {
     const route = state.route || {};
     const active = activeViewEntry();
+    const routeLayout =
+      (active && active.layout) || currentLayout() || "list";
+    const routeSurface = viewSurfaceForLayout(routeLayout);
     if (state.viewError) {
       const error = state.viewError;
       setViewMeta(error.title || "View error", null, error.raw ? `Query: ${error.raw}` : "");
       ui.setWorkspaceView({
-        surface: "list",
+        surface: routeSurface,
         label: route.label || "View",
         rows: [],
         sections: [],
@@ -6608,7 +6641,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!state.snapshot) {
       setViewMeta("", null, "");
       ui.setWorkspaceView({
-        surface: "list",
+        surface: routeSurface,
         label: "",
         rows: [],
         sections: [],
@@ -6621,7 +6654,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!active) {
       setViewMeta("No views", null, "");
       ui.setWorkspaceView({
-        surface: "list",
+        surface: routeSurface,
         label: "No views",
         rows: [],
         sections: [],
@@ -6635,7 +6668,8 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     state.display = Modules.workspace.normalizeDisplay(
       state.displayOverrides[`view:${state.activeView}`]
     );
-    const layout = currentLayout();
+    const layout = active.layout || currentLayout() || "list";
+    const surface = viewSurfaceForLayout(layout);
     const fallbackSections = currentSections();
     const prunedFallback = Modules.workspace.pruneCollapsed(state.display, fallbackSections);
     if (prunedFallback.changed) {
@@ -6658,13 +6692,17 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
                 : null
             )
             .filter(Boolean);
+      const board = layout === "board";
       const label =
         section.label === null || section.label === undefined ? null : String(section.label);
+      const columnLabel = board ? boardColumnLabelFor(section) : label;
       const groupCollapsed =
+        !board &&
         label !== null &&
         Modules.workspace.isCollapsed(display, Modules.workspace.groupCollapseKey(label));
-      const visible =
-        label !== null && groupCollapsed
+      const visible = board
+        ? nodes.filter(Boolean).map((node) => ({ node, key: nodeKey(node) }))
+        : label !== null && groupCollapsed
           ? []
           : Modules.workspace.visibleSectionNodes(nodes, display);
       const rowIdentities = [];
@@ -6681,11 +6719,14 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
         rowIdentities.push(row.identity);
       }
       sectionModels.push({
-        key: `section:${index}:${label === null ? "" : label}`,
-        label,
+        key: `section:${index}:${board ? columnLabel : label === null ? "" : label}`,
+        label: board ? columnLabel : label,
         count: nodes.length,
-        collapsed: Boolean(groupCollapsed),
+        collapsed: board ? false : Boolean(groupCollapsed),
         rowIdentities,
+        ...(board
+          ? boardColumnDragState(columnLabel, nodes.filter(Boolean))
+          : {}),
       });
     }
     const totalItems = fallbackSections.reduce(
@@ -6694,7 +6735,9 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       0
     );
     const empty =
-      fallbackSections.length === 0 || totalItems === 0
+      (layout === "board"
+        ? fallbackSections.length === 0
+        : fallbackSections.length === 0 || totalItems === 0)
         ? {
             title: "No matching items.",
             body: "No tasks match the current view or filter.",
@@ -6702,7 +6745,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
           }
         : null;
     ui.setWorkspaceView({
-      surface: layout === "outline" ? "outline" : "list",
+      surface,
       label: active.label,
       rows,
       sections: sectionModels,
@@ -6742,96 +6785,10 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       renderSearchView();
       return;
     }
-    const layout = currentLayout();
-    if (layout !== "board") {
-      clearLegacyView();
-      publishSnapshotListView();
-      syncEngineState();
-      return;
-    }
-    clearSolidWorkspace();
-    state.nodeButtons = new Map();
-    legacyView.replaceChildren();
-    if (state.viewError) {
-      const error = state.viewError;
-      setViewMeta(
-        error.title || "View error",
-        null,
-        error.raw ? `Query: ${error.raw}` : ""
-      );
-      view.setAttribute("role", "region");
-      legacyView.append(
-        ExpDom.errorState(doc, {
-          title: error.title || "Could not load this view",
-          reason: error.reason || "Invalid view request",
-          details: error.detail || null,
-          onRetry: error.onRetry || (() => reloadCurrentRoute()),
-          retryLabel: error.retryLabel || "Reload",
-        })
-      );
-      if (error.kind) {
-        legacyView.append(
-          element(
-            "p",
-            "exp-view-query",
-            `${error.kind}${error.code ? ` (${error.code})` : ""}`
-          )
-        );
-      }
-      if (error.raw) {
-        legacyView.append(element("p", "exp-view-query", `Raw query: ${error.raw}`));
-      }
-      syncEngineState();
-      return;
-    }
-    if (!state.snapshot) {
-      setViewMeta("", null, "");
-      syncEngineState();
-      return;
-    }
-    const active = activeViewEntry();
-    if (!active) {
-      setViewMeta("No views", null, "");
-      syncEngineState();
-      return;
-    }
-    state.activeView = active.id || state.activeView;
-    state.display = Modules.workspace.normalizeDisplay(
-      state.displayOverrides[`view:${state.activeView}`]
-    );
-    const fallbackSections = currentSections();
-    const prunedFallback = Modules.workspace.pruneCollapsed(state.display, fallbackSections);
-    if (prunedFallback.changed) {
-      state.display = prunedFallback.display;
-      persistDisplayOverride();
-    }
-    updateExportControls();
-    setViewMeta(active.label, null, `Query: ${active.query}`);
-    const totalItems = fallbackSections.reduce(
-      (totalValue, section) =>
-        totalValue + (Array.isArray(section.nodes) ? section.nodes.length : 0),
-      0
-    );
-    if (fallbackSections.length === 0) {
-      view.setAttribute("role", "region");
-      legacyView.append(
-        ExpDom.emptyState(doc, {
-          title: "No matching items.",
-          body: "No tasks match the current view or filter.",
-          actionLabel: null,
-        })
-      );
-      syncEngineState();
-      return;
-    }
+    clearLegacyView();
     view.setAttribute("role", "region");
-    const board = element("div", "board exp-board");
-    board.setAttribute("aria-label", active.label);
-    for (const section of fallbackSections) {
-      board.append(renderSection(section, layout, active.label));
-    }
-    legacyView.append(board);
-    syncBoardPendingDom();
+    updateExportControls();
+    publishSnapshotListView();
     syncEngineState();
   }
 
@@ -7232,15 +7189,19 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
   function syncInlineTitleEditorDom() {
     if (!state.inlineEditor) return false;
     const editor = state.inlineEditor;
-    const rowEditor = editor.surface === "row";
-    if (!inlineTitleMount && !rowEditor) return false;
+    const inlineSurface = editor.surface;
+    const solidEditor =
+      inlineSurface === "row" || inlineSurface === "board-card";
+    if (!inlineTitleMount && !solidEditor) return false;
     const node = inlineEditorNode();
     publishTitleModels();
     const input = editTitle || doc.getElementById("edit-title");
-    if (rowEditor) {
+    if (solidEditor) {
       const slot =
         view && typeof view.querySelector === "function"
-          ? view.querySelector('.exp-inline-title-editor[data-surface="row"] [data-title-input-slot]')
+          ? view.querySelector(
+              `.exp-inline-title-editor[data-surface="${inlineSurface}"] [data-title-input-slot]`
+            )
           : null;
       if (!slot) return false;
       if (input && input.parentNode !== slot) slot.append(input);
@@ -8427,21 +8388,16 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       targetKind,
       hasView,
     });
-    syncBoardDraggableDom();
+    refreshBoardDraggableState();
     syncInlineTitleEditorDom();
     publishSurfaceModels();
     syncFieldEditorDom();
     renderSelectionToolbar();
   }
 
-  function syncBoardDraggableDom() {
+  function refreshBoardDraggableState() {
     if (!isPaged() || currentLayout() !== "board") return;
-    const byKey = new Map(currentNodes().map((node) => [nodeKey(node), node]));
-    for (const [key, button] of state.nodeButtons) {
-      if (!button || !button.classList || !button.classList.contains("exp-board-card")) continue;
-      const node = byKey.get(key);
-      if (node) button.setAttribute("data-draggable", String(boardDragReady(node)));
-    }
+    refreshSolidRowDragModel();
   }
 
   function announce(message) {
@@ -9005,81 +8961,9 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     return visibleEntries().findIndex((entry) => entry.id === id);
   }
 
-  function syncCheckboxIcon(box, checked) {
-    if (!box || typeof box.replaceChildren !== "function") return;
-    if (checked && ExpDom && typeof ExpDom.icon === "function") {
-      box.replaceChildren(ExpDom.icon(doc, "check", { size: 12 }));
-    } else {
-      box.replaceChildren();
-    }
-  }
-
   function refreshPagedSelectionDom() {
     if (!isPaged()) return;
-    if (currentLayout() !== "board") {
-      refreshSolidRowDragModel();
-      return;
-    }
-    const byKey = new Map();
-    for (const node of currentNodes()) byKey.set(nodeKey(node), node);
-    for (const [key, button] of state.nodeButtons) {
-      const node = byKey.get(key);
-      if (!node) continue;
-      const active = key === state.selectedKey;
-      const nodeId = Modules.workspace.nodeId(node);
-      const checked = state.selectedKeys.includes(nodeId);
-      const container = button.parentNode;
-      const pending = Boolean(
-        state.bulkPending &&
-          Array.isArray(state.bulkPending.ids) &&
-          state.bulkPending.ids.includes(nodeId)
-      );
-      button.setAttribute("data-pending", String(pending));
-      button.setAttribute("aria-busy", String(pending));
-      if (container && typeof container.setAttribute === "function") {
-        container.setAttribute("data-pending", String(pending));
-        container.setAttribute("aria-busy", String(pending));
-      }
-      if (button.classList.contains("exp-board-card")) {
-        button.setAttribute("data-draggable", String(boardDragReady(node)));
-        if (container) {
-          container.setAttribute("data-selected", String(checked));
-          const checkbox = container.children[0];
-          if (checkbox && checkbox.classList && checkbox.classList.contains("exp-card-checkbox")) {
-            checkbox.setAttribute("aria-checked", String(checked));
-            const box = checkbox.children[0];
-            if (box) {
-              box.setAttribute("aria-checked", String(checked));
-              box.setAttribute("aria-pressed", String(checked));
-              syncCheckboxIcon(box, checked);
-            }
-          }
-        }
-        button.setAttribute("data-state", active ? "peek-current" : checked ? "checked" : "rest");
-      } else {
-        if (container) {
-          container.setAttribute("data-state", active ? "peek-current" : checked ? "checked" : "rest");
-          container.setAttribute("aria-selected", String(checked));
-          container.setAttribute("data-selected", String(checked));
-          container.setAttribute("data-active", String(active));
-          if (container.classList && typeof container.classList.toggle === "function") {
-            container.classList.toggle("is-checked", checked);
-          } else if (container.classList) {
-            if (checked) container.classList.add("is-checked");
-            else container.classList.remove("is-checked");
-          }
-          const checkbox =
-            container.querySelector && container.querySelector(".exp-row-checkbox");
-          if (checkbox) {
-            checkbox.setAttribute("aria-checked", String(checked));
-            checkbox.setAttribute("aria-pressed", String(checked));
-            syncCheckboxIcon(checkbox, checked);
-          }
-        }
-        button.setAttribute("aria-pressed", String(checked));
-        button.setAttribute("aria-selected", String(checked));
-      }
-    }
+    refreshSolidRowDragModel();
   }
 
   function refreshSelectionSurface() {
@@ -11358,51 +11242,17 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     return !boardMethodUnavailableReason(null, node);
   }
 
-  function clearBoardPendingDom() {
-    const tracked = state.boardPendingElements || [];
-    for (const entry of tracked) {
-      if (entry.root && typeof entry.root.setAttribute === "function") {
-        entry.root.setAttribute("data-pending", "false");
-        entry.root.setAttribute("aria-busy", "false");
-      }
-      if (entry.card && typeof entry.card.setAttribute === "function") {
-        entry.card.setAttribute("data-pending", "false");
-        entry.card.setAttribute("aria-busy", "false");
-      }
-      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
+  function refreshBoardPendingView() {
+    if (disposed || currentLayout() !== "board") return;
+    if (isPaged()) {
+      if (solidWorkspaceViewActive()) publishPagedListView();
+      return;
     }
-    state.boardPendingElements = [];
+    if (solidBoardViewActive()) publishSnapshotListView();
   }
 
-  function syncBoardPendingDom() {
-    clearBoardPendingDom();
-    const pending = state.boardPending;
-    if (!pending || currentLayout() !== "board") return;
-    const node = currentNodes().find(
-      (candidate) => candidate && candidate.id && String(candidate.id) === String(pending.nodeId || "")
-    );
-    if (!node) return;
-    const card = state.nodeButtons.get(nodeKey(node));
-    if (!card) return;
-    const root = card.parentNode || card;
-    root.setAttribute("data-pending", "true");
-    root.setAttribute("aria-busy", "true");
-    card.setAttribute("data-pending", "true");
-    card.setAttribute("aria-busy", "true");
-    const label = element(
-      "span",
-      "exp-lifecycle-pending exp-board-move-pending",
-      pending.saving ? "Saving…" : "Moving…"
-    );
-    label.setAttribute("role", "status");
-    label.setAttribute("aria-live", "polite");
-    label.setAttribute("data-board-move-pending-id", String(pending.nodeId || ""));
-    root.append(label);
-    state.boardPendingElements.push({ root, card, parent: root, label });
-  }
-
-  function updateBoardPendingDom() {
-    syncBoardPendingDom();
+  function updateBoardPendingView() {
+    refreshBoardPendingView();
     syncEngineState();
   }
 
@@ -11839,7 +11689,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       movedOut: false,
     };
     state.boardPending = pendingRef;
-    updateBoardPendingDom();
+    updateBoardPendingView();
     clearLifecycleFeedback();
     dismissLifecycleToast();
     state.editNotice = "";
@@ -11850,7 +11700,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     };
     const settlePending = () => {
       if (state.boardPending === pendingRef) state.boardPending = null;
-      syncBoardPendingDom();
+      refreshBoardPendingView();
     };
     const onState = Modules.dispatcher.createCommandFeedbackHandler(commandFeedbackReporter, {
       politeAnnouncements: ["stale", "retry-conflict", "uncertain", "failed"],
@@ -11871,18 +11721,18 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       onPending: (feedback, phase) => {
         state.boardPending = pendingRef;
         pendingRef.saving = phase === "saving";
-        updateBoardPendingDom();
+        updateBoardPendingView();
       },
       onAcknowledged: () => {
         state.boardPending = pendingRef;
         pendingRef.saving = false;
         setLifecycleFeedback(`${label} accepted; refreshing the current vault…`, "info");
         setStatus("Connected — saving board move");
-        updateBoardPendingDom();
+        updateBoardPendingView();
       },
       onConfirmed: (feedback) => {
         state.boardPending = null;
-        syncBoardPendingDom();
+        refreshBoardPendingView();
         const result = feedback.result || {};
         const failure = boardBatchFailure(result);
         if (failure) {
@@ -11949,7 +11799,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       },
       beforeFailure: (_phase, _feedback, shared) => {
         state.boardPending = null;
-        syncBoardPendingDom();
+        refreshBoardPendingView();
         state.editNotice = shared.message;
         setLifecycleFeedback(shared.message, "danger");
       },
@@ -12015,7 +11865,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!currentConnection(epoch)) return { kind: "expired" };
     if (outcome.kind === "blocked") {
       state.boardPending = null;
-      syncBoardPendingDom();
+      refreshBoardPendingView();
       const message = "We couldn’t confirm the previous move. Check the file before trying again.";
       state.editNotice = message;
       setLifecycleFeedback(message, "danger");
@@ -12029,13 +11879,13 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (outcome.kind === "suppressed") {
       if (commandDispatcher.isPending(dispatchKey)) state.boardPending = pendingRef;
       else state.boardPending = null;
-      syncBoardPendingDom();
+      refreshBoardPendingView();
       announce("A board move is already in progress.");
       finish();
       return outcome;
     }
     state.boardPending = null;
-    syncBoardPendingDom();
+    refreshBoardPendingView();
     finish();
     return outcome;
   }
@@ -12158,24 +12008,34 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     );
   }
 
-  function solidListViewActive() {
-    if (!isPaged()) return false;
+  function workspaceViewRouteActive() {
     const route = state.route;
     if (!route) return false;
-    const viewRoute =
+    return (
       route.kind === "view" ||
       route.kind === "query" ||
       route.kind === "tag" ||
       (route.kind === "my-work" && route.tab !== "activity") ||
       (route.kind === "saved-view" &&
-        Boolean(Modules.workspace.routeQuerySpec(route, state.savedViews)));
-    if (!viewRoute) return false;
-    return currentLayout() !== "board";
+        Boolean(Modules.workspace.routeQuerySpec(route, state.savedViews)))
+    );
+  }
+
+  function solidWorkspaceViewActive() {
+    return isPaged() && workspaceViewRouteActive();
+  }
+
+  function solidBoardViewActive() {
+    return workspaceViewRouteActive() && currentLayout() === "board";
   }
 
   function refreshSolidRowDragModel() {
-    if (!solidListViewActive()) return;
-    publishPagedListView();
+    if (isPaged()) {
+      if (!solidWorkspaceViewActive()) return;
+      publishPagedListView();
+      return;
+    }
+    if (solidBoardViewActive()) publishSnapshotListView();
   }
 
   function startRowDragSession(event, node, refs) {
@@ -12279,111 +12139,10 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     return { cardElement, columnElement };
   }
 
-  function boardMoveChild(parent, child, index) {
-    if (!parent || !child) return;
-    if (typeof parent.insertBefore === "function") {
-      const children = parent.children;
-      const reference =
-        children && index >= 0 && index < children.length ? children[index] : null;
-      if (reference !== child) {
-        try {
-          parent.insertBefore(child, reference);
-          return;
-        } catch (error) {
-          // Fall back to direct child-list updates in minimal DOM hosts.
-        }
-      } else {
-        return;
-      }
-    }
-    const list = Array.isArray(parent.children) ? parent.children.slice() : [];
-    const existing = list.indexOf(child);
-    if (existing >= 0) list.splice(existing, 1);
-    const target = Math.max(0, Math.min(list.length, Number(index) || 0));
-    list.splice(target, 0, child);
-    if (Array.isArray(parent.children)) {
-      parent.children.length = 0;
-      for (const item of list) {
-        if (item && typeof item === "object") item.parentNode = parent;
-        parent.children.push(item);
-      }
-    }
-  }
-
-  function setDropIndicatorVisible(indicator, visible) {
-    if (!indicator) return;
-    if (typeof indicator.setAttribute === "function") {
-      if (visible) indicator.removeAttribute("hidden");
-      else indicator.setAttribute("hidden", "");
-    }
-    indicator.hidden = !visible;
-  }
-
   function clearBoardDragTarget(session) {
     if (!session) return;
-    const target = session.boardTarget;
-    if (target && target.columnElement) {
-      if (typeof target.columnElement.removeAttribute === "function") {
-        target.columnElement.removeAttribute("data-drop-target");
-        target.columnElement.removeAttribute("data-drop-insertion-index");
-      }
-      if (target.columnElement.classList && typeof target.columnElement.classList.remove === "function") {
-        target.columnElement.classList.remove("is-drop-target");
-      }
-      if (target.indicator) {
-        setDropIndicatorVisible(target.indicator, false);
-        if (typeof target.indicator.removeAttribute === "function") {
-          target.indicator.removeAttribute("data-insertion-index");
-          target.indicator.removeAttribute("data-before-key");
-          target.indicator.removeAttribute("data-after-key");
-          target.indicator.removeAttribute("data-drop-column");
-        }
-      }
-    }
     session.boardTarget = null;
     session.boardPlan = null;
-  }
-
-  function positionBoardIndicator(columnElement, columnNodes, sourceKey, insertionIndex) {
-    const cards = findDescendant(
-      columnElement,
-      (node) => node && node.classList && node.classList.contains("exp-board-cards")
-    );
-    const indicator = findDescendant(
-      columnElement,
-      (node) => node && node.classList && node.classList.contains("exp-drop-indicator")
-    );
-    if (!cards || !indicator) return;
-    const remaining = columnNodes.filter((candidate) => nodeKey(candidate) !== sourceKey);
-    const wrappers = remaining
-      .map((candidate) => boardCardWrapperFor(candidate))
-      .filter(Boolean);
-    let childIndex = 0;
-    if (wrappers.length === 0) {
-      childIndex = 0;
-    } else if (insertionIndex < wrappers.length) {
-      const wrapper = wrappers[Math.max(0, insertionIndex)];
-      const list = Array.isArray(cards.children) ? cards.children : Array.from(cards.children || []);
-      const index = list.indexOf(wrapper);
-      childIndex = index >= 0 ? index : 0;
-    } else {
-      const last = wrappers[wrappers.length - 1];
-      const list = Array.isArray(cards.children) ? cards.children : Array.from(cards.children || []);
-      const index = list.indexOf(last);
-      childIndex = index >= 0 ? index + 1 : list.length;
-    }
-    boardMoveChild(cards, indicator, childIndex);
-    const before =
-      insertionIndex < remaining.length ? remaining[insertionIndex] : null;
-    const after = insertionIndex > 0 ? remaining[insertionIndex - 1] : null;
-    indicator.setAttribute("data-insertion-index", String(insertionIndex));
-    if (before && before.id) indicator.setAttribute("data-before-key", String(before.id));
-    else if (before) indicator.setAttribute("data-before-key", nodeKey(before));
-    else indicator.removeAttribute("data-before-key");
-    if (after && after.id) indicator.setAttribute("data-after-key", String(after.id));
-    else if (after) indicator.setAttribute("data-after-key", nodeKey(after));
-    else indicator.removeAttribute("data-after-key");
-    setDropIndicatorVisible(indicator, true);
   }
 
   function boardDragTargetForEvent(session, event) {
@@ -12500,6 +12259,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (!target) {
       session.boardNoop = false;
       clearBoardDragTarget(session);
+      refreshSolidRowDragModel();
       return;
     }
     const sourceColumn = boardMoveColumns().find((column) =>
@@ -12513,6 +12273,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (plan.kind === "disabled") {
       session.boardNoop = false;
       clearBoardDragTarget(session);
+      refreshSolidRowDragModel();
       if (session.lastAnnouncement !== plan.reason) {
         session.lastAnnouncement = plan.reason;
         announce(plan.reason);
@@ -12522,6 +12283,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     if (plan.kind === "noop") {
       session.boardNoop = true;
       clearBoardDragTarget(session);
+      refreshSolidRowDragModel();
       if (session.lastAnnouncement !== plan.reason) {
         session.lastAnnouncement = plan.reason;
         announce(plan.reason);
@@ -12532,48 +12294,19 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     const previous = session.boardTarget;
     if (
       previous &&
-      previous.columnElement === target.columnElement &&
+      previous.columnLabel === target.columnLabel &&
       previous.insertionIndex === target.insertionIndex &&
       previous.planKey === plan.summary
     ) {
       return;
     }
-    if (previous && previous.columnElement && previous.columnElement !== target.columnElement) {
-      if (typeof previous.columnElement.removeAttribute === "function") {
-        previous.columnElement.removeAttribute("data-drop-target");
-        previous.columnElement.removeAttribute("data-drop-insertion-index");
-      }
-      if (previous.columnElement.classList && typeof previous.columnElement.classList.remove === "function") {
-        previous.columnElement.classList.remove("is-drop-target");
-      }
-      if (previous.indicator) setDropIndicatorVisible(previous.indicator, false);
-    }
-    const indicator = findDescendant(
-      target.columnElement,
-      (node) => node && node.classList && node.classList.contains("exp-drop-indicator")
-    );
-    target.columnElement.setAttribute("data-drop-target", "true");
-    target.columnElement.setAttribute("data-drop-insertion-index", String(target.insertionIndex));
-    if (target.columnElement.classList && typeof target.columnElement.classList.add === "function") {
-      target.columnElement.classList.add("is-drop-target");
-    }
-    if (indicator) {
-      indicator.setAttribute("data-drop-column", target.columnLabel);
-    }
-    positionBoardIndicator(
-      target.columnElement,
-      target.columnNodes,
-      nodeKey(session.node),
-      target.insertionIndex
-    );
     session.boardTarget = {
-      columnElement: target.columnElement,
       columnLabel: target.columnLabel,
-      indicator,
       insertionIndex: target.insertionIndex,
       planKey: plan.summary,
     };
     session.boardPlan = plan;
+    refreshSolidRowDragModel();
     const message = plan.summary.replace(/^(Move|Reorder)\b/, (match) =>
       match === "Move" ? "Drop to move" : "Drop to reorder"
     );
@@ -12589,94 +12322,88 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     session.touchTimer = null;
   }
 
-  function attachBoardDrag(visual, node, options) {
-    if (!visual || typeof visual.addEventListener !== "function") return;
+  function startBoardDragSession(node, event, options) {
+    if (!event || (typeof event.button === "number" && event.button !== 0)) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    if (!node || !boardDragReady(node)) return;
+    if (state.dragPending || state.drag) return;
     const config = options || {};
-    const handle = config.handle || visual;
-    if (!handle || typeof handle.addEventListener !== "function") return;
-    if (typeof visual.setAttribute === "function") {
-      visual.setAttribute("data-drag-node-key", nodeKey(node));
-    }
-    if (typeof handle.setAttribute === "function") {
-      handle.setAttribute("data-drag-node-key", nodeKey(node));
-    }
-    handle.addEventListener("pointerdown", (event) => {
-      if (!event || (typeof event.button === "number" && event.button !== 0)) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (!boardDragReady(node)) return;
-      if (state.dragPending || state.drag) return;
-      const sourceColumn = boardMoveColumns().find((column) =>
-        column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
-      );
-      const isTouch = event.pointerType === "touch";
-      const session = {
-        kind: "board",
-        node,
-        visual,
-        card: handle,
-        handle,
-        sourceColumnLabel: sourceColumn ? sourceColumn.label : null,
-        startX: Number(event.clientX) || 0,
-        startY: Number(event.clientY) || 0,
-        active: false,
-        pointerId: event.pointerId,
-        isTouch,
-        touchActivated: false,
-        touchTimer: null,
-        boardTarget: null,
-        boardPlan: null,
-        boardNoop: false,
-        lastAnnouncement: "",
-        cleanup: null,
-      };
-      const onMove = (moveEvent) => handleDragMove(session, moveEvent);
-      const onUp = (upEvent) => {
-        teardownDragListeners(session);
-        if (session.active) finishDrag(session, upEvent);
-      };
-      const onCancel = () => {
-        teardownDragListeners(session);
-        if (session.active) cancelDrag({ announce: true });
-        else if (state.dragPending === session) state.dragPending = null;
-      };
-      session.cleanup = () => {
-        cancelTouchLongPress(session);
-        if (typeof doc.removeEventListener === "function") {
-          doc.removeEventListener("pointermove", onMove);
-          doc.removeEventListener("pointerup", onUp);
-          doc.removeEventListener("pointercancel", onCancel);
-        }
-        if (state.dragPending === session) state.dragPending = null;
-        if (typeof handle.releasePointerCapture === "function" && event.pointerId !== undefined) {
-          try {
-            handle.releasePointerCapture(event.pointerId);
-          } catch (error) {
-            // Pointer capture is best effort in minimal DOM hosts.
-          }
-        }
-      };
-      state.dragPending = session;
-      if (typeof doc.addEventListener === "function") {
-        doc.addEventListener("pointermove", onMove);
-        doc.addEventListener("pointerup", onUp);
-        doc.addEventListener("pointercancel", onCancel);
+    const visual = config.visual || event.currentTarget;
+    const handle = config.handle || event.currentTarget || visual;
+    if (!visual || !handle) return;
+    const sourceColumn = boardMoveColumns().find((column) =>
+      column.nodes.some((candidate) => nodeKey(candidate) === nodeKey(node))
+    );
+    const isTouch = event.pointerType === "touch";
+    const session = {
+      kind: "board",
+      solid: true,
+      node,
+      visual,
+      card: handle,
+      handle,
+      sourceColumnLabel: sourceColumn ? sourceColumn.label : null,
+      startX: Number(event.clientX) || 0,
+      startY: Number(event.clientY) || 0,
+      active: false,
+      pointerId: event.pointerId,
+      isTouch,
+      touchActivated: false,
+      touchTimer: null,
+      boardTarget: null,
+      boardPlan: null,
+      boardNoop: false,
+      lastAnnouncement: "",
+      slotHeight: 0,
+      cleanup: null,
+    };
+    const onMove = (moveEvent) => handleDragMove(session, moveEvent);
+    const onUp = (upEvent) => {
+      teardownDragListeners(session);
+      if (session.active) finishDrag(session, upEvent);
+    };
+    const onCancel = () => {
+      teardownDragListeners(session);
+      if (session.active) cancelDrag({ announce: true });
+      else if (state.dragPending === session) state.dragPending = null;
+    };
+    session.cleanup = () => {
+      cancelTouchLongPress(session);
+      if (typeof doc.removeEventListener === "function") {
+        doc.removeEventListener("pointermove", onMove);
+        doc.removeEventListener("pointerup", onUp);
+        doc.removeEventListener("pointercancel", onCancel);
       }
-      if (typeof handle.setPointerCapture === "function" && event.pointerId !== undefined) {
+      if (state.dragPending === session) state.dragPending = null;
+      if (typeof handle.releasePointerCapture === "function" && event.pointerId !== undefined) {
         try {
-          handle.setPointerCapture(event.pointerId);
+          handle.releasePointerCapture(event.pointerId);
         } catch (error) {
           // Pointer capture is best effort in minimal DOM hosts.
         }
       }
-      if (isTouch) {
-        session.touchTimer = scheduleTimeout(() => {
-          session.touchTimer = null;
-          if (state.dragPending !== session || session.active) return;
-          session.touchActivated = true;
-          beginDrag(session, event);
-        }, 300);
+    };
+    state.dragPending = session;
+    if (typeof doc.addEventListener === "function") {
+      doc.addEventListener("pointermove", onMove);
+      doc.addEventListener("pointerup", onUp);
+      doc.addEventListener("pointercancel", onCancel);
+    }
+    if (typeof handle.setPointerCapture === "function" && event.pointerId !== undefined) {
+      try {
+        handle.setPointerCapture(event.pointerId);
+      } catch (error) {
+        // Pointer capture is best effort in minimal DOM hosts.
       }
-    });
+    }
+    if (isTouch) {
+      session.touchTimer = scheduleTimeout(() => {
+        session.touchTimer = null;
+        if (state.dragPending !== session || session.active) return;
+        session.touchActivated = true;
+        beginDrag(session, event);
+      }, 300);
+    }
   }
 
   function teardownDragListeners(session) {
@@ -13288,74 +13015,22 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     announceAssertive(text);
   }
 
-  function clearLifecyclePendingElements() {
-    const tracked = state.lifecyclePendingElements || [];
-    for (const entry of tracked) {
-      if (entry.root && typeof entry.root.setAttribute === "function") {
-        entry.root.setAttribute("data-pending", "false");
-        entry.root.setAttribute("aria-busy", "false");
-      }
-      if (entry.label) detachDomNode(entry.parent || entry.root, entry.label);
-    }
-    state.lifecyclePendingElements = [];
-  }
-
-  function detachDomNode(parent, child) {
-    if (!parent || !child) return;
-    if (typeof parent.removeChild === "function") {
-      try {
-        parent.removeChild(child);
-        return;
-      } catch (error) {
-        // Fall back to direct child-list cleanup in minimal DOM harnesses.
-      }
-    }
-    if (Array.isArray(parent.children)) {
-      const index = parent.children.indexOf(child);
-      if (index >= 0) parent.children.splice(index, 1);
-    }
-    if (child.parentNode === parent) child.parentNode = null;
-  }
-
-  function syncLifecyclePendingDom() {
-    clearLifecyclePendingElements();
+  function syncLifecyclePendingState() {
     const pending = state.lifecyclePending;
-    if (!pending || !isPaged()) {
-      publishSurfaceModels();
-      return;
-    }
+    if (!pending) return;
     const target = pending.target || {};
     if (target.surface === "detail" || target.surface === "peek") {
       publishSurfaceModels();
-      return;
     }
-    if (isPaged() && currentLayout() !== "board") return;
-    const node = currentNodes().find(
-      (candidate) => candidate && candidate.id && String(candidate.id) === String(target.nodeId || "")
-    );
-    const button = node ? state.nodeButtons.get(nodeKey(node)) : null;
-    const root = button && button.parentNode ? button.parentNode : null;
-    if (!root) return;
-    root.setAttribute("data-pending", "true");
-    root.setAttribute("aria-busy", "true");
-    const label = element(
-      "span",
-      "exp-lifecycle-pending exp-node-pending",
-      pending.saving ? "Saving…" : "Updating status…"
-    );
-    label.setAttribute("role", "status");
-    label.setAttribute("aria-live", "polite");
-    label.setAttribute("data-lifecycle-pending-id", String(target.nodeId || ""));
-    root.append(label);
-    state.lifecyclePendingElements.push({ root, parent: root, label });
   }
 
   function updateLifecyclePendingDom(pending, target) {
     if (target && target.surface === "detail" && state.detail) {
       state.detail.pending = Boolean(pending);
     }
-    syncLifecyclePendingDom();
-    if (isPaged() && currentLayout() !== "board") refreshSolidRowDragModel();
+    syncLifecyclePendingState();
+    if (isPaged()) refreshSolidRowDragModel();
+    else if (solidBoardViewActive()) publishSnapshotListView();
     syncEngineState();
   }
 
@@ -17028,54 +16703,6 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     selectNode(node);
   }
 
-  function renderPagedSection(section, layout, activeLabel) {
-    const nodes = Array.isArray(section.nodes) ? section.nodes : [];
-    if (layout !== "board") return null;
-    const columnLabel =
-      section.label === null || section.label === undefined
-        ? activeLabel || "Tasks"
-        : String(section.label);
-    const models = nodes.map((node) => {
-      const key = nodeKey(node);
-      const active = key === state.selectedKey;
-      const checked = state.selectedKeys.includes(Modules.workspace.nodeId(node));
-      const model = applyDisplayPropsToModel(Modules.workspace.nodeToTaskModel(node, checked));
-      model.rowState = active ? "peek-current" : checked ? "checked" : "rest";
-      return model;
-    });
-    const column = ExpDom.boardColumn(doc, {
-      label: columnLabel,
-      count: section.total !== undefined ? section.total : nodes.length,
-      emptyText: "No tasks",
-      items: models,
-      renderItem: (model, itemIndex) => {
-        const node = nodes[itemIndex] || nodes[0];
-        const card = ExpDom.boardCard(doc, model, {
-          titleEditor: node ? inlineTitleEditorFor(node, "board-card") : null,
-          onOpen: node ? (item, event) => handlePagedRowOpen(node, event) : undefined,
-          onToggleSelect: node ? (item, event) => togglePagedNodeSelection(node, event) : undefined,
-          onPeek: node ? () => togglePeekForNode(node) : undefined,
-        });
-        if (node) {
-          card.setAttribute("data-selected", String(state.selectedKeys.includes(Modules.workspace.nodeId(node))));
-          const cardButton = findByClass(card, "exp-board-card");
-          if (cardButton) {
-            state.nodeButtons.set(nodeKey(node), cardButton);
-            attachBoardDrag(card, node, {
-              handle: cardButton,
-              visual: card,
-              columnLabel,
-            });
-            cardButton.setAttribute("data-draggable", String(boardDragReady(node)));
-          }
-        }
-        return card;
-      },
-    });
-    column.setAttribute("data-board-column", columnLabel);
-    return column;
-  }
-
   function applyDisplayPropsToModel(model) {
     const display = state.display || Modules.workspace.defaultDisplay();
     const props = display.props || Modules.workspace.defaultDisplay().props;
@@ -17195,120 +16822,10 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
       renderActivityView();
       return;
     }
-    const layout =
-      (state.workspace && (state.workspace.layout || "list")) ||
-      route.layout ||
-      "list";
-    if (layout !== "board") {
-      clearLegacyView();
-      view.setAttribute("role", "region");
-      publishPagedListView();
-      syncLifecyclePendingDom();
-      syncEngineState();
-      return;
-    }
-    clearSolidWorkspace();
-    state.nodeButtons = new Map();
-    legacyView.replaceChildren();
-    if (state.viewError) {
-      setViewMeta(
-        (state.workspace && state.workspace.label) || (route && route.label) || "View error",
-        null,
-        state.viewError.raw ? `Query: ${state.viewError.raw}` : ""
-      );
-      view.setAttribute("role", "region");
-      legacyView.append(
-        ExpDom.errorState(doc, {
-          title: state.viewError.title || "Could not load this view",
-          reason: `${state.viewError.reason || "Invalid view request"}${state.viewError.detail || ""}`,
-          onRetry: () => reloadCurrentRoute(),
-          retryLabel: "Reload",
-        })
-      );
-      if (state.viewError.raw) {
-        legacyView.append(element("p", "exp-view-query", `Raw query: ${state.viewError.raw}`));
-      }
-      syncEngineState();
-      return;
-    }
-    if (!state.workspace) {
-      setViewMeta(
-        (route && (route.label || route.name)) || "View",
-        null,
-        ""
-      );
-      view.setAttribute("role", "region");
-      legacyView.append(
-        ExpDom.loadingState(doc, {
-          variant: "board",
-          label: state.viewLoading ? "Loading view…" : "Loading view…",
-        })
-      );
-      syncEngineState();
-      return;
-    }
-    const workspace = state.workspace;
-    const sections = workspace.sections || [];
-    const total = workspace.total;
-    const returned = workspace.returned !== undefined ? workspace.returned : workspace.nodes.length;
-    const countText =
-      total === undefined || total === null
-        ? String(returned)
-        : returned < total
-          ? `${returned} / ${total}`
-          : String(total);
-    const notice = workspace.notice ? ` · ${workspace.notice}` : "";
-    setViewMeta(workspace.label, countText, `Query: ${workspace.query}${notice}`);
+    clearLegacyView();
     view.setAttribute("role", "region");
-    const hasRows = sections.some(
-      (section) => Array.isArray(section.nodes) && section.nodes.length > 0
-    );
-    if (!hasRows) {
-      const filtered = Boolean(state.filterText.trim());
-      legacyView.append(
-        ExpDom.emptyState(doc, {
-          kind: filtered ? "filtered" : "empty",
-          title: filtered
-            ? `No tasks match “${state.filterText.trim()}” in ${workspace.label}`
-            : `No tasks in ${workspace.label}`,
-          body: filtered
-            ? "The temporary filter returned no matches. Clear it to restore this view."
-            : "This view query returned no items. Try another built-in view or open search.",
-          actionLabel: filtered ? "Clear filters" : "Open Search",
-          onAction: filtered ? () => applyViewFilter("") : () => navigate("/search"),
-          secondaryLabel: filtered ? null : "Open List",
-          onSecondary: filtered ? null : () => navigate("/tasks"),
-        })
-      );
-      syncEngineState();
-      return;
-    }
-    const board = element("div", "board exp-board");
-    board.setAttribute("aria-label", workspace.label);
-    for (const section of sections) {
-      board.append(renderPagedSection(section, "board", workspace.label));
-    }
-    legacyView.append(board);
-    if (workspace.hasMore && workspace.nextCursor) {
-      const more = ExpDom.button
-        ? ExpDom.button(doc, {
-            label: `Load more (${returned} of ${total})`,
-            variant: "secondary",
-            size: "sm",
-            className: "exp-more-button",
-            onClick: () => {
-              dispatchPointerCommand(
-                "view.loadMore",
-                { kind: "view", viewId: workspace.spec ? workspace.spec.viewId || workspace.spec.label : "view", ids: [], count: 1 },
-                {}
-              );
-            },
-          })
-        : null;
-      if (more) legacyView.append(more);
-    }
-    syncLifecyclePendingDom();
-    syncBoardPendingDom();
+    publishPagedListView();
+    syncLifecyclePendingState();
     syncEngineState();
   }
 
@@ -25305,6 +24822,12 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     startRowDragSession(event, node, refs);
   }
 
+  function handleBoardCardDragStart(key, event, refs) {
+    const node = sourceNodeByKey(key);
+    if (!node) return;
+    startBoardDragSession(node, event, refs);
+  }
+
   function handleSolidLoadMore() {
     const workspace = state.workspace;
     dispatchPointerCommand(
@@ -25762,6 +25285,7 @@ function mountApp(options, launch, ui, actions, workspaceRef) {
     actions.onRowOverflow = handleSolidRowOverflow;
     actions.onRowKeyDown = handleSolidRowKeyDown;
     actions.onRowDragStart = handleSolidRowDragStart;
+    actions.onBoardCardDragStart = handleBoardCardDragStart;
     actions.onGroupFold = handleSolidGroupFold;
     actions.onListLoadMore = handleSolidLoadMore;
     actions.onListViewAction = handleSolidListViewAction;

@@ -18,12 +18,16 @@ list and comparison pane; `ui/view-dialogs.jsx` owns the display-options and
 save-view dialogs inside `#modal-root`. `#view` is owned per surface:
 `ui/workspace.jsx` mounts the Solid list/outline/search views
 (`ui/list-view.jsx`, `ui/list-window.js`, `ui/search-view.jsx`,
-`ui/states.jsx`), settings (`ui/settings.jsx`), saved views (`ui/views.jsx`)
-and the conflicts route (`ui/conflicts.jsx`); unmigrated board, detail and
-placeholder/legacy routes render into `[data-legacy-view-host]`. List rows key
+`ui/states.jsx`), the Solid board (`ui/board-view.jsx`), settings
+(`ui/settings.jsx`), saved views (`ui/views.jsx`) and the conflicts route
+(`ui/conflicts.jsx`); unmigrated detail and placeholder/legacy routes render
+into `[data-legacy-view-host]`. List rows key
 managed entries by vault + Org ID and unmanaged entries by path + revision +
 byte offset, window rows to a bounded mount count, and reuse the shared
-`TitleInput`; `ui/inline-title.jsx` owns the single-input title control and its
+`TitleInput`; board cards use the same row identities, shared
+`ui/row-label.js` labels, `InlineTitleEditor` title control and app move plans,
+with drag target/pending state rendered through the workspace model instead of
+DOM patching. `ui/inline-title.jsx` owns the single-input title control and its
 legacy mount (`createInlineTitleMount`). `app.mjs` moves that input between the
 panel slot and the inline wrapper while keeping one route and selection owner.
 `ui/overlays.jsx` owns the command palette and help dialog, and `ui/keymap.jsx`
@@ -68,8 +72,8 @@ model. Example: `rg -n 'function (openPalette|renderPalette)\(' crates/daemon/we
 |---|---|---|
 | Lifecycle, launch, reload, stale state | `createApp`, `mountApp`, `listen`, `dispose`, `consumeLaunchToken`, `connectPaged`, `installDataSource`, `checkConnection`, `refreshSnapshot`, `reloadCurrentRoute` | `ui/model.js`, `ui/shell.jsx`, `workspace.js` for `capabilitiesSupportPaged`, `createDataSource`, `isMissingMethod` |
 | Shell chrome, navigation, shared title control | `publishShell`, `publishBanners`, `publishTitleModels`, `publishViewChrome`, `publishViewModals`, `renderDrafts`, `bindUiActions`, `handleShellNavigation`, `handlePwaChrome`, `buildInlineTitleEditor` | `ui/shell.jsx`, `ui/model.js`, `ui/view-chrome.jsx`, `ui/drafts.jsx`, `ui/view-dialogs.jsx`, `ui/inline-title.jsx`, `ui/primitives.jsx`, `pwa.js` |
-| Routes, views, search, settings, conflicts | `handleRoute`, `handleSnapshotRoute`, `renderPagedView`, `publishPagedListView`, `publishSnapshotListView`, `renderSearchView`, `runSearch`, `renderSettingsView`, `renderViewsView`, `renderConflictsRoute` | `ui/workspace.jsx`, `ui/list-view.jsx`, `ui/list-window.js`, `ui/search-view.jsx`, `ui/settings.jsx`, `ui/views.jsx`, `ui/conflicts.jsx`, `workspace.js` for `createDataSource` (`readView`, `readDetail`, `search`, `can`, `dispose`), `parseRoute`, `buildViewQueryParams`, `buildSearchParams`, `conflicts.js` |
-| Selection, board, structure | `refreshPagedSelectionDom`, `startRowDragSession`, `executeBoardMovePlan`, `executeStructureCommand`, `buildTreeInfo` | `views.js`, `workspace.js` |
+| Routes, views, search, settings, conflicts | `handleRoute`, `handleSnapshotRoute`, `renderPagedView`, `publishPagedListView`, `publishSnapshotListView`, `renderSearchView`, `runSearch`, `renderSettingsView`, `renderViewsView`, `renderConflictsRoute` | `ui/workspace.jsx`, `ui/list-view.jsx`, `ui/list-window.js`, `ui/search-view.jsx`, `ui/board-view.jsx`, `ui/settings.jsx`, `ui/views.jsx`, `ui/conflicts.jsx`, `workspace.js` for `createDataSource` (`readView`, `readDetail`, `search`, `can`, `dispose`), `parseRoute`, `buildViewQueryParams`, `buildSearchParams`, `conflicts.js` |
+| Selection, board, structure | `buildListRowModel`, `publishPagedListView`, `refreshPagedSelectionDom`, `startBoardDragSession`, `startRowDragSession`, `executeBoardMovePlan`, `executeStructureCommand`, `buildTreeInfo` | `ui/board-view.jsx`, `ui/row-label.js`, `workspace.js` |
 | Selection toolbar, context menu | `renderSelectionToolbar`, `openContextMenuForNode`, `positionContextMenu`, `handleContextMenuItem` | `ui/selection.jsx` |
 | Capture composer and drafts | `submitComposer`, `renderDrafts`, `recoverDraft`, `handleDraftStorageEvent`, `composerViewModel`, `renderComposerModal` | `composer.js`, `drafts.js`, `ui/composer.jsx`, `ui/drafts.jsx` |
 | Bulk, selection, structure and delete dialogs | `runBulkPreview`, `applyBulkDialog`, `performDeleteSubtree`, `openStructurePicker`, `bulkDialogViewModel`, `selectionDialogViewModel`, `structurePickerViewModel`, `deleteConfirmViewModel`, `renderMigratedDialog`, `executeHistoryStep` | `bulk.js`, `history.js`, `ui/dialogs.jsx` |

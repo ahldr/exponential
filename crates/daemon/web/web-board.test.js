@@ -1900,3 +1900,42 @@ test("disposing during an active drag or pending touch long-press cancels timers
   assert.equal(touchHarness.client.sent.length, touchSent);
   assert.equal(touchHarness.app.state.drag, null);
 });
+
+test("Solid board owns the view host, keys same-title cards by ID and reuses card DOM on refresh", async () => {
+  const server = createBoardServer();
+  server.state.nodes.find((item) => item.id === "w1").title = "Same title";
+  server.state.nodes.find((item) => item.id === "w2").title = "Same title";
+  const harness = setup(server, { pathname: "/board" });
+  await openBoard(harness);
+  const doc = harness.doc;
+  const view = doc.getElementById("view");
+  const legacyHost = doc.querySelector("[data-legacy-view-host]");
+  assert.ok(legacyHost);
+  assert.equal(legacyHost.children.length, 0, "board does not mount into the legacy view host");
+  const board = view.querySelector(".exp-board");
+  assert.ok(board);
+  assert.equal(board.parentNode, view, "board is owned by the Solid workspace view");
+
+  const wrapperA = boardCardFor(doc, "w1");
+  const wrapperB = boardCardFor(doc, "w2");
+  assert.ok(wrapperA && wrapperB && wrapperA !== wrapperB);
+  const buttonA = boardCardButton(doc, "w1");
+  const buttonB = boardCardButton(doc, "w2");
+  assert.equal(buttonA.getAttribute("aria-label").startsWith("Same title"), true);
+  assert.equal(buttonB.getAttribute("aria-label").startsWith("Same title"), true);
+
+  await click(buttonA);
+  await settle();
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  assert.equal(buttonA.getAttribute("data-state"), "peek-current");
+
+  const reloaded = await harness.app.reloadCurrentRoute();
+  await settle();
+  await settle();
+  assert.equal(reloaded, true);
+  assert.equal(boardCardFor(doc, "w1"), wrapperA, "selected card wrapper keeps its DOM node");
+  assert.equal(boardCardButton(doc, "w1"), buttonA, "selected card button keeps its DOM node");
+  assert.equal(boardCardFor(doc, "w2"), wrapperB, "same-title sibling keeps its distinct DOM node");
+  assert.equal(harness.app.state.selectedKey, "a.org\u00000");
+  assert.equal(boardCardButton(doc, "w1").getAttribute("data-state"), "peek-current");
+});

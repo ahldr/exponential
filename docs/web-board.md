@@ -10,7 +10,12 @@ states and manual rank slots through shared validated commands:
   command carrying the captured source file revision; a single `node.set_rank`
   or `node.set_workflow_state` uses that command directly.
 
-Every route shares the same target and preview planner in `workspace.js`:
+The built-in Board layout renders through the Solid `ui/board-view.jsx` view
+with shell-owned `#view`; cards keep stable vault + Org ID (or source
+revision-bound unmanaged) identity across refreshes, and drag target, pending
+and selection state travel through the workspace view model rather than DOM
+patches. Every input shares the same target and preview planner in
+`workspace.js`:
 
 - **Keyboard**: `Shift+H` / `Shift+L` move the selected card to the previous or
   next visible column and append it at the bottom of that column; `Shift+J` /
