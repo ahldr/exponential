@@ -43,9 +43,12 @@ remain local; no personal vault is read.
 When Chrome is unavailable the script prints
 `{"available":false,"reason":"Chromium-family browser unavailable..."}` and
 exits `77` instead of silently passing. `offline_browser.test.mjs` locks that
-explicit skip behavior and the `--help` usage. The script is not part of
-`just check`; run `just web-offline-check` when a Chromium-family browser is
-present.
+explicit skip behavior, the `--help` usage, and redaction of the launch token
+from startup failure output, startup timeout output and navigation timeout
+errors. The script creates the temporary vault/profile inside its cleanup
+scope and fails if a non-`--keep-temp` run leaves the directory behind. The
+script is not part of `just check`; run `just web-offline-check` when a
+Chromium-family browser is present.
 
 ## Recorded release run
 
@@ -67,7 +70,7 @@ SHA-256 before and after the run (and after the offline shell load):
 - `work.org`: `16e0474b2314d3120b2c9ad4916e818002e3d6430ec231ef229f4d09866bc4c7`
 
 The release run executed via `nix develop -c just web-offline-check` completed
-in 2,509 ms with cleanup `temp_profile_removed: true`. It launched through the one-shot root URL `/?token=[redacted]`; the
+in 1,823 ms with cleanup `temp_profile_removed: true`. It launched through the one-shot root URL `/?token=[redacted]`; the
 shell replaced history to `/my-work` and later `/search?q=findme` with no
 token remaining in the URL, `history.state`, DOM attributes/outer HTML, browser
 cookies or storage. Only that single initial navigation request carried the
@@ -126,14 +129,18 @@ served HTML/CSS/JS/manifest/SW/version JSON found **0** `http://`, `https://`,
 
 CDP `Network` was enabled on the page session and the service-worker target,
 with browser-level `Target.setAutoAttach` pausing the service worker until
-`Network.enable` completed (so install/cache fetches were captured too).
+`Network.enable` completed (so install/cache fetches were captured too). The
+run asserted `autoAttachError === null`, the `/sw.js` service-worker target was
+auto-attached with `waitingForDebugger: true`, and its 22 install requests
+covered all 21 `STATIC_ASSETS` entries (plus the duplicated `/pwa-policy.js`
+import/cache request).
 
 - **65 total requests** across targets `page` and `service_worker`:
   51 before stopping the service and 14 after stopping it.
 - **0 non-loopback requests**, **0 WebSocket requests**, **0 online network
   failures**. Every request URL was on the exact loopback origin
   `http://127.0.0.1:<ephemeral>` (25 unique request paths, all local shell,
-  font, icon, `/api`, `/asset-version.json`, `/tasks?token=[redacted]`, or
+  font, icon, `/api`, `/asset-version.json`, `/?token=[redacted]`, or
   `/tasks/web5-offline-task`).
 - After stopping the release service (port confirmed closed), navigating to
   `/tasks/web5-offline-task` was served from the service-worker cache:
@@ -199,10 +206,18 @@ served the shell for `/tasks/web5-offline-task`. After boot the UI showed:
   retry`.
 - **No cached vault data:** `Offline proof task`,
   `SecretBodySentinel-6d0a7f` and the draft sentinel were absent from the
-  rendered DOM; `#view` was empty, drafts section hidden, composer closed.
-- **No offline write queue:** localStorage, sessionStorage, cookies, OPFS,
-  Cache Storage and service-worker sync tags were unchanged/empty as above
-  after the offline navigation; service worker still controlled the page;
+  rendered DOM; `#view` text was exactly `""`, drafts section
+  `hidden: true`, composer closed; New task was disabled with title
+  `Local service unavailable; start the service and retry`.
+- **No offline write queue:** a full browser-storage snapshot (localStorage,
+  sessionStorage, cookies, IndexedDB, OPFS, service-worker registrations and
+  sync tags, plus Cache Storage entry URLs/methods/status/sizes/SHA-256
+  contents) was compared before and after the offline navigation. It was
+  identical: 21 cache entries before and after with identical cache snapshot
+  SHA-256 `0622c75d7d8c2a0ad2dfe67bf348bf07f0113d90e7115ccaaeabb61aaa943c33`
+  and storage snapshot SHA-256
+  `04a56fd615cf833c4c975e535cfa783c422eb7269d605855b0a397b467ab0fac`;
+  OPFS entries `0`, sync tags `[]`; service worker still controlled the page;
   no pending mutation/composer state existed.
 - Vault file SHA-256 values were unchanged after the offline shell load.
 

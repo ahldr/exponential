@@ -120,6 +120,14 @@ function redactUrl(raw, token) {
   return url.href;
 }
 
+function sanitizeOutput(text, token = "") {
+  let result = String(text ?? "");
+  if (token) result = result.split(token).join("[redacted]");
+  result = result.replace(/^(Web access token:[ \t]*).*$/gm, "$1[redacted]");
+  result = result.replace(/([?&]token=)[^&\s"'`<>]*/gi, "$1[redacted]");
+  return result;
+}
+
 function isLoopbackUrl(raw, baseUrl) {
   if (raw.startsWith("data:") || raw.startsWith("blob:")) return false;
   try {
@@ -235,21 +243,26 @@ async function startServer(binary, fixture, timeoutMs) {
     stderr += `\nspawn error: ${error.message}`;
   });
   try {
+    let exited = null;
     const result = await waitFor(
       "web example startup",
       () => {
         if (child.exitCode !== null) {
-          throw new Error(`web example exited ${child.exitCode}: ${stderr || stdout}`);
+          exited = child.exitCode;
+          return { exited: true };
         }
         const base = /^Open (http:\/\/127\.0\.0\.1:\d+)$/m.exec(stdout);
         const token = /^Web access token: (.+)$/m.exec(stdout);
-        if (base && token) return { baseUrl: base[1], token: token[1].trim() };
+        if (base && token) return { baseUrl: base[1], token: token[1].trim(), exited: false };
         return null;
       },
       timeoutMs,
     );
+    if (result.exited) {
+      throw new Error(`web example exited ${exited}`);
+    }
     if (!/^Editing: .*enabled/m.test(stdout)) {
-      throw new Error(`expected editing-enabled release example output:\n${stdout}`);
+      throw new Error("expected editing-enabled release example output");
     }
     return {
       child,
@@ -299,7 +312,9 @@ async function startServer(binary, fixture, timeoutMs) {
     };
   } catch (error) {
     await terminateChild(child);
-    throw error;
+    const output = sanitizeOutput(`${stderr}${stdout}`).trim();
+    const message = sanitizeOutput(error && error.message ? error.message : String(error));
+    throw new Error(output ? `${message}\nchild output:\n${output}` : message);
   }
 }
 
@@ -890,6 +905,7 @@ async function evaluate(browser, expression, options = {}) {
 }
 
 async function navigate(browser, url, timeoutMs) {
+  const maskedUrl = redactUrl(url, browser.token || "");
   let loadResolve;
   const loaded = new Promise((resolve) => {
     loadResolve = resolve;
@@ -899,8 +915,8 @@ async function navigate(browser, url, timeoutMs) {
   });
   try {
     const result = await browser.client.send("Page.navigate", { url }, browser.pageSession, timeoutMs);
-    if (result.errorText) throw new Error(`navigation failed: ${result.errorText}`);
-    await withTimeout(loaded, timeoutMs, `page load ${redactUrl(url, "")}`);
+    if (result.errorText) throw new Error(`navigation failed: ${result.errorText} (${maskedUrl})`);
+    await withTimeout(loaded, timeoutMs, `page load ${maskedUrl}`);
   } finally {
     remove();
   }
@@ -1404,18 +1420,122 @@ function params_draft_text() {
   return `${DRAFT_SENTINEL} — do not submit`;
 }
 
-async function offlineCheck(browser, log, baseUrl, timeoutMs) {
-  const before = await evaluate(
+async function snapshotStorage(browser) {
+  return evaluate(
     browser,
-    `(() => {
-      const local = {};
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index);
-        local[key] = localStorage.getItem(key);
+    `(async () => {
+      const local = [];
+      for (const key of Object.keys(localStorage).sort()) {
+        local.push([key, localStorage.getItem(key)]);
       }
-      return { local, cookies: document.cookie, url: location.href };
+      const session = [];
+      for (const key of Object.keys(sessionStorage).sort()) {
+        session.push([key, sessionStorage.getItem(key)]);
+      }
+      let indexed = [];
+      let indexedError = null;
+      try {
+        indexed = (await indexedDB.databases())
+          .map((entry) => ({ name: entry.name, version: entry.version }))
+          .sort((left, right) => String(left.name).localeCompare(String(right.name)));
+      } catch (error) {
+        indexedError = String(error);
+      }
+      const opfs = [];
+      let opfsError = null;
+      try {
+        const root = await navigator.storage.getDirectory();
+        async function walk(directory, prefix) {
+          for await (const [name, handle] of directory.entries()) {
+            const entryPath = prefix + name;
+            if (handle.kind === "file") {
+              const file = await handle.getFile();
+              opfs.push({ path: entryPath, size: file.size });
+            } else {
+              await walk(handle, entryPath + "/");
+            }
+          }
+        }
+        await walk(root, "");
+        opfs.sort((left, right) => left.path.localeCompare(right.path));
+      } catch (error) {
+        opfsError = String(error);
+      }
+      async function digest(bytes) {
+        if (globalThis.crypto && crypto.subtle) {
+          const buffer = await crypto.subtle.digest("SHA-256", bytes);
+          return Array.from(new Uint8Array(buffer))
+            .map((byte) => byte.toString(16).padStart(2, "0"))
+            .join("");
+        }
+        let hash = 2166136261;
+        for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
+        return "fnv:" + (hash >>> 0).toString(16).padStart(8, "0");
+      }
+      const cacheSnapshots = [];
+      for (const name of (await caches.keys()).sort()) {
+        const cache = await caches.open(name);
+        const entries = [];
+        for (const request of await cache.keys()) {
+          const response = await cache.match(request);
+          const bytes = response
+            ? new Uint8Array(await response.arrayBuffer())
+            : new Uint8Array(0);
+          entries.push({
+            url: request.url,
+            method: request.method,
+            status: response ? response.status : null,
+            bytes: bytes.length,
+            sha256: await digest(bytes),
+          });
+        }
+        entries.sort((left, right) => left.url.localeCompare(right.url));
+        cacheSnapshots.push({ name, entries });
+      }
+      cacheSnapshots.sort((left, right) => left.name.localeCompare(right.name));
+      const registrations = [];
+      const syncTags = [];
+      if (navigator.serviceWorker) {
+        for (const registration of await navigator.serviceWorker.getRegistrations()) {
+          const worker = registration.active || registration.waiting || registration.installing;
+          let tags = [];
+          try {
+            if (registration.sync) tags = await registration.sync.getTags();
+          } catch (error) {
+            tags = ["unavailable:" + String(error)];
+          }
+          syncTags.push(...tags);
+          registrations.push({
+            scope: registration.scope,
+            script_url: worker ? worker.scriptURL : null,
+            active: registration.active ? registration.active.state : null,
+            waiting: registration.waiting ? registration.waiting.state : null,
+            installing: registration.installing ? registration.installing.state : null,
+            sync_tags: tags,
+          });
+        }
+      }
+      registrations.sort((left, right) => String(left.scope).localeCompare(String(right.scope)));
+      syncTags.sort();
+      return {
+        local,
+        session,
+        cookies: document.cookie,
+        indexed_dbs: indexed,
+        indexed_error: indexedError,
+        opfs,
+        opfs_error: opfsError,
+        caches: cacheSnapshots,
+        service_workers: registrations,
+        sync_tags: syncTags,
+      };
     })()`,
+    { timeoutMs: 20_000 },
   );
+}
+
+async function offlineCheck(browser, log, baseUrl, timeoutMs) {
+  const before = await snapshotStorage(browser);
   const responsesBefore = log.responses.length;
   const requestsBefore = log.requests.length;
   const failuresBefore = log.failures.length;
@@ -1466,39 +1586,7 @@ async function offlineCheck(browser, log, baseUrl, timeoutMs) {
       ),
     timeoutMs,
   );
-  const after = await evaluate(
-    browser,
-    `(async () => {
-      const local = {};
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index);
-        local[key] = localStorage.getItem(key);
-      }
-      let opfsEntries = 0;
-      try {
-        const root = await navigator.storage.getDirectory();
-        async function count(directory) {
-          for await (const [, handle] of directory.entries()) {
-            if (handle.kind === "file") opfsEntries += 1;
-            else await count(handle);
-          }
-        }
-        await count(root);
-      } catch (error) {
-        opfsEntries = -1;
-      }
-      let syncTags = [];
-      try {
-        const registrations = await navigator.serviceWorker.getRegistrations();
-        for (const registration of registrations) {
-          if (registration.sync) syncTags = syncTags.concat(await registration.sync.getTags());
-        }
-      } catch (error) {
-        syncTags = ["unavailable:" + String(error)];
-      }
-      return { local, cookies: document.cookie, opfsEntries, syncTags };
-    })()`,
-  );
+  const after = await snapshotStorage(browser);
   const offlineRequests = log.requests.slice(requestsBefore);
   const offlineFailures = log.failures.slice(failuresBefore);
   const offlineResponses = log.responses.slice(responsesBefore);
@@ -1508,12 +1596,35 @@ async function offlineCheck(browser, log, baseUrl, timeoutMs) {
   const servedFromServiceWorker =
     Boolean(documentResponse && documentResponse.fromServiceWorker) ||
     offlineResponses.some((entry) => entry.url === `${baseUrl}/tasks/web5-offline-task` && entry.fromServiceWorker);
-  const localChanged =
-    JSON.stringify(before.local) !== JSON.stringify(after.local) ||
-    before.cookies !== after.cookies;
-  if (localChanged) throw new Error("offline shell changed browser storage (possible offline write queue)");
-  if (after.opfsEntries !== 0) throw new Error(`offline shell created OPFS entries: ${after.opfsEntries}`);
-  if (after.syncTags.length > 0) throw new Error(`offline shell registered background sync: ${JSON.stringify(after.syncTags)}`);
+  const changedParts = [];
+  for (const key of [
+    "local",
+    "session",
+    "cookies",
+    "indexed_dbs",
+    "indexed_error",
+    "opfs",
+    "opfs_error",
+    "caches",
+    "service_workers",
+    "sync_tags",
+  ]) {
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) changedParts.push(key);
+  }
+  if (changedParts.length > 0) {
+    throw new Error(`offline shell changed browser storage: ${changedParts.join(", ")}`);
+  }
+  if (after.opfs.length !== 0 || after.opfs_error) {
+    throw new Error(`offline shell has OPFS entries or read error: ${after.opfs.length}/${after.opfs_error}`);
+  }
+  if (after.indexed_dbs.length !== 0 || after.indexed_error) {
+    throw new Error(`offline shell has IndexedDB entries or read error: ${after.indexed_dbs.length}/${after.indexed_error}`);
+  }
+  if (after.sync_tags.length > 0) {
+    throw new Error(`offline shell registered background sync: ${JSON.stringify(after.sync_tags)}`);
+  }
+  const countCacheEntries = (snapshot) =>
+    snapshot.caches.reduce((total, cache) => total + cache.entries.length, 0);
   return {
     state,
     served_from_service_worker: servedFromServiceWorker,
@@ -1525,9 +1636,16 @@ async function offlineCheck(browser, log, baseUrl, timeoutMs) {
       canceled: entry.canceled,
       blocked_reason: entry.blockedReason,
     })),
-    storage_unchanged: !localChanged,
-    opfs_entries: after.opfsEntries,
-    sync_tags: after.syncTags,
+    storage_unchanged: true,
+    cache_unchanged: JSON.stringify(before.caches) === JSON.stringify(after.caches),
+    cache_entry_count_before: countCacheEntries(before),
+    cache_entry_count_after: countCacheEntries(after),
+    cache_snapshot_sha256_before: sha256(JSON.stringify(before.caches)),
+    cache_snapshot_sha256_after: sha256(JSON.stringify(after.caches)),
+    storage_snapshot_sha256_before: sha256(JSON.stringify(before)),
+    storage_snapshot_sha256_after: sha256(JSON.stringify(after)),
+    opfs_entries: after.opfs.length,
+    sync_tags: after.sync_tags,
   };
 }
 
@@ -1585,24 +1703,31 @@ async function main() {
   }
   const binVersion = spawnSync(chrome, ["--version"], { encoding: "utf8" });
   const chromeVersionLine = (binVersion.stdout || "").trim();
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-offline-"));
-  const profile = path.join(tempRoot, "profile");
-  fs.mkdirSync(profile, { mode: 0o700 });
-  fs.chmodSync(profile, 0o700);
-  const fixture = writeFixtureVault(tempRoot);
+  let tempRoot = null;
   let server = null;
   let browser = null;
   let result = null;
+  let primaryError = null;
+  let secretToken = "";
   const startedAt = Date.now();
   try {
+    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-offline-"));
+    const profile = path.join(tempRoot, "profile");
+    fs.mkdirSync(profile, { mode: 0o700 });
+    fs.chmodSync(profile, 0o700);
+    const fixture = writeFixtureVault(tempRoot);
     server = await startServer(options.binary, fixture, DEFAULT_START_TIMEOUT_MS);
     const baseUrl = server.baseUrl;
     const token = server.token;
+    secretToken = token;
     const servedAudit = await auditServedAssets(baseUrl);
     browser = await launchBrowser(chrome, profile, DEFAULT_START_TIMEOUT_MS);
     browser.token = token;
     const log = new NetworkLog(browser.client);
     await setupPage(browser, log, options.timeout);
+    if (log.autoAttachError !== null) {
+      throw new Error(`service-worker target auto-attach failed: ${log.autoAttachError}`);
+    }
     const browserVersion = await browser.client.send("Browser.getVersion");
     const launchUrl = `${baseUrl}/?token=${encodeURIComponent(token)}`;
     await navigate(browser, launchUrl, options.timeout);
@@ -1672,6 +1797,34 @@ async function main() {
     if (onlineLogEntries.length > 0) {
       throw new Error(`online CSP/security log entries: ${JSON.stringify(onlineLogEntries)}`);
     }
+    if (log.autoAttachError !== null) {
+      throw new Error(`service-worker target auto-attach failed: ${log.autoAttachError}`);
+    }
+    const serviceWorkerTarget = log.attachedTargets.find(
+      (target) =>
+        target.type === "service_worker" &&
+        target.url === `${baseUrl}/sw.js` &&
+        typeof target.sessionId === "string",
+    );
+    if (!serviceWorkerTarget || serviceWorkerTarget.waitingForDebugger !== true) {
+      throw new Error(
+        `service worker target was not paused and auto-attached before install: ${JSON.stringify(log.attachedTargets)}`,
+      );
+    }
+    const serviceWorkerRequests = log.requests.filter((entry) => entry.target === "service_worker");
+    const serviceWorkerFetchPaths = new Set(
+      serviceWorkerRequests
+        .filter((entry) => entry.method === "GET")
+        .map((entry) => new URL(entry.url).pathname),
+    );
+    const missingServiceWorkerAssets = policy.STATIC_ASSETS.filter(
+      (asset) => !serviceWorkerFetchPaths.has(asset),
+    );
+    if (missingServiceWorkerAssets.length > 0) {
+      throw new Error(
+        `service worker install fetch log missing allowlisted assets: ${missingServiceWorkerAssets.join(", ")}`,
+      );
+    }
 
     await server.stop();
     server = null;
@@ -1699,8 +1852,28 @@ async function main() {
     }
     if (state.gate_hidden !== true) offlineErrors.push("offline connection gate is not hidden");
     if (state.new_task_disabled !== true) offlineErrors.push("offline New task control is not disabled");
+    if (state.new_task_title !== "Local service unavailable; start the service and retry") {
+      offlineErrors.push(`offline New task reason ${JSON.stringify(state.new_task_title)}`);
+    }
     if (state.has_vault_title || state.has_body_sentinel) {
       offlineErrors.push("offline shell displays cached vault content");
+    }
+    if (state.has_draft_text !== false) {
+      offlineErrors.push("offline shell displays draft content as cached vault data");
+    }
+    if (state.view_text !== "") {
+      offlineErrors.push(`offline view is not empty: ${JSON.stringify(state.view_text)}`);
+    }
+    if (state.drafts_hidden !== true) offlineErrors.push("offline drafts section is not hidden");
+    if (
+      !Array.isArray(state.caches) ||
+      state.caches.length !== 1 ||
+      state.caches[0] !== servedAudit.expected_cache_name
+    ) {
+      offlineErrors.push(`unexpected offline caches ${JSON.stringify(state.caches)}`);
+    }
+    if (!offline.storage_unchanged || !offline.cache_unchanged) {
+      offlineErrors.push("offline shell changed browser storage or Cache Storage");
     }
     if (state.controller !== true) offlineErrors.push("offline shell lost service worker controller");
     if ((state.session_keys || []).length > 0) offlineErrors.push("offline shell wrote sessionStorage");
@@ -1785,6 +1958,10 @@ async function main() {
         ],
         auto_attach_error: log.autoAttachError,
         auto_attached_targets: log.attachedTargets.filter((target) => target.sessionId),
+        service_worker_auto_attached: true,
+        service_worker_auto_attach_waiting_for_debugger: serviceWorkerTarget.waitingForDebugger,
+        service_worker_install_request_count: serviceWorkerRequests.length,
+        service_worker_static_assets_covered: policy.STATIC_ASSETS.length,
       },
       flow,
       storage: {
@@ -1818,16 +1995,21 @@ async function main() {
         document_response: offline.document_response,
         state,
         storage_unchanged: offline.storage_unchanged,
+        cache_unchanged: offline.cache_unchanged,
+        cache_entry_count_before: offline.cache_entry_count_before,
+        cache_entry_count_after: offline.cache_entry_count_after,
+        cache_snapshot_sha256_before: offline.cache_snapshot_sha256_before,
+        cache_snapshot_sha256_after: offline.cache_snapshot_sha256_after,
+        storage_snapshot_sha256_before: offline.storage_snapshot_sha256_before,
+        storage_snapshot_sha256_after: offline.storage_snapshot_sha256_after,
         opfs_entries: offline.opfs_entries,
         sync_tags: offline.sync_tags,
         offline_request_count: offline.offline_request_count,
         offline_failed_requests: offline.offline_failed_requests,
       },
-      cleanup: {
-        keep_temp: options.keepTemp,
-        temp_root: options.keepTemp ? tempRoot : null,
-      },
     };
+  } catch (error) {
+    primaryError = error;
   } finally {
     if (browser) {
       try {
@@ -1843,12 +2025,37 @@ async function main() {
         // Best effort.
       }
     }
-    if (!options.keepTemp) await removeDirectory(tempRoot);
+    if (!options.keepTemp && tempRoot) await removeDirectory(tempRoot);
+  }
+  if (!options.keepTemp && tempRoot && fs.existsSync(tempRoot)) {
+    const cleanupMessage = `temporary profile/vault directory was not removed after cleanup: ${tempRoot}`;
+    if (primaryError) {
+      throw new Error(sanitizeOutput(`${primaryError.message || primaryError}; ${cleanupMessage}`, secretToken));
+    }
+    throw new Error(cleanupMessage);
+  }
+  if (primaryError) {
+    throw new Error(
+      sanitizeOutput(primaryError && primaryError.message ? primaryError.message : String(primaryError), secretToken),
+    );
   }
   if (result) {
-    result.cleanup.temp_profile_removed = !fs.existsSync(tempRoot);
+    const removed = !tempRoot || !fs.existsSync(tempRoot);
+    if (!options.keepTemp && !removed) {
+      throw new Error(`temporary profile/vault directory was not removed after cleanup: ${tempRoot}`);
+    }
+    result.cleanup = {
+      keep_temp: options.keepTemp,
+      temp_root: options.keepTemp ? tempRoot : null,
+      temp_profile_removed: options.keepTemp ? false : removed,
+    };
     console.log(JSON.stringify(result, null, 2));
   }
 }
 
-await main();
+const isMain =
+  typeof process.argv[1] === "string" &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) await main();
+
+export { navigate, sanitizeOutput, snapshotStorage, startServer };
