@@ -802,6 +802,50 @@ test("keyboard, palette and pointer dispatch the same command once", async () =>
   assert.equal(doc.getElementById("help-layer").hidden, false);
 });
 
+test("repeated palette open/close cycles keep one dispatch and overlays suppress IME keys", async () => {
+  const { doc, app } = await setup();
+  const view = doc.getElementById("view");
+  const helpDispatches = () =>
+    app.state.commandLog.filter((entry) => entry.commandId === "help.open");
+  for (let cycle = 0; cycle < 10; cycle += 1) {
+    view.focus();
+    const open = keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
+    assert.equal(open.defaultPrevented, true);
+    assert.equal(doc.getElementById("palette-layer").hidden, false);
+    assert.equal(doc.activeElement, doc.getElementById("palette-input"));
+    keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
+    assert.equal(doc.getElementById("palette-layer").hidden, true);
+  }
+  const helpBefore = helpDispatches().length;
+  keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
+  const input = doc.getElementById("palette-input");
+  fire(doc, "compositionstart");
+  const composingEnter = keydown(doc, input, "Enter", { key: "Enter", isComposing: true });
+  assert.equal(composingEnter.defaultPrevented, false);
+  assert.equal(doc.getElementById("palette-layer").hidden, false);
+  fire(doc, "compositionend");
+  input.value = "keyboard help";
+  fire(input, "input");
+  const enter = keydown(doc, input, "Enter", { key: "Enter" });
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(helpDispatches().length, helpBefore + 1);
+  const accepts = app.state.commandLog.filter((entry) => entry.commandId === "palette.accept");
+  assert.equal(accepts.length, 1);
+  assert.equal(helpDispatches()[helpDispatches().length - 1].source, "palette");
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  fire(doc, "compositionstart");
+  const composingEscape = keydown(doc, doc.getElementById("help-search"), "Escape", {
+    key: "Escape",
+    isComposing: true,
+  });
+  assert.equal(composingEscape.defaultPrevented, false);
+  assert.equal(doc.getElementById("help-layer").hidden, false);
+  assert.equal(helpDispatches().length, helpBefore + 1);
+  fire(doc, "compositionend");
+  keydown(doc, doc.getElementById("help-search"), "Escape", { key: "Escape" });
+  assert.equal(doc.getElementById("help-layer").hidden, true);
+});
+
 test("macOS Option resolution ignores non-macOS platforms and AltGraph events", async () => {
   const nonMac = await setup({ platform: "Linux x86_64" });
   const nonMacOption = keydown(

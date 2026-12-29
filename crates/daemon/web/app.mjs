@@ -424,11 +424,6 @@ function mountApp(options, launch, ui, actions) {
   if (routeHost) LegacyHosts.buildRouteShell(doc, routeHost);
   const draftsHost = doc.querySelector('[data-legacy-host="drafts"]');
   if (draftsHost) LegacyHosts.buildDraftsSidebar(doc, draftsHost);
-  const overlayHost = doc.querySelector('[data-legacy-host="overlays"]');
-  if (overlayHost) {
-    overlayHost.append(LegacyHosts.buildPaletteOverlay(doc));
-    overlayHost.append(LegacyHosts.buildHelpOverlay(doc));
-  }
   const tokenInput = doc.querySelector("#token");
   const launchToken = launch.stripped ? launch.token : "";
   if (tokenInput && launchToken) tokenInput.value = launchToken;
@@ -452,10 +447,8 @@ function mountApp(options, launch, ui, actions) {
   const modeIndicator = doc.querySelector("#mode-indicator");
   const paletteLayer = doc.querySelector("#palette-layer");
   const paletteInput = doc.querySelector("#palette-input");
-  const paletteListbox = doc.querySelector("#palette-listbox");
   const paletteFooter = doc.querySelector("#palette-footer");
   const paletteClose = doc.querySelector("#palette-close");
-  const paletteStatus = doc.querySelector("#palette-status");
   const helpLayer = doc.querySelector("#help-layer");
   const helpSearch = doc.querySelector("#help-search");
   const helpContent = doc.querySelector("#help-content");
@@ -479,6 +472,26 @@ function mountApp(options, launch, ui, actions) {
     modalRoot.setAttribute("id", "modal-root");
     modalRoot.className = "exp-modal-root";
     if (doc.body && typeof doc.body.append === "function") doc.body.append(modalRoot);
+  }
+
+  function clearLegacyModalDom() {
+    if (!modalRoot) return;
+    for (const child of Array.from(modalRoot.children || [])) {
+      if (
+        child &&
+        typeof child.getAttribute === "function" &&
+        child.getAttribute("data-legacy-modal") === "true"
+      ) {
+        if (typeof child.remove === "function") child.remove();
+        else if (modalRoot.removeChild) modalRoot.removeChild(child);
+      }
+    }
+  }
+
+  function appendLegacyModalLayer(layer) {
+    if (!layer || !modalRoot) return;
+    layer.setAttribute("data-legacy-modal", "true");
+    modalRoot.append(layer);
   }
   const favoriteViewButton = doc.querySelector("#favorite-view");
   const viewOverflowButton = doc.querySelector("#view-overflow");
@@ -592,6 +605,8 @@ function mountApp(options, launch, ui, actions) {
     commandLog: [],
     domainParity: null,
     helpModel: null,
+    helpOpen: false,
+    helpQuery: "",
     localDrafts: new Map(),
     editBases: new Map(),
     drafts: [],
@@ -1745,7 +1760,7 @@ function mountApp(options, launch, ui, actions) {
     state.selectionDialog = null;
     state.selectionBusy = false;
     state.modalFocusKey = null;
-    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    clearLegacyModalDom();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
       const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
@@ -2623,7 +2638,7 @@ function mountApp(options, launch, ui, actions) {
     if (!dialog) return false;
     state.bulkDialog = null;
     state.modalFocusKey = null;
-    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    clearLegacyModalDom();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
       const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
@@ -2694,7 +2709,7 @@ function mountApp(options, launch, ui, actions) {
     const saved = { actionId: dialog.actionId, value: dialog.value };
     state.bulkDialog = null;
     state.modalFocusKey = null;
-    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    clearLegacyModalDom();
     syncBackgroundInert();
     if (engine) {
       const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
@@ -2720,7 +2735,7 @@ function mountApp(options, launch, ui, actions) {
     }
     state.bulkDialog = null;
     state.modalFocusKey = null;
-    if (modalRoot && typeof modalRoot.replaceChildren === "function") modalRoot.replaceChildren();
+    clearLegacyModalDom();
     syncBackgroundInert();
     if (engine) {
       const top = typeof engine.topLayer === "function" ? engine.topLayer() : null;
@@ -8146,7 +8161,7 @@ function mountApp(options, launch, ui, actions) {
     if (!element) return true;
     if (
       paletteLayer &&
-      paletteLayer.hidden &&
+      !(paletteModel && paletteModel.getState().open) &&
       (element === paletteLayer ||
         nodeWithin(element, paletteLayer) ||
         isOverlayControlActive(element, [paletteInput, paletteFooter, paletteClose]))
@@ -8154,8 +8169,8 @@ function mountApp(options, launch, ui, actions) {
       return true;
     }
     if (
+      !state.helpOpen &&
       helpLayer &&
-      helpLayer.hidden &&
       (element === helpLayer ||
         nodeWithin(element, helpLayer) ||
         isOverlayControlActive(element, [helpSearch, helpClose]))
@@ -8460,7 +8475,7 @@ function mountApp(options, launch, ui, actions) {
 
   function syncBackgroundInert() {
     const paletteOpen = Boolean(paletteModel && paletteModel.getState().open);
-    const helpOpen = Boolean(helpLayer && !helpLayer.hidden);
+    const helpOpen = Boolean(state.helpOpen);
     const keymapOpen = state.keymapDialogs.length > 0;
     const modalOpen = modalOverlayOpen();
     const narrowPeekOpen = Boolean(state.peekOpen && detectCompactLayout());
@@ -8515,17 +8530,17 @@ function mountApp(options, launch, ui, actions) {
     if (doc.body && active === doc.body) return true;
     if (
       paletteLayer &&
-      paletteLayer.hidden &&
+      !(paletteModel && paletteModel.getState().open) &&
       isOverlayControlActive(active, [paletteInput, paletteFooter, paletteClose])
     ) {
       return true;
     }
-    if (helpLayer && !helpLayer.hidden && nodeContains(helpLayer, active)) {
+    if (state.helpOpen && helpLayer && nodeContains(helpLayer, active)) {
       return false;
     }
     if (
+      !state.helpOpen &&
       helpLayer &&
-      helpLayer.hidden &&
       isOverlayControlActive(active, [helpSearch, helpClose])
     ) {
       return true;
@@ -8555,18 +8570,18 @@ function mountApp(options, launch, ui, actions) {
     ) {
       return true;
     }
-    if (helpLayer && !helpLayer.hidden && nodeContains(helpLayer, active)) return true;
+    if (state.helpOpen && helpLayer && nodeContains(helpLayer, active)) return true;
     if (isHiddenFocusTarget(active)) return false;
     if (modalOverlayOpen() && modalRoot && nodeContains(modalRoot, active)) {
       return true;
     }
     if (insideModalRoot(active)) return true;
-    if (!paletteLayer || paletteLayer.hidden) {
+    if (!paletteModel || !paletteModel.getState().open) {
       if (active === paletteInput || active === paletteFooter || active === paletteClose) {
         return false;
       }
     }
-    if (!helpLayer || helpLayer.hidden) {
+    if (!state.helpOpen) {
       if (active === helpSearch || active === helpClose) return false;
     }
     if (
@@ -8985,15 +9000,51 @@ function mountApp(options, launch, ui, actions) {
     if (paletteInput && typeof paletteInput.focus === "function") paletteInput.focus();
   }
 
+  function publishPalette() {
+    if (!paletteModel) {
+      ui.setPalette({
+        open: false,
+        commandLine: false,
+        displayQuery: "",
+        activeId: "",
+        sections: [],
+        noMatches: false,
+        message: "",
+        status: "",
+      });
+      return;
+    }
+    const snap = paletteModel.snapshot();
+    const results = snap.results || {};
+    const sections = (Array.isArray(results.sections) ? results.sections : []).map((section) => ({
+      label: section.label,
+      moreCount: section.moreCount,
+      items: (Array.isArray(section.items) ? section.items : []).map((item) => ({
+        id: item.id,
+        commandId: item.commandId || null,
+        title: item.title,
+        keys: item.keys || "",
+        enabled: Boolean(item.enabled),
+        reason: item.reason || null,
+      })),
+    }));
+    ui.setPalette({
+      open: Boolean(snap.open),
+      commandLine: Boolean(snap.commandLine),
+      displayQuery: snap.commandLine ? `:${snap.query || ""}` : snap.query || "",
+      activeId: snap.activeItem ? snap.activeItem.id : "",
+      sections,
+      noMatches: Boolean(results.noMatches),
+      message: results.message || "",
+      status: snap.lastAnnouncement || "",
+    });
+  }
+
   function renderPalette() {
     if (!engine || !paletteModel) return;
     const snap = paletteModel.snapshot();
     if (!snap.open) {
-      if (paletteLayer) paletteLayer.hidden = true;
-      if (paletteInput) {
-        paletteInput.setAttribute("aria-expanded", "false");
-        paletteInput.setAttribute("aria-activedescendant", "");
-      }
+      publishPalette();
       syncBackgroundInert();
       return;
     }
@@ -9003,62 +9054,71 @@ function mountApp(options, launch, ui, actions) {
       pageCount: snap.depth,
       commandLine: snap.commandLine,
     });
-    if (paletteLayer) paletteLayer.hidden = false;
-    const active = snap.activeItem;
-    if (paletteInput) {
-      const display = snap.commandLine ? `:${snap.query}` : snap.query;
-      if (paletteInput.value !== display) paletteInput.value = display;
-      paletteInput.setAttribute("aria-expanded", "true");
-      paletteInput.setAttribute("aria-activedescendant", active ? active.id : "");
+    publishPalette();
+  }
+
+  function handlePaletteInput(raw) {
+    if (!paletteModel) return;
+    const text = String(raw === undefined || raw === null ? "" : raw);
+    const value =
+      paletteModel.getState().commandLine && text.startsWith(":") ? text.slice(1) : text;
+    paletteModel.setQuery(value);
+    renderPalette();
+  }
+
+  function handlePaletteItemClick(itemId) {
+    if (!paletteModel || !engine) return;
+    const snap = paletteModel.snapshot();
+    const visible = (snap.results && snap.results.visibleItems) || [];
+    const index = visible.findIndex((entry) => entry.id === itemId);
+    if (index < 0) return;
+    const activeIndex = paletteModel.snapshot().activeIndex;
+    paletteModel.move(index - (activeIndex >= 0 ? activeIndex : 0));
+    renderPalette();
+    engine.invoke("palette.accept", {
+      source: "pointer",
+      target: engine.targetFor("palette.accept", 1),
+      args: {},
+    });
+  }
+
+  function handlePaletteClose() {
+    if (!engine) return;
+    engine.invoke("palette.close", {
+      source: "pointer",
+      target: engine.targetFor("palette.close", 1),
+      args: {},
+    });
+  }
+
+  function publishHelp() {
+    if (!registry || !keymap || !engine) {
+      ui.setHelp({
+        open: Boolean(state.helpOpen),
+        query: state.helpQuery || "",
+      });
+      return;
     }
-    if (paletteListbox) {
-      paletteListbox.replaceChildren();
-      const visible = snap.results.visibleItems;
-      for (const section of snap.results.sections) {
-        const header = element("li", "palette-section-label", section.label);
-        header.setAttribute("role", "presentation");
-        paletteListbox.append(header);
-        for (const item of section.items) {
-          const row = element("li", "palette-item");
-          row.id = item.id;
-          row.setAttribute("role", "option");
-          row.setAttribute("aria-selected", String(active && active.id === item.id));
-          row.setAttribute("aria-disabled", String(!item.enabled));
-          if (!item.enabled) row.classList.add("disabled");
-          row.append(element("span", "palette-item-title", item.title));
-          if (item.keys) row.append(element("span", "palette-item-keys", item.keys));
-          if (!item.enabled && item.reason) {
-            row.append(element("span", "palette-item-reason", item.reason));
-          }
-          if (item.commandId) {
-            row.addEventListener("click", () => {
-              const index = visible.findIndex((entry) => entry.id === item.id);
-              if (index < 0) return;
-              const activeIndex = paletteModel.snapshot().activeIndex;
-              paletteModel.move(index - (activeIndex >= 0 ? activeIndex : 0));
-              renderPalette();
-              engine.invoke("palette.accept", {
-                source: "pointer",
-                target: engine.targetFor("palette.accept", 1),
-                args: {},
-              });
-            });
-          }
-          paletteListbox.append(row);
-        }
-        if (section.moreCount > 0) {
-          const more = element("li", "palette-more", `+${section.moreCount} more`);
-          more.setAttribute("role", "presentation");
-          paletteListbox.append(more);
-        }
-      }
-      if (snap.results.noMatches) {
-        paletteListbox.append(
-          element("li", "palette-empty", snap.results.message || "No commands match.")
-        );
-      }
-    }
-    if (paletteStatus) paletteStatus.textContent = snap.lastAnnouncement || "";
+    const base = Modules.help.buildHelpModel({
+      registry,
+      keymap,
+      context: engine.getContext(),
+      platform,
+    });
+    state.helpModel = base;
+    const query = state.helpQuery || "";
+    const filtered = query ? Modules.help.filterHelp(base, query) : base;
+    ui.setHelp({
+      open: Boolean(state.helpOpen),
+      query,
+      remapText: Modules.help.remapEntryText(base),
+      groups: filtered.groups || [],
+      contextNotes: filtered.contextNotes || [],
+      fixedKeys: filtered.fixedKeys || [],
+      layerKeys: filtered.layerKeys || [],
+      browserConflicts: filtered.browserConflicts || [],
+      browserFallbacks: filtered.browserFallbacks || [],
+    });
   }
 
   function openHelp() {
@@ -9069,107 +9129,35 @@ function mountApp(options, launch, ui, actions) {
       returnTarget: currentReturnTarget(),
       data: {},
     });
-    if (helpLayer) helpLayer.hidden = false;
+    state.helpOpen = true;
+    state.helpQuery = "";
+    publishHelp();
     syncBackgroundInert();
-    if (helpSearch) {
-      helpSearch.value = "";
-      if (typeof helpSearch.focus === "function") helpSearch.focus();
-    }
-    renderHelp("");
+    if (helpSearch && typeof helpSearch.focus === "function") helpSearch.focus();
     announce("Keyboard help opened.");
   }
 
-  function renderHelp(query) {
-    if (!helpContent || !registry || !keymap || !engine) return;
-    const base = Modules.help.buildHelpModel({
-      registry,
-      keymap,
-      context: engine.getContext(),
-      platform,
+  function handleHelpInput(value) {
+    state.helpQuery = String(value === undefined || value === null ? "" : value);
+    publishHelp();
+  }
+
+  function handleHelpRemap() {
+    if (!engine) return;
+    engine.invoke("help.remap.open", {
+      source: "pointer",
+      target: engine.targetFor("help.remap.open", 1),
+      args: {},
     });
-    state.helpModel = base;
-    const filtered = query ? Modules.help.filterHelp(base, query) : base;
-    helpContent.replaceChildren();
-    const addLine = (tag, className, text) => {
-      const node = element(tag, className, text);
-      helpContent.append(node);
-      return node;
-    };
-    addLine("p", "help-remap", Modules.help.remapEntryText(base));
-    const remapButton = element("button", "exp-btn exp-btn-secondary exp-btn-sm help-remap-open", "Remap shortcuts…");
-    remapButton.type = "button";
-    remapButton.id = "help-remap-open";
-    remapButton.setAttribute("data-focus-key", "help-remap-open");
-    remapButton.addEventListener("click", () => {
-      if (!engine) return;
-      engine.invoke("help.remap.open", {
-        source: "pointer",
-        target: engine.targetFor("help.remap.open", 1),
-        args: {},
-      });
+  }
+
+  function handleHelpClose() {
+    if (!engine) return;
+    engine.invoke("help.close", {
+      source: "pointer",
+      target: engine.targetFor("help.close", 1),
+      args: {},
     });
-    helpContent.append(remapButton);
-    if (filtered.groups.length === 0) {
-      addLine("p", "help-empty", "No shortcuts match.");
-    }
-    for (const group of filtered.groups) {
-      addLine("h3", "help-heading", group.title);
-      const list = element("ul", "help-list");
-      for (const entry of group.entries) {
-        const warnings = entry.warnings.map((warning) => ` ${warning.message}`).join("");
-        const reason = entry.reason ? ` — ${entry.reason}` : "";
-        list.append(
-          element(
-            "li",
-            entry.enabled ? "help-entry" : "help-entry disabled",
-            `${entry.title} — ${entry.keysLabel}${reason}${warnings}`
-          )
-        );
-      }
-      helpContent.append(list);
-    }
-    if (filtered.contextNotes && filtered.contextNotes.length > 0) {
-      addLine("h3", "help-heading", "Context differences");
-      const notes = element("ul", "help-list");
-      for (const note of filtered.contextNotes) {
-        notes.append(element("li", "", `${note.key}: ${note.note}`));
-      }
-      helpContent.append(notes);
-    }
-    if (filtered.fixedKeys && filtered.fixedKeys.length > 0) {
-      addLine("h3", "help-heading", "Fixed keys");
-      const fixed = element("ul", "help-list");
-      for (const entry of filtered.fixedKeys) {
-        fixed.append(element("li", "", `${entry.keys}: ${entry.action}`));
-      }
-      helpContent.append(fixed);
-    }
-    if (filtered.layerKeys && filtered.layerKeys.length > 0) {
-      addLine("h3", "help-heading", "Overlay keys");
-      const layerList = element("ul", "help-list");
-      for (const entry of filtered.layerKeys) {
-        layerList.append(element("li", "", `${entry.section} ${entry.keys}: ${entry.action}`));
-      }
-      helpContent.append(layerList);
-    }
-    if (filtered.browserConflicts && filtered.browserConflicts.length > 0) {
-      addLine("h3", "help-heading", "Browser-reserved conflicts");
-      const conflicts = element("ul", "help-list");
-      for (const entry of filtered.browserConflicts) {
-        conflicts.append(
-          element("li", "", `${entry.chord} — ${entry.reason} ${entry.fallback}`)
-        );
-      }
-      helpContent.append(conflicts);
-    }
-    if (filtered.browserFallbacks && filtered.browserFallbacks.length > 0) {
-      addLine("h3", "help-heading", "Browser fallbacks");
-      const fallbacks = element("ul", "help-list");
-      for (const entry of filtered.browserFallbacks) {
-        fallbacks.append(element("li", "", `${entry.chord} — ${entry.note}`));
-      }
-      helpContent.append(fallbacks);
-    }
   }
 
   function resolveEditTarget(target) {
@@ -9754,7 +9742,7 @@ function mountApp(options, launch, ui, actions) {
     if (!modalRoot) return;
     const picker = state.structurePicker;
     if (!picker) return;
-    modalRoot.replaceChildren();
+    clearLegacyModalDom();
     const layer = element("div", "exp-picker-layer exp-structure-layer");
     const scrim = element("div", "exp-scrim");
     scrim.setAttribute("aria-hidden", "true");
@@ -9821,7 +9809,7 @@ function mountApp(options, launch, ui, actions) {
       )
     );
     layer.append(dialog);
-    modalRoot.append(layer);
+    appendLegacyModalLayer(layer);
   }
 
   function buildTreeInfo(node, surface, model, keyOverride) {
@@ -10129,7 +10117,7 @@ function mountApp(options, launch, ui, actions) {
     if (!pending) return undefined;
     state.deleteConfirm = null;
     state.modalFocusKey = null;
-    if (modalRoot) modalRoot.replaceChildren();
+    clearLegacyModalDom();
     if (
       engine &&
       engine.topLayer() &&
@@ -13441,7 +13429,7 @@ function mountApp(options, launch, ui, actions) {
     if (!pending) return;
     state.completeConfirm = null;
     state.modalFocusKey = null;
-    if (modalRoot) modalRoot.replaceChildren();
+    clearLegacyModalDom();
     if (
       engine &&
       engine.topLayer() &&
@@ -14859,7 +14847,8 @@ function mountApp(options, launch, ui, actions) {
         };
       }],
       ["help.close", (target, config) => {
-        if (helpLayer) helpLayer.hidden = true;
+        state.helpOpen = false;
+        publishHelp();
         syncBackgroundInert();
         if (
           config.source === "pointer" &&
@@ -20638,7 +20627,7 @@ function mountApp(options, launch, ui, actions) {
     if (!state.peekOpen || !event || event.key !== "Tab" || event.defaultPrevented) return;
     if (!peekIsNarrow()) return;
     if (paletteModel && paletteModel.getState().open) return;
-    if (helpLayer && !helpLayer.hidden) return;
+    if (state.helpOpen) return;
     if (
       state.displayModal ||
       state.saveViewModal ||
@@ -21113,6 +21102,7 @@ function mountApp(options, launch, ui, actions) {
       state.keymapUi.confirmAction = null;
       state.keymapUi.binding = null;
       state.keymapUi.importState = null;
+      ui.setKeymap(null);
       if (engine) {
         while (engine.topLayer() && engine.topLayer().kind === "modal" && engine.topLayer().data && engine.topLayer().data.modalKind === "keymap") {
           engine.closeLayer({ restoreFocus: false });
@@ -21132,7 +21122,7 @@ function mountApp(options, launch, ui, actions) {
     state.deleteConfirm = null;
     if (hadConfirm) announce("Completion cancelled.");
     if (hadDeleteConfirm) announce("Delete cancelled.");
-    if (modalRoot) modalRoot.replaceChildren();
+    clearLegacyModalDom();
     syncBackgroundInert();
     if (engine && config.closeLayer !== false) {
       const top = engine.topLayer();
@@ -21278,34 +21268,6 @@ function mountApp(options, launch, ui, actions) {
     });
   }
 
-  function keymapDialogShell(title, width) {
-    const layer = element("div", "exp-picker-layer exp-keymap-layer");
-    const scrim = element("div", "exp-scrim");
-    scrim.setAttribute("aria-hidden", "true");
-    scrim.addEventListener("click", invokeKeymapPointerCancel);
-    layer.append(scrim);
-    const dialog = element("div", "exp-picker exp-display-dialog exp-keymap-dialog");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    dialog.setAttribute("aria-labelledby", "keymap-dialog-title");
-    dialog.setAttribute("data-width", String(width || 640));
-    const header = element("div", "exp-display-header");
-    const heading = element("h2", "exp-detail-heading", title);
-    heading.id = "keymap-dialog-title";
-    heading.setAttribute("tabindex", "-1");
-    heading.setAttribute("data-focus-key", "keymap-heading");
-    const close = element("button", "exp-btn exp-btn-ghost exp-btn-sm exp-modal-close", "Close");
-    close.type = "button";
-    close.id = "keymap-dialog-close";
-    close.setAttribute("data-focus-key", "keymap-close");
-    close.setAttribute("aria-label", "Close dialog");
-    close.addEventListener("click", invokeKeymapPointerCancel);
-    header.append(heading, close);
-    dialog.append(header);
-    layer.append(dialog);
-    return { layer, dialog, header, heading, close };
-  }
-
   function keymapSearchResults() {
     return Modules.remap.searchShortcutHelp({
       registry,
@@ -21317,94 +21279,217 @@ function mountApp(options, launch, ui, actions) {
     });
   }
 
-  function populateKeymapCommandList(region, searchInput) {
-    if (!region) return { entries: [], noMatches: true };
-    const ui = state.keymapUi;
-    const results = keymapSearchResults();
-    const entries = results.entries;
-    if (!entries.some((entry) => entry.commandId === ui.activeCommandId)) {
-      ui.activeCommandId = entries.length > 0 ? entries[0].commandId : null;
+  function keymapLayerModel() {
+    const entry = activeKeymapDialog();
+    if (!entry) return null;
+    const view = entry.view || "remap";
+    if (view === "remap") {
+      const ui = state.keymapUi;
+      const results =
+        registry && keymap && Modules.remap
+          ? Modules.remap.searchShortcutHelp({
+              registry,
+              keymap,
+              context: engine ? engine.getContext() : {},
+              platform,
+              query: ui.search,
+              contextId: ui.context,
+            })
+          : { entries: [], noMatches: true, message: "No commands match.", contextLabel: "" };
+      const entries = results.entries || [];
+      const activeId = entries.some((item) => item.commandId === ui.activeCommandId)
+        ? ui.activeCommandId
+        : entries.length > 0
+          ? entries[0].commandId
+          : null;
+      ui.activeCommandId = activeId;
+      const activeIndex = entries.findIndex((item) => item.commandId === activeId);
+      const diagnostics =
+        registry && keymap && Modules.remap
+          ? Modules.remap.diagnoseKeymap({ registry, keymap, platform })
+          : { conflicts: [] };
+      const conflicts = Modules.remap
+        ? Modules.remap.filterConflictsByContext(diagnostics.conflicts, ui.context)
+        : [];
+      const contextLabel = Modules.remap
+        ? Modules.remap.contextPreset(ui.context).label
+        : "";
+      return {
+        view: "remap",
+        title: "Keyboard shortcuts",
+        width: 700,
+        statusText: keymapStatusText(),
+        loadErrors: state.keymapPrefs.loadErrors || [],
+        singleKeyNavigation: Boolean(keymap && keymap.isSingleKeyNavigationEnabled()),
+        saveDisabled: keymapCorrupt(),
+        search: ui.search || "",
+        context: ui.context || "all",
+        contextPresets: Modules.remap ? Modules.remap.CONTEXT_PRESETS : [],
+        contextLabel,
+        activeDescendant:
+          entries.length > 0 && activeIndex >= 0 ? `keymap-option-${activeIndex}` : "",
+        conflicts: conflicts.map((conflict) => ({
+          id: conflict.id,
+          severity: conflict.severity,
+          message: conflict.message,
+          resolutions: (conflict.resolutions || []).map((resolution) => ({
+            id: resolution.id,
+            label: resolution.label,
+          })),
+        })),
+        commands: entries.map((item, index) => {
+          const command = registry.get(item.commandId);
+          const meta = [item.section, item.keysLabel];
+          if (item.source === "custom") meta.push("Custom");
+          else if (item.source === "none") meta.push("Unbound");
+          const hasDefaults = Boolean(command && command.bindings && command.bindings.length > 0);
+          return {
+            index,
+            commandId: item.commandId,
+            title: item.title,
+            meta: meta.join(" · "),
+            reason: item.reason || "",
+            warning:
+              item.warnings && item.warnings.length > 0
+                ? item.warnings.map((warning) => warning.message).join(" ")
+                : "",
+            enabled: Boolean(item.enabled),
+            active: item.commandId === activeId,
+            safeId: safeKeyId(item.commandId),
+            showReset:
+              item.source === "custom" ||
+              commandNeedsReset(item.commandId) ||
+              (item.source === "none" && hasDefaults),
+          };
+        }),
+        commandsMessage: results.message || "No commands match.",
+      };
     }
-    region.replaceChildren();
-    if (results.noMatches || entries.length === 0) {
-      region.append(element("p", "exp-keymap-empty", results.message || "No commands match."));
-      if (searchInput) searchInput.setAttribute("aria-activedescendant", "");
-      return results;
-    }
-    region.append(
-      element("p", "exp-field-hint exp-keymap-count", entries.length === 1 ? "1 command" : `${entries.length} commands`)
-    );
-    const list = element("ul", "exp-keymap-command-list");
-    list.id = "keymap-command-list";
-    list.setAttribute("role", "listbox");
-    list.setAttribute("aria-label", "Commands");
-    let activeIndex = 0;
-    entries.forEach((entry, index) => {
-      const active = entry.commandId === ui.activeCommandId;
-      if (active) activeIndex = index;
-      const item = element("li", "exp-keymap-command");
-      item.id = `keymap-option-${index}`;
-      item.setAttribute("role", "option");
-      item.setAttribute("aria-selected", String(active));
-      item.setAttribute("data-command-id", entry.commandId);
-      if (!entry.enabled) item.setAttribute("aria-disabled", "true");
-      const info = element("div", "exp-keymap-command-info");
-      info.append(element("span", "exp-keymap-command-title", entry.title));
-      const meta = [entry.section, entry.keysLabel];
-      if (entry.source === "custom") meta.push("Custom");
-      else if (entry.source === "none") meta.push("Unbound");
-      info.append(element("span", "exp-keymap-command-meta", meta.join(" · ")));
-      if (entry.reason) {
-        info.append(element("span", "exp-keymap-command-reason", entry.reason));
+    if (view === "binding") {
+      const commandId = entry.data.commandId;
+      const command = registry.get(commandId);
+      const bindingState = state.keymapUi.binding;
+      const commandTitle = command ? command.title : commandId;
+      if (!bindingState) {
+        return {
+          view: "binding",
+          title: `Shortcut for ${commandTitle}`,
+          width: 560,
+          bindingAvailable: false,
+          commandId,
+          commandTitle,
+        };
       }
-      if (entry.warnings && entry.warnings.length > 0) {
-        info.append(
-          element(
-            "span",
-            "exp-keymap-command-warning",
-            entry.warnings.map((warning) => warning.message).join(" ")
-          )
-        );
-      }
-      const actions = element("div", "exp-keymap-command-actions");
-      const edit = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Edit");
-      edit.type = "button";
-      edit.id = `keymap-edit-${safeKeyId(entry.commandId)}`;
-      edit.setAttribute("data-focus-key", `keymap-edit-${safeKeyId(entry.commandId)}`);
-      edit.setAttribute("aria-label", `Edit shortcuts for ${entry.title}`);
-      edit.addEventListener("click", (event) => {
-        if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-        openKeymapBindingDialog(entry.commandId);
+      const current = keymap.bindingsForCommand(commandId);
+      const errorList = (bindingState.errorList || []).map((error) => {
+        let resolveLabel = null;
+        if (error.existing && error.existing.chord && error.existing.scope) {
+          const existing = keymap
+            .effective()
+            .find(
+              (item) =>
+                item.commandId === error.existing.commandId &&
+                item.chord === error.existing.chord &&
+                item.scope === error.existing.scope
+            );
+          if (existing && !existing.fixed) {
+            resolveLabel = `Remove conflicting binding from ${keymapCommandTitle(existing.commandId)}`;
+          }
+        }
+        return { ...error, resolveLabel };
       });
-      actions.append(edit);
-      const command = registry.get(entry.commandId);
-      const hasDefaults = Boolean(command && command.bindings && command.bindings.length > 0);
-      if (entry.source === "custom" || commandNeedsReset(entry.commandId) || (entry.source === "none" && hasDefaults)) {
-        const reset = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Reset");
-        reset.type = "button";
-        reset.setAttribute("data-focus-key", `keymap-reset-${safeKeyId(entry.commandId)}`);
-        reset.setAttribute("aria-label", `Reset shortcuts for ${entry.title}`);
-        reset.addEventListener("click", (event) => {
-          if (event && typeof event.stopPropagation === "function") event.stopPropagation();
-          keymap.resetCommand(entry.commandId);
-          keymapApplySessionChange(
-            `Restored default shortcuts for ${entry.title}.`,
-            `keymap-edit-${safeKeyId(entry.commandId)}`
-          );
-        });
-        actions.append(reset);
-      }
-      item.append(info, actions);
-      list.append(item);
-    });
-    region.append(list);
-    if (searchInput) {
-      searchInput.setAttribute(
-        "aria-activedescendant",
-        entries.length > 0 ? `keymap-option-${activeIndex}` : ""
-      );
+      return {
+        view: "binding",
+        title: `Shortcut for ${commandTitle}`,
+        width: 560,
+        bindingAvailable: true,
+        commandId,
+        commandTitle,
+        commandSection: command ? command.section : "Command",
+        bindings: current.map((binding, index) => {
+          const formatted = Modules.keys.formatChord(binding.chord, platform);
+          const parts = [formatted, Modules.remap.scopeLabel(binding.scope)];
+          if (binding.mode) parts.push(binding.mode);
+          if (!binding.functional) parts.push("non-functional");
+          parts.push(binding.source);
+          return {
+            index,
+            formatted,
+            text: parts.join(" · "),
+            warning:
+              binding.warnings && binding.warnings.length > 0
+                ? binding.warnings.map((warning) => warning.message).join(" ")
+                : "",
+          };
+        }),
+        chord: bindingState.chord || "",
+        scope: bindingState.scope || "global",
+        scopeOptions: keymapScopeOptionOrder().map((scope) => ({
+          value: scope,
+          label: Modules.remap.scopeLabel(scope),
+        })),
+        errorList,
+        showResetDefaults: commandNeedsReset(commandId),
+      };
     }
-    return results;
+    if (view === "confirm") {
+      const data = entry.data || {};
+      return {
+        view: "confirm",
+        title: data.title || "Confirm",
+        width: 400,
+        message: data.message || "",
+        detailLines: data.detailLines || [],
+        confirmLabel: data.confirmLabel,
+        cancelLabel: data.cancelLabel,
+        destructive: Boolean(data.destructive),
+      };
+    }
+    if (view === "import") {
+      const importState = state.keymapUi.importState;
+      return {
+        view: "import",
+        title: "Import keyboard map",
+        width: 560,
+        importAvailable: Boolean(importState),
+        importText: importState ? importState.text || "" : "",
+        importErrors: importState ? importState.errorList || [] : [],
+        fileName: importState ? importState.fileName : "keymap.json",
+      };
+    }
+    if (view === "import-preview") {
+      const data = entry.data || {};
+      const result = data.result || { summary: {} };
+      const summary = result.summary || {};
+      return {
+        view: "import-preview",
+        title: "Import preview",
+        width: 560,
+        fileName: data.fileName || "keymap.json",
+        summary: {
+          layoutTag: summary.layoutTag,
+          customCount: summary.customCount,
+          unmappedCount: summary.unmappedCount,
+          singleKeyNavigation: summary.singleKeyNavigation,
+          custom: (summary.custom || []).map((item) => ({
+            formatted: item.chord ? Modules.keys.formatChord(item.chord, platform) : "",
+            title: keymapCommandTitle(item.commandId),
+            scopeLabel: Modules.remap.scopeLabel(item.scope),
+            functional: item.functional,
+          })),
+        },
+        warnings: result.warnings || [],
+      };
+    }
+    return null;
+  }
+
+  function publishKeymapModel() {
+    if (!activeKeymapDialog()) {
+      ui.setKeymap(null);
+      return;
+    }
+    ui.setKeymap(keymapLayerModel());
   }
 
   function resolveKeymapConflict(conflictId, resolutionId) {
@@ -21423,209 +21508,6 @@ function mountApp(options, launch, ui, actions) {
       ? `${result.message} Session changes are not saved to this device yet.`
       : result.message;
     keymapApplySessionChange(message, "keymap-search");
-  }
-
-  function buildKeymapRemapDialog() {
-    const shell = keymapDialogShell("Keyboard shortcuts", 700);
-    const { dialog } = shell;
-    const ui = state.keymapUi;
-    dialog.append(
-      element("p", "exp-keymap-badge", "This device only · Not synced · Vault files unchanged")
-    );
-    const status = element("p", "exp-field-hint exp-keymap-status", keymapStatusText());
-    status.id = "keymap-status";
-    status.setAttribute("role", "status");
-    status.setAttribute("aria-live", "polite");
-    status.setAttribute("data-focus-key", "keymap-status");
-    dialog.append(status);
-    if (state.keymapPrefs.loadErrors.length > 0) {
-      const errors = element("div", "exp-field-error");
-      errors.setAttribute("role", "alert");
-      for (const error of state.keymapPrefs.loadErrors) {
-        errors.append(element("p", "", error.message));
-      }
-      dialog.append(errors);
-    }
-    const actions = element("div", "exp-keymap-actions exp-settings-actions");
-    const singleLabel = element("label", "exp-keymap-check");
-    singleLabel.setAttribute("for", "keymap-single-key");
-    const single = element("input", "");
-    single.type = "checkbox";
-    single.id = "keymap-single-key";
-    single.checked = keymap.isSingleKeyNavigationEnabled();
-    single.setAttribute("data-focus-key", "keymap-single-key");
-    single.addEventListener("change", () => {
-      const enabled = Boolean(single.checked);
-      keymap.setSingleKeyNavigation(enabled);
-      keymapApplySessionChange(
-        enabled
-          ? "Single-key navigation on for this session; save to keep it on this device."
-          : "Single-key navigation off for this session; only Mod chords and : remain; save to keep it on this device.",
-        "keymap-single-key"
-      );
-    });
-    singleLabel.append(single, element("span", "", "Single-key navigation"));
-    actions.append(singleLabel);
-    const addActionButton = (id, label, className, handler) => {
-      const button = element("button", `exp-btn ${className} exp-btn-sm`, label);
-      button.type = "button";
-      button.id = id;
-      button.setAttribute("data-focus-key", id);
-      button.addEventListener("click", handler);
-      actions.append(button);
-      return button;
-    };
-    const saveButton = addActionButton("keymap-save", "Save to this device", "exp-btn-primary", () =>
-      saveKeymapToDevice()
-    );
-    if (keymapCorrupt()) {
-      saveButton.disabled = true;
-      saveButton.setAttribute("disabled", "");
-      saveButton.setAttribute("aria-disabled", "true");
-      saveButton.setAttribute("title", "Saved shortcuts are invalid; Reset all clears the saved entry before saving.");
-    }
-    addActionButton("keymap-revert", "Revert to saved", "exp-btn-secondary", () =>
-      revertKeymapToSaved()
-    );
-    addActionButton("keymap-export", "Export JSON", "exp-btn-secondary", () =>
-      exportKeymapToFile()
-    );
-    addActionButton("keymap-import", "Import JSON…", "exp-btn-secondary", () =>
-      openKeymapImportDialog()
-    );
-    addActionButton("keymap-reset-all", "Reset all…", "exp-btn-secondary", () =>
-      openKeymapResetConfirm()
-    );
-    dialog.append(actions);
-    dialog.append(
-      element(
-        "p",
-        "exp-field-hint",
-        "Session changes apply immediately. Save writes only to browser storage for this vault; :map and :unmap change the session only; Reset clears both saved and session maps. Layout: en-US."
-      )
-    );
-    const searchRow = element("div", "exp-keymap-search-row");
-    const searchField = element("div", "exp-field");
-    const searchLabel = element("label", "exp-field-label", "Search commands or keys");
-    searchLabel.setAttribute("for", "keymap-search");
-    const searchInput = element("input", "exp-input");
-    searchInput.id = "keymap-search";
-    searchInput.type = "text";
-    searchInput.value = ui.search || "";
-    searchInput.maxLength = 120;
-    searchInput.setAttribute("autocomplete", "off");
-    searchInput.setAttribute("role", "combobox");
-    searchInput.setAttribute("aria-expanded", "true");
-    searchInput.setAttribute("aria-controls", "keymap-command-list");
-    searchInput.setAttribute("aria-autocomplete", "list");
-    searchInput.setAttribute("aria-activedescendant", "");
-    searchInput.setAttribute("aria-label", "Search commands or keys");
-    searchInput.setAttribute("data-focus-key", "keymap-search");
-    const region = element("div", "exp-keymap-commands-region");
-    region.id = "keymap-commands-region";
-    searchInput.addEventListener("input", () => {
-      ui.search = searchInput.value || "";
-      ui.activeCommandId = null;
-      populateKeymapCommandList(region, searchInput);
-    });
-    searchInput.addEventListener("keydown", (event) => {
-      if (!event) return;
-      if (keymapKeyEventComposing(event)) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      const key = event.key || "";
-      if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Enter") return;
-      const results = keymapSearchResults();
-      const entries = results.entries;
-      if (entries.length === 0) return;
-      if (key === "ArrowDown" || key === "ArrowUp") {
-        if (typeof event.preventDefault === "function") event.preventDefault();
-        let index = entries.findIndex((entry) => entry.commandId === ui.activeCommandId);
-        if (index < 0) index = 0;
-        const next =
-          key === "ArrowDown" ? Math.min(entries.length - 1, index + 1) : Math.max(0, index - 1);
-        ui.activeCommandId = entries[next].commandId;
-        populateKeymapCommandList(region, searchInput);
-        return;
-      }
-      if (key === "Enter") {
-        if (typeof event.preventDefault === "function") event.preventDefault();
-        const active =
-          entries.find((entry) => entry.commandId === ui.activeCommandId) || entries[0];
-        openKeymapBindingDialog(active.commandId);
-      }
-    });
-    searchField.append(searchLabel, searchInput);
-    const contextField = element("div", "exp-field exp-keymap-context-field");
-    const contextLabel = element("label", "exp-field-label", "Context");
-    contextLabel.setAttribute("for", "keymap-context");
-    const contextSelect = element("select", "exp-select");
-    contextSelect.id = "keymap-context";
-    contextSelect.setAttribute("aria-label", "Filter shortcuts by context");
-    contextSelect.setAttribute("data-focus-key", "keymap-context");
-    for (const preset of Modules.remap.CONTEXT_PRESETS) {
-      const option = element("option", "", preset.label);
-      option.value = preset.id;
-      contextSelect.append(option);
-    }
-    contextSelect.value = ui.context;
-    contextSelect.addEventListener("change", () => {
-      ui.context = contextSelect.value || "all";
-      ui.activeCommandId = null;
-      renderKeymapModal("keymap-context");
-      announce(`Showing ${Modules.remap.contextPreset(ui.context).label} shortcuts.`);
-    });
-    contextField.append(contextLabel, contextSelect);
-    searchRow.append(searchField, contextField);
-    dialog.append(searchRow);
-
-    const diagnostics = Modules.remap.diagnoseKeymap({ registry, keymap, platform });
-    const conflicts = Modules.remap.filterConflictsByContext(diagnostics.conflicts, ui.context);
-    const conflictSection = element("section", "exp-keymap-conflicts");
-    conflictSection.setAttribute("aria-label", "Binding conflict diagnostics");
-    conflictSection.append(
-      element(
-        "h3",
-        "exp-overline",
-        conflicts.length === 0 ? "Conflict diagnostics" : `Conflict diagnostics · ${conflicts.length}`
-      )
-    );
-    if (conflicts.length === 0) {
-      conflictSection.append(
-        element(
-          "p",
-          "exp-field-hint",
-          `No binding conflicts in ${Modules.remap.contextPreset(ui.context).label.toLowerCase()}.`
-        )
-      );
-    } else {
-      conflicts.forEach((conflict, conflictIndex) => {
-        const row = element("div", "exp-keymap-conflict");
-        row.setAttribute("role", "group");
-        row.setAttribute("data-conflict-id", conflict.id);
-        row.setAttribute("data-severity", conflict.severity);
-        row.setAttribute("aria-label", conflict.message);
-        row.append(element("p", "exp-keymap-conflict-message", conflict.message));
-        const resolutionRow = element("div", "exp-keymap-conflict-actions");
-        (conflict.resolutions || []).forEach((resolution, resolutionIndex) => {
-          const button = element("button", "exp-btn exp-btn-ghost exp-btn-sm", resolution.label);
-          button.type = "button";
-          button.setAttribute(
-            "data-focus-key",
-            `keymap-resolve-${conflictIndex}-${resolutionIndex}`
-          );
-          button.addEventListener("click", () =>
-            resolveKeymapConflict(conflict.id, resolution.id)
-          );
-          resolutionRow.append(button);
-        });
-        row.append(resolutionRow);
-        conflictSection.append(row);
-      });
-    }
-    dialog.append(conflictSection);
-    dialog.append(region);
-    populateKeymapCommandList(region, searchInput);
-    return shell;
   }
 
   function openKeymapDialog(options) {
@@ -21729,7 +21611,12 @@ function mountApp(options, launch, ui, actions) {
   function renderKeymapModal(focusHint) {
     if (!modalRoot || !Modules.remap) return null;
     const entry = activeKeymapDialog();
-    if (!entry) return null;
+    if (!entry) {
+      clearLegacyModalDom();
+      ui.setKeymap(null);
+      syncBackgroundInert();
+      return null;
+    }
     const previous = doc.activeElement;
     const previousKey =
       focusHint ||
@@ -21742,16 +21629,8 @@ function mountApp(options, launch, ui, actions) {
       previous && typeof previous.selectionStart === "number" ? previous.selectionStart : null;
     const previousSelectionEnd =
       previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
-    modalRoot.replaceChildren();
-    const builders = {
-      remap: buildKeymapRemapDialog,
-      binding: buildKeymapBindingDialog,
-      confirm: buildKeymapConfirmDialog,
-      import: buildKeymapImportDialog,
-      "import-preview": buildKeymapImportPreviewDialog,
-    };
-    const built = (builders[entry.view] || buildKeymapRemapDialog)(entry);
-    modalRoot.append(built.layer);
+    clearLegacyModalDom();
+    ui.setKeymap(keymapLayerModel());
     syncBackgroundInert();
     const target =
       focusKeymapElement(previousKey) ||
@@ -21761,6 +21640,7 @@ function mountApp(options, launch, ui, actions) {
     if (
       target &&
       target.tagName === "INPUT" &&
+      target.type !== "file" &&
       typeof target.setSelectionRange === "function" &&
       previousSelectionStart !== null
     ) {
@@ -21770,9 +21650,13 @@ function mountApp(options, launch, ui, actions) {
         Math.max(start, previousSelectionEnd === null ? start : previousSelectionEnd),
         length
       );
-      target.setSelectionRange(start, end);
+      try {
+        target.setSelectionRange(start, end);
+      } catch (error) {
+        // Some input types reject selection ranges.
+      }
     }
-    return built;
+    return entry;
   }
 
   function closeKeymapDialog(options) {
@@ -21788,12 +21672,7 @@ function mountApp(options, launch, ui, actions) {
     if (entry.view === "binding") state.keymapUi.binding = null;
     if (entry.view === "import") state.keymapUi.importState = null;
     state.keymapDialog = activeKeymapDialog();
-    if (state.keymapDialog) {
-      renderKeymapModal();
-    } else if (modalRoot) {
-      modalRoot.replaceChildren();
-      syncBackgroundInert();
-    }
+    renderKeymapModal();
     if (config.closeLayer && engine) {
       const top = engine.topLayer();
       if (
@@ -21831,12 +21710,11 @@ function mountApp(options, launch, ui, actions) {
       }
     }
     state.keymapDialog = activeKeymapDialog();
-    if (state.keymapDialog) {
-      renderKeymapModal(config.focusKey || state.keymapDialog.focusKey || "keymap-heading");
-    } else if (modalRoot) {
-      modalRoot.replaceChildren();
-      syncBackgroundInert();
-    }
+    renderKeymapModal(
+      state.keymapDialog
+        ? config.focusKey || state.keymapDialog.focusKey || "keymap-heading"
+        : undefined
+    );
   }
 
   function closeKeymapDialogsToView(view, options) {
@@ -21860,11 +21738,7 @@ function mountApp(options, launch, ui, actions) {
       }
     }
     state.keymapDialog = activeKeymapDialog();
-    if (state.keymapDialog) renderKeymapModal(config.focusKey || null);
-    else if (modalRoot) {
-      modalRoot.replaceChildren();
-      syncBackgroundInert();
-    }
+    renderKeymapModal(state.keymapDialog ? config.focusKey || null : undefined);
   }
 
   function keymapApplySessionChange(message, focusKey) {
@@ -21911,209 +21785,6 @@ function mountApp(options, launch, ui, actions) {
       });
     }
     return keymap.unmapChord(binding.chord, { scope: binding.scope });
-  }
-
-  function buildKeymapBindingDialog(entry) {
-    const commandId = entry.data.commandId;
-    const command = registry.get(commandId);
-    const bindingState = state.keymapUi.binding;
-    const shell = keymapDialogShell(`Shortcut for ${command ? command.title : commandId}`, 560);
-    const { dialog } = shell;
-    if (!bindingState) {
-      dialog.append(element("p", "exp-field-hint", "No command is selected."));
-      return shell;
-    }
-    dialog.append(
-      element(
-        "p",
-        "exp-field-hint",
-        `${command ? command.section : "Command"} · ${commandId}`
-      )
-    );
-    const current = keymap.bindingsForCommand(commandId);
-    const currentSection = element("section", "exp-keymap-current");
-    currentSection.append(element("h3", "exp-overline", "Current bindings"));
-    if (current.length === 0) {
-      currentSection.append(element("p", "exp-field-hint", "No shortcuts are bound to this command."));
-    } else {
-      const list = element("ul", "exp-keymap-binding-list");
-      current.forEach((binding, index) => {
-        const row = element("li", "exp-keymap-binding-row");
-        const formatted = Modules.keys.formatChord(binding.chord, platform);
-        const parts = [formatted, Modules.remap.scopeLabel(binding.scope)];
-        if (binding.mode) parts.push(binding.mode);
-        if (!binding.functional) parts.push("non-functional");
-        parts.push(binding.source);
-        const info = element("div", "exp-keymap-command-info");
-        info.append(element("span", "exp-keymap-command-title", parts.join(" · ")));
-        if (binding.warnings && binding.warnings.length > 0) {
-          info.append(
-            element(
-              "span",
-              "exp-keymap-command-warning",
-              binding.warnings.map((warning) => warning.message).join(" ")
-            )
-          );
-        }
-        const remove = element("button", "exp-btn exp-btn-ghost exp-btn-sm", "Remove");
-        remove.type = "button";
-        remove.setAttribute("data-focus-key", `keymap-binding-remove-${index}`);
-        remove.setAttribute("aria-label", `Remove ${formatted} from ${command ? command.title : commandId}`);
-        remove.addEventListener("click", () => {
-          const result = removeKeymapBindingEntry(binding);
-          if (!result.ok) {
-            keymapApplySessionChange(
-              result.errors && result.errors[0]
-                ? result.errors[0].message
-                : "The binding could not be removed.",
-              "binding-chord"
-            );
-            return;
-          }
-          keymapApplySessionChange(
-            `Removed ${formatted} from ${Modules.remap.scopeLabel(binding.scope)} for this session.`,
-            "binding-chord"
-          );
-        });
-        row.append(info, remove);
-        list.append(row);
-      });
-      currentSection.append(list);
-    }
-    dialog.append(currentSection);
-
-    const form = element("div", "exp-keymap-binding-form");
-    const chordField = element("div", "exp-field");
-    const chordLabel = element("label", "exp-field-label", "Shortcut chord");
-    chordLabel.setAttribute("for", "keymap-binding-chord");
-    const chordInput = element("input", "exp-input");
-    chordInput.id = "keymap-binding-chord";
-    chordInput.type = "text";
-    chordInput.value = bindingState.chord || "";
-    chordInput.maxLength = 64;
-    chordInput.setAttribute("autocomplete", "off");
-    chordInput.setAttribute("spellcheck", "false");
-    chordInput.setAttribute("aria-describedby", "keymap-binding-hint keymap-binding-error");
-    chordInput.setAttribute("data-focus-key", "binding-chord");
-    chordInput.addEventListener("input", () => {
-      bindingState.chord = chordInput.value || "";
-    });
-    chordField.append(chordLabel, chordInput);
-    const scopeField = element("div", "exp-field exp-keymap-scope-field");
-    const scopeLabel = element("label", "exp-field-label", "Scope");
-    scopeLabel.setAttribute("for", "keymap-binding-scope");
-    const scopeSelect = element("select", "exp-select");
-    scopeSelect.id = "keymap-binding-scope";
-    scopeSelect.setAttribute("data-focus-key", "binding-scope");
-    for (const scope of keymapScopeOptionOrder()) {
-      const option = element("option", "", Modules.remap.scopeLabel(scope));
-      option.value = scope;
-      scopeSelect.append(option);
-    }
-    scopeSelect.value = bindingState.scope || "global";
-    scopeSelect.addEventListener("change", () => {
-      bindingState.scope = scopeSelect.value || "global";
-    });
-    scopeField.append(scopeLabel, scopeSelect);
-    form.append(chordField, scopeField);
-    dialog.append(form);
-    dialog.append(
-      element(
-        "p",
-        "exp-field-hint",
-        "Chords use US English key positions. Type Mod+Shift+G for modifier chords or g i for sequences (up to three keys). Shortcuts never fire in text inputs or during IME composition. Changes apply to this session until saved to this device."
-      )
-    );
-    const hintId = element("span", "exp-visually-hidden", "");
-    hintId.id = "keymap-binding-hint";
-    hintId.textContent =
-      "Chords use US English key positions; up to three keys. Shortcuts never fire in text inputs or during IME composition.";
-    dialog.append(hintId);
-    const errorBox = element("div", "exp-field-error");
-    errorBox.id = "keymap-binding-error";
-    errorBox.setAttribute("role", "alert");
-    if (bindingState.errorList && bindingState.errorList.length > 0) {
-      for (const error of bindingState.errorList) {
-        errorBox.append(element("p", "", error.message));
-        if (error.existing && error.existing.chord && error.existing.scope) {
-          const existing = keymap
-            .effective()
-            .find(
-              (item) =>
-                item.commandId === error.existing.commandId &&
-                item.chord === error.existing.chord &&
-                item.scope === error.existing.scope
-            );
-          if (existing && !existing.fixed) {
-            const resolve = element(
-              "button",
-              "exp-btn exp-btn-secondary exp-btn-sm",
-              `Remove conflicting binding from ${keymapCommandTitle(existing.commandId)}`
-            );
-            resolve.type = "button";
-            resolve.setAttribute("data-focus-key", "binding-conflict-resolve");
-            resolve.addEventListener("click", () => {
-              const removed = removeKeymapBindingEntry(existing);
-              if (!removed.ok) {
-                keymapApplySessionChange(
-                  removed.errors && removed.errors[0]
-                    ? removed.errors[0].message
-                    : "The conflicting binding could not be removed.",
-                  "binding-chord"
-                );
-                return;
-              }
-              bindingState.error = "";
-              bindingState.errorList = [];
-              keymapApplySessionChange(
-                `Removed conflicting ${Modules.keys.formatChord(existing.chord, platform)} binding for this session.`,
-                "binding-chord"
-              );
-            });
-            errorBox.append(resolve);
-          }
-        }
-      }
-    } else {
-      errorBox.hidden = true;
-    }
-    dialog.append(errorBox);
-    const buttons = element("div", "exp-form-actions exp-keymap-dialog-actions");
-    const save = element("button", "exp-btn exp-btn-primary exp-btn-sm", "Save binding");
-    save.type = "button";
-    save.id = "keymap-binding-save";
-    save.setAttribute("data-focus-key", "keymap-binding-save");
-    save.addEventListener("click", () => submitKeymapBinding());
-    const back = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Back");
-    back.type = "button";
-    back.id = "keymap-binding-back";
-    back.setAttribute("data-focus-key", "keymap-binding-back");
-    back.addEventListener("click", invokeKeymapPointerCancel);
-    buttons.append(back);
-    if (commandNeedsReset(commandId)) {
-      const resetDefaults = element(
-        "button",
-        "exp-btn exp-btn-secondary exp-btn-sm",
-        "Reset to defaults"
-      );
-      resetDefaults.type = "button";
-      resetDefaults.id = "keymap-binding-reset";
-      resetDefaults.setAttribute("data-focus-key", "keymap-binding-reset");
-      resetDefaults.addEventListener("click", () => {
-        keymap.resetCommand(commandId);
-        bindingState.error = "";
-        bindingState.errorList = [];
-        bindingState.pending = null;
-        keymapApplySessionChange(
-          `Restored default shortcuts for ${command ? command.title : commandId}.`,
-          "keymap-binding-reset"
-        );
-      });
-      buttons.append(resetDefaults);
-    }
-    buttons.append(save);
-    dialog.append(buttons);
-    return shell;
   }
 
   function submitKeymapBinding() {
@@ -22209,43 +21880,6 @@ function mountApp(options, launch, ui, actions) {
     state.keymapUi.notice = message;
     announce(message);
     closeKeymapNestedToRoot({ focusKey: "keymap-search" });
-  }
-
-  function buildKeymapConfirmDialog(entry) {
-    const data = entry.data || {};
-    const shell = keymapDialogShell(data.title || "Confirm", 400);
-    const { dialog } = shell;
-    dialog.append(element("p", "exp-keymap-confirm-message", data.message || ""));
-    if (Array.isArray(data.detailLines) && data.detailLines.length > 0) {
-      const list = element("ul", "exp-keymap-confirm-details");
-      for (const line of data.detailLines) {
-        list.append(element("li", "", line));
-      }
-      dialog.append(list);
-    }
-    const buttons = element("div", "exp-form-actions exp-keymap-dialog-actions");
-    const cancel = element("button", "exp-btn exp-btn-secondary exp-btn-sm", data.cancelLabel || "Cancel");
-    cancel.type = "button";
-    cancel.id = "keymap-confirm-cancel";
-    cancel.setAttribute("data-focus-key", "keymap-confirm-cancel");
-    cancel.addEventListener("click", invokeKeymapPointerCancel);
-    const accept = element(
-      "button",
-      `exp-btn ${data.destructive ? "exp-btn-danger" : "exp-btn-primary"} exp-btn-sm`,
-      data.confirmLabel || "Confirm"
-    );
-    accept.type = "button";
-    accept.id = "keymap-confirm-accept";
-    accept.setAttribute("data-focus-key", "keymap-confirm-accept");
-    accept.addEventListener("click", () => {
-      const action = state.keymapUi.confirmAction;
-      state.keymapUi.confirmAction = null;
-      if (action) action();
-      else invokeKeymapPointerCancel();
-    });
-    buttons.append(cancel, accept);
-    dialog.append(buttons);
-    return shell;
   }
 
   function openKeymapConfirmDialog(options) {
@@ -22460,97 +22094,6 @@ function mountApp(options, launch, ui, actions) {
     announce("Import keyboard map dialog opened. Nothing changes until you preview and apply.");
   }
 
-  function buildKeymapImportDialog(entry) {
-    const importState = state.keymapUi.importState;
-    const shell = keymapDialogShell("Import keyboard map", 560);
-    const { dialog } = shell;
-    if (!importState) {
-      dialog.append(element("p", "exp-field-hint", "No import is in progress."));
-      return shell;
-    }
-    dialog.append(
-      element(
-        "p",
-        "exp-field-hint",
-        "Paste keymap JSON or choose a JSON file exported from this app. Schema, layout tag, conflicts and reserved chords are validated before you review the preview; nothing changes until Apply to session."
-      )
-    );
-    const textField = element("div", "exp-field");
-    const textLabel = element("label", "exp-field-label", "Keymap JSON");
-    textLabel.setAttribute("for", "keymap-import-text");
-    const textArea = element("textarea", "exp-textarea");
-    textArea.id = "keymap-import-text";
-    textArea.rows = 8;
-    textArea.value = importState.text || "";
-    textArea.setAttribute("autocomplete", "off");
-    textArea.setAttribute("spellcheck", "false");
-    textArea.setAttribute("data-focus-key", "keymap-import-text");
-    textArea.addEventListener("input", () => {
-      importState.text = textArea.value || "";
-    });
-    textField.append(textLabel, textArea);
-    dialog.append(textField);
-    const fileField = element("div", "exp-field");
-    const fileLabel = element("label", "exp-field-label", "Or choose a JSON file");
-    fileLabel.setAttribute("for", "keymap-import-file");
-    const fileInput = element("input", "exp-input");
-    fileInput.id = "keymap-import-file";
-    fileInput.type = "file";
-    fileInput.accept = ".json,application/json";
-    fileInput.setAttribute("data-focus-key", "keymap-import-file");
-    fileInput.addEventListener("change", () => {
-      const files = fileInput.files;
-      const file = files && files[0] ? files[0] : null;
-      if (!file) return;
-      importState.fileName = file.name || "keymap.json";
-      if (typeof file.text === "function") {
-        file
-          .text()
-          .then((text) => {
-            importState.text = String(text || "");
-            if (textArea) textArea.value = importState.text;
-            announce(`Loaded ${importState.fileName} for validation.`);
-          })
-          .catch(() => {
-            importState.errorList = [
-              {
-                context: importState.fileName,
-                code: "read-failed",
-                message: `Could not read ${importState.fileName}.`,
-              },
-            ];
-            renderKeymapModal("keymap-import-file");
-          });
-      }
-    });
-    fileField.append(fileLabel, fileInput);
-    dialog.append(fileField);
-    const errorBox = element("div", "exp-field-error exp-keymap-import-errors");
-    errorBox.setAttribute("role", "alert");
-    if (importState.errorList && importState.errorList.length > 0) {
-      for (const error of importState.errorList) {
-        errorBox.append(element("p", "", error.message));
-      }
-    } else {
-      errorBox.hidden = true;
-    }
-    dialog.append(errorBox);
-    const buttons = element("div", "exp-form-actions exp-keymap-dialog-actions");
-    const cancel = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel");
-    cancel.type = "button";
-    cancel.id = "keymap-import-cancel";
-    cancel.setAttribute("data-focus-key", "keymap-import-cancel");
-    cancel.addEventListener("click", invokeKeymapPointerCancel);
-    const preview = element("button", "exp-btn exp-btn-primary exp-btn-sm", "Preview import");
-    preview.type = "button";
-    preview.id = "keymap-import-preview";
-    preview.setAttribute("data-focus-key", "keymap-import-preview");
-    preview.addEventListener("click", previewKeymapImport);
-    buttons.append(cancel, preview);
-    dialog.append(buttons);
-    return shell;
-  }
-
   function previewKeymapImport() {
     const importState = state.keymapUi.importState;
     if (!importState) return;
@@ -22591,76 +22134,6 @@ function mountApp(options, launch, ui, actions) {
     );
   }
 
-  function buildKeymapImportPreviewDialog(entry) {
-    const data = entry.data || {};
-    const result = data.result || { summary: {} };
-    const summary = result.summary || {};
-    const shell = keymapDialogShell("Import preview", 560);
-    const { dialog } = shell;
-    dialog.append(element("p", "exp-field-hint", `File: ${data.fileName || "keymap.json"} · Layout: ${summary.layoutTag || "unknown"}`));
-    const facts = element("ul", "exp-keymap-preview-facts");
-    facts.append(
-      element(
-        "li",
-        "",
-        `Custom bindings: ${summary.customCount || 0}`
-      ),
-      element("li", "", `Unmapped defaults: ${summary.unmappedCount || 0}`),
-      element(
-        "li",
-        "",
-        `Single-key navigation: ${summary.singleKeyNavigation === false ? "Off" : "On"}`
-      )
-    );
-    dialog.append(facts);
-    if (Array.isArray(summary.custom) && summary.custom.length > 0) {
-      const list = element("ul", "exp-keymap-preview-bindings");
-      for (const item of summary.custom) {
-        const formatted = item.chord
-          ? Modules.keys.formatChord(item.chord, platform)
-          : "";
-        list.append(
-          element(
-            "li",
-            "",
-            `${formatted} → ${keymapCommandTitle(item.commandId)} · ${Modules.remap.scopeLabel(item.scope)}${item.functional === false ? " · non-functional" : ""}`
-          )
-        );
-      }
-      dialog.append(list);
-    }
-    if (Array.isArray(result.warnings) && result.warnings.length > 0) {
-      const warnings = element("div", "exp-keymap-preview-warnings");
-      warnings.setAttribute("role", "status");
-      warnings.append(element("h3", "exp-overline", "Warnings"));
-      for (const warning of result.warnings) {
-        warnings.append(element("p", "exp-field-hint", warning.message));
-      }
-      dialog.append(warnings);
-    }
-    dialog.append(
-      element(
-        "p",
-        "exp-field-hint",
-        "Applying replaces the live session map. It does not write to the vault; choose Save to this device afterwards to persist it."
-      )
-    );
-    const buttons = element("div", "exp-form-actions exp-keymap-dialog-actions");
-    const cancel = element("button", "exp-btn exp-btn-secondary exp-btn-sm", "Cancel");
-    cancel.type = "button";
-    cancel.id = "keymap-preview-cancel";
-    cancel.setAttribute("data-focus-key", "keymap-preview-cancel");
-    cancel.addEventListener("click", invokeKeymapPointerCancel);
-    const apply = element("button", "exp-btn exp-btn-primary exp-btn-sm", "Apply to session");
-    apply.type = "button";
-    apply.id = "keymap-import-apply";
-    apply.setAttribute("data-focus-key", "keymap-import-apply");
-    apply.addEventListener("click", applyKeymapImport);
-    buttons.append(cancel, apply);
-    dialog.append(buttons);
-    return shell;
-  }
-
   function applyKeymapImport() {
     const importState = state.keymapUi.importState;
     if (!importState) return;
@@ -22686,6 +22159,218 @@ function mountApp(options, launch, ui, actions) {
     state.keymapUi.notice = message;
     announce(message);
     closeKeymapNestedToRoot({ focusKey: "keymap-search" });
+  }
+
+  function handleKeymapAction(action, arg, model) {
+    if (action === "cancel") {
+      invokeKeymapPointerCancel();
+      return;
+    }
+    if (action === "toggle-single-key") {
+      keymap.setSingleKeyNavigation(Boolean(arg));
+      keymapApplySessionChange(
+        arg
+          ? "Single-key navigation on for this session; save to keep it on this device."
+          : "Single-key navigation off for this session; only Mod chords and : remain; save to keep it on this device.",
+        "keymap-single-key"
+      );
+      return;
+    }
+    if (action === "save") {
+      saveKeymapToDevice();
+      return;
+    }
+    if (action === "revert") {
+      revertKeymapToSaved();
+      return;
+    }
+    if (action === "export") {
+      exportKeymapToFile();
+      return;
+    }
+    if (action === "open-import") {
+      openKeymapImportDialog();
+      return;
+    }
+    if (action === "reset-all") {
+      openKeymapResetConfirm();
+      return;
+    }
+    if (action === "resolve-conflict") {
+      if (arg) resolveKeymapConflict(arg.conflictId, arg.resolutionId);
+      return;
+    }
+    if (action === "edit-command") {
+      openKeymapBindingDialog(arg);
+      return;
+    }
+    if (action === "reset-command") {
+      const title = keymapCommandTitle(arg);
+      keymap.resetCommand(arg);
+      keymapApplySessionChange(
+        `Restored default shortcuts for ${title}.`,
+        `keymap-edit-${safeKeyId(arg)}`
+      );
+      return;
+    }
+    if (action === "remove-binding") {
+      const commandId = model && model.commandId;
+      const binding = keymap.bindingsForCommand(commandId)[arg];
+      if (!binding) return;
+      const formatted = Modules.keys.formatChord(binding.chord, platform);
+      const result = removeKeymapBindingEntry(binding);
+      if (!result.ok) {
+        keymapApplySessionChange(
+          result.errors && result.errors[0]
+            ? result.errors[0].message
+            : "The binding could not be removed.",
+          "binding-chord"
+        );
+        return;
+      }
+      keymapApplySessionChange(
+        `Removed ${formatted} from ${Modules.remap.scopeLabel(binding.scope)} for this session.`,
+        "binding-chord"
+      );
+      return;
+    }
+    if (action === "resolve-existing") {
+      const bindingState = state.keymapUi.binding;
+      const error =
+        bindingState && bindingState.errorList ? bindingState.errorList[arg] : null;
+      if (!error || !error.existing) return;
+      const existing = keymap
+        .effective()
+        .find(
+          (item) =>
+            item.commandId === error.existing.commandId &&
+            item.chord === error.existing.chord &&
+            item.scope === error.existing.scope
+        );
+      if (!existing) return;
+      const removed = removeKeymapBindingEntry(existing);
+      if (!removed.ok) {
+        keymapApplySessionChange(
+          removed.errors && removed.errors[0]
+            ? removed.errors[0].message
+            : "The conflicting binding could not be removed.",
+          "binding-chord"
+        );
+        return;
+      }
+      bindingState.error = "";
+      bindingState.errorList = [];
+      keymapApplySessionChange(
+        `Removed conflicting ${Modules.keys.formatChord(existing.chord, platform)} binding for this session.`,
+        "binding-chord"
+      );
+      return;
+    }
+    if (action === "reset-binding-command") {
+      keymap.resetCommand(arg);
+      const bindingState = state.keymapUi.binding;
+      if (bindingState) {
+        bindingState.error = "";
+        bindingState.errorList = [];
+        bindingState.pending = null;
+      }
+      keymapApplySessionChange(
+        `Restored default shortcuts for ${keymapCommandTitle(arg)}.`,
+        "keymap-binding-reset"
+      );
+      return;
+    }
+    if (action === "submit-binding") {
+      submitKeymapBinding();
+      return;
+    }
+    if (action === "confirm-accept") {
+      const accept = state.keymapUi.confirmAction;
+      state.keymapUi.confirmAction = null;
+      if (accept) accept();
+      else invokeKeymapPointerCancel();
+      return;
+    }
+    if (action === "preview-import") {
+      previewKeymapImport();
+      return;
+    }
+    if (action === "apply-import") {
+      applyKeymapImport();
+      return;
+    }
+    if (action === "search-keydown") {
+      const event = arg;
+      if (!event || !engine) return;
+      if (keymapKeyEventComposing(event)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const key = event.key || "";
+      if (key !== "ArrowDown" && key !== "ArrowUp" && key !== "Enter") return;
+      const results = keymapSearchResults();
+      const entries = results.entries;
+      if (entries.length === 0) return;
+      const ui = state.keymapUi;
+      if (key === "ArrowDown" || key === "ArrowUp") {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        let index = entries.findIndex((entry) => entry.commandId === ui.activeCommandId);
+        if (index < 0) index = 0;
+        const next =
+          key === "ArrowDown" ? Math.min(entries.length - 1, index + 1) : Math.max(0, index - 1);
+        ui.activeCommandId = entries[next].commandId;
+        publishKeymapModel();
+        return;
+      }
+      if (key === "Enter") {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        const active =
+          entries.find((entry) => entry.commandId === ui.activeCommandId) || entries[0];
+        openKeymapBindingDialog(active.commandId);
+      }
+    }
+  }
+
+  function handleKeymapInput(field, value) {
+    if (field === "search") {
+      state.keymapUi.search = value || "";
+      state.keymapUi.activeCommandId = null;
+      publishKeymapModel();
+    } else if (field === "context") {
+      state.keymapUi.context = value || "all";
+      state.keymapUi.activeCommandId = null;
+      renderKeymapModal("keymap-context");
+      announce(`Showing ${Modules.remap.contextPreset(state.keymapUi.context).label} shortcuts.`);
+    } else if (field === "binding-chord") {
+      if (state.keymapUi.binding) state.keymapUi.binding.chord = value || "";
+    } else if (field === "binding-scope") {
+      if (state.keymapUi.binding) state.keymapUi.binding.scope = value || "global";
+    } else if (field === "import-text") {
+      if (state.keymapUi.importState) state.keymapUi.importState.text = value || "";
+    }
+  }
+
+  function handleKeymapFile(file) {
+    const importState = state.keymapUi.importState;
+    if (!file || !importState) return;
+    importState.fileName = file.name || "keymap.json";
+    if (typeof file.text === "function") {
+      file
+        .text()
+        .then((text) => {
+          importState.text = String(text || "");
+          publishKeymapModel();
+          announce(`Loaded ${importState.fileName} for validation.`);
+        })
+        .catch(() => {
+          importState.errorList = [
+            {
+              context: importState.fileName,
+              code: "read-failed",
+              message: `Could not read ${importState.fileName}.`,
+            },
+          ];
+          renderKeymapModal("keymap-import-file");
+        });
+    }
   }
 
   function updateVaultFileRevisions(files) {
@@ -23670,7 +23355,7 @@ function mountApp(options, launch, ui, actions) {
     const composer = state.composer;
     cancelCaptureDraftTimer();
     state.composer = null;
-    if (modalRoot) modalRoot.replaceChildren();
+    clearLegacyModalDom();
     if (engine && engine.topLayer() && engine.topLayer().kind === "composer") {
       engine.closeLayer({ restoreFocus: config.restoreFocus !== false });
     }
@@ -24359,7 +24044,7 @@ function mountApp(options, launch, ui, actions) {
     if (!modalRoot) return;
     const composer = state.composer;
     if (!composer) {
-      modalRoot.replaceChildren();
+      clearLegacyModalDom();
       return;
     }
     const previous = doc.activeElement;
@@ -24373,7 +24058,7 @@ function mountApp(options, launch, ui, actions) {
       previous && typeof previous.selectionStart === "number" ? previous.selectionStart : null;
     const previousSelectionEnd =
       previous && typeof previous.selectionEnd === "number" ? previous.selectionEnd : null;
-    modalRoot.replaceChildren();
+    clearLegacyModalDom();
     composer.ui = { resumeOffer: null, stateSelect: null, prioritySelect: null };
     const layer = element("div", "exp-picker-layer exp-composer-layer");
     const scrim = element("div", "exp-scrim");
@@ -24441,7 +24126,7 @@ function mountApp(options, launch, ui, actions) {
       });
       actions.append(discard, continueEditing, saveDraft);
       dialog.append(actions);
-      modalRoot.append(layer);
+      appendLegacyModalLayer(layer);
       const target = registerFocusTarget(focusKey, saveDraft);
       if (target && typeof target.focus === "function") target.focus();
       return;
@@ -24806,7 +24491,7 @@ function mountApp(options, launch, ui, actions) {
       stateSelect: composer.ui && composer.ui.stateSelect ? composer.ui.stateSelect : null,
       prioritySelect: composer.ui && composer.ui.prioritySelect ? composer.ui.prioritySelect : null,
     };
-    modalRoot.append(layer);
+    appendLegacyModalLayer(layer);
     updateComposerUi();
     let target = null;
     if (focusKey) target = findElementByFocusKey(modalRoot, focusKey);
@@ -25538,7 +25223,7 @@ function mountApp(options, launch, ui, actions) {
     if (!focusKey && previous && typeof modalRoot.contains === "function" && modalRoot.contains(previous)) {
       focusKey = typeof previous.getAttribute === "function" ? previous.getAttribute("data-focus-key") : null;
     }
-    modalRoot.replaceChildren();
+    clearLegacyModalDom();
     if (
       !state.displayModal &&
       !state.saveViewModal &&
@@ -25843,7 +25528,7 @@ function mountApp(options, launch, ui, actions) {
       dialog.append(save);
       layer.append(dialog);
     }
-    modalRoot.append(layer);
+    appendLegacyModalLayer(layer);
     if (focusKey) {
       let target = focusTargets.find(
         (node) => typeof node.getAttribute === "function" && node.getAttribute("data-focus-key") === focusKey
@@ -26289,7 +25974,7 @@ function mountApp(options, launch, ui, actions) {
     state.detailError = null;
     state.viewError = null;
     state.search = { ...state.search, hits: [], total: 0, loading: false, error: null, timer: null };
-    if (modalRoot) modalRoot.replaceChildren();
+    clearLegacyModalDom();
     clearPeekState();
     syncPeekShell();
     state.stale = false;
@@ -26408,39 +26093,6 @@ function mountApp(options, launch, ui, actions) {
         return () => clearScheduledTimeout(timer);
       },
     });
-    if (paletteInput && typeof paletteInput.addEventListener === "function") {
-      listen(paletteInput, "input", () => {
-        if (!paletteModel) return;
-        const raw = paletteInput.value || "";
-        const value =
-          paletteModel.getState().commandLine && raw.startsWith(":") ? raw.slice(1) : raw;
-        paletteModel.setQuery(value);
-        renderPalette();
-      });
-    }
-    if (helpSearch && typeof helpSearch.addEventListener === "function") {
-      listen(helpSearch, "input", () => renderHelp(helpSearch.value || ""));
-    }
-    if (helpClose && typeof helpClose.addEventListener === "function") {
-      listen(helpClose, "click", () => {
-        if (!engine) return;
-        engine.invoke("help.close", {
-          source: "pointer",
-          target: engine.targetFor("help.close", 1),
-          args: {},
-        });
-      });
-    }
-    if (paletteClose && typeof paletteClose.addEventListener === "function") {
-      listen(paletteClose, "click", () => {
-        if (!engine) return;
-        engine.invoke("palette.close", {
-          source: "pointer",
-          target: engine.targetFor("palette.close", 1),
-          args: {},
-        });
-      });
-    }
     domAdapter = Modules.keys.attachDomAdapter({
       document: doc,
       engine,
@@ -26610,6 +26262,15 @@ function mountApp(options, launch, ui, actions) {
       }
     };
     actions.onToastDismiss = () => dismissLifecycleToast();
+    actions.onPaletteInput = handlePaletteInput;
+    actions.onPaletteItemClick = handlePaletteItemClick;
+    actions.onPaletteClose = handlePaletteClose;
+    actions.onHelpInput = handleHelpInput;
+    actions.onHelpRemap = handleHelpRemap;
+    actions.onHelpClose = handleHelpClose;
+    actions.onKeymapAction = handleKeymapAction;
+    actions.onKeymapInput = handleKeymapInput;
+    actions.onKeymapFile = handleKeymapFile;
     actions.registerTitleInputHome = registerTitleInputHome;
     actions.registerTitleInput = registerTitleInput;
     actions.onTitleInput = handleTitleInput;
@@ -26726,8 +26387,8 @@ function mountApp(options, launch, ui, actions) {
     if (!isMenuKey) return;
     if (isEditableEventTarget(event.target)) return;
     if (modalOverlayOpen()) return;
-    if (paletteLayer && !paletteLayer.hidden) return;
-    if (helpLayer && !helpLayer.hidden) return;
+    if (paletteModel && paletteModel.getState().open) return;
+    if (state.helpOpen) return;
     if (engine && engine.topLayer && engine.topLayer() && engine.topLayer().kind !== "picker") return;
     let node = contextMenuNodeForTarget(doc.activeElement);
     if (!node) node = selectedNode();

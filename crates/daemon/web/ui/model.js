@@ -69,6 +69,29 @@ const INITIAL_TITLE_INPUT = {
   busy: false,
 };
 
+const INITIAL_PALETTE = {
+  open: false,
+  commandLine: false,
+  displayQuery: "",
+  activeId: "",
+  sections: [],
+  noMatches: false,
+  message: "",
+  status: "",
+};
+
+const INITIAL_HELP = {
+  open: false,
+  query: "",
+  remapText: "",
+  groups: [],
+  contextNotes: [],
+  fixedKeys: [],
+  layerKeys: [],
+  browserConflicts: [],
+  browserFallbacks: [],
+};
+
 const INITIAL_TITLE_PANEL = {
   hidden: true,
   selectionLabel: "",
@@ -93,6 +116,9 @@ export function createUiModel(doc, win) {
   const [titlePanel, setTitlePanelState] = createSignal({ ...INITIAL_TITLE_PANEL });
   const [titleInput, setTitleInputState] = createSignal({ ...INITIAL_TITLE_INPUT });
   const [inlineTitle, setInlineTitleSignal] = createSignal(null);
+  const [palette, setPaletteSignal] = createSignal({ ...INITIAL_PALETTE });
+  const [help, setHelpSignal] = createSignal({ ...INITIAL_HELP });
+  const [keymap, setKeymapSignal] = createSignal(null);
 
   return {
     shell,
@@ -104,6 +130,9 @@ export function createUiModel(doc, win) {
     titlePanel,
     titleInput,
     inlineTitle,
+    palette,
+    help,
+    keymap,
     setShell: (patch) =>
       wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
     setBanners: (patch) =>
@@ -118,5 +147,10 @@ export function createUiModel(doc, win) {
     setTitleInput: (value) =>
       wrap(() => setTitleInputState({ ...INITIAL_TITLE_INPUT, ...value })),
     setInlineTitle: (value) => wrap(() => setInlineTitleSignal(value)),
+    setPalette: (value) =>
+      wrap(() => setPaletteSignal({ ...INITIAL_PALETTE, ...(value || {}) })),
+    setHelp: (value) =>
+      wrap(() => setHelpSignal({ ...INITIAL_HELP, ...(value || {}) })),
+    setKeymap: (value) => wrap(() => setKeymapSignal(value || null)),
   };
 }

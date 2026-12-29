@@ -318,83 +318,8 @@ module.exports = (() => {
     host.append(fragment);
   }
 
-  function buildPaletteOverlay(doc) {
-    return h(
-      doc,
-      "div",
-      {
-        id: "palette-layer",
-        role: "dialog",
-        "aria-modal": "true",
-        "aria-label": "Command palette",
-        hidden: true,
-      },
-      [
-        h(doc, "label", { for: "palette-input", text: "Commands" }),
-        h(doc, "input", {
-          id: "palette-input",
-          type: "text",
-          role: "combobox",
-          "aria-expanded": "false",
-          "aria-controls": "palette-listbox",
-          "aria-autocomplete": "list",
-          "aria-activedescendant": "",
-          autocomplete: "off",
-          maxlength: "120",
-        }),
-        h(doc, "ul", {
-          id: "palette-listbox",
-          role: "listbox",
-          "aria-label": "Commands",
-        }),
-        h(
-          doc,
-          "div",
-          {
-            id: "palette-footer",
-            tabindex: "0",
-            role: "group",
-            "aria-label": "Palette footer hints",
-          },
-          [
-            "↑↓ Navigate · ↵ Run · Tab Complete · Esc Close ",
-            h(doc, "button", { id: "palette-close", type: "button", text: "Close" }),
-          ]
-        ),
-        h(doc, "p", { id: "palette-status", role: "status" }),
-      ]
-    );
-  }
-
-  function buildHelpOverlay(doc) {
-    return h(
-      doc,
-      "div",
-      {
-        id: "help-layer",
-        role: "dialog",
-        "aria-modal": "true",
-        "aria-label": "Keyboard help",
-        hidden: true,
-      },
-      [
-        h(doc, "label", { for: "help-search", text: "Search shortcuts" }),
-        h(doc, "input", {
-          id: "help-search",
-          type: "search",
-          autocomplete: "off",
-          maxlength: "120",
-        }),
-        h(doc, "div", { id: "help-content" }),
-        h(doc, "button", { id: "help-close", type: "button", text: "Close" }),
-      ]
-    );
-  }
-
   return {
     buildRouteShell,
     buildDraftsSidebar,
-    buildPaletteOverlay,
-    buildHelpOverlay,
   };
 })();
