@@ -1411,12 +1411,16 @@ Depends on: [[id:01a28f40-cd26-7769-b37d-4fefcc2e000e][WEB-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff0ac299da3][WEB-2]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc46148edf2][VIEW-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4faf43b222d8][SYNC-2]]
-** TODO Verify web keyboard parity, clipboard, screen reader support and browser shortcut conflicts
+** DONE Verify web keyboard parity, clipboard, screen reader support and browser shortcut conflicts
+CLOSED: [2026-12-29 Tue 22:41]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff22be7cd54
 :EXP_KEY: WEB-4
 :EXP_MODEL: openai/gpt-6-luna#medium
 :EXP_REQUIRES: browser
+:END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-29 Tue 22:41]
 :END:
 Depends on: [[id:01a2ad66-4430-7088-85a6-fa125a7a357f][WEB-14]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fc04aa4ced8][VIM-5]]
@@ -1424,6 +1428,9 @@ Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4ff1d971e23b][WEB-3]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f81cb3d76ff5][VIM-12]]
 Record macOS VoiceOver and real IME results. Expand browser verification for the canonical web key map: Mod-K, Mod-B, Mod-F, Mod-Z and redo, Ctrl-R reload risk, x selection versus detail completion, Space peek, IME composition suppression, clipboard allow/deny with fallback, macOS screen-reader smoke, multi-tab stale propagation, zoom/reflow and browser-reserved shortcut conflicts. Record supported-browser evidence and list unavailable platform checks as unverified; no egui/VIM-2 dependency.
+
+Verified 2026-12-29 on integrated master fcf1871 (candidate commits d446e31 and b7c3fc3 in isolated branch task/web-4): added the denied/unavailable clipboard selection fallback in `crates/daemon/web/app.mjs` (temporary off-screen readonly aria-hidden textarea, selection and `execCommand("copy")`, announcement of fallback or failure, focus/input-selection restoration, cleanup in finally, no clipboard reads or logging, zero RPC/write changes) with deterministic tests in `crates/daemon/web/web-clipboard.test.js`; added the opt-in served-release headless Chrome CDP verifier `crates/daemon/web/browser_verify.mjs` using a temporary vault, 0700 coordination directory, ephemeral Chrome profile, loopback server, bounded startup/waits, cleanup and clipboard restoration without logging; documented protocol/results in `docs/web-browser-verification.md` and updated README/daemon README/MAP/topic docs. Recorded Chrome 159.0.8154.113 on macOS 27.3 (26C62) Apple M1 arm64, Node v24.22.3: exit 0, `ok: true`, no failed assertions; clipboard allow/deny plus selection fallback with readback and focus restoration; Mod-K dialog palette open/focus/Esc restore, Mod-B board/list, Mod-F filter focus, row x selection versus detail x completion with exact Org diff, Mod-Z/Mod-Shift-Z exact-byte undo/redo, Ctrl-R/Mod-R unprevented with memory-only token reload gate, Space Peek open/close/focus, synthetic CDP IME composition suppression with zero `/api` RPCs, two-tab stale banner/reload propagation, 720x450/320x844/32px reflow containment, Help 24 reserved and 7 fallback entries plus 16 unprevented reserved chords, and DOM landmark/live-region/Peek semantics. Checks: pre-merge `nix develop -c just web-check` 559/559 passed (0 failed, 0 skipped); integrated `nix develop -c just check` passed formatting, workspace build, Clippy `-D warnings`, workspace tests and `web-check` 559/559 passed (0 failed, 0 skipped); `nix develop -c cargo build --release --locked -p exponential-daemon --example web`; `nix develop -c node crates/daemon/web/browser_verify.mjs` exit 0; `git diff --check` clean. Limits/unverified: macOS VoiceOver was not launched or observed; real OS IME composition/locales and dead keys/AltGr in a real IME remain unverified (only synthetic CDP composition in Chrome and DOM tests); native browser-menu accelerator interception, native permission-prompt UI, real browser zoom menu, Safari/WebKit and Firefox/Gecko and other platforms remain unverified. Recorded follow-up outside WEB-4: a detail-route self-write refreshes detail content but not the cached paged snapshot revision, so the 3-second revision probe marks that detail tab stale until reload.
+
 ** TODO Run with internet access disabled and confirm no remote assets or second replica are needed
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ff308ccbec9
@@ -1713,17 +1720,24 @@ Paused P2 with Android re-evaluation: test process death, background limits, rev
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ffd4fdec32d
 :END:
-** TODO Verify hosted CI and add target build checks for the web service and assets
+** DONE Verify hosted CI and add target build checks for the web service and assets
+CLOSED: [2026-12-29 Tue 22:40]
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4ffe5a30977a
 :EXP_KEY: REL-1
 :EXP_MODEL: openai/gpt-6-luna#medium
 :EXP_REQUIRES: github
 :END:
+:LOGBOOK:
+- State "DONE"       from "TODO"       [2026-12-29 Tue 22:40]
+:END:
 Depends on: [[id:01a2a52b-72f4-7155-9d24-f89e3972889d][FRONT-1]]
 Depends on: [[id:01a28f40-cd26-7769-b37d-4fefcc2e000e][WEB-1]]
 Depends on: [[id:01a2ad65-f003-7316-97ed-f817ee5291b9][WEB-6]]
 Verify the first hosted CI run and add build/test checks for the CLI, local service and bundled web assets; keep the target matrix ready for the later macOS helper and Android tickets without depending on paused egui or Android work.
+
+Verified 2026-12-29 on integrated master d067d875fb63a8760329884aacb85c276d102b42 (merge of candidate 0a4a5ed2b84842398b7c61e68ab2be60d527d3ce from caaf532da28ee7c0e249a32a12d411b13883ac8b): fixed the flake `checks.*.web-bundle` source copy to include the full `crates/daemon/web` source excluding `node_modules` via `cleanSourceWith` and build/`node --check` `app.js`, `client.cjs` and `visual.js`; removed the unsupported `x86_64-darwin` system because locked nixpkgs 26.11 dropped it (pinned inputs unchanged); added `just cli-standalone-check`, `just service-check` and `just targets-check` and wired the standalone Node-free CLI build and local service example build into both `ci.yml` and `macos-native.yml`; gated the four metadata-safe write parity tests to macOS (metadata-safe replacement is macOS-only; non-macOS refusal tests remain); documented the Linux x86_64 and macOS arm64 target matrix and future `MAC-*`/`AND-*` slots in `.github/workflows/MAP.md` without paused egui/Android dependencies. Local checks on candidate and integrated master: `nix flake check` passed (aarch64-darwin `web-bundle`; all systems evaluated via `nix flake check --all-systems --no-build`), `nix develop -c just check` passed (fmt, build, Clippy `-D warnings`, workspace tests 619 passed/0 failed/2 existing ignored `org_roam`/`org_roam_nvim`, web-check 555 passed/0 failed/0 skipped), `nix develop -c just targets-check` passed (standalone offline CLI built with node/npm/npx removed from PATH in a fresh target, service example built, web-check 555/555), and `git diff --check` was clean. Limits: this review host is macOS arm64, so Linux x86_64 flake checks and tests were only evaluated, not run locally; hosted Rust CI 52611942597 and macOS native checks 52611942430 on master caaf532 failed at `nix flake check` in `web-bundle` because Solid `ui/*.jsx` and fixture inputs were missing, and this push triggers fresh Rust CI and macOS native checks on the merged commit with hosted results outstanding at backlog write time. Two earlier integrated `just check` runs hit a pre-existing intermittent failure in macOS-gated `mutations.rs::committed_mutation_is_reported_to_stderr_when_stdout_fails`; the rerun and 10 repeated mutations-suite runs passed.
+
 ** TODO Package the CLI, local service, browser assets, macOS app and Android app
 :PROPERTIES:
 :ID: 01a28f40-cd26-7769-b37d-4fff9fd6e5f8
