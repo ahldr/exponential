@@ -3,10 +3,29 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const DEFAULT_BINARY = path.resolve("target/release/examples/web");
 const DEFAULT_CHROME =
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const CDP_COMMAND_TIMEOUT_MS = 15000;
+const WEBSOCKET_OPEN_TIMEOUT_MS = 10000;
+
+const active = {
+  tempRoot: null,
+  paths: null,
+  server: null,
+  chrome: null,
+  socket: null,
+  cdp: null,
+  token: null,
+};
+let activeCleanupPromise = null;
+let handlingSignal = false;
+
+const isEntryPoint =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === SCRIPT_PATH;
 
 function arg(name, fallback = "") {
   const index = process.argv.indexOf(name);
@@ -31,40 +50,262 @@ function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function removeDirectory(directory) {
+function redactText(text, token = active.token) {
+  let result = String(text ?? "");
+  if (token) result = result.replaceAll(token, "<redacted-token>");
+  return result.replace(/Web access token: .+/g, "Web access token: <redacted-token>");
+}
+
+async function removeDirectory(directory, options = {}) {
   if (!directory) return true;
+  const fsImpl = options.fs || fs;
+  const sleepImpl = options.sleep || sleep;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     try {
-      fs.rmSync(directory, { recursive: true, force: true });
+      fsImpl.rmSync(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 100,
+      });
     } catch {
       // Retry cleanup after transient child-process file handles close.
     }
-    if (!fs.existsSync(directory)) return true;
-    await sleep(100);
+    if (!fsImpl.existsSync(directory)) return true;
+    await sleepImpl(100);
   }
-  return !fs.existsSync(directory);
+  return !fsImpl.existsSync(directory);
 }
 
-async function terminateChild(child) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return true;
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    // Process may already be gone.
-  }
-  const deadline = Date.now() + 1500;
-  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
-    await sleep(50);
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      // Process may already be gone.
+async function terminateChild(child, options = {}) {
+  if (!child) return true;
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  const sleepImpl = options.sleep || sleep;
+  const graceMs = options.graceMs ?? 1500;
+  const killWaitMs = options.killWaitMs ?? 1000;
+  const exited = new Promise((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      resolve();
+    } else if (typeof child.once === "function") {
+      child.once("exit", resolve);
     }
-    await sleep(100);
+  });
+  let signaled = false;
+  if (child.pid) {
+    try {
+      process.kill(-child.pid, "SIGTERM");
+      signaled = true;
+    } catch {
+      // The detached process group may already be gone.
+    }
   }
-  return true;
+  if (!signaled) {
+    try {
+      child.kill("SIGTERM");
+      signaled = true;
+    } catch {
+      // The child may already be gone.
+    }
+  }
+  if (!signaled) {
+    return child.exitCode !== null || child.signalCode !== null;
+  }
+  const settled = await Promise.race([
+    exited.then(() => true),
+    sleepImpl(graceMs).then(() => false),
+  ]);
+  if (!settled) {
+    let killed = false;
+    if (child.pid) {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+        killed = true;
+      } catch {
+        // Fall back to signaling the direct child below.
+      }
+    }
+    if (!killed) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+    await Promise.race([exited, sleepImpl(killWaitMs)]);
+  }
+  return child.exitCode !== null || child.signalCode !== null;
+}
+
+function openWebSocket(url, options = {}) {
+  const WebSocketImpl = options.WebSocket || globalThis.WebSocket;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : WEBSOCKET_OPEN_TIMEOUT_MS;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let socket = null;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket?.close();
+      } catch {
+        // Best effort.
+      }
+      reject(new Error(`WebSocket open timed out after ${timeoutMs} ms`));
+    }, timeoutMs);
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      callback(value);
+    };
+    try {
+      socket = new WebSocketImpl(url);
+    } catch (error) {
+      finish(reject, new Error(`WebSocket open failed: ${error.message}`));
+      return;
+    }
+    socket.addEventListener(
+      "open",
+      () => finish(resolve, socket),
+      { once: true }
+    );
+    socket.addEventListener(
+      "error",
+      () => finish(reject, new Error("WebSocket connection failed before open")),
+      { once: true }
+    );
+    socket.addEventListener(
+      "close",
+      () => finish(reject, new Error("WebSocket closed before open")),
+      { once: true }
+    );
+  });
+}
+
+async function cleanupResources(state, options = {}) {
+  const fsImpl = options.fs || fs;
+  const sleepImpl = options.sleep || sleep;
+  const terminate = options.terminateChild || terminateChild;
+  const removeDir = options.removeDirectory || removeDirectory;
+  const redact = options.redact || ((text) => redactText(text, state.token));
+  const result = {
+    ok: true,
+    errors: [],
+    browserClosed: false,
+    browserCloseError: null,
+    serverClosed: false,
+    profileRemoved: false,
+    vaultRemoved: false,
+    lockRemoved: false,
+    tempRootRemoved: false,
+  };
+  if (state.cdp) {
+    try {
+      await state.cdp.send("Browser.close", {}, null, { timeoutMs: 1500 });
+    } catch (error) {
+      result.browserCloseError = redact(error?.message || error);
+    }
+  }
+  if (state.socket) {
+    try {
+      state.socket.close();
+    } catch {
+      // Socket may already be closed.
+    }
+  }
+  if (state.chrome) {
+    result.browserClosed =
+      (await terminate(state.chrome, {
+        graceMs: options.graceMs,
+        killWaitMs: options.killWaitMs,
+        sleep: sleepImpl,
+      })) === true;
+    if (!result.browserClosed) {
+      result.errors.push("Chrome process did not exit after termination attempts");
+    }
+  } else {
+    result.browserClosed = true;
+  }
+  if (state.server) {
+    result.serverClosed =
+      (await terminate(state.server, {
+        graceMs: options.graceMs,
+        killWaitMs: options.killWaitMs,
+        sleep: sleepImpl,
+      })) === true;
+    if (!result.serverClosed) {
+      result.errors.push("loopback server process did not exit after termination attempts");
+    }
+  } else {
+    result.serverClosed = true;
+  }
+  if (state.tempRoot) {
+    const removed = await removeDir(state.tempRoot, {
+      fs: fsImpl,
+      sleep: sleepImpl,
+    });
+    const paths = state.paths || {};
+    result.tempRootRemoved = removed === true && !fsImpl.existsSync(state.tempRoot);
+    result.vaultRemoved = paths.vault
+      ? !fsImpl.existsSync(paths.vault)
+      : result.tempRootRemoved;
+    result.lockRemoved = paths.lock
+      ? !fsImpl.existsSync(paths.lock)
+      : result.tempRootRemoved;
+    result.profileRemoved = paths.profile
+      ? !fsImpl.existsSync(paths.profile)
+      : result.tempRootRemoved;
+    if (!result.profileRemoved) {
+      result.errors.push(
+        `browser profile still exists: ${paths.profile || state.tempRoot}`
+      );
+    }
+    if (!result.vaultRemoved) {
+      result.errors.push(`temporary vault still exists: ${paths.vault || state.tempRoot}`);
+    }
+    if (!result.lockRemoved) {
+      result.errors.push(
+        `coordination directory still exists: ${paths.lock || state.tempRoot}`
+      );
+    }
+    if (!result.tempRootRemoved) {
+      result.errors.push(`temporary root still exists: ${state.tempRoot}`);
+    }
+  } else {
+    result.profileRemoved = true;
+    result.vaultRemoved = true;
+    result.lockRemoved = true;
+    result.tempRootRemoved = true;
+  }
+  result.ok = result.errors.length === 0;
+  return result;
+}
+
+function cleanupActive() {
+  if (!activeCleanupPromise) {
+    activeCleanupPromise = cleanupResources(active, {
+      redact: (text) => redactText(text),
+    });
+  }
+  return activeCleanupPromise;
+}
+
+async function handleSignal(signal) {
+  const exitCode = signal === "SIGTERM" ? 143 : 130;
+  if (handlingSignal) process.exit(exitCode);
+  handlingSignal = true;
+  try {
+    const cleanup = await cleanupActive();
+    if (!cleanup.ok) {
+      process.stderr.write(`cleanup failed: ${cleanup.errors.join("; ")}
+`);
+    }
+  } catch (error) {
+    process.stderr.write(`cleanup failed: ${redactText(error?.message || error)}
+`);
+  } finally {
+    process.exit(exitCode);
+  }
 }
 
 function fileRevision(bytes) {
@@ -228,8 +469,12 @@ function characterKey(ch) {
 }
 
 class CdpConnection {
-  constructor(socket) {
+  constructor(socket, options = {}) {
     this.socket = socket;
+    this.commandTimeoutMs =
+      Number(options.commandTimeoutMs) > 0
+        ? Number(options.commandTimeoutMs)
+        : CDP_COMMAND_TIMEOUT_MS;
     this.nextId = 1;
     this.pending = new Map();
     this.events = [];
@@ -261,10 +506,10 @@ class CdpConnection {
       }
     });
     socket.addEventListener("close", () => {
-      for (const pending of this.pending.values()) {
+      for (const [id, pending] of Array.from(this.pending.entries())) {
+        this.pending.delete(id);
         pending.reject(new Error("CDP socket closed"));
       }
-      this.pending.clear();
     });
   }
 
@@ -298,7 +543,7 @@ class CdpConnection {
     }
   }
 
-  send(method, params = {}, sessionId = null) {
+  send(method, params = {}, sessionId = null, options = {}) {
     if (method.startsWith("Input.")) {
       this.inputMethods.add(method);
       if (method !== "Input.dispatchKeyEvent") {
@@ -310,13 +555,36 @@ class CdpConnection {
       if (params.type === "rawKeyDown") this.inputRawKeyDowns += 1;
       if (params.type === "keyUp") this.inputKeyUps += 1;
     }
+    const timeoutMs =
+      Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : this.commandTimeoutMs;
     const id = this.nextId;
     this.nextId += 1;
     const message = { id, method, params };
     if (sessionId) message.sessionId = sessionId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.socket.send(JSON.stringify(message));
+      const timer = setTimeout(() => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        reject(new Error(`CDP command ${method} timed out after ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        method,
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      try {
+        this.socket.send(JSON.stringify(message));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new Error(`CDP send failed for ${method}: ${error.message}`));
+      }
     });
   }
 }
@@ -443,27 +711,6 @@ async function main() {
     throw new Error("no Chrome/Chromium executable found; set CHROME_PATH or pass --chrome");
   }
 
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-keyboard-browser-"));
-  const vault = path.join(root, "vault");
-  const lock = path.join(root, "state");
-  const profile = path.join(root, "chrome-profile");
-  fs.mkdirSync(vault, { recursive: true });
-  fs.mkdirSync(lock, { mode: 0o700 });
-  fs.chmodSync(lock, 0o700);
-  fs.mkdirSync(profile, { recursive: true });
-  for (const [name, text] of Object.entries(FIXTURE)) {
-    fs.writeFileSync(path.join(vault, name), text);
-  }
-  const inboxPath = path.join(vault, "inbox.org");
-  const workPath = path.join(vault, "work.org");
-
-  let server = null;
-  let chromeProcess = null;
-  let socket = null;
-  let cdp = null;
-  let page = null;
-  let token = null;
-  let browserCloseSent = false;
   const assertions = [];
   const keySequence = [];
   const report = {
@@ -476,12 +723,20 @@ async function main() {
     unverified: UNVERIFIED,
     cleanup: null,
   };
-
-  const redact = (text) => {
-    let result = String(text);
-    if (token) result = result.replaceAll(token, "<redacted-token>");
-    return result.replace(/Web access token: .+/g, "Web access token: <redacted-token>");
-  };
+  let failure = null;
+  let token = null;
+  let root = null;
+  let vault = null;
+  let lock = null;
+  let profile = null;
+  let inboxPath = null;
+  let workPath = null;
+  let server = null;
+  let chromeProcess = null;
+  let socket = null;
+  let cdp = null;
+  let page = null;
+  const redact = (text) => redactText(text, token);
   const expect = (name, condition, detail) => {
     const entry = { name, pass: Boolean(condition) };
     if (detail !== undefined) entry.detail = detail;
@@ -490,12 +745,30 @@ async function main() {
   };
 
   try {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-keyboard-browser-"));
+    active.tempRoot = root;
+    vault = path.join(root, "vault");
+    lock = path.join(root, "state");
+    profile = path.join(root, "chrome-profile");
+    inboxPath = path.join(vault, "inbox.org");
+    workPath = path.join(vault, "work.org");
+    active.paths = { vault, lock, profile };
+    fs.mkdirSync(vault, { recursive: true });
+    fs.mkdirSync(lock, { mode: 0o700 });
+    fs.chmodSync(lock, 0o700);
+    fs.mkdirSync(profile, { recursive: true });
+    for (const [name, text] of Object.entries(FIXTURE)) {
+      fs.writeFileSync(path.join(vault, name), text);
+    }
     const lockMode = `0${(fs.statSync(lock).mode & 0o777).toString(8)}`;
     expect("lock directory mode is 0700", lockMode === "0700", lockMode);
 
     server = spawn(binary, ["--vault", vault, "--lock-dir", lock], {
+      detached: true,
+      env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    active.server = server;
     let serverOut = "";
     let serverErr = "";
     server.stderr.on("data", (chunk) => {
@@ -519,6 +792,7 @@ async function main() {
         if (url && secret && !baseUrl) {
           baseUrl = url[1];
           token = secret[1].trim();
+          active.token = token;
           clearTimeout(timer);
           resolve();
         }
@@ -552,8 +826,9 @@ async function main() {
         `--user-data-dir=${profile}`,
         "about:blank",
       ],
-      { stdio: ["ignore", "ignore", "pipe"] }
+      { detached: true, env: process.env, stdio: ["ignore", "ignore", "pipe"] }
     );
+    active.chrome = chromeProcess;
     let chromeErr = "";
     const wsUrl = await new Promise((resolve, reject) => {
       const timer = setTimeout(
@@ -573,12 +848,12 @@ async function main() {
         reject(error);
       });
     });
-    socket = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      socket.addEventListener("open", resolve, { once: true });
-      socket.addEventListener("error", reject, { once: true });
+    socket = await openWebSocket(wsUrl, {
+      timeoutMs: WEBSOCKET_OPEN_TIMEOUT_MS,
     });
+    active.socket = socket;
     cdp = new CdpConnection(socket);
+    active.cdp = cdp;
     const version = await cdp.send("Browser.getVersion");
 
     const created = await cdp.send("Target.createTarget", { url: "about:blank" });
@@ -752,6 +1027,17 @@ async function main() {
       evaluate(
         "document.activeElement && document.activeElement.closest ? (document.activeElement.closest('.exp-task-row')?.getAttribute('data-id') || null) : null"
       );
+    const waitForActiveId = (label, id, timeout = 10000) =>
+      waitUntil(label, async () => (await activeId()) === id, timeout);
+    const waitForDetailHeading = (label, timeout = 10000) =>
+      waitUntil(
+        label,
+        async () => {
+          const snapshot = await focusSnapshot();
+          return snapshot.detailTitle && !snapshot.isBody;
+        },
+        timeout
+      );
 
     const vaultFiles = () => fs.readdirSync(vault).sort();
     const readVault = () => ({
@@ -833,10 +1119,7 @@ async function main() {
     // 1. Keyboard-only managed capture via c composer.
     keySequence.push("c");
     await press("c", "KeyC");
-    await waitUntil(
-      "composer opens focused on title",
-      async () => (await activeId()) === "composer-title"
-    );
+    await waitForActiveId("composer opens focused on title", "composer-title");
     const composerFocus = await recordFocus("composerOpen");
     expect(
       "composer focuses title input",
@@ -853,21 +1136,15 @@ async function main() {
     keySequence.push("Tab", "Tab", "Enter", "Tab", "h");
     await press("Tab", "Tab");
     await press("Tab", "Tab");
-    await waitUntil(
+    await waitForActiveId(
       "composer properties toggle focused",
-      async () => (await activeId()) === "composer-properties-toggle"
+      "composer-properties-toggle"
     );
     await enter();
     await waitFor("composer properties visible", "!!document.getElementById('composer-properties')");
-    await waitUntil(
-      "composer state focused",
-      async () => (await activeId()) === "composer-state"
-    );
+    await waitForActiveId("composer state focused", "composer-state");
     await press("Tab", "Tab");
-    await waitUntil(
-      "composer priority focused",
-      async () => (await activeId()) === "composer-priority"
-    );
+    await waitForActiveId("composer priority focused", "composer-priority");
     await typeText("h");
     await waitFor(
       "managed capture preview",
@@ -938,10 +1215,7 @@ async function main() {
     // 2. Keyboard-only find via / search and Enter on the result.
     keySequence.push("/");
     await press("/", "Slash");
-    await waitUntil(
-      "search input focused",
-      async () => (await activeId()) === "search-input"
-    );
+    await waitForActiveId("search input focused", "search-input");
     const searchFocus = await recordFocus("searchOpen");
     expect(
       "slash opens global search focused on search input",
@@ -990,13 +1264,7 @@ async function main() {
         Boolean(await evaluate("!!document.querySelector('.exp-detail-title')")),
       10000
     );
-    await waitUntil(
-      "detail heading focused after open",
-      async () => {
-        const snapshot = await focusSnapshot();
-        return snapshot.detailTitle && !snapshot.isBody;
-      }
-    );
+    await waitForDetailHeading("detail heading focused after open");
     const detailOpenFocus = await recordFocus("detailOpen");
     expect(
       "detail open focuses detail heading and reads match search",
@@ -1015,10 +1283,7 @@ async function main() {
     // 3. Edit title with e + select-all + Mod+Enter.
     keySequence.push("e", "Mod+A", "type Keyboard acceptance renamed", "Mod+Enter");
     await press("e", "KeyE");
-    await waitUntil(
-      "title editor focused",
-      async () => (await activeId()) === "edit-title"
-    );
+    await waitForActiveId("title editor focused", "edit-title");
     const editFocus = await recordFocus("editTitleOpen");
     expect(
       "e opens focused title editor with current title",
@@ -1048,13 +1313,7 @@ async function main() {
           "Keyboard acceptance renamed",
       10000
     );
-    await waitUntil(
-      "title edit restores detail heading focus",
-      async () => {
-        const snapshot = await focusSnapshot();
-        return snapshot.detailTitle && !snapshot.isBody;
-      }
-    );
+    await waitForDetailHeading("title edit restores detail heading focus");
     const titleStage = recordStage("titleEdit");
     const expectedTitleInbox = captureCurrent.inbox.replace(
       "* INBOX [#A] Keyboard acceptance task\r\n",
@@ -1104,12 +1363,6 @@ async function main() {
         (await evaluate("document.activeElement?.textContent || ''")).trim() ===
         "Move under Project launch"
     );
-    await waitUntil(
-      "project option selected for move",
-      async () =>
-        (await evaluate("document.activeElement?.textContent || ''")).trim() ===
-        "Move under Project launch"
-    );
     await enter();
     const expectedMovedInbox = titleStage.text.inbox.replace(
       "* INBOX [#A] Keyboard acceptance renamed\r\n",
@@ -1122,13 +1375,7 @@ async function main() {
         fs.readFileSync(workPath, "utf8") === initial.work,
       10000
     );
-    await waitUntil(
-      "move restores detail heading focus",
-      async () => {
-        const snapshot = await focusSnapshot();
-        return snapshot.detailTitle && !snapshot.isBody;
-      }
-    );
+    await waitForDetailHeading("move restores detail heading focus");
     const moveStage = recordStage("moveToProject");
     expect(
       "move demotes only task headline under Project launch and preserves IDs/work",
@@ -1223,13 +1470,7 @@ async function main() {
         undoStage.text.work === initial.work &&
         undoStage.text.inbox.split(`:ID: ${capturedId}`).length === 2
     );
-    await waitUntil(
-      "undo restores detail heading focus",
-      async () => {
-        const snapshot = await focusSnapshot();
-        return snapshot.detailTitle && !snapshot.isBody;
-      }
-    );
+    await waitForDetailHeading("undo restores detail heading focus");
     const undoFocus = await recordFocus("afterUndo");
     expect(
       "undo restores detail heading focus and dismisses toast",
@@ -1384,10 +1625,7 @@ async function main() {
     const reloadStart = apiCalls().length;
     keySequence.push(":reload Enter");
     await press(":", "Semicolon", ["Shift"]);
-    await waitUntil(
-      "command line palette focused",
-      async () => (await activeId()) === "palette-input"
-    );
+    await waitForActiveId("command line palette focused", "palette-input");
     await typeText("reload");
     await waitUntil(
       "command line shows :reload",
@@ -1428,11 +1666,7 @@ async function main() {
     const retryStart = apiCalls().length;
     keySequence.push("e", "Mod+A", "type Keyboard acceptance retried", "Mod+Enter");
     await press("e", "KeyE");
-    await waitUntil(
-      "retry title editor opens",
-      async () => (await activeId()) === "edit-title",
-      8000
-    );
+    await waitForActiveId("retry title editor opens", "edit-title", 8000);
     await selectAll();
     await typeText("Keyboard acceptance retried");
     await enter(["Meta"]);
@@ -1451,13 +1685,7 @@ async function main() {
         fs.readFileSync(workPath, "utf8") === initial.work,
       10000
     );
-    await waitUntil(
-      "retry restores detail heading focus",
-      async () => {
-        const snapshot = await focusSnapshot();
-        return snapshot.detailTitle && !snapshot.isBody;
-      }
-    );
+    await waitForDetailHeading("retry restores detail heading focus");
     const retryStage = recordStage("staleRetry");
     expect(
       "explicit retry preserves external comment, changes only intended title bytes, keeps ID/work",
@@ -1837,79 +2065,80 @@ async function main() {
       layout: "en-US",
     };
 
-    // Verify cleanup before recording, then close browser/server and remove temp root.
-    let closeError = null;
-    try {
-      browserCloseSent = true;
-      await cdp.send("Browser.close");
-    } catch (error) {
-      closeError = error.message;
-    }
-    const chromeExited = await terminateChild(chromeProcess);
-    const serverExited = await terminateChild(server);
-    try {
-      socket?.close();
-    } catch {
-      // Socket is already closed by Browser.close.
-    }
-    const removed = await removeDirectory(root);
-    report.cleanup = {
-      browserClosed: chromeExited,
-      serverClosed: serverExited,
-      tempRootRemoved: removed,
-      ephemeralProfileRemoved: !fs.existsSync(profile),
-      closeError: closeError ? redact(closeError) : null,
-    };
-    expect("Chrome closed after run", report.cleanup.browserClosed === true);
-    expect("loopback server closed after run", report.cleanup.serverClosed === true);
-    expect("temporary vault, coordination dir and Chrome profile removed", report.cleanup.tempRootRemoved === true && report.cleanup.ephemeralProfileRemoved === true);
-
-    const failed = assertions.filter((entry) => !entry.pass);
-    report.assertions = assertions;
-    report.failedAssertions = failed.map((entry) => entry.name);
-    report.ok = failed.length === 0;
-    const serialized = JSON.stringify(report, null, 2);
-    if (token && serialized.includes(token)) {
-      throw new Error("refusing to print report containing session token");
-    }
-    process.stdout.write(`${serialized}\n`);
-    if (!report.ok) process.exitCode = 1;
   } catch (error) {
-    const failed = assertions.filter((entry) => !entry.pass);
-    report.assertions = assertions;
-    report.failedAssertions = failed.map((entry) => entry.name);
-    report.error = redact(error?.stack || error);
-    report.ok = false;
-    const serialized = JSON.stringify(report, null, 2);
-    if (token && serialized.includes(token)) {
-      process.stderr.write("error: report contained session token; redacted\n");
-      process.stderr.write(`${redact(error?.message || error)}\n`);
-    } else {
-      process.stdout.write(`${serialized}\n`);
-    }
+    failure = error;
+  }
+  const cleanup = await cleanupActive();
+  report.cleanup = cleanup;
+  expect(
+    "cleanup confirmed Chrome process exited",
+    cleanup.browserClosed === true,
+    { browserClosed: cleanup.browserClosed, browserCloseError: cleanup.browserCloseError }
+  );
+  expect(
+    "cleanup confirmed loopback server exited",
+    cleanup.serverClosed === true,
+    { serverClosed: cleanup.serverClosed }
+  );
+  expect(
+    "cleanup confirmed ephemeral browser profile removed",
+    cleanup.profileRemoved === true,
+    { profileRemoved: cleanup.profileRemoved, errors: cleanup.errors }
+  );
+  expect(
+    "cleanup confirmed temporary vault removed",
+    cleanup.vaultRemoved === true,
+    { vaultRemoved: cleanup.vaultRemoved, errors: cleanup.errors }
+  );
+  expect(
+    "cleanup confirmed coordination directory removed",
+    cleanup.lockRemoved === true,
+    { lockRemoved: cleanup.lockRemoved, errors: cleanup.errors }
+  );
+  expect(
+    "cleanup confirmed temporary root removed",
+    cleanup.tempRootRemoved === true,
+    { tempRootRemoved: cleanup.tempRootRemoved, errors: cleanup.errors }
+  );
+  expect(
+    "cleanup completed without errors",
+    cleanup.ok === true,
+    cleanup.errors.length > 0 ? cleanup.errors : undefined
+  );
+  if (failure) report.error = redact(failure?.stack || failure);
+  const failed = assertions.filter((entry) => !entry.pass);
+  report.assertions = assertions;
+  report.failedAssertions = failed.map((entry) => entry.name);
+  report.ok = !failure && failed.length === 0 && cleanup.ok === true;
+  const serialized = JSON.stringify(report, null, 2);
+  if (token && serialized.includes(token)) {
+    process.stderr.write("error: report contained session token; redacted\n");
+    process.stderr.write(`${redact(failure?.message || "session token redaction failure")}\n`);
     process.exitCode = 1;
-  } finally {
-    if (!browserCloseSent && cdp) {
-      try {
-        await cdp.send("Browser.close");
-      } catch {
-        // Best effort.
-      }
-    }
-    try {
-      socket?.close();
-    } catch {
-      // Best effort.
-    }
-    await terminateChild(chromeProcess);
-    await terminateChild(server);
-    await removeDirectory(root);
+    return;
+  }
+  process.stdout.write(`${serialized}\n`);
+  if (!report.ok) process.exitCode = 1;
+}
+if (isEntryPoint) {
+  process.on("SIGTERM", () => {
+    void handleSignal("SIGTERM");
+  });
+  process.on("SIGINT", () => {
+    void handleSignal("SIGINT");
+  });
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`${redactText(error?.stack || error)}\n`);
+    process.exitCode = 1;
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  process.stderr.write(`${error?.stack || error}\n`);
-  process.exitCode = 1;
-}
+export {
+  CdpConnection,
+  cleanupResources,
+  openWebSocket,
+  removeDirectory,
+  terminateChild,
+};

@@ -11,8 +11,11 @@ private `0700` coordination directory (`--lock-dir`, macOS `VaultMutations`),
 launches headless Google Chrome with a fresh ephemeral profile, drives it only
 through CDP `Input.dispatchKeyEvent` (no mouse, pointer, touch or wheel input),
 asserts every result and prints one JSON report. It never uses a personal vault
-or host browser profile, never prints or persists the session token, and
-verifies that the browser, server and temporary root were removed.
+or host browser profile and never prints or persists the session token. Cleanup
+runs before report serialization on both success and error paths, confirms
+process exit and vault/coordination/profile/root removal, and fails the run when
+cleanup is unconfirmed. SIGINT/SIGTERM handlers clean detached server/Chrome
+process groups and the temporary root before exiting 130/143.
 
 ```sh
 nix develop -c cargo build --release --locked -p exponential-daemon --example web
@@ -42,11 +45,18 @@ run uses real `VaultMutations` writes through `--lock-dir`.
 - **Input:** CDP `Input.dispatchKeyEvent` only — 205 `keyDown`, 2
   `rawKeyDown` (Mod+A select-all commands), 207 `keyUp`, zero pointer/mouse/
   touch/wheel events, US English layout tag `en-US`.
-- **Cleanup:** browser closed, loopback server exited, temporary vault,
-  coordination directory and Chrome profile removed (`browserClosed: true`,
-  `serverClosed: true`, `tempRootRemoved: true`,
-  `ephemeralProfileRemoved: true`).
-- **Result:** script exited `0`, `ok: true`, 59 assertions passed, zero
+- **Cleanup:** confirmed in the report only after the Chrome process and
+  loopback server exited and the filesystem paths were gone: `browserClosed:
+  true`, `browserCloseError: null`, `serverClosed: true`, `profileRemoved:
+  true`, `vaultRemoved: true`, `lockRemoved: true`, `tempRootRemoved: true`,
+  `ok: true`, `errors: []`. A separate failing-binary run verified cleanup runs
+  and reports the same truthful booleans on the error path (exit 1, `ok:
+  false`, cleanup `ok: true`, zero remaining temp roots).
+- **Signals:** separate SIGINT and SIGTERM runs of the script while server and
+  Chrome were active exited `130` and `143`, left zero
+  `exp-web-keyboard-browser-*` temp roots and zero processes matching the
+  detached temp vault/profile paths.
+- **Result:** script exited `0`, `ok: true`, 63 assertions passed, zero
   failed assertions. No non-loopback page requests were observed and the raw
   session token was absent from the report and error paths.
 
@@ -115,26 +125,26 @@ keyboard events and the task journey began with `j` on `/outline`.
 ### Exact bytes, revisions and intended-span checks
 
 Captured UUIDv7 in this run:
-`aa68d8c3-a201-7b30-bca6-78fc3c911de7`.
+`1ea3e1c3-a201-7773-abac-2feeb747465c`.
 
 | Stage | `inbox.org` bytes | `inbox.org` revision | `work.org` |
 | --- | --- | --- | --- |
 | initial | 266 | `4f911efdfd7914e9eaa7b5c7085ecf5496f64a13e2f463405f46ea3ac7dc56bc (266 bytes)` | unchanged |
-| capture | 386 | `cc6cf4d3f2a62bf01de5c89a5d071ec7453c4e02a72a06d20fbdfceb0d59ed4c (386 bytes)` | unchanged |
+| capture | 386 | `4efced1d25232c100df7e3b6676f76e465238cdeb7325e7180213d14a5c58ec4 (386 bytes)` | unchanged |
 | search + detail open (read-only) | 386 | same bytes/revision | unchanged |
-| title edit | 389 | `ba746b9a8fb840624d6bca1a59aba6da0bfdba8632c320dae80bc280d3c18158 (389 bytes)` | unchanged |
-| move to project | 390 | `7bbcf8a6d1fc72c45dca4f5fc980dfc10933d0d9bb5cfffd4da3cf430c61823b (390 bytes)` | unchanged |
-| complete | 502 | `52b30bf1dc0be837744c9a1f4b5540bfaa19960674133c4f451a7d1380291fbd (502 bytes)` | unchanged |
-| undo complete | 390 | `7bbcf8a6d1fc72c45dca4f5fc980dfc10933d0d9bb5cfffd4da3cf430c61823b (390 bytes)` | unchanged |
-| redo complete | 502 | `52b30bf1dc0be837744c9a1f4b5540bfaa19960674133c4f451a7d1380291fbd (502 bytes)` | unchanged |
-| reopen | 534 | `5e56412ea7e046751b2fb681d23ad9cc0292371c369768a4469fdd64133d3e8a (534 bytes)` | unchanged |
-| external edit appended | 565 | `32d0058cc44a4e5ee16043bc8c319589a189af70b1f9975c70059bd897498058 (565 bytes)` | unchanged |
-| explicit retry title | 565 | `6e31409e1b16803744ec23c92c8ec035060a41464d7f139bd970eff8cfb5bda1 (565 bytes)` | unchanged |
-| picker cancel / final | 565 | `6e31409e1b16803744ec23c92c8ec035060a41464d7f139bd970eff8cfb5bda1 (565 bytes)` | unchanged |
+| title edit | 389 | `7969288d36e9818b78c433d08268e8efce886c794b97d84c6263412bf7a1b57f (389 bytes)` | unchanged |
+| move to project | 390 | `503656d7c9b8b32e176ca841bddc7a4519096c73bc572b18e6258c89a9a6d1e5 (390 bytes)` | unchanged |
+| complete | 502 | `e3a8181398b3ff712efb4a3429b9f84483da7a832839fbb6d35268c5255b12b8 (502 bytes)` | unchanged |
+| undo complete | 390 | `503656d7c9b8b32e176ca841bddc7a4519096c73bc572b18e6258c89a9a6d1e5 (390 bytes)` | unchanged |
+| redo complete | 502 | `e3a8181398b3ff712efb4a3429b9f84483da7a832839fbb6d35268c5255b12b8 (502 bytes)` | unchanged |
+| reopen | 534 | `fa834847bdd0212120896684f3b9c58744d7deb11c2d663fe1892724241496af (534 bytes)` | unchanged |
+| external edit appended | 565 | `31a87a7a7b99707644d2f0486b55a8c5a354911a15e4e6e947f78c8e493379fc (565 bytes)` | unchanged |
+| explicit retry title | 565 | `91ea08113c1a31cbaf396571071ee68778353e79be8cac301f7818fa8eb51c6e (565 bytes)` | unchanged |
+| picker cancel / final | 565 | `91ea08113c1a31cbaf396571071ee68778353e79be8cac301f7818fa8eb51c6e (565 bytes)` | unchanged |
 
 At every stage `work.org` remained byte-identical to its 204-byte initial
 revision `3e544b9b635d003047e96c584181cc75438793ba2b2c1f0aab7e7447f167685b (204 bytes)`, the vault contained only `inbox.org`
-and `work.org`, and `:ID: aa68d8c3-a201-7b30-bca6-78fc3c911de7`,
+and `work.org`, and `:ID: 1ea3e1c3-a201-7773-abac-2feeb747465c`,
 `:ID: project-launch` and `:ID: task-seed` were preserved. Exact intended
 changes:
 
@@ -143,7 +153,7 @@ changes:
   ```text
   * INBOX [#A] Keyboard acceptance task\r\n
   :PROPERTIES:\r\n
-  :ID: aa68d8c3-a201-7b30-bca6-78fc3c911de7\r\n
+  :ID: 1ea3e1c3-a201-7773-abac-2feeb747465c\r\n
   :EXP_TYPE: task\r\n
   :END:\r\n
   ```
@@ -153,24 +163,24 @@ changes:
 - **Move** changed only the captured headline level `* INBOX …` →
   `** INBOX …` under `* TODO Project launch`.
 - **Complete** changed the keyword to `DONE`, inserted
-  `CLOSED: [2026-12-29 Tue 23:07]\r\n`, and inserted only this LOGBOOK entry:
+  `CLOSED: [2026-12-29 Tue 23:17]\r\n`, and inserted only this LOGBOOK entry:
 
   ```text
   :LOGBOOK:\r\n
-  - State "DONE"       from "INBOX"      [2026-12-29 Tue 23:07]\r\n
+  - State "DONE"       from "INBOX"      [2026-12-29 Tue 23:17]\r\n
   :END:\r\n
   ```
 
 - **Undo** (`Mod+Z`) restored `inbox.org` byte-for-byte to the 390-byte move
-  revision `7bbcf8a6d1fc72c45dca4f5fc980dfc10933d0d9bb5cfffd4da3cf430c61823b (390 bytes)`; **Redo**
+  revision `503656d7c9b8b32e176ca841bddc7a4519096c73bc572b18e6258c89a9a6d1e5 (390 bytes)`; **Redo**
   (`Mod+Shift+Z`) restored the 502-byte completed revision
-  `52b30bf1dc0be837744c9a1f4b5540bfaa19960674133c4f451a7d1380291fbd (502 bytes)`.
+  `e3a8181398b3ff712efb4a3429b9f84483da7a832839fbb6d35268c5255b12b8 (502 bytes)`.
 - **Reopen** removed the `CLOSED` planning line, changed `DONE` → `INBOX`, and
   prepended only the new state-log entry:
 
   ```text
-  - State "INBOX"      from "DONE"       [2026-12-29 Tue 23:07]\r\n
-  - State "DONE"       from "INBOX"      [2026-12-29 Tue 23:07]\r\n
+  - State "INBOX"      from "DONE"       [2026-12-29 Tue 23:17]\r\n
+  - State "DONE"       from "INBOX"      [2026-12-29 Tue 23:17]\r\n
   ```
 
 - **External edit** appended exactly `# external edit café ☕ ✓\r\n`
@@ -219,7 +229,7 @@ focus.
 - Explicit retry `e` → `Mod+A` → `Keyboard acceptance retried` →
   `Mod+Enter` issued `command.preview` then `node.edit_title` with
   `expected_revision` equal to the external 565-byte revision
-  `32d0058cc44a4e5ee16043bc8c319589a189af70b1f9975c70059bd897498058 (565 bytes)`,
+  `31a87a7a7b99707644d2f0486b55a8c5a354911a15e4e6e947f78c8e493379fc (565 bytes)`,
   then refreshed `node.detail` / `view.query` and wrote only the intended title
   span.
 
@@ -282,11 +292,20 @@ search hit `data-hit-id`).
 ## Checks run
 
 - `nix develop -c node --check crates/daemon/web/keyboard_browser.mjs`
-- `nix develop -c just web-check` — 561 tests passed, 0 failed, 0 skipped.
-- `nix develop -c just check` — formatting, build, Clippy, workspace tests and
-  web-check passed.
+- `nix develop -c node --test crates/daemon/web/keyboard_browser.test.mjs` —
+  7 passed: CDP command timeout/pending clear, socket close pending clear,
+  WebSocket open timeout, truthful `terminateChild` failure and real detached
+  child exit, confirmed cleanup removal, and truthful cleanup failure reporting.
 - `nix develop -c node crates/daemon/web/keyboard_browser.mjs` — exit 0,
-  `ok: true`, 59 assertions passed.
+  `ok: true`, 63 assertions passed.
+- Error-path cleanup check with a failing fake web binary — exit 1, report
+  included `cleanup.ok: true` with all process/path booleans confirmed and zero
+  remaining temp roots.
+- Signal cleanup check — SIGINT exit 130 and SIGTERM exit 143, zero remaining
+  temp roots, zero leftover detached server/Chrome processes.
+- `nix develop -c just web-check` — 568 tests passed, 0 failed, 0 skipped.
+- `nix develop -c just check` — formatting, build, Clippy, workspace tests and
+  web-check passed (rerun after one unrelated flaky CLI stdout-failure test).
 - `git diff --check` — clean.
 
 ## Supported-browser evidence and unverified checks
