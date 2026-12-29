@@ -106,3 +106,8 @@ the canonical key map, clipboard allow/deny fallback, synthetic composition,
 multi-tab stale propagation, zoom/reflow and reserved shortcuts; run it with
 the built release web example as documented in
 [web browser verification](../../../docs/web-browser-verification.md).
+`keyboard_browser.mjs` is the opt-in keyboard-only served-release acceptance
+script for capture, find, edit, move, complete/reopen, undo/redo, focus
+restoration, stale reload/retry and shared-command RPC inspection using CDP
+`Input.dispatchKeyEvent` only; run it with the same release build as documented
+in [web keyboard verification](../../../docs/web-keyboard-verification.md).
