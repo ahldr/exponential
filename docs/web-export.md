@@ -12,7 +12,10 @@ nodes.
 
 - View header **More** overflow menu (`#view-overflow`) → **Export** submenu:
   `Export view as CSV` (`#export-csv`) and `Export view as Markdown`
-  (`#export-markdown`). The menu is keyboard-operable (`ArrowDown`/`ArrowUp`,
+  (`#export-markdown`). `crates/daemon/web/ui/view-chrome.jsx` renders the
+  header toolbar and menu in Solid and routes activation to the existing named
+  commands; `app.mjs` retains menu state, focus restoration and engine picker
+  layers. The menu is keyboard-operable (`ArrowDown`/`ArrowUp`,
   `Home`/`End`, `ArrowRight`/`ArrowLeft`, `Enter`/`Space`, `Esc` closes the
   submenu first and returns focus to the opener on dismissal). The submenu
   keeps the visible protected-vault warning and both items keep

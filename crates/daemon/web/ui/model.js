@@ -107,6 +107,70 @@ const INITIAL_TITLE_PANEL = {
   showInput: true,
 };
 
+const INITIAL_DRAFTS = {
+  visible: false,
+  items: [],
+  compare: null,
+  storage: { hidden: true, text: "" },
+};
+
+const INITIAL_VIEW_CHROME = {
+  view: { label: "", countHidden: true, countText: "", query: "" },
+  tabs: [],
+  activeTabId: null,
+  controls: {
+    favorite: { disabled: true, title: "Favorites are not available yet" },
+    overflow: { disabled: false, expanded: false, title: "More view actions" },
+    filter: {
+      disabled: true,
+      expanded: false,
+      title: "Filter builder is not available yet",
+    },
+    display: {
+      disabled: true,
+      title: "Display options are not available yet",
+    },
+    layout: {
+      listDisabled: true,
+      listPressed: true,
+      boardDisabled: true,
+      boardPressed: false,
+      title: "Layout switching requires view queries",
+    },
+    search: {
+      disabled: true,
+      title: "In-view search requires paged queries",
+    },
+    peek: {
+      disabled: true,
+      expanded: false,
+      title: "Peek is not available until detail reads are wired",
+    },
+  },
+  filterBar: {
+    hidden: true,
+    queryText: "",
+    filterText: "",
+    errorText: "",
+    errorHidden: true,
+    hasChip: false,
+    chipInvalid: false,
+    notice: "",
+    canResetDisplay: false,
+  },
+  menu: {
+    open: false,
+    submenu: false,
+    placement: "below",
+    align: "start",
+    exportDisabled: true,
+    exportTitle: "Connect to the vault before exporting",
+  },
+  modeIndicator: { label: "NORMAL", pending: false },
+};
+
+const INITIAL_VIEW_MODALS = { display: null, saveView: null };
+
 export function createUiModel(doc, win) {
   const wrap = (callback) => withDocumentWindow(doc, win, callback);
   const [shell, setShellState] = createSignal({ ...INITIAL_SHELL });
@@ -124,6 +188,9 @@ export function createUiModel(doc, win) {
   const [detail, setDetailSignal] = createSignal(null);
   const [peek, setPeekSignal] = createSignal(null);
   const [workspaceView, setWorkspaceViewSignal] = createSignal(INITIAL_WORKSPACE_VIEW);
+  const [drafts, setDraftsSignal] = createSignal(INITIAL_DRAFTS);
+  const [viewChrome, setViewChromeSignal] = createSignal(INITIAL_VIEW_CHROME);
+  const [viewModals, setViewModalsSignal] = createSignal(INITIAL_VIEW_MODALS);
 
   return {
     document: doc,
@@ -143,6 +210,9 @@ export function createUiModel(doc, win) {
     detail,
     peek,
     workspaceView,
+    drafts,
+    viewChrome,
+    viewModals,
     setShell: (patch) =>
       wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
     setBanners: (patch) =>
@@ -166,5 +236,41 @@ export function createUiModel(doc, win) {
     setPeek: (value) => wrap(() => setPeekSignal(value)),
     setWorkspaceView: (value) =>
       wrap(() => setWorkspaceViewSignal(value === undefined ? INITIAL_WORKSPACE_VIEW : value)),
+    setDrafts: (value) =>
+      wrap(() =>
+        setDraftsSignal({
+          ...INITIAL_DRAFTS,
+          ...(value || {}),
+          storage: { ...INITIAL_DRAFTS.storage, ...((value || {}).storage || {}) },
+        })
+      ),
+    setViewChrome: (value) =>
+      wrap(() =>
+        setViewChromeSignal({
+          ...INITIAL_VIEW_CHROME,
+          ...(value || {}),
+          view: { ...INITIAL_VIEW_CHROME.view, ...((value || {}).view || {}) },
+          controls: {
+            ...INITIAL_VIEW_CHROME.controls,
+            ...((value || {}).controls || {}),
+          },
+          filterBar: {
+            ...INITIAL_VIEW_CHROME.filterBar,
+            ...((value || {}).filterBar || {}),
+          },
+          menu: { ...INITIAL_VIEW_CHROME.menu, ...((value || {}).menu || {}) },
+          modeIndicator: {
+            ...INITIAL_VIEW_CHROME.modeIndicator,
+            ...((value || {}).modeIndicator || {}),
+          },
+        })
+      ),
+    setViewModals: (value) =>
+      wrap(() =>
+        setViewModalsSignal({
+          display: (value && value.display) || null,
+          saveView: (value && value.saveView) || null,
+        })
+      ),
   };
 }

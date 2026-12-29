@@ -8,13 +8,20 @@ the SVG sprite and `#app-root`; it loads `/boot.js` synchronously before
 with `/pwa-policy.js` as its only `importScripts` dependency.
 
 `ui/shell.jsx` renders the Solid root, topbar, sidebar, connection gate,
-banners, toast, live regions, `#view` and `TitleEditPanel`/`TitleInput`, and the
-overlay hosts `#palette-root` and `#modal-root` over `ui/model.js` signals
-(`ui/globals.js` preserves jsdom document/window globals around signal-driven
-DOM updates). `#view` is owned per surface: `ui/workspace.jsx` mounts the Solid
-list/outline/search views (`ui/list-view.jsx`, `ui/list-window.js`,
-`ui/search-view.jsx`, `ui/states.jsx`) while unmigrated board and secondary
-routes render into `[data-legacy-view-host]`. List rows key managed entries by
+banners, toast, live regions, route chrome, `#view` and
+`TitleEditPanel`/`TitleInput`, and the overlay hosts `#palette-root` and
+`#modal-root` over `ui/model.js` signals (`ui/globals.js` preserves jsdom
+document/window globals around signal-driven DOM updates). `ui/view-chrome.jsx`
+owns the view header, tabs, filter/display/layout toolbar, active-filter bar,
+export overflow menu and mode indicator; `ui/drafts.jsx` owns the sidebar
+drafts list and comparison pane; `ui/view-dialogs.jsx` owns the display-options
+and save-view dialogs inside `#modal-root`. `#view` is owned per surface:
+`ui/workspace.jsx` mounts the Solid list/outline/search views
+(`ui/list-view.jsx`, `ui/list-window.js`, `ui/search-view.jsx`,
+`ui/states.jsx`), settings (`ui/settings.jsx`), saved views
+(`ui/views.jsx`) and the conflicts route (`ui/conflicts.jsx`); unmigrated
+board, detail and placeholder/legacy routes render into
+`[data-legacy-view-host]`. List rows key managed entries by
 vault + Org ID and unmanaged entries by path + revision + byte offset, window
 rows to a bounded mount count, and reuse the shared `TitleInput`;
 `ui/inline-title.jsx` owns the single-input title control and its legacy mount
@@ -32,14 +39,14 @@ builds plain surface descriptors and publishes revision/feedback/pending state
 through the `detail`/`peek` signals while `surfaces.js` retains only shared
 toast/banner/state/announce helpers. Connection/PWA chrome is rendered from
 signals; `pwa.js` publishes `subscribe()` chrome snapshots while retaining
-`exp:pwa-service-state`. `legacy-hosts.js` builds the temporary route skeleton
-and drafts sidebar inside Solid-rendered `data-legacy-host` hosts for surfaces
-owned by later slices; legacy modals remain in `#modal-root` alongside the
-Solid keymap host until their slice migrates them. `app.mjs` owns idempotent
-`dispose()`, listener/timer/channel cleanup including detail/Peek roots,
-connection epochs and late-read rejection. Plain JavaScript modules remain the
-pure models and DOM helpers; new UI uses plain JavaScript JSX compiled by Vite
-and `vite-plugin-solid`.
+`exp:pwa-service-state`. `conflicts.js` is a pure normalization/model module
+(no DOM renderer); `conflicts` route state is published through `workspaceView`.
+Legacy composer/bulk/structure/delete/complete modals remain in `#modal-root`
+alongside the Solid keymap and view-dialog hosts using `data-legacy-modal`
+isolation. `app.mjs` owns idempotent `dispose()`, listener/timer/channel cleanup
+including detail/Peek roots, connection epochs and late-read rejection. Plain
+JavaScript modules remain the pure models and DOM helpers; new UI uses plain
+JavaScript JSX compiled by Vite and `vite-plugin-solid`.
 
 `build-web.mjs` builds `app.js` (minified IIFE), `client.cjs` (the CommonJS
 test build) and `visual.js` from `test-fixtures/visual.mjs` into the target
@@ -57,15 +64,15 @@ model. Example: `rg -n 'function (openPalette|renderPalette)\(' crates/daemon/we
 | Feature | Search in `app.mjs` | Smaller module first |
 |---|---|---|
 | Lifecycle, launch, reload, stale state | `createApp`, `mountApp`, `listen`, `dispose`, `consumeLaunchToken`, `connectPaged`, `installDataSource`, `checkConnection`, `refreshSnapshot`, `reloadCurrentRoute` | `ui/model.js`, `ui/shell.jsx`, `workspace.js` for `capabilitiesSupportPaged`, `createDataSource`, `isMissingMethod` |
-| Shell chrome, navigation, shared title control | `publishShell`, `publishBanners`, `publishTitleModels`, `bindUiActions`, `handleShellNavigation`, `handlePwaChrome`, `buildInlineTitleEditor` | `ui/shell.jsx`, `ui/model.js`, `ui/inline-title.jsx`, `ui/primitives.jsx`, `legacy-hosts.js`, `pwa.js` |
-| Routes, views, search | `handleRoute`, `handleSnapshotRoute`, `renderPagedView`, `publishPagedListView`, `publishSnapshotListView`, `renderSearchView`, `runSearch` | `ui/workspace.jsx`, `ui/list-view.jsx`, `ui/list-window.js`, `ui/search-view.jsx`, `workspace.js` for `createDataSource` (`readView`, `readDetail`, `search`, `can`, `dispose`), `parseRoute`, `buildViewQueryParams`, `buildSearchParams` |
+| Shell chrome, navigation, shared title control | `publishShell`, `publishBanners`, `publishTitleModels`, `publishViewChrome`, `publishViewModals`, `publishDrafts`, `bindUiActions`, `handleShellNavigation`, `handlePwaChrome`, `buildInlineTitleEditor` | `ui/shell.jsx`, `ui/model.js`, `ui/view-chrome.jsx`, `ui/drafts.jsx`, `ui/view-dialogs.jsx`, `ui/inline-title.jsx`, `ui/primitives.jsx`, `pwa.js` |
+| Routes, views, search, settings, conflicts | `handleRoute`, `handleSnapshotRoute`, `renderPagedView`, `publishPagedListView`, `publishSnapshotListView`, `renderSearchView`, `runSearch`, `renderSettingsView`, `renderViewsView`, `renderConflictsRoute` | `ui/workspace.jsx`, `ui/list-view.jsx`, `ui/list-window.js`, `ui/search-view.jsx`, `ui/settings.jsx`, `ui/views.jsx`, `ui/conflicts.jsx`, `workspace.js` for `createDataSource` (`readView`, `readDetail`, `search`, `can`, `dispose`), `parseRoute`, `buildViewQueryParams`, `buildSearchParams`, `conflicts.js` |
 | Selection, board, structure | `refreshPagedSelectionDom`, `startRowDragSession`, `executeBoardMovePlan`, `executeStructureCommand`, `buildTreeInfo` | `views.js`, `workspace.js` |
 | Keys, help, palette | `setupKeyEngine`, `executeCommand`, `renderPalette`, `renderKeymapModal` | `commands.js`, `keys.js`, `palette.js`, `help.js`, `remap.js`, `ui/overlays.jsx`, `ui/keymap.jsx` |
 | Detail and Peek | `renderDetailView`, `buildDetailSurfaceModel`, `buildPeekSurfaceModel`, `renderPagedPeek`, `openPeekForNode`, `restorePeekReturn`, `publishSurfaceModels` | `ui/task-surface.jsx`, `ui/surface-mount.jsx`, `fields.js`, `dates.js`, `drafts.js` |
 | Title, state, completion | `executeEditTitle`, `executeWorkflowStateChange`, `performLifecycle` | `dispatcher.js` for confirmation and retry |
-| Capture and drafts | `submitComposer`, `recoverDraft`, `handleDraftStorageEvent` | `composer.js`, `drafts.js` |
+| Capture and drafts | `submitComposer`, `renderDrafts`, `recoverDraft`, `handleDraftStorageEvent` | `ui/drafts.jsx`, `composer.js`, `drafts.js` |
 | Bulk, delete, undo | `runBulkPreview`, `applyBulkDialog`, `performDeleteSubtree`, `executeHistoryStep` | `bulk.js`, `history.js` |
-| Conflicts, export, offline | `renderConflictsRoute`, `renderConnectionChrome` | `conflicts.js`, `export.js`, `pwa.js`, `sw.js`, `pwa-policy.js` |
+| Conflicts, export, offline | `renderConflictsRoute`, `publishViewChrome`, `executeExport`, `renderConnectionChrome` | `ui/conflicts.jsx`, `ui/view-chrome.jsx`, `conflicts.js`, `export.js`, `pwa.js`, `sw.js`, `pwa-policy.js` |
 
 `dom.js` gathers primitives; `safe-dom.js` handles safe elements and paths,
 `signals.js` renders status/priority glyphs, `controls.js` builds controls.
