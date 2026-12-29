@@ -638,6 +638,7 @@ test("Solid list rows render blank, priority, tag, blocked, progress, checkbox, 
   assert.equal(progress.getAttribute("role"), "progressbar");
   assert.equal(progress.getAttribute("aria-valuenow"), "2");
   assert.equal(progress.getAttribute("aria-valuemax"), "4");
+  assert.equal(progress.getAttribute("aria-label"), "Sub-tasks 2 of 4");
 
   await click(lowRow.querySelector(".exp-row-peek"));
   await settle();
