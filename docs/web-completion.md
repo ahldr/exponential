@@ -1,6 +1,6 @@
 # Web Complete and Reopen
 
-`crates/daemon/web/app.js` completes and reopens managed tasks from task detail
+`crates/daemon/web/app.mjs` completes and reopens managed tasks from task detail
 and Peek through the shared RPC-6 lifecycle commands, `node.complete` and
 `node.reopen`. The browser sends preview then apply through the shared command
 dispatcher with the captured file revision, `mutations.retry_scope`, a fresh
@@ -107,7 +107,7 @@ detail/key routes and restores Peek/detail focus.
 ## Verification
 
 ```sh
-node --check crates/daemon/web/app.js
+node --check crates/daemon/web/app.mjs
 node --check crates/daemon/web/commands.js
 node --check crates/daemon/web/workspace.js
 node --test crates/daemon/web/web-complete.test.js

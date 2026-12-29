@@ -41,7 +41,9 @@ original global descriptors.
   Solid `ListView` for the visual fixture's list/reading pages;
   `test-fixtures/board-fixture.jsx` renders the Solid `BoardView` for the
   visual fixture's board page; `test-fixtures/task-fixture.jsx` renders the
-  Solid detail/Peek surfaces for the visual fixture's detail and Peek pages.
+  Solid detail/Peek surfaces for the visual fixture's detail and Peek pages;
+  `test-fixtures/visual-chrome-fixture.jsx` renders the visual fixture's Solid
+  tabs, filter bar, command palette, banner, toast and empty state.
   Assert visible state, focus, selected IDs and emitted mutations. Avoid
   call-order assertions; dispose apps before closing windows and keep repeated
   mounts/idempotent disposal covered in `app-lifecycle.test.js`.

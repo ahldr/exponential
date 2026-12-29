@@ -51,8 +51,9 @@ The nested Peek return contract is documented separately in
 
 ## Fixture evidence per §2.9
 
-`crates/daemon/web/test-fixtures/visual.js` provides a synthetic `reading`
-fixture with a fixed `today` label of 2026-12-23 and three groups:
+`crates/daemon/web/test-fixtures/visual.mjs` (compiled to
+`$EXP_WEB_BUILD/visual.js`) provides a synthetic `reading` fixture with a fixed
+`today` label of 2026-12-23 and three groups:
 
 - **Field notes** (5): Check tide tables for Saturday (`fn-32`, checked +
   Peek), Print the estuary map with the new hide and footpath marked

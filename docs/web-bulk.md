@@ -2,7 +2,7 @@
 
 `crates/daemon/web/bulk.js` owns the shared bulk action definitions,
 validation helpers, exact preview composition and per-item receipt mapping.
-`app.js` renders the selection toolbar, context menu and keyboard-accessible
+`app.mjs` renders the selection toolbar, context menu and keyboard-accessible
 bulk dialog and dispatches writes through the shared feedback dispatcher
 ([web command feedback](web-feedback.md)) and session history
 ([web session undo and redo](web-history.md)). Nothing is written until the
