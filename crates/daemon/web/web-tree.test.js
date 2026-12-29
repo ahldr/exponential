@@ -892,6 +892,53 @@ test("held delete preview discards when another modal takes ownership and leaves
   assert.equal(doc.activeElement, doc.getElementById("display-toggle"));
 });
 
+test("held delete preview stale refusal keeps stale state while Display keeps focus and suppresses interrupting feedback", async () => {
+  const server = createTreeServer({ large: false });
+  const gates = [];
+  const harness = setup(server, { pathname: "/tasks", gates });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.getElementById("view");
+  await click(selectRowByTitle(doc, "Parent task"));
+  await settle();
+  const gate = createGate("command.preview", "before");
+  gates.push(gate);
+  keydown(doc, view, "KeyD", { key: "d" });
+  keydown(doc, view, "KeyD", { key: "d" });
+  await gate.entered;
+  await click(doc.getElementById("display-toggle"));
+  await settle();
+  const modal = doc.getElementById("modal-root");
+  assert.equal(byClass(modal, "exp-display-dialog").length, 1);
+  const displayClose = doc.activeElement;
+  assert.ok(displayClose && displayClose.classList.contains("exp-modal-close"));
+  server.state.revisionCounter = 2;
+  server.state.fileRevisions.set("tasks.org", fullRevision(2, 400));
+  gate.release();
+  await settle();
+  await settle();
+  assert.equal(app.state.stale, true);
+  assert.equal(doc.getElementById("stale").hidden, false);
+  assert.match(doc.getElementById("stale").textContent, /Delete refused; this file changed/);
+  assert.equal(app.state.deleteConfirm, null);
+  assert.equal(app.state.treePending, null);
+  assert.equal(byClass(modal, "exp-display-dialog").length, 1);
+  assert.equal(byClass(modal, "exp-delete-confirm").length, 0);
+  assert.equal(doc.activeElement, displayClose);
+  assert.equal(byClass(doc.getElementById("lifecycle-feedback"), "exp-banner-danger").length, 0);
+  assert.equal(doc.getElementById("live-assertive").textContent, "");
+  assert.equal(allText(doc.getElementById("announcer")).includes("Delete refused"), false);
+  assert.equal(sentOf(client, "node.delete_subtree").length, 0);
+  assert.equal(server.state.writes, 0);
+  const escape = keydown(doc, displayClose, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await settle();
+  assert.equal(app.state.displayModal, null);
+  assert.equal(modal.children.length, 0);
+  assert.equal(doc.activeElement, doc.getElementById("display-toggle"));
+  assert.equal(app.state.stale, true);
+});
+
 test("large warnings, stale refusals, lost replies and dirty drafts preserve state without replay", async () => {
   const server = createTreeServer({ large: true });
   const harness = setup(server, { pathname: "/tasks" });

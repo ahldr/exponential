@@ -2012,7 +2012,7 @@ function mountApp(options, launch, ui, actions) {
         dialog.kind === "confirm-scope" &&
         state.selectionDialog === dialog
       ) {
-        closeSelectionDialog({ restoreFocus: false });
+        closeSelectionDialog({ restoreFocus: true });
       } else if (outcome.kind === "ignored") {
         dialog.busy = false;
         renderModal();
@@ -9961,26 +9961,32 @@ function mountApp(options, launch, ui, actions) {
       state.treePending = null;
       updatePagedControls();
       syncEngineState();
-      if (modalOwnershipTaken()) return { kind: "ignored", reason: "another-dialog" };
+      const modalOwned = modalOwnershipTaken();
       if (error instanceof RpcFailure) {
         if (error.code === -32003) {
           const message =
             "Delete refused; this file changed. Reload before editing. Nothing was changed.";
           setStale(message);
-          setLifecycleFeedback(message, "danger");
-          announceAssertive(message);
+          if (!modalOwned) {
+            setLifecycleFeedback(message, "danger");
+            announceAssertive(message);
+          }
           return { kind: "stale", error };
         }
         if (error.code === -32601) {
           const message = `Unsupported: this service does not provide ${method}.`;
-          setLifecycleFeedback(message, "danger");
-          announce(message);
+          if (!modalOwned) {
+            setLifecycleFeedback(message, "danger");
+            announce(message);
+          }
           return { kind: "disabled", reason: message };
         }
         const message = `Delete refused: ${error.message}`;
-        setLifecycleFeedback(message, "danger");
-        announce(message);
-        announceAssertive(message);
+        if (!modalOwned) {
+          setLifecycleFeedback(message, "danger");
+          announce(message);
+          announceAssertive(message);
+        }
         return { kind: "failed", error };
       }
       state.connected = false;
@@ -9990,8 +9996,10 @@ function mountApp(options, launch, ui, actions) {
         "Showing the last loaded vault data; it may be stale. Reconnect and reload before editing."
       );
       const message = "We couldn’t confirm the delete preview. Check the file before trying again.";
-      setLifecycleFeedback(message, "danger");
-      announceAssertive(message);
+      if (!modalOwned) {
+        setLifecycleFeedback(message, "danger");
+        announceAssertive(message);
+      }
       return { kind: "failed", error };
     }
     if (!currentConnection(epoch)) return { kind: "ignored" };

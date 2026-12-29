@@ -3050,6 +3050,15 @@ test("pending Reload supersedes a busy Select All confirmation and closes the ob
   assert.equal(app.state.backgroundInert, false);
   assert.deepEqual(app.state.selectedKeys, []);
   assert.equal(allText(doc.getElementById("announcer")).includes("Could not resolve all"), false);
+  const focused = doc.activeElement;
+  assert.ok(focused && focused !== doc.body);
+  const view = doc.getElementById("view");
+  assert.ok(
+    focused === view ||
+      focused === doc.getElementById("view-title") ||
+      allElements(view, (node) => node === focused).length === 1,
+    `expected focus on a live row or view, got ${focused && focused.outerHTML}`
+  );
 });
 
 test("background Select All revision mismatch opens the subset dialog with loaded-cancel focus", async () => {
