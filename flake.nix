@@ -8,12 +8,16 @@
     let
       systems = [
         "aarch64-darwin"
-        "x86_64-darwin"
         "aarch64-linux"
         "x86_64-linux"
       ];
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       npmRoot = ./crates/daemon/web;
+      webSource = pkgs: pkgs.lib.cleanSourceWith {
+        src = npmRoot;
+        name = "exponential-web-source";
+        filter = path: _type: builtins.baseNameOf path != "node_modules";
+      };
       npmModules = pkgs: pkgs.importNpmLock.buildNodeModules {
         package = builtins.fromJSON (builtins.readFile (npmRoot + "/package.json"));
         packageLock = builtins.fromJSON (builtins.readFile (npmRoot + "/package-lock.json"));
@@ -51,10 +55,12 @@
           nativeBuildInputs = [ pkgs.nodejs ];
         } ''
           mkdir web
-          cp ${npmRoot}/*.js ${npmRoot}/*.mjs ${npmRoot}/package.json web/
+          cp -R ${webSource pkgs}/. web/
           ln -s ${npmModules pkgs}/node_modules web/node_modules
-          node web/build-web.mjs "$out" app
+          node web/build-web.mjs "$out" app client visual
           node --check "$out/app.js"
+          node --check "$out/client.cjs"
+          node --check "$out/visual.js"
         '';
       });
     };

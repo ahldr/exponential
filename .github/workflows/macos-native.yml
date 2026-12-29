@@ -1,5 +1,8 @@
 name: macOS native checks
 
+# macOS target for native CLI/service paths and bundled web assets.
+# Add a macOS helper job here when MAC-* resumes; no retired egui target.
+
 on:
   push:
     branches: [master]
@@ -47,6 +50,10 @@ jobs:
         run: nix flake check
       - name: Build workspace
         run: nix develop -c cargo build --workspace --locked
+      - name: Build standalone CLI without Node
+        run: nix develop -c just cli-standalone-check
+      - name: Build local service example
+        run: nix develop -c just service-check
       - name: Run native daemon tests
         if: always() && !cancelled()
         run: nix develop -c cargo test --locked -p exponential-daemon

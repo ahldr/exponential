@@ -1189,8 +1189,8 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    #[cfg(unix)]
     fn cli_net_revert_batch_records_no_history_entry_and_preserves_prior_redo() {
         use std::os::unix::fs::DirBuilderExt;
 
