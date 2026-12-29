@@ -281,6 +281,9 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "ui/shell.jsx",
     "ui/overlays.jsx",
     "ui/keymap.jsx",
+    "ui/selection.jsx",
+    "ui/composer.jsx",
+    "ui/dialogs.jsx",
   ];
   for (const file of files) {
     const source = fs.readFileSync(path.join(__dirname, file), "utf8");

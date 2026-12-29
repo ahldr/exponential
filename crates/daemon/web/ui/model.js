@@ -92,6 +92,17 @@ const INITIAL_HELP = {
   browserFallbacks: [],
 };
 
+const INITIAL_SELECTION_TOOLBAR = {
+  visible: false,
+  count: 0,
+  resultCount: 0,
+  loadedCount: 0,
+  actions: [],
+  clearReason: "",
+  pendingLabel: "",
+  reasonLine: "",
+};
+
 const INITIAL_TITLE_PANEL = {
   hidden: true,
   selectionLabel: "",
@@ -119,6 +130,11 @@ export function createUiModel(doc, win) {
   const [palette, setPaletteSignal] = createSignal({ ...INITIAL_PALETTE });
   const [help, setHelpSignal] = createSignal({ ...INITIAL_HELP });
   const [keymap, setKeymapSignal] = createSignal(null);
+  const [selectionToolbar, setSelectionToolbarSignal] = createSignal({
+    ...INITIAL_SELECTION_TOOLBAR,
+  });
+  const [contextMenu, setContextMenuSignal] = createSignal(null);
+  const [dialog, setDialogSignal] = createSignal(null);
 
   return {
     shell,
@@ -133,6 +149,9 @@ export function createUiModel(doc, win) {
     palette,
     help,
     keymap,
+    selectionToolbar,
+    contextMenu,
+    dialog,
     setShell: (patch) =>
       wrap(() => setShellState((previous) => ({ ...previous, ...patch }))),
     setBanners: (patch) =>
@@ -152,5 +171,14 @@ export function createUiModel(doc, win) {
     setHelp: (value) =>
       wrap(() => setHelpSignal({ ...INITIAL_HELP, ...(value || {}) })),
     setKeymap: (value) => wrap(() => setKeymapSignal(value || null)),
+    setSelectionToolbar: (value) =>
+      wrap(() =>
+        setSelectionToolbarSignal({
+          ...INITIAL_SELECTION_TOOLBAR,
+          ...(value || {}),
+        })
+      ),
+    setContextMenu: (value) => wrap(() => setContextMenuSignal(value || null)),
+    setDialog: (value) => wrap(() => setDialogSignal(value || null)),
   };
 }

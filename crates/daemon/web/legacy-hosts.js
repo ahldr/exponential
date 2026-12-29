@@ -241,12 +241,9 @@ module.exports = (() => {
       })
     );
     fragment.append(
-      h(doc, "section", {
-        id: "selection-toolbar",
-        class: "exp-selection-toolbar",
-        role: "toolbar",
-        "aria-label": "Selection actions",
-        hidden: true,
+      h(doc, "div", {
+        class: "exp-legacy-host",
+        "data-selection-toolbar-host": "",
       })
     );
     fragment.append(h(doc, "p", { id: "view-query", class: "exp-view-query" }));

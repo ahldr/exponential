@@ -2795,3 +2795,92 @@ test("Display dialog grouping, ordering and direction UI changes clear selection
   assert.equal(run.server.state.batches.length, 0);
   assert.equal(callsOf(run.server, "command.preview").length, 0);
 });
+
+test("bulk result undo is tied to the returned history entry rather than a newer mutation", async () => {
+  const { doc, server, app } = await setup({
+    handlers: {
+      "batch.apply": (request, state) => {
+        const applied = state.editItems({ "task-one": { priority: "C" } });
+        const file = applied.files[0];
+        return state.batchResponse(request, {
+          changed: true,
+          stopped: false,
+          results: [
+            {
+              index: 0,
+              method: "node.set_priority",
+              status: "applied",
+              changed: true,
+              result: {
+                changed: true,
+                id: "task-one",
+                path: "work.org",
+                revision: file.after_revision,
+                files: [
+                  {
+                    path: "work.org",
+                    before_revision: file.before_revision,
+                    after_revision: file.after_revision,
+                    changed: true,
+                  },
+                ],
+              },
+            },
+          ],
+          actor: "shared-rpc-credential",
+          actor_label: request.params.actor_label,
+          undo_token: applied.undoToken,
+        });
+      },
+    },
+  });
+  await selectRow(doc, "task-one");
+  await click(selectionAction(doc, "bulk.setPriority"));
+  await settle();
+  const select = allElements(
+    modal(doc),
+    (node) => node.getAttribute && node.getAttribute("data-bulk-input") === "priority"
+  )[0];
+  select.value = "low";
+  fire(select, "change");
+  await click(modalButton(doc, "bulk-preview-submit"));
+  await settle();
+  await click(modalButton(doc, "bulk-apply"));
+  await settle();
+  assert.equal(app.state.bulkDialog.phase, "result");
+  assert.ok(modalButton(doc, "bulk-undo"));
+  const revision = server.revision("work.org");
+  const newer = app.state.history.record({
+    command: "node.edit_title",
+    label: "Edit title",
+    files: [
+      {
+        path: "work.org",
+        before_revision: revision,
+        after_revision: revision,
+        changed: true,
+      },
+    ],
+  });
+  assert.equal(newer.recorded, true);
+  assert.notEqual(app.state.history.peekUndo().id, app.state.bulkDialog.historyEntryId);
+  await click(modalButton(doc, "bulk-undo"));
+  await settle();
+  assert.equal(callsOf(server, "history.undo").length, 0);
+  assert.match(doc.getElementById("announcer").textContent, /no longer the latest undo step/);
+  assert.equal(server.state.batches.length, 1);
+});
+
+test("disposing the app removes the Solid context menu host and owned overlays", async () => {
+  const { doc, app } = await setup();
+  await selectRow(doc, "task-one");
+  fire(doc.getElementById("view"), "contextmenu");
+  await settle();
+  const host = doc.body.querySelector("#context-menu");
+  assert.ok(host);
+  assert.equal(host.hidden, false);
+  app.dispose();
+  assert.equal(doc.body.querySelector("#context-menu"), null);
+  assert.equal(doc.getElementById("selection-toolbar"), null);
+  assert.equal(doc.getElementById("app-shell"), null);
+});
