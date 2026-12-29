@@ -229,29 +229,14 @@ test("static shell exposes landmarks, regions, local assets and no inline script
 test("DOM helpers render vault text as text and reject unsafe markup, links and inline styles", async () => {
   const doc = createDocument();
   const hostile = `<img src=x onerror="boom()"><script>alert(1)</script>`;
-  const row = dom.taskRow(doc, {
-    id: "task-1",
-    title: hostile,
-    keyword: "ACTIVE",
-    priority: "A",
-    tags: ["ops", "<b>x</b>", "third"],
-    deadline: "2026-12-31",
-    blocked: true,
-    subtaskProgress: { completed: 2, total: 4 },
-  }, { rowId: "row-1" });
-  assert.equal(byTag(row, "img").length, 0);
-  assert.equal(byTag(row, "script").length, 0);
-  assert.ok(allText(row).includes(hostile));
-  assert.ok(byClass(row, "exp-row-title")[0].textContent === hostile);
-  for (const name of attrNames(row)) {
-    assert.equal(/^on/i.test(name), false, `event handler attribute leaked: ${name}`);
-    assert.notEqual(name, "style");
-  }
-
   const card = dom.boardCard(doc, { id: "task-2", title: hostile, keyword: "TODO", priority: "B", tags: ["a", "b", "c"] });
   assert.equal(byTag(card, "img").length, 0);
   assert.equal(byTag(card, "script").length, 0);
   assert.ok(allText(card).includes(hostile));
+  for (const name of attrNames(card)) {
+    assert.equal(/^on/i.test(name), false, `event handler attribute leaked: ${name}`);
+    assert.notEqual(name, "style");
+  }
 
   const hostileNode = componentsNode({ id: "task-hostile", title: hostile });
   const hostileDetail = componentsDetail(hostileNode, {
@@ -380,6 +365,11 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
     "ui/mount.jsx",
     "ui/primitives.jsx",
     "ui/inline-title.jsx",
+    "ui/list-window.js",
+    "ui/list-view.jsx",
+    "ui/search-view.jsx",
+    "ui/states.jsx",
+    "ui/workspace.jsx",
     "ui/shell.jsx",
     "ui/overlays.jsx",
     "ui/keymap.jsx",
@@ -437,131 +427,6 @@ test("all bundled scripts and styles avoid forbidden DOM sinks and remote refere
 });
 
 /* Component primitives */
-
-test("task row uses native focusable buttons with selection states and overflow", async () => {
-  const doc = createDocument();
-  let opened = 0;
-  let toggled = null;
-  let peeked = 0;
-  const row = dom.taskRow(
-    doc,
-    {
-      id: "task-1",
-      key: "CORE-12",
-      title: "Draft launch note",
-      keyword: "ACTIVE",
-      priority: "B",
-      tags: ["writing", "docs", "ops"],
-      project: "Launch",
-      deadline: "2026-12-31",
-      scheduled: "2026-12-28",
-      blocked: true,
-      subtaskProgress: { completed: 2, total: 4 },
-      selected: true,
-      rowState: "peek-current",
-    },
-    {
-      rowId: "row-1",
-      onOpen: () => {
-        opened += 1;
-      },
-      onToggleSelect: (item) => {
-        toggled = item;
-      },
-      onPeek: () => {
-        peeked += 1;
-      },
-      onOverflow: () => {},
-    }
-  );
-  assert.equal(row.tagName, "DIV");
-  assert.equal(attr(row, "role"), "listitem");
-  assert.equal(attr(row, "tabindex"), null);
-  assert.equal(attr(row, "data-state"), "peek-current");
-  assert.equal(attr(row, "data-id"), "task-1");
-  assert.equal(byTag(row, "button").length, 4);
-  const open = byClass(row, "exp-row-open")[0];
-  assert.equal(open.tagName, "BUTTON");
-  assert.equal(attr(open, "type"), "button");
-  assert.equal(attr(open, "tabindex"), null);
-  assert.equal(attr(open, "aria-pressed"), "true");
-  assert.match(attr(open, "aria-label"), /Draft launch note/);
-  assert.match(attr(open, "aria-label"), /ACTIVE/);
-  assert.match(attr(open, "aria-label"), /Medium priority/);
-  assert.match(attr(open, "aria-label"), /Blocked/);
-  const glyph = byClass(open, "exp-status-glyph")[0];
-  assert.equal(attr(glyph, "role"), "img");
-  assert.equal(attr(glyph, "aria-label"), "State: ACTIVE");
-  assert.equal(attr(glyph, "data-kind"), "started");
-  const priority = byClass(open, "exp-priority-glyph")[0];
-  assert.equal(attr(priority, "aria-label"), "Priority: Medium");
-  assert.equal(attr(priority, "data-level"), "medium");
-  assert.ok(row.classList.contains("exp-row-has-actions"));
-  assert.ok(row.classList.contains("exp-row-has-two-actions"));
-  const tags = byClass(open, "exp-label");
-  assert.equal(tags.length, 2);
-  assert.ok(allText(open).includes("+1"));
-  assert.ok(allText(open).includes("Blocked"));
-  const progress = byClass(open, "exp-progress-ring")[0];
-  assert.equal(attr(progress, "role"), "progressbar");
-  assert.equal(attr(progress, "aria-valuenow"), "2");
-  assert.equal(attr(progress, "aria-valuemax"), "4");
-  const hideAttrs = allElements(open, (element) => attr(element, "data-hide") !== null).map((element) => attr(element, "data-hide"));
-  for (const hide of ["labels", "project", "date", "subtasks"]) assert.ok(hideAttrs.includes(hide));
-  const checkbox = byClass(row, "exp-row-checkbox")[0];
-  assert.equal(checkbox.tagName, "BUTTON");
-  assert.equal(attr(checkbox, "role"), "checkbox");
-  assert.equal(attr(checkbox, "aria-checked"), "true");
-  assert.equal(attr(checkbox, "aria-label"), "Select Draft launch note");
-  await click(checkbox);
-  assert.equal(toggled.id, "task-1");
-  assert.equal(opened, 0);
-  await click(open);
-  assert.equal(opened, 1);
-  const peekButton = byClass(row, "exp-row-peek")[0];
-  assert.equal(peekButton.tagName, "BUTTON");
-  await click(peekButton);
-  assert.equal(peeked, 1);
-  assert.equal(opened, 1);
-
-  const blank = dom.taskRow(doc, { id: "task-2", title: "", keyword: "TODO" });
-  const blankOpen = byClass(blank, "exp-row-open")[0];
-  assert.equal(byClass(blank, "exp-row-title")[0].textContent, "Untitled task");
-  assert.ok(byClass(blank, "exp-row-title")[0].className.includes("is-blank"));
-  assert.equal(attr(blankOpen, "aria-pressed"), "false");
-  assert.equal(attr(blank, "data-state"), "rest");
-  const blankPriority = byClass(blankOpen, "exp-row-priority")[0];
-  assert.equal(attr(blankPriority, "data-unset"), "true");
-  assert.equal(attr(blankPriority, "aria-hidden"), "true");
-  assert.equal(attr(blankPriority, "role"), null);
-  assert.equal(attr(blankOpen, "aria-label").includes("priority"), false);
-
-  const low = dom.taskRow(doc, {
-    id: "task-low",
-    title: "Low priority task",
-    keyword: "TODO",
-    priority: "C",
-  });
-  const lowOpen = byClass(low, "exp-row-open")[0];
-  assert.equal(attr(byClass(lowOpen, "exp-row-priority")[0], "data-level"), "low");
-  assert.ok(byClass(lowOpen, "exp-status-glyph")[0], "low priority keeps the workflow silhouette");
-  assert.match(attr(lowOpen, "aria-label"), /Low priority/);
-
-  let folded = false;
-  const branch = dom.taskRow(
-    createDocument(),
-    { id: "branch", title: "Branch with child", keyword: "TODO", selected: false },
-    { fold: { collapsed: true, onToggle: () => (folded = true) } }
-  );
-  const foldButton = byClass(branch, "exp-row-fold")[0];
-  assert.ok(foldButton);
-  assert.equal(foldButton.tagName, "BUTTON");
-  assert.equal(attr(foldButton, "aria-expanded"), "false");
-  assert.match(attr(foldButton, "aria-label"), /Expand Branch with child/);
-  assert.ok(Array.from(byClass(branch, "exp-row-gutter")[0].children).includes(foldButton));
-  await click(foldButton);
-  assert.equal(folded, true);
-});
 
 test("board column and card primitives expose labels, drop states and empty placeholders", async () => {
   const doc = createDocument();

@@ -517,7 +517,7 @@ test("palette and help trap focus, make the background inert and restore focus a
   assert.equal(doc.getElementById("palette-layer").hidden, true);
   assert.equal(doc.getElementById("view").getAttribute("inert"), null);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
-  assert.notEqual(doc.activeElement, firstNode);
+  assert.equal(doc.activeElement, firstNode, "keyed row DOM and focus are preserved across overlays");
 
   keydown(doc, view, "KeyK", { metaKey: true, key: "k" });
   const input = doc.getElementById("palette-input");
@@ -539,7 +539,7 @@ test("palette and help trap focus, make the background inert and restore focus a
   keydown(doc, view, "KeyX", { key: "x" });
   assert.equal(app.state.selectedKeys.length, 2);
   assert.ok(doc.activeElement && doc.activeElement.classList.contains("node"));
-  assert.notEqual(doc.activeElement, oldActive);
+  assert.equal(doc.activeElement, oldActive, "keyed row DOM stays focused across selection toggles");
 
   const oldTab = tabByName(doc, "Outline");
   await click(oldTab);
