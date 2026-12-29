@@ -23,6 +23,7 @@ const Help = require("./help.js");
 
 const {
   clone,
+  createGate,
   createGatedClient,
   createMockServer,
   makeFileRecord,
@@ -841,6 +842,54 @@ test("Alt+P duplicates with fresh IDs, selects the copy, and keeps y text copy s
   assert.match(win.navigator.clipboard.writes[1], /Parent task/);
   assert.equal(secondMenu.hidden, true);
   assert.equal(sentOf(client, "node.duplicate_subtree").length, 1);
+});
+
+test("held delete preview discards when another modal takes ownership and leaves Display focus and Escape intact", async () => {
+  const server = createTreeServer({ large: false });
+  const gates = [];
+  const harness = setup(server, { pathname: "/tasks", gates });
+  const { doc, app, client } = harness;
+  await connect(harness);
+  const view = doc.getElementById("view");
+  await click(selectRowByTitle(doc, "Parent task"));
+  await settle();
+  const gate = createGate("command.preview", "before");
+  gates.push(gate);
+  keydown(doc, view, "KeyD", { key: "d" });
+  keydown(doc, view, "KeyD", { key: "d" });
+  await gate.entered;
+  assert.equal(app.state.treePending && app.state.treePending.phase, "preview");
+  await click(doc.getElementById("display-toggle"));
+  await settle();
+  assert.ok(app.state.displayModal);
+  const modal = doc.getElementById("modal-root");
+  assert.equal(byClass(modal, "exp-display-dialog").length, 1);
+  assert.equal(byClass(modal, "exp-delete-confirm").length, 0);
+  assert.ok(doc.activeElement && doc.activeElement.classList.contains("exp-modal-close"));
+  const displayClose = doc.activeElement;
+
+  gate.release();
+  await settle();
+  await settle();
+  assert.equal(app.state.deleteConfirm, null);
+  assert.equal(app.state.treePending, null);
+  assert.equal(byClass(modal, "exp-delete-confirm").length, 0);
+  assert.equal(byClass(modal, "exp-display-dialog").length, 1);
+  assert.equal(doc.activeElement, displayClose);
+  assert.match(doc.getElementById("announcer").textContent, /discarded because another dialog opened/);
+  assert.equal(sentOf(client, "node.delete_subtree").length, 0);
+  assert.equal(server.state.writes, 0);
+
+  keydown(doc, doc.activeElement, "Tab", { key: "Tab" });
+  assert.equal(Boolean(doc.activeElement.closest(".exp-display-dialog")), true);
+  const escape = keydown(doc, doc.activeElement, "Escape", { key: "Escape" });
+  assert.equal(escape.defaultPrevented, true);
+  await settle();
+  assert.equal(app.state.displayModal, null);
+  assert.equal(modal.children.length, 0);
+  assert.equal(app.engine.topLayer(), null);
+  assert.equal(app.state.backgroundInert, false);
+  assert.equal(doc.activeElement, doc.getElementById("display-toggle"));
 });
 
 test("large warnings, stale refusals, lost replies and dirty drafts preserve state without replay", async () => {

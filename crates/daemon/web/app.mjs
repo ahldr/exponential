@@ -1849,8 +1849,16 @@ function mountApp(options, launch, ui, actions) {
         state.selectionDialog = next;
         state.modalFocusKey = "selection:loaded-cancel";
         renderModal();
-      } else {
+      } else if (!modalOwnershipTaken()) {
         openSelectionDialog(next);
+      } else {
+        announce("Selection confirmation discarded because another dialog opened.");
+        return {
+          kind: "unavailable",
+          reason: resolved.reason || "Another dialog opened while resolving results.",
+          loadedCount,
+          total,
+        };
       }
       announce(
         `Could not resolve all ${total} results. ${resolved.reason || "Only the loaded subset is available."}`
@@ -2626,6 +2634,10 @@ function mountApp(options, launch, ui, actions) {
       announce("Reload failed; selection was kept and no bytes were written.");
       return { kind: "reload-failed" };
     }
+    if (modalOwnershipTaken()) {
+      announce("Bulk preview discarded because another dialog opened.");
+      return { kind: "cancelled", reason: "another-dialog" };
+    }
     const outcome = startBulkDialogFromSaved(saved);
     if (outcome && typeof outcome.then === "function") return outcome;
     return { kind: "reloaded" };
@@ -2650,7 +2662,7 @@ function mountApp(options, launch, ui, actions) {
     const ok = await reloadCurrentRoute();
     if (ok) {
       announce("Reloaded current vault. Review selection before starting a new preview.");
-      restoreBulkFocus(null);
+      if (!modalOwnershipTaken()) restoreBulkFocus(null);
     }
     return { kind: ok ? "reloaded" : "reload-failed" };
   }
@@ -2991,6 +3003,42 @@ function mountApp(options, launch, ui, actions) {
         state.selectionDialog ||
         state.keymapDialogs.length > 0 ||
         composerOpen()
+    );
+  }
+
+  function modalOwnershipTaken() {
+    if (
+      state.displayModal ||
+      state.saveViewModal ||
+      state.structurePicker ||
+      state.completeConfirm ||
+      state.deleteConfirm ||
+      state.bulkDialog ||
+      state.selectionDialog ||
+      state.keymapDialogs.length > 0 ||
+      composerOpen() ||
+      state.helpOpen ||
+      state.contextMenu ||
+      state.viewMenuOpen ||
+      state.inlineEditor ||
+      state.fieldEditor
+    ) {
+      return true;
+    }
+    if (
+      paletteModel &&
+      typeof paletteModel.getState === "function" &&
+      paletteModel.getState().open
+    ) {
+      return true;
+    }
+    const top =
+      engine && typeof engine.topLayer === "function" ? engine.topLayer() : null;
+    return Boolean(
+      top &&
+        ["modal", "palette", "help", "picker", "editor", "composer"].includes(
+          top.kind
+        )
     );
   }
 
@@ -9845,7 +9893,9 @@ function mountApp(options, launch, ui, actions) {
       announce(reason);
       return { kind: "disabled", reason };
     }
-    setTreePending({ kind: "delete", nodeId: info.nodeId, phase: "preview" });
+    const epoch = connection;
+    const previewPending = { kind: "delete", nodeId: info.nodeId, phase: "preview" };
+    setTreePending(previewPending);
     clearLifecycleFeedback();
     const params = {
       id: info.nodeId,
@@ -9890,6 +9940,13 @@ function mountApp(options, launch, ui, actions) {
       setLifecycleFeedback(message, "danger");
       announceAssertive(message);
       return { kind: "failed", error };
+    }
+    if (!currentConnection(epoch)) return { kind: "ignored" };
+    if (state.treePending !== previewPending) return { kind: "ignored" };
+    if (modalOwnershipTaken()) {
+      setTreePending(null);
+      announce("Delete preview discarded because another dialog opened.");
+      return { kind: "cancelled", reason: "another-dialog" };
     }
     const count = Number(preview && preview.deleted_count) || 1;
     const pending = {
@@ -13116,6 +13173,10 @@ function mountApp(options, launch, ui, actions) {
   }
 
   function openCompleteConfirm(intent, target, resolution, info) {
+    if (modalOwnershipTaken()) {
+      announce("Completion confirmation discarded because another dialog opened.");
+      return { kind: "cancelled", reason: "another-dialog" };
+    }
     const title = target.model.title || target.node.title || "(untitled)";
     state.completeConfirm = {
       kind: "complete-parent",
