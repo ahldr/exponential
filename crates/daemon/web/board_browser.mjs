@@ -6,8 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
+const REPO_ROOT = path.resolve(path.dirname(SCRIPT_PATH), "../../..");
 const DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const CDP_COMMAND_TIMEOUT_MS = 15000;
 
 const A_INITIAL = [
   "#+TITLE: Board café ☕",
@@ -95,10 +97,28 @@ function parseArgs(argv) {
   return result;
 }
 
-const args = parseArgs(process.argv.slice(2));
+const isEntryPoint =
+  Boolean(process.argv[1]) && path.resolve(process.argv[1]) === SCRIPT_PATH;
+const args = isEntryPoint
+  ? parseArgs(process.argv.slice(2))
+  : {
+      chrome: process.env.CHROME_PATH || DEFAULT_CHROME,
+      webBin: process.env.EXP_WEB_BIN || "",
+      expBin: process.env.EXP_BIN || "",
+      keep: false,
+      verbose: false,
+    };
 const log = (...values) => {
   if (args.verbose) process.stderr.write(`${values.join(" ")}\n`);
 };
+
+const active = {
+  tempRoot: null,
+  browser: null,
+  servers: new Set(),
+};
+let activeCleanupPromise = null;
+let handlingSignal = false;
 
 function sleep(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -312,13 +332,17 @@ async function waitFor(predicate, label, timeoutMs = 10000, intervalMs = 25) {
 }
 
 class CdpConnection {
-  constructor(socket) {
+  constructor(socket, options = {}) {
     this.socket = socket;
     this.nextId = 1;
     this.pending = new Map();
     this.listeners = [];
     this.waiters = [];
     this.sessionId = null;
+    this.commandTimeoutMs =
+      Number(options.commandTimeoutMs) > 0
+        ? Number(options.commandTimeoutMs)
+        : CDP_COMMAND_TIMEOUT_MS;
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(String(event.data));
       if (message.id) {
@@ -385,10 +409,30 @@ class CdpConnection {
     const message = { id, method, params };
     if (useSession && this.sessionId) message.sessionId = this.sessionId;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
+      const timer = setTimeout(() => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        reject(
+          new Error(
+            `CDP command ${method} timed out after ${this.commandTimeoutMs} ms`,
+          ),
+        );
+      }, this.commandTimeoutMs);
+      this.pending.set(id, {
+        method,
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
       try {
         this.socket.send(JSON.stringify(message));
       } catch (error) {
+        clearTimeout(timer);
         this.pending.delete(id);
         reject(new Error(`CDP send failed for ${method}: ${error.message}`));
       }
@@ -397,19 +441,27 @@ class CdpConnection {
 }
 
 async function terminateChild(child, label) {
-  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child) return true;
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  if (!child.pid) return true;
   const exited = new Promise((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) resolve();
     else child.once("exit", resolve);
   });
+  let signaled = false;
   try {
     process.kill(-child.pid, "SIGTERM");
+    signaled = true;
   } catch {
     try {
       child.kill("SIGTERM");
+      signaled = true;
     } catch {
-      return;
+      // The child is already gone.
     }
+  }
+  if (!signaled) {
+    return child.exitCode !== null || child.signalCode !== null;
   }
   const settled = await Promise.race([
     exited.then(() => true),
@@ -427,9 +479,9 @@ async function terminateChild(child, label) {
     }
     await Promise.race([exited, sleep(1000)]);
   }
-  if (child.exitCode === null && child.signalCode === null) {
-    log(`${label} did not report exit after kill`);
-  }
+  const stopped = child.exitCode !== null || child.signalCode !== null;
+  if (!stopped) log(`${label} did not report exit after kill`);
+  return stopped;
 }
 
 async function startServer(options) {
@@ -458,6 +510,28 @@ async function startServer(options) {
   });
   let stdout = "";
   let stderr = "";
+  const handle = {
+    label,
+    baseUrl: null,
+    token: null,
+    editingLine: null,
+    command: webBin
+      ? `${command} ${commandArgs.join(" ")}`
+      : `cargo ${commandArgs.join(" ")}`,
+    child,
+    stopped: false,
+    stdout: () => stdout,
+    stderr: () => stderr,
+    async stop() {
+      if (handle.stopped) return true;
+      const stopped = await terminateChild(child, label);
+      if (!stopped) throw new Error(`${label} server did not terminate`);
+      handle.stopped = true;
+      active.servers.delete(handle);
+      return true;
+    },
+  };
+  active.servers.add(handle);
   let readyResolve;
   let readyReject;
   const ready = new Promise((resolve, reject) => {
@@ -468,9 +542,11 @@ async function startServer(options) {
   let baseUrl = null;
   let token = null;
   let editingLine = null;
-  const timer = setTimeout(() => {
+  let timer = null;
+  timer = setTimeout(() => {
     if (!resolved) {
       resolved = true;
+      clearTimeout(timer);
       readyReject(
         new Error(
           `${label} server did not print URL and token within 300s: ${stderr.slice(-1000)}`,
@@ -515,7 +591,6 @@ async function startServer(options) {
           baseUrl,
           token,
           editingLine,
-          command: webBin ? `${command} ${commandArgs.join(" ")}` : `cargo ${commandArgs.join(" ")}`,
         });
       }
     }
@@ -524,17 +599,21 @@ async function startServer(options) {
     stderr += chunk.toString();
     if (stderr.length > 20000) stderr = stderr.slice(-10000);
   });
-  const info = await ready;
-  const handle = {
-    ...info,
-    child,
-    stdout: () => stdout,
-    stderr: () => stderr,
-    async stop() {
-      await terminateChild(child, label);
-    },
-  };
-  return handle;
+  try {
+    const info = await ready;
+    handle.baseUrl = info.baseUrl;
+    handle.token = info.token;
+    handle.editingLine = info.editingLine;
+    return handle;
+  } catch (error) {
+    clearTimeout(timer);
+    try {
+      await handle.stop();
+    } catch (cleanupError) {
+      error.message = `${error.message}; ${cleanupError.message}`;
+    }
+    throw error;
+  }
 }
 
 async function launchBrowser() {
@@ -543,33 +622,97 @@ async function launchBrowser() {
     `Chrome executable not found: ${args.chrome}`,
   );
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "exp-board-chrome-"));
-  fs.chmodSync(profileDir, 0o700);
-  const child = spawn(
-    args.chrome,
-    [
-      "--headless=new",
-      "--disable-gpu",
-      "--no-sandbox",
-      "--hide-scrollbars",
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--disable-background-networking",
-      "--disable-component-update",
-      "--disable-sync",
-      "--disable-extensions",
-      "--disable-default-apps",
-      "--metrics-recording-only",
-      "--mute-audio",
-      "--force-color-profile=srgb",
-      "--remote-debugging-port=0",
-      `--user-data-dir=${profileDir}`,
-      "about:blank",
-    ],
-    { detached: true, stdio: ["ignore", "ignore", "pipe"], env: process.env },
-  );
-  let stderr = "";
-  let websocketUrl = null;
+  let child = null;
+  let socket = null;
+  let cdp = null;
+  let closingPromise = null;
+  const handle = {
+    profileDir,
+    context: null,
+    async close() {
+      if (closingPromise) return closingPromise;
+      closingPromise = (async () => {
+        const errors = [];
+        if (cdp) {
+          try {
+            await Promise.race([
+              cdp.send("Browser.close", {}, false),
+              sleep(1500),
+            ]);
+          } catch {
+            // Socket/process shutdown is checked below.
+          }
+        }
+        if (socket) {
+          try {
+            socket.close();
+          } catch {
+            // The socket may already be closing.
+          }
+        }
+        if (child) {
+          const stopped = await terminateChild(child, "chrome");
+          if (!stopped) errors.push("chrome process did not terminate");
+        }
+        let removed = false;
+        let lastError = null;
+        for (let attempt = 0; attempt < 10; attempt += 1) {
+          try {
+            fs.rmSync(profileDir, {
+              recursive: true,
+              force: true,
+              maxRetries: 5,
+              retryDelay: 100,
+            });
+          } catch (error) {
+            lastError = error;
+          }
+          if (!fs.existsSync(profileDir)) {
+            removed = true;
+            break;
+          }
+          await sleep(100);
+        }
+        if (!removed) {
+          errors.push(
+            `profile directory still exists: ${profileDir}${lastError ? ` (${lastError.message})` : ""}`,
+          );
+        }
+        if (active.browser === handle) active.browser = null;
+        return { profileDir, profileRemoved: removed, errors };
+      })();
+      return closingPromise;
+    },
+  };
+  active.browser = handle;
   try {
+    fs.chmodSync(profileDir, 0o700);
+    child = spawn(
+      args.chrome,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-sandbox",
+        "--hide-scrollbars",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-sync",
+        "--disable-extensions",
+        "--disable-default-apps",
+        "--metrics-recording-only",
+        "--mute-audio",
+        "--force-color-profile=srgb",
+        "--remote-debugging-port=0",
+        `--user-data-dir=${profileDir}`,
+        "about:blank",
+      ],
+      { detached: true, stdio: ["ignore", "ignore", "pipe"], env: process.env },
+    );
+    handle.child = child;
+    let stderr = "";
+    let websocketUrl = null;
     websocketUrl = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         reject(
@@ -598,12 +741,12 @@ async function launchBrowser() {
         );
       });
     });
-    const socket = new WebSocket(websocketUrl);
+    socket = new WebSocket(websocketUrl);
     await new Promise((resolve, reject) => {
       socket.addEventListener("open", resolve, { once: true });
       socket.addEventListener("error", reject, { once: true });
     });
-    const cdp = new CdpConnection(socket);
+    cdp = new CdpConnection(socket);
     const version = await cdp.send("Browser.getVersion", {}, false);
     const created = await cdp.send("Target.createTarget", { url: "about:blank" }, false);
     const attached = await cdp.send(
@@ -695,36 +838,12 @@ async function launchBrowser() {
         }
       }
     });
-    return {
-      context,
-      async close() {
-        try {
-          await Promise.race([
-            cdp.send("Browser.close", {}, false),
-            sleep(1500),
-          ]);
-        } catch {
-          // Best effort shutdown.
-        }
-        try {
-          socket.close();
-        } catch {
-          // Best effort.
-        }
-        await terminateChild(child, "chrome");
-        try {
-          fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-        } catch {
-          // Best effort temp profile cleanup.
-        }
-      },
-    };
+    handle.context = context;
+    return handle;
   } catch (error) {
-    await terminateChild(child, "chrome");
-    try {
-      fs.rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    } catch {
-      // Best effort temp profile cleanup.
+    const cleanup = await handle.close();
+    if (cleanup.errors.length > 0) {
+      error.message = `${error.message}; browser cleanup errors: ${cleanup.errors.join("; ")}`;
     }
     throw error;
   }
@@ -1220,6 +1339,134 @@ function removeIndexFiles(indexPath) {
   }
 }
 
+async function cleanupResources(state, options = {}) {
+  const keep = options.keep !== undefined ? Boolean(options.keep) : args.keep;
+  const verbose = options.verbose !== undefined ? Boolean(options.verbose) : args.verbose;
+  const logger = typeof options.log === "function" ? options.log : log;
+  const fsImpl = options.fs || fs;
+  const sleepImpl = options.sleep || sleep;
+  const result = {
+    ok: true,
+    errors: [],
+    browser: null,
+    serversStopped: 0,
+    serversFailed: 0,
+    tempRoot: state.tempRoot || null,
+    tempRemoved: null,
+    tempExistsAfter: null,
+    kept: false,
+  };
+  if (state.browser) {
+    const browser = state.browser;
+    let closeResult = null;
+    try {
+      closeResult = await browser.close();
+    } catch (error) {
+      result.errors.push(`browser cleanup failed: ${error.message}`);
+    }
+    if (closeResult) {
+      const existsAfter = closeResult.profileDir
+        ? fsImpl.existsSync(closeResult.profileDir)
+        : false;
+      const profileRemoved = Boolean(closeResult.profileRemoved) && !existsAfter;
+      const errors = Array.isArray(closeResult.errors) ? closeResult.errors.slice() : [];
+      if (!profileRemoved) {
+        errors.push(`browser profile still exists: ${closeResult.profileDir || "unknown"}`);
+      }
+      for (const error of errors) result.errors.push(`browser: ${error}`);
+      result.browser = {
+        profileDir: closeResult.profileDir || null,
+        profileRemoved,
+        existsAfter,
+        errors,
+      };
+    } else {
+      result.errors.push("browser cleanup did not return a result");
+      result.browser = {
+        profileDir: browser.profileDir || null,
+        profileRemoved: false,
+        existsAfter: browser.profileDir ? fsImpl.existsSync(browser.profileDir) : null,
+        errors: ["browser cleanup failed"],
+      };
+    }
+    state.browser = null;
+  }
+  for (const server of Array.from(state.servers || [])) {
+    try {
+      const stopped = await server.stop();
+      if (!stopped) throw new Error("server did not stop");
+      result.serversStopped += 1;
+    } catch (error) {
+      result.serversFailed += 1;
+      result.errors.push(`${server.label || "server"}: ${error.message}`);
+    } finally {
+      if (state.servers) state.servers.delete(server);
+    }
+  }
+  if (state.tempRoot) {
+    result.tempRoot = state.tempRoot;
+    if (keep) {
+      result.kept = true;
+      result.tempRemoved = false;
+      result.tempExistsAfter = fsImpl.existsSync(state.tempRoot);
+      if (verbose) logger(`keeping temporary root ${state.tempRoot}`);
+    } else {
+      let lastError = null;
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        try {
+          fsImpl.rmSync(state.tempRoot, {
+            recursive: true,
+            force: true,
+            maxRetries: 5,
+            retryDelay: 100,
+          });
+        } catch (error) {
+          lastError = error;
+        }
+        if (!fsImpl.existsSync(state.tempRoot)) break;
+        await sleepImpl(100);
+      }
+      const existsAfter = fsImpl.existsSync(state.tempRoot);
+      result.tempRemoved = !existsAfter;
+      result.tempExistsAfter = existsAfter;
+      if (existsAfter) {
+        result.errors.push(
+          `temporary root still exists: ${state.tempRoot}${lastError ? ` (${lastError.message})` : ""}`,
+        );
+      }
+    }
+  }
+  result.ok = result.errors.length === 0;
+  return result;
+}
+
+function cleanupActive() {
+  if (!activeCleanupPromise) {
+    activeCleanupPromise = cleanupResources(active, {
+      keep: args.keep,
+      verbose: args.verbose,
+      log,
+    });
+  }
+  return activeCleanupPromise;
+}
+
+async function handleSignal(signal) {
+  const exitCode = signal === "SIGTERM" ? 143 : 130;
+  if (handlingSignal) process.exit(exitCode);
+  handlingSignal = true;
+  try {
+    const cleanup = await cleanupActive();
+    if (!cleanup.ok) {
+      process.stderr.write(`cleanup failed: ${cleanup.errors.join("; ")}\n`);
+    }
+  } catch (error) {
+    process.stderr.write(`cleanup failed: ${error.message}\n`);
+  } finally {
+    process.exit(exitCode);
+  }
+}
+
 async function main() {
   const report = {
     ok: true,
@@ -1231,42 +1478,29 @@ async function main() {
     checks: [],
     evidence: {},
   };
-  if (process.platform !== "darwin") {
-    throw new Error("board_browser.mjs is the macOS served-release board verification");
-  }
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-board-verify-"));
-  fs.chmodSync(tempRoot, 0o700);
-  const vault = makePrivateDir(path.join(tempRoot, "vault"));
-  const coord = makePrivateDir(path.join(tempRoot, "coord"));
-  const indexPath = path.join(tempRoot, "disposable.sqlite");
-  writeVaultFiles(vault, A_INITIAL, B_INITIAL);
-  let browser = null;
-  let page = null;
-  const servers = [];
-  const keepTemp = () => {
-    if (args.keep) log(`keeping temporary root ${tempRoot}`);
-    else fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  };
-  const stopServers = async () => {
-    while (servers.length > 0) {
-      const server = servers.pop();
-      await server.stop();
-    }
-  };
-  const addServer = async (options) => {
-    const server = await startServer(options);
-    servers.push(server);
-    report.evidence[`server_${options.label}`] = {
-      command: server.command,
-      editingLine: server.editingLine,
-      vault: options.vault,
-      coord: options.coord || null,
-      coordMode: options.coord ? `0${(fs.statSync(options.coord).mode & 0o777).toString(8)}` : null,
-    };
-    return server;
-  };
-
+  let failure = null;
   try {
+    if (process.platform !== "darwin") {
+      throw new Error("board_browser.mjs is the macOS served-release board verification");
+    }
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "exp-web-board-verify-"));
+    active.tempRoot = tempRoot;
+    fs.chmodSync(tempRoot, 0o700);
+    const vault = makePrivateDir(path.join(tempRoot, "vault"));
+    const coord = makePrivateDir(path.join(tempRoot, "coord"));
+    const indexPath = path.join(tempRoot, "disposable.sqlite");
+    writeVaultFiles(vault, A_INITIAL, B_INITIAL);
+    const addServer = async (options) => {
+      const server = await startServer(options);
+      report.evidence[`server_${options.label}`] = {
+        command: server.command,
+        editingLine: server.editingLine,
+        vault: options.vault,
+        coord: options.coord || null,
+        coordMode: options.coord ? `0${(fs.statSync(options.coord).mode & 0o777).toString(8)}` : null,
+      };
+      return server;
+    };
     assertTrue(
       (fs.statSync(coord).mode & 0o777) === 0o700,
       "coordination directory must be private 0700",
@@ -1288,8 +1522,8 @@ async function main() {
     assert.equal(initialIndex.data.files, 2, "initial index files");
     assertTrue(fs.existsSync(indexPath), "initial disposable index created");
 
-    browser = await launchBrowser();
-    page = new PageDriver(browser.context);
+    const browser = await launchBrowser();
+    const page = new PageDriver(browser.context);
     report.browser = {
       executable: args.chrome,
       product: browser.context.version.product,
@@ -2132,7 +2366,6 @@ async function main() {
       "b.org": { bytes: Buffer.byteLength(bExpected), sha256: sha256(Buffer.from(bExpected, "utf8")) },
     };
     await mainServer.stop();
-    servers.pop();
     report.evidence.server_editing_main.stopped = true;
 
     assertTrue(fs.existsSync(indexPath), "initial index still exists before delete");
@@ -2237,7 +2470,6 @@ async function main() {
       bytesUnchanged: true,
     });
     await freshServer.stop();
-    servers.pop();
 
     const staleVault = makePrivateDir(path.join(tempRoot, "vault-stale"));
     copyVaultFiles(vault, staleVault);
@@ -2400,7 +2632,6 @@ async function main() {
       banner: await page.bannerState(),
     });
     await staleServer.stop();
-    servers.pop();
 
     const readonlyVault = makePrivateDir(path.join(tempRoot, "vault-readonly"));
     copyVaultFiles(vault, readonlyVault);
@@ -2569,7 +2800,6 @@ async function main() {
       bytesUnchanged: true,
     });
     await readonlyServer.stop();
-    servers.pop();
 
     const nonLoopback = browser.context.requestUrls.filter((url) => !isLoopbackUrl(url));
     assert.deepEqual(nonLoopback, [], "browser made non-loopback requests");
@@ -2580,41 +2810,72 @@ async function main() {
     report.browser.rpcs = browser.context.rpcLog.filter((entry) => entry.method).length;
     report.browser.pageExceptions = browser.context.pageExceptions;
     report.browser.consoleErrors = browser.context.consoleErrors;
-    report.browser.profile = "ephemeral temp profile, removed after run";
-    report.temporary = args.keep
-      ? { keptRoot: tempRoot, note: "removed on request via --keep; otherwise deleted" }
-      : { cleaned: true };
-    return report;
-  } finally {
-    if (browser) {
-      try {
-        await browser.close();
-      } catch (error) {
-        log(`browser cleanup failed: ${error.message}`);
-      }
-    }
-    await stopServers();
-    if (!args.keep) {
-      try {
-        fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      } catch (error) {
-        log(`temp cleanup failed: ${error.message}`);
-      }
-    }
+  } catch (error) {
+    failure = error;
   }
+  const cleanup = await cleanupActive();
+  report.cleanup = cleanup;
+  if (report.browser) {
+    const profileRemoved = Boolean(cleanup.browser && cleanup.browser.profileRemoved);
+    report.browser.profileRemoved = profileRemoved;
+    report.browser.profile = profileRemoved
+      ? "ephemeral temp profile removed after run"
+      : "ephemeral temp profile removal not confirmed";
+  }
+  if (active.tempRoot) {
+    report.temporary = args.keep
+      ? {
+          keptRoot: active.tempRoot,
+          existsAfter: cleanup.tempExistsAfter === true,
+          note: "kept via --keep; not removed",
+        }
+      : {
+          cleaned: cleanup.tempRemoved === true,
+          existsAfter: cleanup.tempExistsAfter === true,
+        };
+  } else {
+    report.temporary = {
+      cleaned: true,
+      existsAfter: false,
+      note: "no temporary root created",
+    };
+  }
+  if (failure) {
+    report.ok = false;
+    failure.report = report;
+    throw failure;
+  }
+  if (!cleanup.ok) {
+    report.ok = false;
+    const error = new Error(`cleanup failed: ${cleanup.errors.join("; ")}`);
+    error.report = report;
+    throw error;
+  }
+  return report;
 }
 
-let outcome;
-try {
-  outcome = await main();
-  outcome.ok = true;
-} catch (error) {
-  outcome = {
-    ok: false,
-    task: "VIEW-7",
-    error: error?.message || String(error),
-    stack: error?.stack || null,
-  };
-  process.exitCode = 1;
+if (isEntryPoint) {
+  process.on("SIGTERM", () => {
+    void handleSignal("SIGTERM");
+  });
+  process.on("SIGINT", () => {
+    void handleSignal("SIGINT");
+  });
+  let outcome;
+  try {
+    outcome = await main();
+    outcome.ok = true;
+  } catch (error) {
+    outcome = {
+      ok: false,
+      task: "VIEW-7",
+      error: error?.message || String(error),
+      stack: error?.stack || null,
+      report: error?.report || null,
+    };
+    process.exitCode = 1;
+  }
+  process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
 }
-process.stdout.write(`${JSON.stringify(outcome, null, 2)}\n`);
+
+export { CdpConnection, cleanupResources };

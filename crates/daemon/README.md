@@ -357,7 +357,8 @@ timeout, signal and cleanup paths; see
 [web performance](../../docs/web-performance.md). `board_browser.mjs` is the
 opt-in VIEW-7 headless Chrome CDP verification for keyboard/pointer board
 moves, exact bytes, outline refresh, fresh scan, undo/redo and stale/read-only
-refusals against temporary vaults; see
+refusals against temporary vaults; `board_browser.test.mjs` covers its CDP
+command timeout and cleanup failure reporting paths. See
 [web board moves](../../docs/web-board.md#headless-chrome-browser-verification).
 Detail/Peek field tests in `web-fields.test.js` cover preview/apply for every
 field command, inherited-tag origins, pending/duplicate saves, stale and lost

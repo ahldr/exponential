@@ -168,8 +168,13 @@ nix develop -c node crates/daemon/web/board_browser.mjs
 
 Optional flags are `--chrome PATH` (or `CHROME_PATH`), `--web-bin PATH`,
 `--exp-bin PATH`, `--keep` and `--verbose`; the script prints a JSON report and
-exits non-zero on any failed assertion. It resolves `target/release/exp` when
-built, otherwise falls back to `cargo run --release --locked --bin exp --`.
+exits non-zero on any failed assertion or unconfirmed cleanup. It resolves
+`target/release/exp` when built, otherwise falls back to
+`cargo run --release --locked --bin exp --`. `--keep` retains the temporary
+vault root and `--verbose` logs its path; the ephemeral Chrome profile is
+always removed. The script checks post-cleanup existence instead of assuming
+removal, and `board_browser.test.mjs` covers CDP command timeouts and
+cleanup/failure reporting.
 
 Recorded run, 2026-12-29, macOS 27.3 (26C62) arm64, rustc 1.99.1, Node
 v24.22.3, isolated headless Chrome
