@@ -340,7 +340,7 @@ fn verify_schema_command(sandbox: &CleanSandbox, cwd: &Path, env_mode: EnvMode) 
 }
 
 #[test]
-fn clean_readonly_checkout_runs_all_commands_without_env_account_daemon_or_db() {
+fn clean_readonly_checkout_runs_all_commands_without_env_account_network_or_db() {
     let sandbox = CleanSandbox::new();
     let before = sandbox.snapshot_checkout();
 

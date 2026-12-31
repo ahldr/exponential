@@ -1,6 +1,7 @@
 # 0016. Share validated command execution across adapters
 
-**Status:** Accepted
+**Status:** Accepted. Amended by [0020](0020-cli-first-core.md): the daemon
+adapter is removed; shared validated execution remains for the CLI.
 
 ## Context
 

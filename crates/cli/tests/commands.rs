@@ -1958,7 +1958,7 @@ fn in_file_structure_commands_have_preview_apply_batch_and_undo_parity() {
     assert_eq!(fixture.read("tasks.org"), BEFORE);
 }
 #[test]
-fn structure_refusals_and_noops_match_daemon_parity_without_history() {
+fn structure_refusals_and_noops_match_shared_command_parity_without_history() {
     let fixture = Fixture::new("structure-refusals");
     const BEFORE: &str = "#+TODO: TODO | DONE\n* TODO One\n:PROPERTIES:\n:ID: one\n:END:\n* TODO Two\n:PROPERTIES:\n:ID: two\n:END:\n** TODO Child\n:PROPERTIES:\n:ID: child\n:END:\n";
     fixture.write("tasks.org", BEFORE);
@@ -2253,7 +2253,7 @@ fn subtree_delete_and_duplicate_preview_apply_batch_and_undo_have_cli_parity() {
     assert_eq!(undo_batch["data"]["changed"], true);
     assert_eq!(fixture.read("tasks.org"), before_batch);
 
-    // Refusals match daemon parity and write nothing.
+    // Refusals match shared command parity and write nothing.
     let external =
         "* OPEN Parent\r\n:PROPERTIES:\r\n:ID: parent\r\n:END:\r\nSee [[id:outside]].\r\n";
     fixture.write("tasks.org", external);

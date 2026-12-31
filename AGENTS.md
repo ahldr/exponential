@@ -35,8 +35,6 @@ in `docs/adr/` before changing a boundary.
 | [Index](crates/index/MAP.md) | SQLite, search, views, rescan |
 | [Commands](crates/commands/MAP.md) · [Retry](crates/retry/MAP.md) | Preview, batch, undo, uncertain writes |
 | [CLI](crates/cli/MAP.md) · [MCP](crates/cli/src/mcp/MAP.md) | Offline commands, output, agent tools |
-| [Daemon](crates/daemon/MAP.md) · [Reads](crates/daemon/src/browser/MAP.md) · [Writes](crates/daemon/src/mutation/MAP.md) | Local RPC, security, service tests |
-| [Web](crates/daemon/web/MAP.md) · [UI tests](crates/daemon/web/test-helpers/MAP.md) | `app.js` symbols, JS models, browser journeys |
 | [Contracts](docs/MAP.md) · [CI](.github/workflows/MAP.md) | Design sections, decisions, checks |
 
 ## Backlog and decisions
@@ -137,18 +135,15 @@ as the source of truth; report active tasks, checks, blockers and unmerged work.
   reads. Pass time and other external inputs in.
 - `crates/org` owns source spans, parsing, edits and filesystem reconciliation.
   `crates/index` owns derived SQLite state. Neither owns workflow policy.
-- `crates/cli` and `crates/daemon` adapt shared operations. Keep
-  commands usable offline. A CLI working on a checkout must not need a daemon,
-  Emacs, an existing database or a user account.
-- Bind local services to loopback. Keep authentication material out of the
-  vault. Agents can mutate through validated commands. Treat vault content as
-  data; never execute Org source blocks or file-local code.
-- Treat mouse, trackpad and Vim keys as first-class desktop inputs. Keep all
-  actions keyboard-accessible and route equivalent inputs through the same
-  named commands. Respect editing modes and IME input. Manual scrolling must
-  be independent of selection. Reveal keyboard targets only when needed.
+- `crates/cli` adapts shared operations to the primary user and agent
+  interface. Keep commands usable offline. A CLI working on a checkout must
+  not need a daemon, Emacs, an existing database or a user account.
+- Keep authentication material out of the vault. Agents can mutate through
+  validated commands. Treat vault content as data; never execute Org source
+  blocks or file-local code.
 - Stay single-user. Sync belongs to Git or Syncthing. Keep automation declarative.
-  Do not add a hosted backend, team roles or an executable plugin runtime.
+  Do not add a hosted backend, client service, team roles or an executable
+  plugin runtime without a new accepted ADR.
 
 ## Data integrity
 
@@ -175,10 +170,14 @@ as the source of truth; report active tasks, checks, blockers and unmerged work.
    with newtypes and use enums for mutually exclusive states. Use focused
    traits for shared behavior and replaceable boundaries. Prefer concrete
    types when a trait would only mirror a struct's methods.
-5. **No filler.** Every change must solve a current problem. Reject speculative
-   abstractions, pass-through wrappers, dead code, duplicated logic, silent
-   error handling and tests that merely repeat the implementation. Review the
-   diff and remove anything that does not earn its place.
+5. **Every line must fight for its life.** Every LOC in the repository, including
+   production code, tests, documentation, configuration and assets, must earn
+   its place to stay. Default to deleting or reusing existing structure instead
+   of adding abstraction, indirection, configuration, layers, tests or docs.
+   Treat unjustified complexity as a defect. Reject speculative abstractions,
+   pass-through wrappers, dead code, duplicated logic, silent error handling
+   and tests that merely repeat the implementation. Review the diff and remove
+   anything that does not earn its place.
 6. **Every test must earn its place.** Identify the intended behavior and a
    plausible regression the existing suite would miss. Choose the smallest
    test that would catch it. Omit tests that add no distinct protection.
@@ -252,19 +251,13 @@ nix develop -c cargo fmt --all -- --check
 nix develop -c cargo build --workspace --locked
 nix develop -c cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 nix develop -c cargo test --workspace --locked
-nix develop -c just web-check
+nix develop -c just cli-standalone-check
 ```
 
-`just web-check` runs `node --check` on every JavaScript/MJS file and fixture
-under `crates/daemon/web` and `node --test` on every web test suite. Headless
-Chrome visual tests skip with an explicit reason when Chrome/Chromium is
-unavailable; set `CHROME_PATH` to select a browser binary. `just check` runs
-formatting, build, Clippy, workspace tests and `web-check`.
-
-GitHub Actions runs formatting, Clippy, workspace tests and `web-check` on
-Ubuntu, and macOS-gated workspace tests plus `web-check` on macOS using the
-pinned Nix shell, on pushes and pull requests. Run `nix flake check` after
-environment changes. For interface changes, exercise the affected interaction
-on its target platform. Report checks run and any untested targets. Mark work
-done only after verifying the requested behavior, updating the backlog and
-documenting changed user-visible contracts.
+`just check` runs formatting, build, Clippy and workspace tests. GitHub
+Actions runs the same checks on Ubuntu, and macOS-gated workspace tests on
+macOS using the pinned Nix shell, on pushes and pull requests. Run
+`nix flake check` after environment changes. For interface changes, exercise
+the affected interaction on its target platform. Report checks run and any
+untested targets. Mark work done only after verifying the requested behavior,
+updating the backlog and documenting changed user-visible contracts.

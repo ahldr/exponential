@@ -38,6 +38,5 @@ latency is not the query-only time above. The repeated identical synthetic
 tasks do not represent all real vaults; results are single-machine measurements
 without memory profiling, latency percentiles or a performance target.
 
-Both this example and the [web performance harness](web-performance.md)
-generate their fixtures through `exponential_index::fixtures`. The mixed
-Unicode/CRLF fixture and browser/service budget checks live in that harness.
+The example generates its fixtures through `exponential_index::fixtures`,
+including mixed Unicode/CRLF inputs.

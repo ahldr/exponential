@@ -1,8 +1,8 @@
 # 0019. Adopt SolidJS for the local web frontend
 
-**Status:** Accepted. User decision. Amends [0015](0015-web-first-local-frontend.md)
-D-03 on browser rendering and build tooling; the web-first local service,
-security and storage boundaries remain in force.
+**Status:** Superseded by [0020](0020-cli-first-core.md). User decision at the
+time; amended [0015](0015-web-first-local-frontend.md) D-03 on browser
+rendering and build tooling.
 
 ## Context
 
@@ -30,7 +30,7 @@ commands, and key engine. Keep strict CSP, local-only assets, static-only
 offline caching, inert vault text, keyboard/focus/IME behavior, the 500 KB
 compressed shell limit, and the 50/30 ms palette limits. This is a renderer
 replacement, not a feature redesign or a change to schema, RPC, or storage.
-See the [implementation notes](../solidjs-migration.md).
+The implementation notes were removed with the UI.
 
 ## Alternatives
 

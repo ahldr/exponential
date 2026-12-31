@@ -161,7 +161,7 @@ and file name and is kept in place to avoid unlink races.
 read-plan-write operation and returns a `WriterGuard`. While the guard is held,
 other cooperating writers wait on the same `move-gate.lock`. The locked write,
 batch, recovery, move and replay methods require that guard and reuse the held
-ownership without acquiring the gate again, so daemon and web-service
+ownership without acquiring the gate again, so embedding callers
 operations stay serialized from snapshot read through commit, journal
 publication and history update. A guard from another coordination directory is
 rejected. Keep the guard for the whole operation and drop it before recording
@@ -259,8 +259,7 @@ first. This explicit action relinquishes
 that recovery copy. Revision checks do not lock out external editors, so
 quiescence through acknowledgement is essential.
 Recovery never runs as a side effect of reading. The CLI exposes explicit
-inspection, recovery and acknowledgement; the read-only web conflict centre
-reports pending journals without recovering or acknowledging them.
+inspection, recovery and acknowledgement.
 
 `move_subtree_checked_with_metadata_guard` stages both metadata-checked
 replacements before publishing an `EXPMOVE3` journal and returns the two new

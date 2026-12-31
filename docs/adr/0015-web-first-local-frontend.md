@@ -1,13 +1,13 @@
 # 0015. Adopt a web-first local frontend
 
-**Status:** Accepted. Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amends the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics. Amended by [0017](0017-local-web-launch-token.md) for one-shot local loopback launch URL token provisioning, [0018](0018-native-android-client.md) for D-10 and Android platform timing (native Kotlin/Compose phone client; mobile web best-effort only), and [0019](0019-solidjs-web-frontend.md) for the D-03 renderer and build.
+**Status:** Superseded by [0020](0020-cli-first-core.md). Supersedes [0004](0004-immediate-mode-gui.md) and [0013](0013-neovim-motion-daemon.md). Amended the key map in [0005](0005-command-driven-interaction.md) without changing its command semantics, by [0017](0017-local-web-launch-token.md) for one-shot local loopback launch URL token provisioning, [0018](0018-native-android-client.md) for D-10 and Android platform timing, and [0019](0019-solidjs-web-frontend.md) for the D-03 renderer and build.
 
 ## Context
 
 The egui and Neovim desktop prototype did not pass manual UX review. It coupled
 the product direction to a native immediate-mode stack and an embedded motion
 daemon while the domain core, Org edits, index, CLI and loopback service were
-already shared. The consolidated [web frontend design guide](../frontend-design.md)
+already shared. The consolidated removed web frontend design guide
 (FRONT-2) specifies a dense, keyboard-first, single-user local web client that
 reuses the existing loopback `WebServer`, shared commands and Org vault.
 
@@ -261,7 +261,7 @@ rewrite web-adapted tasks, cancel retired egui/team/excluded tasks
 as `SOMEDAY`, preserve the web roadmap tickets `WEB-6`–`WEB-14`, `RPC-6`,
 `VIM-12`, `PLAN-12`, `AI-6`, `VIEW-14`/`VIEW-15`, and add split tickets under
 existing epics. No open web ticket depends on a retired egui-only task. See
-[`docs/frontend-design.md`](../frontend-design.md) §1.6–§1.8 and
+`docs/frontend-design.md` (removed with the UI) §1.6–§1.8 and
 `docs/design/research/05-feature-inventory-and-local-adaptation.md` §8–§9 for
 the detailed slice and disposition tables.
 

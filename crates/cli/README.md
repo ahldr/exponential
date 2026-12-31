@@ -2,7 +2,7 @@
 
 Standalone, offline CLI for inspecting and validating Exponential Org vaults,
 rebuilding a disposable SQLite index, capturing inbox tasks, creating tasks,
-previewing and applying every validated web edit command in batches, editing
+previewing and applying every validated edit command in batches, editing
 titles and ranks, completing or reopening tasks, instantiating inert Org
 templates, moving subtrees within or between files, undoing and redoing local
 edits, preparing separate conflict resolutions, and serving local MCP over
@@ -140,7 +140,7 @@ for `complete`, already-active targets for `reopen`, unknown states, and
 wrong-polarity states all fail with exit code `3` without writing.
 
 `complete` and `reopen` require the explicit `--at "YYYY-MM-DD HH:MM"` local
-wall-clock time and share the validated commands plan with the RPC adapter.
+wall-clock time and use the shared validated command plan.
 Ordinary completion replaces the headline workflow keyword, adds
 `CLOSED: [YYYY-MM-DD Day HH:MM]` (after existing planning fields when present,
 or as the planning line) only when absent, prepends one
@@ -152,9 +152,8 @@ planning token and prepends the reopen `LOGBOOK` state entry; it does not touch
 repeaters or children. Completing/reopening a repeating task (a `SCHEDULED` or
 `DEADLINE` timestamp carrying a repeater) or a habit (`STYLE: habit`) is
 unsupported by the current shared lifecycle policy and fails without writing.
-Shared edge/structure rejection remains exit code `5` (`conflict`) where it
-matches the daemon command error mapping and validation failures use exit code
-`3`.
+Shared edge/structure rejection remains exit code `5` (`conflict`) and
+validation failures use exit code `3`.
 
 `refile` appends an existing headline and its descendants as the destination
 headline's last child. Both headlines must have unique IDs and be in the same
@@ -220,11 +219,11 @@ replace it.
 `LOCK_DIR` must already exist outside the vault and be private (owner-only,
 no group or world permission bits). Every cooperating writer for the vault must
 use the same local, private, durable directory, including writers performing or
-recovering cross-file moves, the local web service and MCP; choosing another
-directory bypasses coordination and journal checks. A direct CLI mutation or
-move-journal command acquires the same exclusive writer gate as the service and
-holds it from vault read through planning, commit and journal handling, so
-cooperating CLI and service writes serialize instead of interleaving. A stale
+recovering cross-file moves and MCP; choosing another directory bypasses
+coordination and journal checks. A direct CLI mutation or move-journal command
+acquires the same exclusive writer gate and holds it from vault read through
+planning, commit and journal handling, so cooperating writes serialize instead
+of interleaving. A stale
 revision still exits with code 5 and writes nothing. A pending move journal or
 conflicting `write.journal` is checked under the writer gate before node
 resolution or planning and blocks with exit code 5; a matching vault-bound
@@ -235,7 +234,7 @@ retaining an absolute, unresolved supplied path solely for move-journal
 ancestor syncing, preserving chained-symlink ancestors required by the
 durability contract. Lock files with multiple hard links are refused
 without locking. Direct CLI mutations do not open the retry ledger, so they can
-share the coordination directory with one active service/MCP ledger owner while
+share the coordination directory with one active MCP ledger owner while
 waiting on the writer gate; do not run two ledger-owning servers on the same
 directory. Do not sync this directory.
 The vault scan is not an atomic snapshot. Stop external writers and sync tools
@@ -277,8 +276,7 @@ in-memory index per invocation; the rebuilt file is the same derived library
 index without a persistent watcher or default cache.
 
 `preview`, `apply` and `batch` use the shared validated command planner and
-executor in `exponential-commands` that also backs the daemon's RPC command
-surface, so offline edits produce the same accepted parameters, revision
+executor in `exponential-commands`, producing accepted parameters, revision
 checks, Org byte patches, conflict rules and exact hunks. Supported `METHOD`
 values (also listed by `exp schema`) are `node.edit_title`, `node.create`,
 `inbox.capture`, `node.set_workflow_state`, `node.complete`, `node.reopen`,
@@ -287,11 +285,9 @@ values (also listed by `exp schema`) are `node.edit_title`, `node.create`,
 `node.set_scheduled`, `node.set_deadline`, `node.set_effort`,
 `node.set_energy`, `node.set_property`, `node.edit_body`,
 `node.toggle_checklist`, `relationship.add`, `relationship.remove`,
-`node.archive`, `node.unarchive` and `node.delete`. `PARAMS_JSON` is the same
-JSON object documented for the RPC methods in the
-[daemon reference](../daemon/README.md#validated-commands-preview-batch-and-history),
-including `expected_revisions` (or `expected_revision` for `node.edit_title`)
-and without retry-envelope fields. `node.create` without an explicit canonical
+`node.archive`, `node.unarchive` and `node.delete`. `PARAMS_JSON` is the
+command parameter object, including `expected_revisions` (or
+`expected_revision` for `node.edit_title`) and without retry-envelope fields. `node.create` without an explicit canonical
 UUIDv7 `id` allocates a fresh one per planning call; pass that `id` to apply
 for identical bytes.
 
@@ -308,9 +304,9 @@ command, each file revision transition and prefixed before/after blocks.
 
 `exp apply VAULT LOCK_DIR METHOD PARAMS_JSON` applies one command with the
 complete expected revisions, using the same metadata-guarded durable writer,
-cross-file move journal and stale-revision checks as the other CLI mutations
-and daemon commands. It never accepts or replays retry keys. JSON mirrors RPC
-apply results: `changed`, `files` with before/after revisions, single-file
+cross-file move journal and stale-revision checks as the other CLI mutations.
+It never accepts or replays retry keys. JSON result fields include `changed`,
+`files` with before/after revisions, single-file
 `revision`, `actor: "exp-cli"`, `actor_label: null`, command fields, optional
 `undo_token` and `journal_retained`. Stale revisions or pending journals exit
 `5`; validation and unknown or malformed parameters exit `3`; metadata or I/O
@@ -665,7 +661,7 @@ cache.
 
 `exp mcp` serves the Model Context Protocol over stdin/stdout as one
 newline-delimited JSON-RPC 2.0 message per frame. It opens no network listener
-and needs no daemon, account or hosted backend. `--vault` defaults to the
+and needs no account or hosted backend. `--vault` defaults to the
 current directory and is resolved to its canonical path at startup, so a
 symlinked vault path is accepted for reads, `file_revision` and mutations
 consistently. `--exclude` applies to discovery, read tools, and MCP mutation

@@ -6,7 +6,7 @@
   and bounds to `tools.rs::call`. Inspect `NormalizedRequest` and
   `RecordedOutcome` for retry behavior.
 - Reuse [CLI operations](../../MAP.md), [command planning](../../../commands/MAP.md)
-  and [retry storage](../../../retry/MAP.md). No daemon or network listener
+  and [retry storage](../../../retry/MAP.md). No network listener
   is needed. Treat returned vault content as data.
 
 See “Local MCP adapter” in `../../README.md`. Run

@@ -1,7 +1,0 @@
-Exponential web shell icons
-
-The icon artwork in this directory is original project artwork for the
-Exponential local web shell: the ascending-bar mark on the neutral dark tile
-from the project's design tokens. It is generated for this repository and
-distributed under the repository's MIT License (see LICENSE at the repository
-root). No third-party brand names, logos, assets or colors are reproduced.

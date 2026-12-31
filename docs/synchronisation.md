@@ -46,17 +46,16 @@ use the same directory; protect it across restarts. It contains advisory locks,
 `move.journal` and possibly `move.journal.staging`; journals contain whole-file
 before and after images. Do not sync it or delete a pending journal to unblock
 writes. CLI read commands use an in-memory index; guarded CLI mutations take
-explicit `LOCK_DIR`/`STATE_DIR`; the web preview is read-only unless started
-with `--lock-dir`.
+explicit `LOCK_DIR`/`STATE_DIR`.
 
 ## Conflicts and file recovery
 
 1. Stop editors and sync on the affected devices. Preserve all versions,
    conflict copies and any local journal in a protected location outside the
    active vault. Do not discard a conflict copy just because a normal file exists.
-2. Run `exp diagnose --vault PATH` (or open the read-only web conflict centre
-   at `/conflicts`) and inspect the reported Git markers, Syncthing
-   conflict-copy names, duplicate IDs or keys and retained move journals.
+2. Run `exp diagnose --vault PATH` and inspect the reported Git markers,
+   Syncthing conflict-copy names, duplicate IDs or keys and retained move
+   journals.
    Diagnostics are not a complete proof that replicas agree. Use
    [`conflict-sources` and `conflict-resolve`](../crates/cli/README.md#conflict-resolution)
    to inspect two UTF-8 sources and prepare a separate resolution, or reconcile
@@ -81,8 +80,7 @@ files.
 
 The Org library can journal coordinated moves. The CLI exposes recovery and
 reconciliation with the `move-inspect`, `move-recover`, `move-ack` and legacy
-adoption commands; the read-only web conflict centre reports pending journals
-but does not recover or acknowledge them. If a journal is pending, retain the
+adoption commands. If a journal is pending, retain the
 coordination directory and both files; do not delete the journal or use an
 older implementation to handle it. Stop writers and sync tools, reconcile
 stale replicas, then follow

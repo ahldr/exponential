@@ -1,4 +1,4 @@
-# Validated edits shared by CLI and daemon
+# Validated edits shared across adapters
 
 Find public exports, bounds and `CommandError` / `ApplyError` in `src/lib.rs`.
 Follow one command through these `src/` files:
@@ -12,9 +12,9 @@ Follow one command through these `src/` files:
 4. `execute.rs::execute` uses the coordinated writer. `batch_history.rs`
    prepares evolving batch items, translates offsets and replays history.
 
-Keep CLI exit codes and RPC errors in the adapters. A rejected write and
-an uncertain outcome are distinct. See [ADR 0016](../../docs/adr/0016-shared-validated-command-execution.md).
+Keep CLI exit codes in the adapter. A rejected write and an uncertain outcome
+are distinct. See [ADR 0016](../../docs/adr/0016-shared-validated-command-execution.md).
 
 Run `nix develop -c cargo test --locked -p exponential-commands`.
-For wire or byte parity run `--test commands` under both `exponential-cli`
-and `exponential-daemon`; check macOS-gated cases on macOS.
+For byte parity, run `--test commands` under `exponential-cli`; check
+macOS-gated cases on macOS.

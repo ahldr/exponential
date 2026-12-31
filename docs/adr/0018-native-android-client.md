@@ -1,6 +1,8 @@
 # 0018. Adopt a native Android client
 
-**Status:** Accepted. User decision. Amends [0015](0015-web-first-local-frontend.md) D-10 and its Android platform-timing entry. Does not supersede the web-first desktop direction.
+**Status:** Superseded by [0020](0020-cli-first-core.md). User decision at the
+time; amended [0015](0015-web-first-local-frontend.md) D-10 and its Android
+platform-timing entry.
 
 ## Context
 

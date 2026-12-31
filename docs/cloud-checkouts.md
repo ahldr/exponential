@@ -222,20 +222,8 @@ Scripts should check both the exit status and JSON `ok` or `error` fields; for
 `diagnose`, also check `count` and `diagnostics`. Do not retry an uncertain
 mutation without inspecting the affected files first.
 
-### When a local service is needed
+### Local service
 
-Plain files and the standalone CLI need no local service.
-
-The embeddable loopback TCP and HTTP services described in
-[crates/daemon/README.md](../crates/daemon/README.md) exist for browser and
-API clients. There is no standalone daemon executable, standard service
-discovery or hosted backend. An embedding application supplies the address,
-token and registered methods, keeps credentials out of the vault, and
-authenticates each connection or request. The bundled browser preview
-requires the printed token and is read-only by default; on macOS, starting the
-web example with `--lock-dir PATH` pointing to a private coordination
-directory installs `VaultMutations`, enabling revision-checked title editing and
-session undo/redo when capabilities advertise them. `exp mcp` uses only stdio
-and a private coordination directory, not the TCP or HTTP service. A browser
-frontend therefore needs its local service, while a checkout, script or agent
-using plain files, `exp` or `exp mcp` does not.
+There is no local daemon or web service. A checkout, script or agent uses
+plain files, `exp` or `exp mcp` directly. `exp mcp` uses only stdio and a
+private coordination directory.

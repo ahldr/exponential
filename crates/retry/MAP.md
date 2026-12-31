@@ -10,8 +10,8 @@ write. Only `Claim::New` permits execution.
 - `DifferentRequest`: reject key reuse. `finish` records a known outcome.
 
 `rpc-retries.sqlite` is recovery evidence, unlike the disposable search
-index. Inspect caller policy in [daemon mutations](../daemon/src/mutation/MAP.md)
-or [MCP](../cli/src/mcp/MAP.md). ADR 0012 is proposed; check its current status.
+index. Inspect caller policy in [MCP](../cli/src/mcp/MAP.md). ADR 0012 is
+proposed; check its current status.
 
 Run `nix develop -c cargo test --locked -p exponential-retry`. `src/tests.rs`
 covers exclusive ownership, restart, pending receipts and orphan side files.

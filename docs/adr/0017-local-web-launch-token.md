@@ -1,8 +1,9 @@
 # 0017. Allow a one-shot local launch URL token for the web preview
 
-**Status:** Accepted. Amends [0015](0015-web-first-local-frontend.md) D-08 and
-its token provisioning section. This changes an accepted security boundary and
-was reviewed and merged before adoption.
+**Status:** Superseded by [0020](0020-cli-first-core.md). Amended
+[0015](0015-web-first-local-frontend.md) D-08 and its token provisioning
+section. This changes an accepted security boundary and was reviewed and
+merged before adoption.
 
 ## Context
 
